@@ -22,7 +22,9 @@ use crate::text::{Text, strip_str, text};
 type Look<'a> = &'a mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>;
 
 /// `checkout_commit` returns the commit of the checkout at `top` as [`git_revision`] reads it in
-/// `environ`, with `top` spelled in the form of [`pure_bytes`].
+/// `environ`. `checkout_commit` normalizes `top` lexically for `git_revision`: it drops empty and `.`
+/// components and retains `..` and each link's name; exactly two leading slashes stay as `//` while
+/// one or three or more stand as `/`, and a relative path with no component left is `.`.
 ///
 /// # Errors
 ///
@@ -49,10 +51,11 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// byte outside a well-formed sequence as its escape surrogate, and the list holds each name once, in
 /// [`Text`]'s order.
 ///
-/// [`command`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled in
-/// the form of [`pure_bytes`], the variables of `environ`, the caller's standard input and working
-/// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` or
-/// `GIT_WORK_TREE` in `environ` selects the repository `git` reads. Each child can run indefinitely,
+/// [`command`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
+/// [`checkout_commit`] spells `top`, the variables of `environ`, the caller's standard input and working
+/// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` in
+/// `environ` selects the repository and its index, and a `GIT_WORK_TREE` selects the working tree `git`
+/// compares with that index. Each child can run indefinitely,
 /// and `modified_files` holds every byte of each child's standard output and standard error in
 /// memory.
 ///
@@ -67,10 +70,12 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// `modified_files` calls [`Child::try_wait`] once, and kills and reaps the child where that call
 /// returns `Ok(None)` or an error other than `ECHILD`; a failed kill or wait replaces the read's error
 /// in the refusal. A name of `environ` that holds `=` after its first byte makes `modified_files`
-/// return a fault before it spawns `git`. A NUL byte in `root` or in `environ`, which the standard
-/// library refuses at the spawn, is a fault. A status that is neither an exit nor a signal's end is
-/// the fault `invalid wait status: ` and the raw status, returned once `git::drained` has killed and
-/// reaped the child.
+/// return a fault before it spawns `git`. A NUL byte in `root`, or in a name of `environ` or the
+/// first value of that name, which the standard library refuses at the spawn, is a fault; a later
+/// value of a repeated name reaches no child. A stop is the fault `process stopped by delivery of
+/// signal ` and the signal's number, and another status that is neither an exit nor a signal's end
+/// the fault `invalid wait status: ` and the raw status, each returned once `git::drained` has killed
+/// and reaped the child.
 pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
     listed(root, environ, &mut Child::try_wait)
 }
@@ -79,17 +84,19 @@ pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refus
 fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
     environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
     let root = pure(root);
-    let changed = printed(
-        &root,
-        environ,
-        look,
-        &["status", "--porcelain", "--untracked-files=no"],
-    )?;
-    let entries = printed(&root, environ, look, &["ls-files", "-v", "-z"])?;
     let mut names = BTreeSet::new();
-    for line in lines(&changed) {
-        names.insert(named(line.get(3..).unwrap_or_default()));
+    {
+        let changed = printed(
+            &root,
+            environ,
+            look,
+            &["status", "--porcelain", "--untracked-files=no"],
+        )?;
+        for line in lines(&changed) {
+            names.insert(named(line.get(3..).unwrap_or_default()));
+        }
     }
+    let entries = printed(&root, environ, look, &["ls-files", "-v", "-z"])?;
     for entry in entries.split(|&byte| byte == 0) {
         if entry.first().is_some_and(|&tag| tag != b'H') {
             names.insert(named(entry.get(2..).unwrap_or_default()));
@@ -172,6 +179,12 @@ fn printed(
             " was lost"
         )));
     };
+    if let Some(signal) = status.stopped_signal() {
+        return Err(Refusal::fault(text!(
+            "process stopped by delivery of signal ",
+            signal
+        )));
+    }
     if status.code().is_none() && status.signal().is_none() {
         return Err(Refusal::fault(text!(
             "invalid wait status: ",
@@ -192,7 +205,8 @@ fn printed(
     Ok(printed)
 }
 
-/// `ended` returns `Ok(())` where `child.try_wait()` reports an exit status or `ECHILD`. Otherwise it
+/// `ended` returns `Ok(())` where `child.try_wait()` reports a status, a stop included, or `ECHILD`;
+/// a child it finds stopped stays stopped and unreaped. Otherwise it
 /// calls `child.kill()` and then `child.wait()`. A wait error takes precedence over a kill error;
 /// `ESRCH` from the kill and `ECHILD` from the wait count as success.
 fn ended(child: &mut Child) -> io::Result<()> {

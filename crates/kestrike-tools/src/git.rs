@@ -395,6 +395,8 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 /// The returned vectors hold every byte read from both pipes.
 /// Where `look` or the wait reports a status that is neither an exit nor a signal's end, `drained`
 /// calls [`reaped`] and returns its error or that status with the bytes already read.
+/// The caller is the one waiter of `child` from its spawn until `drained` returns, and such a status
+/// from `look` is the report of a wait on `child` that left it unreaped.
 ///
 /// # Errors
 ///
@@ -432,11 +434,12 @@ pub(crate) fn drained(
     // `None` while the status is pending, `Some(None)` once it is lost, `Some(Some(status))` once known.
     let mut settled: Option<Option<ExitStatus>> = None;
     let mut chunk = vec![0; 1 << 16];
+    let unended = |status: ExitStatus| status.code().is_none() && status.signal().is_none();
     while pipes.iter().any(Option::is_some) {
         if settled.is_none() {
             match look(child) {
                 Ok(None) => {}
-                Ok(Some(status)) if status.code().is_none() && status.signal().is_none() => {
+                Ok(Some(status)) if unended(status) => {
                     reaped(child)?;
                     settled = Some(Some(status));
                     break;
@@ -479,7 +482,7 @@ pub(crate) fn drained(
     let status = match settled {
         Some(status) => status,
         None => match child.wait() {
-            Ok(waited) if waited.code().is_none() && waited.signal().is_none() => {
+            Ok(waited) if unended(waited) => {
                 reaped(child)?;
                 Some(waited)
             }
@@ -529,15 +532,20 @@ fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Optio
 }
 
 /// `reaped` sends SIGKILL to `child`'s process id, then calls `waitpid` on that id until it reports an
-/// exit or a signal's end, retries it on `EINTR`, and returns `Ok(())` on `ECHILD`.
+/// exit or a signal's end, retries it on `EINTR`, and returns `Ok(())` on `ECHILD`. An `ESRCH` from the
+/// kill returns `Ok(())` with no wait.
 #[cfg(target_os = "linux")]
 fn reaped(child: &Child) -> io::Result<()> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `kill` reads two integers and no memory. `drained` calls `reaped` only behind a wait of
-    // `child` that reported a status other than an exit or a signal's end, so no wait has reaped `pid`
-    // and the id still names `child`.
+    // `child` that reported a status other than an exit or a signal's end, and its caller is the one
+    // waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
     if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        return Err(error);
     }
     loop {
         let mut status: libc::c_int = 0;

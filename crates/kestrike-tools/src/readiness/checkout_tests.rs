@@ -19,7 +19,9 @@ use crate::environ::{Environ, set};
 use crate::git::fed;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::tracked_tree::{commit, environ, git, refused, tracked_tree};
+use crate::measurement_frame::tracked_tree::{
+    commit, environ, git, refused, started, tracked_tree,
+};
 use crate::paths::tests::Scratch;
 use crate::process_support::Stat;
 use crate::readiness::record_support::{CONTEXT, admitted_rows};
@@ -119,8 +121,9 @@ fn script(path: &Path, text: &str) {
     );
 }
 
-/// `stand_in` writes a `git` that runs the shell line `status` for `status` and the shell line
-/// `listing` for `ls-files`, and returns an environment whose `PATH` is its directory alone.
+/// `stand_in` writes a `git` that runs the shell line `status` where its fourth argument is `status`,
+/// the shell line `listing` where it is `ls-files`, and `exit 99` otherwise, and returns an
+/// environment whose `PATH` is its directory alone.
 fn stand_in(scratch: &Scratch, status: &str, listing: &str) -> Environ {
     let directory = scratch.0.join("bin");
     DirBuilder::new()
@@ -130,7 +133,7 @@ fn stand_in(scratch: &Scratch, status: &str, listing: &str) -> Environ {
     script(
         &directory.join("git"),
         &format!(
-            "#!/bin/sh\ncase \" $* \" in\n*' status '*) {status} ;;\n*' ls-files '*) {listing} ;;\nesac\n"
+            "#!/bin/sh\ncase \"$4\" in\nstatus) {status} ;;\nls-files) {listing} ;;\n*) exit 99 ;;\nesac\n"
         ),
     );
     vec![(OsString::from("PATH"), directory.into_os_string())]
@@ -218,30 +221,74 @@ fn a_root_git_cannot_read_and_a_git_that_cannot_start_are_refused() {
     );
 }
 
-/// For an absent root, `//` and a trailing `/.` preserve the refusal: the diagnostic names the path
-/// in `pure_bytes` form. A NUL byte in `root` or an `environ` value yields `Kind::Fault`; failure to
-/// start `git` yields `Kind::Refused`.
+/// For an absent root, `//` and a trailing `/.` preserve the plain spelling's refusal for
+/// `modified_files` and `checkout_commit`. For a populated tree whose spelling exceeds `PATH_MAX`,
+/// `modified_files` returns the plain spelling's list, including the `ls-files`-only name, and
+/// `checkout_commit` returns the tree's head. A NUL byte in `root` or in the first value of a name in
+/// `environ` yields `Kind::Fault` before `git` starts. The child receives the first value for that
+/// name even if a later value contains a NUL. Failure to start `git` yields `Kind::Refused`.
 #[test]
 fn a_root_reaches_git_in_its_pure_spelling_and_a_nul_byte_is_a_fault() {
     let clean = tree("checkout-spelled", &[b"tracked.txt"]);
     let absent = clean.0.join("absent");
     let pure = read(&absent);
-    let sentence = holds("an absent root", pure.clone());
-    assert!(
-        sentence.contains(&absent.display().to_string()),
-        "{sentence}"
-    );
+    assert_eq!(refused(pure.clone()).0, Kind::Refused);
     let mut padded = clean.0.clone().into_os_string();
     padded.push("//absent/.");
     assert_eq!(read(Path::new(&padded)), pure);
+    let commit_of = |top: &Path| checkout_commit(top, &environ());
+    let refused_commit = commit_of(&absent);
+    assert_eq!(refused(refused_commit.clone()).0, Kind::Refused);
+    assert_eq!(commit_of(Path::new(&padded)), refused_commit);
+
+    let populated = tree("checkout-spelled-long", &[b"tracked.txt", b"flagged.txt"]);
+    scripts(&populated.0);
+    write(&populated.0.join("scripts"), b"tool.sh", b"committed\n");
+    let head = commit(&populated.0, "the scripts directory");
+    git(
+        &populated.0,
+        &["update-index", "--assume-unchanged", "flagged.txt"],
+    );
+    let mut long = populated.0.clone().into_os_string();
+    while long.len() <= libc::PATH_MAX as usize {
+        long.push("/.");
+    }
+    assert_eq!(read(&populated.0), texts(&["flagged.txt"]));
+    assert_eq!(read(Path::new(&long)), texts(&["flagged.txt"]));
+    assert_eq!(commit_of(Path::new(&long)), Ok(head));
+
     let nul = clean.0.join(OsStr::from_bytes(b"a\0b"));
     assert_eq!(
         refused(read(&nul)),
         (Kind::Fault, "nul byte found in provided data".to_owned())
     );
-    let mut valued = environ();
-    set(&mut valued, "CHECKOUT_VALUE", OsString::from("a\0b"));
-    assert_eq!(refused(modified_files(&clean.0, &valued)).0, Kind::Fault);
+    let marked = Scratch::new("checkout-spelled-marked");
+    let marker = marked.0.join("ran");
+    let mut base = stand_in(&marked, "printf ran >> \"$MARKER\"", "exit 0");
+    base.push((OsString::from("MARKER"), marker.clone().into_os_string()));
+    let valued = |values: [&[u8]; 2]| {
+        let mut valued = base.clone();
+        for value in values {
+            valued.push((
+                OsString::from("CHECKOUT_VALUE"),
+                OsStr::from_bytes(value).to_owned(),
+            ));
+        }
+        valued
+    };
+    assert_eq!(
+        refused(modified_files(&marked.0, &valued([b"a\0b", b"ok"]))).0,
+        Kind::Fault
+    );
+    assert!(!marker.exists(), "a NUL in the first value starts no git");
+    assert_eq!(
+        modified_files(&marked.0, &valued([b"ok", b"a\0b"])),
+        texts(&[])
+    );
+    assert!(
+        marker.exists(),
+        "a NUL in a later value starts the stand-in"
+    );
     let empty = Scratch::new("checkout-spelled-no-git");
     let mut bare = environ();
     set(&mut bare, "PATH", empty.0.clone().into_os_string());
@@ -335,7 +382,8 @@ fn runs(pid: u32) -> bool {
 
 /// Redirecting both output streams lets the reader reach the wait while `git` is still running. The
 /// refusal keeps the polling error after the reader reaps the child. If the polling callback kills
-/// the running child, the refusal reports `git status exited -9`.
+/// the running child, the refusal reports `git status exited -9`. Where the polling callback reaps
+/// the child by its id and then fails, the cleanup finds `ECHILD` and the refusal keeps that error.
 #[test]
 fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
     let scratch = Scratch::new("checkout-raises");
@@ -344,10 +392,8 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
         "exec /usr/bin/sleep 600 >/dev/null 2>&1",
         "exit 0",
     );
-    let mut pid = None;
     let mut children = BTreeSet::new();
     let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
-        pid = Some(child.id());
         children.insert(child.id());
         Err(io::Error::other("the wait is interrupted"))
     });
@@ -359,10 +405,11 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
         )
     );
     assert_eq!(children.len(), 1, "one git child started: {children:?}");
-    let pid = pid.expect("the look saw the child");
+    let pid = *children.first().expect("the look saw the child");
+    let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
-        "the child {pid} is gone"
+        matches!(Stat::read(pid), Ok(None)),
+        "the child {pid} is gone and reaped"
     );
     let mut seen = false;
     let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
@@ -381,6 +428,22 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
             "the checkout's state cannot be read: git status exited -9: ".to_owned()
         )
     );
+
+    let mut children = BTreeSet::new();
+    let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
+        let pid = id_of(child);
+        children.insert(pid);
+        ended_by_id(pid);
+        Err(io::Error::other("the wait is interrupted"))
+    });
+    assert_eq!(
+        refused(outcome),
+        (
+            Kind::Refused,
+            "the checkout's state cannot be read: the wait is interrupted".to_owned()
+        )
+    );
+    assert_eq!(children.len(), 1, "one git child started: {children:?}");
 }
 
 const LIMITED: &str = "KESTRIKE_TOOLS_CHECKOUT_LIMITED_STARTED";
@@ -542,6 +605,19 @@ fn a_process_that_git_leaves_holding_its_standard_error_is_not_waited_for() {
         names
     });
     holds("a git that leaves a holder of its standard error", names);
+
+    let recorded = Scratch::new("checkout-holder-recorded");
+    holds(
+        "a git that leaves a holder of its standard error",
+        modified_files(
+            &recorded.0,
+            &stand_in(
+                &recorded,
+                "/usr/bin/sleep 2 >/dev/null & printf ' M seen.txt\\n'",
+                "/usr/bin/sleep 2 >/dev/null &",
+            ),
+        ),
+    );
 }
 
 /// `git` quotes non-UTF-8 pathnames by default and emits raw bytes with `core.quotePath` off or for
@@ -561,9 +637,7 @@ fn a_tracked_name_that_is_no_utf8_is_read_as_git_writes_it() {
     commit(&named.0, "the edit of the name");
     assert_eq!(read(&named.0), texts(&[]));
     let flag = |root: &Path| {
-        let flagged = crate::git::command(&environ(), "git")
-            .arg("-C")
-            .arg(root)
+        let flagged = started(root, &environ())
             .args(["update-index", "--assume-unchanged"])
             .arg(OsStr::from_bytes(NAME))
             .stdin(Stdio::null())
@@ -659,7 +733,10 @@ const TRACED_ROLE: &str = "readiness::checkout::tests::role_of_the_traced_git";
 /// `TRACED_DIRECTORY` names. Where the file `mode` there starts with `stop`, the role calls
 /// `trace_me` and replaces itself with `/usr/bin/sleep`, and that `execve` stops it for its tracer;
 /// where `mode` holds `stop-closed`, the sleep's standard output and standard error are `/dev/null`.
-/// For any other `mode` the test function returns and the role exits 0.
+/// For any other `mode` the test function returns and the role exits 0. Before `trace_me`, the role
+/// checks that `/usr/bin/sleep` is a regular file and, under `stop-closed`, opens `/dev/null` for both
+/// outputs; `sleep.exec()` immediately follows `trace_me`. A failed file check or `/dev/null` open
+/// ends the role before tracing begins.
 #[test]
 fn role_of_the_traced_git() {
     if started_again(TRACED).is_none() {
@@ -671,12 +748,24 @@ fn role_of_the_traced_git() {
     fs::write(directory.join("pid"), std::process::id().to_string())
         .expect("the role's id is recorded");
     if mode.starts_with("stop") {
-        crate::restart::trace_me();
-        let mut sleep = Command::new("/usr/bin/sleep");
+        let program = Path::new("/usr/bin/sleep");
+        assert!(
+            fs::metadata(program).is_ok_and(|found| found.is_file()),
+            "{} is a file",
+            program.display()
+        );
+        let mut sleep = Command::new(program);
         sleep.arg("30");
         if mode == "stop-closed" {
-            sleep.stdout(Stdio::null()).stderr(Stdio::null());
+            let null = || {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/null")
+                    .expect("/dev/null opens")
+            };
+            sleep.stdout(null()).stderr(null());
         }
+        crate::restart::trace_me();
         panic!("the role is replaced: {}", sleep.exec());
     }
 }
@@ -707,62 +796,145 @@ fn traced(scratch: &Scratch, mode: &str) -> (Environ, Start) {
     (environ, start)
 }
 
-/// `listed` returns the fault `invalid wait status: 1407`, the raw status of a stop by SIGTRAP, for
-/// both stopping modes, and after it returns, `Stat::read` of the child's id returns `Ok(None)`. Under
-/// `stop` the sleep holds the pipe of standard error and the closure passed to `listed` reads the
-/// state `t`, a stop for a tracer, when it reports the stop. Under `stop-closed` that closure reports
-/// no status, so the stop reaches the wait behind both pipes' end. Under `exit` the role exits 0 and
-/// `modified_files` returns an empty list.
+/// `listed` returns the fault `process stopped by delivery of signal 5` for both stopping modes, and
+/// after `listed` returns, `Stat::read` returns `Ok(None)` for the id the role recorded and the
+/// callback observed. Under `stop`, `sleep` keeps the stderr pipe open, and the callback reads the
+/// state `t`, a stop for a tracer, when it reports the stop. Where the callback kills and reaps the
+/// stopped child before reporting the stop, `listed` returns the same fault. Under `stop-closed` the
+/// callback returns `Ok(None)`, so the wait observes the stop after both pipes reach EOF. Under `exit`
+/// the role exits 0 and the list is empty.
 #[test]
 fn a_git_that_stops_for_its_tracer_is_killed_and_reaped_behind_the_fault() {
-    let gone = |scratch: &Scratch| {
+    let gone = |scratch: &Scratch, ids: &BTreeSet<libc::pid_t>| {
         let pid: libc::pid_t = fs::read_to_string(scratch.0.join("pid"))
             .expect("the role recorded its id")
             .parse()
             .expect("the id is a number");
+        assert_eq!(ids.first(), Some(&pid), "the look saw the role: {ids:?}");
         assert!(
             matches!(Stat::read(pid), Ok(None)),
             "the child {pid} is gone and reaped"
         );
     };
-    let stop = (Kind::Fault, "invalid wait status: 1407".to_owned());
-
-    let scratch = Scratch::new("checkout-traced");
-    let (environ, start) = traced(&scratch, "stop");
-    let mut stopped = None;
-    let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
-        let found = child.try_wait()?;
-        if found.is_some_and(|status| status.stopped_signal().is_some()) {
-            let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-            stopped = Some(Stat::read(pid).map(|stat| stat.map(|stat| stat.state)));
-        }
-        Ok(found)
-    });
-    start.expect_taken();
-    assert_eq!(refused(outcome), stop);
-    assert!(
-        matches!(stopped, Some(Ok(Some(b't')))),
-        "the look saw the child stopped for its tracer: {stopped:?}"
+    let stop = (
+        Kind::Fault,
+        "process stopped by delivery of signal 5".to_owned(),
     );
-    gone(&scratch);
+
+    for reaped_by_the_case in [false, true] {
+        let scratch = Scratch::new("checkout-traced");
+        let (environ, start) = traced(&scratch, "stop");
+        let mut stopped = None;
+        let mut ids = BTreeSet::new();
+        let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
+            let pid = id_of(child);
+            ids.insert(pid);
+            let found = child.try_wait()?;
+            if found.is_some_and(|status| status.stopped_signal().is_some()) {
+                stopped = Some(Stat::read(pid).map(|stat| stat.map(|stat| stat.state)));
+                if reaped_by_the_case {
+                    ended_by_id(pid);
+                }
+            }
+            Ok(found)
+        });
+        start.expect_taken();
+        assert_eq!(
+            refused(outcome),
+            stop,
+            "reaped by the case: {reaped_by_the_case}"
+        );
+        assert!(
+            matches!(stopped, Some(Ok(Some(b't')))),
+            "the look saw the child stopped for its tracer: {stopped:?}"
+        );
+        gone(&scratch, &ids);
+    }
 
     let scratch = Scratch::new("checkout-traced-closed");
     let (environ, start) = traced(&scratch, "stop-closed");
-    let mut looks = 0;
-    let outcome = listed(&scratch.0, &environ, &mut |_: &mut Child| {
-        looks += 1;
+    let mut ids = BTreeSet::new();
+    let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
+        ids.insert(id_of(child));
         Ok(None)
     });
     start.expect_taken();
     assert_eq!(refused(outcome), stop);
-    assert!(looks > 0, "the read looked while the pipes stood open");
-    gone(&scratch);
+    gone(&scratch, &ids);
 
     let scratch = Scratch::new("checkout-traced-control");
     let (environ, start) = traced(&scratch, "exit");
-    assert_eq!(modified_files(&scratch.0, &environ), texts(&[]));
+    let mut ids = BTreeSet::new();
+    let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
+        if ids.is_empty() {
+            ids.insert(id_of(child));
+        }
+        child.try_wait()
+    });
+    assert_eq!(outcome, texts(&[]));
     start.expect_taken();
-    gone(&scratch);
+    gone(&scratch, &ids);
+}
+
+fn id_of(child: &Child) -> libc::pid_t {
+    libc::pid_t::try_from(child.id()).expect("a process id fits pid_t")
+}
+
+/// `ended_by_id` sends SIGKILL to `pid`, a child of this process that no wait has reaped, and waits
+/// for that id until a wait reports its end.
+fn ended_by_id(pid: libc::pid_t) {
+    // SAFETY: `kill` reads two integers and no memory.
+    let sent = unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert_eq!(sent, 0, "kill: {}", io::Error::last_os_error());
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert_eq!(waited, pid, "waitpid: {}", io::Error::last_os_error());
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            return;
+        }
+    }
+}
+
+/// A look that waits until the traced child stands in the state `t` and then fails leaves the stop
+/// report to `Child::try_wait` in the cleanup, which takes it as the child's status: the refusal keeps
+/// the look's error, and the child stays stopped and unreaped until the case ends it by its id.
+#[test]
+fn a_stop_the_cleanup_finds_behind_a_failed_look_stays_stopped() {
+    let scratch = Scratch::new("checkout-traced-cleanup");
+    let (environ, start) = traced(&scratch, "stop");
+    let mut ids = BTreeSet::new();
+    let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
+        let pid = id_of(child);
+        ids.insert(pid);
+        for _ in 0..3000 {
+            if matches!(Stat::read(pid), Ok(Some(stat)) if stat.state == b't') {
+                return Err(io::Error::other("the wait is interrupted"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the child {pid} stops for its tracer");
+    });
+    start.expect_taken();
+    assert_eq!(
+        refused(outcome),
+        (
+            Kind::Refused,
+            "the checkout's state cannot be read: the wait is interrupted".to_owned()
+        )
+    );
+    assert_eq!(ids.len(), 1, "one git child started: {ids:?}");
+    let pid = *ids.first().expect("the look saw the child");
+    assert!(
+        matches!(Stat::read(pid), Ok(Some(stat)) if stat.state == b't'),
+        "the child {pid} stays stopped"
+    );
+    ended_by_id(pid);
+    assert!(
+        matches!(Stat::read(pid), Ok(None)),
+        "the child {pid} is gone and reaped"
+    );
 }
 
 #[test]
@@ -832,6 +1004,11 @@ fn the_outputs_split_at_their_line_ends_and_entries() {
             "exit 0",
         ),
         (
+            "a status name holding separators that are no line end",
+            "printf ' M a\\013b\\014c\\034d\\302\\205e\\342\\200\\250f\\n'",
+            "exit 0",
+        ),
+        (
             "a name in UTF-8 of two bytes",
             "printf ' M caf\\303\\251\\n'",
             "exit 0",
@@ -842,7 +1019,7 @@ fn the_outputs_split_at_their_line_ends_and_entries() {
             "/usr/bin/yes 'H kept' | /usr/bin/head -c 2100000 | /usr/bin/tr '\\n' '\\0'; printf 'h last\\0'",
         ),
     ] {
-        let scratch = Scratch::new("checkout-lines");
+        let scratch = Scratch::new("checkout-lines status ");
         holds(
             name,
             modified_files(&scratch.0, &stand_in(&scratch, status, listing)),
@@ -897,6 +1074,32 @@ fn a_second_repository_at_scripts_gives_the_commit_and_the_outer_tree_the_list()
     write(&outer.0, b"tracked.txt", b"edited\n");
     assert_eq!(checkout_commit(&outer.0, &environ()), Ok(inner_head));
     assert_eq!(read(&outer.0), texts(&["tracked.txt"]));
+}
+
+/// `checkout_commit` starts `git` in `<top>/scripts`, so with `scripts/hardware-lane.py` a link to
+/// the lane file of another checkout it returns the commit of `top`, where the lane's own lookup
+/// would start in the directory containing the link's target.
+#[test]
+fn a_lane_file_linked_into_another_checkout_leaves_the_commit_of_top() {
+    let checkout = |label: &str, bytes: &[u8]| {
+        let scratch = Scratch::new(label);
+        scripts(&scratch.0);
+        write(&scratch.0.join("scripts"), b"hardware-lane.py", bytes);
+        tracked_tree(&scratch.0);
+        let head = commit(&scratch.0, "the lane file");
+        (scratch, head)
+    };
+    let (other, other_head) = checkout("checkout-lane-other", b"other\n");
+    let (top, head) = checkout("checkout-lane-top", b"top\n");
+    assert_ne!(
+        head, other_head,
+        "the two checkouts stand at different commits"
+    );
+    let lane = top.0.join("scripts").join("hardware-lane.py");
+    fs::remove_file(&lane).expect("the lane file is removed");
+    std::os::unix::fs::symlink(other.0.join("scripts").join("hardware-lane.py"), &lane)
+        .expect("the lane link is made");
+    assert_eq!(checkout_commit(&top.0, &environ()), Ok(head));
 }
 
 fn rev_parse(scratch: &Scratch, body: &str) -> Environ {

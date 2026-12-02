@@ -527,9 +527,13 @@ mod drain {
     use crate::process_support::Stat;
 
     fn shell(script: &str) -> Child {
+        shell_with(script, Stdio::null())
+    }
+
+    fn shell_with(script: &str, input: Stdio) -> Child {
         Command::new("/bin/sh")
             .args(["-c", script])
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -637,16 +641,6 @@ mod drain {
         );
     }
 
-    fn gated(script: &str) -> Child {
-        Command::new("/bin/sh")
-            .args(["-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the shell starts")
-    }
-
     /// In the closed arm the shell closes both outputs and blocks on standard input, which
     /// [`Child::wait`] closes, so the status comes from that wait and no look reports an exit. In the
     /// open arm `cat` holds standard error until the case drops `child.stdin` after the read, so a look
@@ -661,7 +655,7 @@ mod drain {
             ),
         ] {
             let mut seen = Vec::new();
-            let mut child = gated(script);
+            let mut child = shell_with(script, Stdio::piped());
             let (status, ..) = drained(&mut child, &mut |child: &mut Child| {
                 let found = child.try_wait();
                 if let Ok(found) = &found {
