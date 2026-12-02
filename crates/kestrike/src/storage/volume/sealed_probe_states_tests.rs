@@ -2,37 +2,35 @@ use std::collections::BTreeMap;
 
 use super::super::device::sim::{Fault, Media, media};
 use super::super::device::{BlockWrite, DeviceStatus, Operation};
-use super::super::recovery::{MetadataOutcome, Slot, WIDER_READ};
+use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::{MEDIA, OneBlock, decoded_roots, fixture_format};
 use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, attach, over, submitted, tick, writes,
 };
-use super::sealed_older_root_tests::older_root;
-use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, constructed_as, wide_root};
+use super::sealed_older_root_tests::{ADMITTED, REFUSED, older_root};
+use super::sealed_sim_tests::{
+    CANDIDATES, ROUNDS, cold_faulting, constructed, constructed_as, wide_root,
+};
 use super::volume_tests::storage as plain;
 use crate::failover::records::MAX_ROOT_UNIT;
 
 const OLDER: u16 = 0x8003;
 
-/// Slot A's header cases include 32,768 bytes, which the atomic root area rejects, the untiled width 20,480, and the inclusive wider-read cutoff at `WIDER_READ` and `WIDER_READ + 4096`.
-const UNITS: [u32; 7] = [
-    8192,
-    12_288,
-    16_384,
-    32_768,
-    20_480,
-    WIDER_READ,
-    WIDER_READ + 4096,
-];
+/// The atomic root area rejects 32,768 bytes; 20,480 tests an untiled width. [`ADMITTED`] and [`REFUSED`] bracket the inclusive wider-read limit.
+const UNITS: [u32; 7] = [8192, 12_288, 16_384, 32_768, 20_480, ADMITTED, REFUSED];
 
 fn folds(unit: u32) -> bool {
-    unit > 4096 && unit.is_multiple_of(4096) && unit <= WIDER_READ
+    unit > 4096 && unit.is_multiple_of(4096) && unit <= ADMITTED
 }
 
-/// For a torn slot A, the scan uses `unit` as the older layout's slot B byte offset when `folds(unit)` holds and `unit` exceeds `MAX_ROOT_UNIT`.
+/// For a whole or torn slot A, `unit` is the older layout's slot B byte offset when `folds(unit)` holds and `unit` exceeds `MAX_ROOT_UNIT`.
 fn older_unit(a: SlotA) -> Option<u32> {
     match a {
-        SlotA::Torn { unit } if folds(unit) && u64::from(unit) > MAX_ROOT_UNIT => Some(unit),
+        SlotA::Wide { unit, .. } | SlotA::Torn { unit }
+            if folds(unit) && u64::from(unit) > MAX_ROOT_UNIT =>
+        {
+            Some(unit)
+        }
         _ => None,
     }
 }
@@ -121,7 +119,7 @@ struct State {
 }
 
 impl State {
-    /// Each slot B position the scan reads for this state, in read order, with what it holds.
+    /// The entries pair slot B positions with their contents in bootstrap read order.
     fn positions(self) -> Vec<(u64, Offset)> {
         let older = older_unit(self.a).map(|unit| (u64::from(unit), self.older));
         CANDIDATES.into_iter().zip(self.wide).chain(older).collect()
@@ -255,7 +253,7 @@ struct Ending {
 
 const ROOT_AREA: usize = 32_768;
 
-const SPAN: usize = 2 * (WIDER_READ as usize + 4096);
+const SPAN: usize = 2 * REFUSED as usize;
 
 fn ended(state: State) -> (Ending, bool) {
     let (store, unreadable) = planted(state);
@@ -509,7 +507,7 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
             "a whole root that records the wider read's bound",
             state(
                 SlotA::Wide {
-                    unit: WIDER_READ,
+                    unit: ADMITTED,
                     older: true,
                 },
                 SlotB::Absent,
@@ -524,7 +522,7 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
             "a whole root above the wider read's bound, judged on the bytes held",
             state(
                 SlotA::Wide {
-                    unit: WIDER_READ + 4096,
+                    unit: REFUSED,
                     older: true,
                 },
                 SlotB::Absent,
@@ -550,7 +548,7 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
         ),
         (
             "a whole root of this version at the wider read's bound beside a torn slot A that records it",
-            beside_torn(WIDER_READ, SlotB::Own, Offset::Layout),
+            beside_torn(ADMITTED, SlotB::Own, Offset::Layout),
             MetadataOutcome::FormatMismatch,
         ),
         (
@@ -568,8 +566,26 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
             beside_torn(32_768, SlotB::Own, Offset::Unreadable),
             MetadataOutcome::SlotUnreadable { slot: Slot::B },
         ),
+        (
+            "a whole older root at byte 32,768 beside a whole slot A of this version that records 32,768 bytes",
+            MIXED,
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::B,
+                version: OLDER,
+            },
+        ),
     ]
 }
+
+const MIXED: State = State {
+    a: SlotA::Wide {
+        unit: 32_768,
+        older: false,
+    },
+    b: SlotB::Absent,
+    wide: NONE,
+    older: Offset::Older,
+};
 
 /// A state qualifies if it plants a whole root in slot A with a unit admitted by [`folds`], or at a slot B position the scan reads: a longer layout's, or the older layout's at the byte [`older_unit`] names. The predicate counts planted roots even when a probe read fails.
 fn verifies_whole(state: State) -> bool {
@@ -637,8 +653,8 @@ fn every_state_of_the_sealed_cold_probe_ends_as_the_cold_root_decision_rules() {
     );
 }
 
-const STATES: usize = 13345;
-const DROPPED: usize = 20780;
+const STATES: usize = 13729;
+const DROPPED: usize = 41396;
 
 #[test]
 fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_root_unit() {
@@ -649,38 +665,71 @@ fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_r
         .into_iter()
         .filter(|&state| verifies_whole(state))
         .collect();
-    let failed: Vec<String> = whole
+    let failed: Vec<(State, String)> = whole
         .iter()
         .filter_map(|&state| {
             let (ended, unchanged) = ended(state);
-            writes_nothing(state, ended, unchanged).err()
+            let failure = writes_nothing(state, ended, unchanged).err()?;
+            Some((state, failure))
         })
         .collect();
     println!(
         "under the capped fold the zero-write assertion fails in {} of {} states that plant a whole root; first: {}",
         failed.len(),
         whole.len(),
-        failed.first().map_or("none", String::as_str)
+        failed
+            .first()
+            .map_or("none", |(_, failure)| failure.as_str())
     );
-    assert!(
-        failed.iter().any(|failure| failure.contains("unit: 32768")),
-        "the assertion fails over the whole root of 32,768 bytes when the read is capped"
-    );
-    let at_older = |held: Offset| {
+    let fails = |state: State| failed.iter().any(|&(failing, _)| failing == state);
+    let alone = |older| State {
+        a: SlotA::Wide {
+            unit: 32_768,
+            older,
+        },
+        b: SlotB::Absent,
+        wide: NONE,
+        older: Offset::Absent,
+    };
+    for older in [false, true] {
+        assert!(
+            fails(alone(older)),
+            "the assertion fails over the whole root of 32,768 bytes alone in slot A when the read is capped, older {older}"
+        );
+    }
+    for held in [Offset::Layout, Offset::Older] {
         let state = State {
             a: SlotA::Torn { unit: 32_768 },
             b: SlotB::Absent,
             wide: NONE,
             older: held,
         };
-        failed
-            .iter()
-            .any(|failure| failure.starts_with(&format!("{state:?}:")))
+        assert!(
+            fails(state),
+            "the assertion fails over a whole root at byte 32,768 beside a torn slot A when the read is capped, {held:?}"
+        );
+    }
+}
+
+#[test]
+fn a_whole_older_root_at_byte_32768_beside_a_whole_slot_a_of_this_version_refuses_foreign_at_slot_b()
+ {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, unreadable) = planted(MIXED);
+    assert!(unreadable.is_empty());
+    let before = store.borrow().clone();
+    let (outcome, writes, reads) = cold_faulting(&store, None);
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: Slot::B,
+        version: OLDER,
     };
-    assert!(
-        at_older(Offset::Layout) && at_older(Offset::Older),
-        "the assertion fails over a whole root at byte 32,768 beside a torn slot A when the read is capped"
+    assert_eq!((outcome, writes), (foreign, 0));
+    assert_eq!(
+        reads,
+        (0..65_536).step_by(4096).collect::<Vec<u64>>(),
+        "slot A's eight pieces, then slot B's eight pieces at byte 32,768"
     );
+    assert!(*store.borrow() == before, "the media is unchanged");
 }
 
 #[test]

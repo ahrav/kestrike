@@ -130,7 +130,7 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
 #[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
     for (row, kind) in LOCAL {
-        let bdf = format!("0000:5d:19.{row}");
+        let bdf = format!("0000:5d:18.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
