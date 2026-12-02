@@ -546,6 +546,29 @@ mod tests {
                 "{reach:?}: a client that has read a newer version refuses a bump on its older read"
             );
             assert_eq!(stored(&store), standing, "{reach:?}");
+            let mut sampling = client(&store);
+            let sampled = sampling.read_sent::<ShardRecord>(key, 7).unwrap();
+            let stamped = sampling.bump_bound(&sampled, successor).unwrap();
+            let fourth = (
+                sampled.version().next().unwrap(),
+                ShardRecord {
+                    attempts: sampled.value().attempts + 1,
+                    binding: Some(successor),
+                    ..*sampled.value()
+                },
+            );
+            assert_eq!(
+                (stamped.committed().version(), *stamped.committed().value()),
+                fourth,
+                "{reach:?}: a bump on a sampled read commits on that read's version"
+            );
+            assert_eq!(stored(&store), fourth, "{reach:?}");
+            assert_eq!(
+                sampling.bump_bound(&sampled, binding).map(drop),
+                Err(StoreError::Refused(Refusal::Condition)),
+                "{reach:?}: a sampled read whose version moved refuses"
+            );
+            assert_eq!(stored(&store), fourth, "{reach:?}");
             let exhausted = ShardRecord {
                 attempts: ATTEMPTS_MAX,
                 ..single
@@ -672,7 +695,12 @@ mod tests {
                 "{reach:?}: a rerun over a record that holds the caller's binding yields no witness without its own acknowledged write"
             );
             assert_eq!(stored(&store), held, "{reach:?}");
-            let again = rerun.bump_bound(&bound_read, binding).unwrap();
+            store.schedule(Arm::Timeout { commit: true });
+            assert_eq!(
+                rerun.bump_bound(&bound_read, binding).map(drop),
+                Err(StoreError::Unknown),
+                "{reach:?}: a rerun whose write commits with its reply lost yields no witness"
+            );
             let rewritten = (
                 held.0.next().unwrap(),
                 ShardRecord {
@@ -681,11 +709,25 @@ mod tests {
                 },
             );
             assert_eq!(
-                (again.committed().version(), *again.committed().value()),
+                stored(&store),
                 rewritten,
+                "{reach:?}: the rerun's write stands"
+            );
+            let rewritten_read = rerun.read::<ShardRecord>(key).unwrap();
+            let again = rerun.bump_bound(&rewritten_read, binding).unwrap();
+            let third = (
+                rewritten.0.next().unwrap(),
+                ShardRecord {
+                    attempts: 5,
+                    ..held.1
+                },
+            );
+            assert_eq!(
+                (again.committed().version(), *again.committed().value()),
+                third,
                 "{reach:?}: the rerun's witness holds its own write"
             );
-            assert_eq!(stored(&store), rewritten, "{reach:?}");
+            assert_eq!(stored(&store), third, "{reach:?}");
             let store = single_reach_store(single);
             let (mut first, mut second) = (client(&store), client(&store));
             let (read, stale) = (
@@ -693,6 +735,12 @@ mod tests {
                 second.read::<ShardRecord>(key).unwrap(),
             );
             first.bump_bound(&read, binding).unwrap();
+            let seen = second.read::<ShardRecord>(key).unwrap();
+            assert_eq!(
+                seen.version(),
+                read.version().next().unwrap(),
+                "{reach:?}: the second client has read the first writer's commit"
+            );
             store.schedule(Arm::DoubleWin);
             assert_eq!(
                 second.bump_bound(&stale, forced).map(drop),
@@ -743,43 +791,45 @@ mod tests {
                 attempts: 2,
                 ..record()
             };
-            let store = single_reach_store(single);
-            let behind = store.clone();
-            let hook = hooked(&store, key, Point::AfterWrite, move || {
-                let mut second = client(&behind);
-                let read = second.read::<ShardRecord>(key).unwrap();
-                second.bump_bound(&read, successor).unwrap();
-            });
-            let mut writer = Client::open(hook, MemLog::default()).unwrap();
-            let read = writer.read::<ShardRecord>(key).unwrap();
-            let bumped = writer.bump_bound(&read, binding).unwrap();
-            let acknowledged = read.version().next().unwrap();
-            assert_eq!(
-                (bumped.committed().version(), *bumped.committed().value()),
-                (
-                    acknowledged,
-                    ShardRecord {
-                        attempts: 3,
-                        binding: Some(binding),
-                        ..single
-                    }
-                ),
-                "{reach:?}: the witness holds the acknowledged write"
-            );
-            assert_eq!(bumped.attempt(), 2, "{reach:?}");
-            let item = store.0.borrow().current(&key).cloned().unwrap();
-            assert_eq!(
-                (item.version, ShardRecord::decode(&item.value).unwrap()),
-                (
-                    acknowledged.next().unwrap(),
-                    ShardRecord {
-                        attempts: 4,
-                        binding: Some(successor),
-                        ..single
-                    }
-                ),
-                "{reach:?}: the second writer's commit stands behind the acknowledgment"
-            );
+            for behind_binding in [successor, binding] {
+                let store = single_reach_store(single);
+                let behind = store.clone();
+                let hook = hooked(&store, key, Point::AfterWrite, move || {
+                    let mut second = client(&behind);
+                    let read = second.read::<ShardRecord>(key).unwrap();
+                    second.bump_bound(&read, behind_binding).unwrap();
+                });
+                let mut writer = Client::open(hook, MemLog::default()).unwrap();
+                let read = writer.read::<ShardRecord>(key).unwrap();
+                let bumped = writer.bump_bound(&read, binding).unwrap();
+                let acknowledged = read.version().next().unwrap();
+                assert_eq!(
+                    (bumped.committed().version(), *bumped.committed().value()),
+                    (
+                        acknowledged,
+                        ShardRecord {
+                            attempts: 3,
+                            binding: Some(binding),
+                            ..single
+                        }
+                    ),
+                    "{reach:?}: the witness holds the acknowledged write"
+                );
+                assert_eq!(bumped.attempt(), 2, "{reach:?}");
+                let item = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(
+                    (item.version, ShardRecord::decode(&item.value).unwrap()),
+                    (
+                        acknowledged.next().unwrap(),
+                        ShardRecord {
+                            attempts: 4,
+                            binding: Some(behind_binding),
+                            ..single
+                        }
+                    ),
+                    "{reach:?}: the second writer's commit stands behind the acknowledgment"
+                );
+            }
         }
     }
 
