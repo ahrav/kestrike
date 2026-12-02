@@ -8,7 +8,8 @@
 //! - `Loss::Gone`: the device refuses a fill's write `DeviceGone`, which latches the table's admission `Lost`.
 //! - `Loss::Tick`: a driver call unwinds while `poll_storage` picks terminals, which leaves the table's
 //!   admission `Open`, so only the volume's own flag records the loss.
-//! - `Loss::Close`: a driver call unwinds inside `close`.
+//! - `Loss::Close`: a driver call unwinds inside `close`, which closed the table's admission before the call
+//!   and leaves it `Closed`, so again only the volume's own flag records the loss.
 //!
 //! The script publishes one object, admits a read of it and holds that read's command, reserves a second
 //! fill, and applies the loss. It then probes the volume three times: at once, after three more ticks, and
@@ -22,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::super::attempt_tests::service;
 use super::super::device::BufferArena;
 use super::super::device::sim::{QuiesceMode, Unwind};
-use super::super::device::{PoolKind, QuiesceProgress};
+use super::super::device::{Admission, PoolKind, QuiesceProgress};
 use super::super::hit_tests::{last_read, published};
 use super::super::lease::ExtentLease;
 use super::super::lookup_tests::lookup;
@@ -89,6 +90,9 @@ struct Observed {
     write_refused: bool,
     /// Whether the tick or the `close` of the loss step unwound.
     unwound: bool,
+    /// The table's admission after the loss step, read before the first probe: the device's proven stop later
+    /// moves it to `Stopped`.
+    admission_after_loss: Admission,
     probes: [Probe; PROBES],
     /// Whether the `close` after the further ticks reported the quiesce proven.
     stop_proven: bool,
@@ -258,6 +262,7 @@ fn script(
             script.dev.control.unwind_next(None);
         }
     }
+    let admission_after_loss = script.dev.volume.table_report().admission;
 
     let at_once = script.probe();
     for now in 1..=3 {
@@ -291,6 +296,7 @@ fn script(
         rights_before_loss,
         write_refused,
         unwound,
+        admission_after_loss,
         probes: [at_once, after_ticks, after_stop],
         stop_proven,
         early_ends: ends,
@@ -320,13 +326,18 @@ fn assert_lost_for_good(observed: &Observed, loss: Loss) {
     );
 }
 
-/// A write the device refuses `DeviceGone` loses the volume for good.
+/// A write the device refuses `DeviceGone` loses the volume for good, and latches the table's admission `Lost`.
 #[test]
 fn a_device_gone_refusal_loses_the_volume_for_good() {
     let observed = run(Loss::Gone, true);
     assert!(
         observed.write_refused,
         "the gone device refused the fill's write: {observed:?}"
+    );
+    assert_eq!(
+        observed.admission_after_loss,
+        Admission::Lost,
+        "premise: the refused write latched the table's admission Lost: {observed:?}"
     );
     assert_lost_for_good(&observed, Loss::Gone);
 }
@@ -337,19 +348,35 @@ fn a_device_gone_refusal_loses_the_volume_for_good() {
 fn a_driver_unwind_in_a_tick_loses_the_volume_for_good() {
     let observed = run(Loss::Tick, true);
     assert!(observed.unwound, "the tick unwound: {observed:?}");
+    assert_eq!(
+        observed.admission_after_loss,
+        Admission::Open,
+        "premise: the unwound tick left the table's admission Open, so the volume's own flag alone records the loss: {observed:?}"
+    );
     assert_lost_for_good(&observed, Loss::Tick);
 }
 
-/// A driver call that unwinds inside `close` loses the volume for good.
+/// A driver call that unwinds inside `close` loses the volume for good, although the table's admission stays
+/// `Closed`, where `close` put it before the call.
 #[test]
 fn a_driver_unwind_in_close_loses_the_volume_for_good() {
     let observed = run(Loss::Close, true);
     assert!(observed.unwound, "the close unwound: {observed:?}");
+    assert_eq!(
+        observed.admission_after_loss,
+        Admission::Closed,
+        "premise: the unwound close left the table's admission Closed, so the volume's own flag alone records the loss: {observed:?}"
+    );
     assert_lost_for_good(&observed, Loss::Close);
 }
 
-/// The same steps with no loss leave the volume live. No probe reads it lost, no read or
-/// receive is refused `Lost`, and the read admitted first ends once at the proven stop with another status.
+/// The same steps with no loss never lose the volume: it stays live until the script's `close` under `Gone`
+/// and `Tick`, and is closed from the first probe under `Close`. No probe reads it lost. Each probe after a
+/// `close` is refused `Closed` by `read` and by `receive`. Under `Gone` and `Tick` the first probe's read is
+/// admitted and the second's is refused `OpsExhausted`, since the read admitted first and the first probe's
+/// hold the volume's two read operations, and both probes' receives accept the rest of the payload: all of it
+/// at the first probe under `Tick`, and nothing where the fill already holds every byte. The read admitted
+/// first ends `Quiesced` once, at the proven stop.
 #[test]
 fn the_same_steps_without_a_loss_keep_the_volume() {
     for loss in [Loss::Gone, Loss::Tick, Loss::Close] {
@@ -360,23 +387,40 @@ fn the_same_steps_without_a_loss_keep_the_volume() {
         );
         for probe in observed.probes {
             assert!(!probe.lost, "{loss:?}: {observed:?}");
-            assert_ne!(
-                probe.read,
-                Some(ReadRefusal::Lost),
-                "{loss:?}: {observed:?}"
-            );
-            assert_ne!(
-                probe.receive,
-                Err(ReceiveError::Lost),
-                "{loss:?}: {observed:?}"
-            );
         }
+        let (reads, receives) = match loss {
+            Loss::Gone | Loss::Tick => (
+                [
+                    None,
+                    Some(ReadRefusal::OpsExhausted),
+                    Some(ReadRefusal::Closed),
+                ],
+                [
+                    Ok(if loss == Loss::Tick { LEN } else { 0 }),
+                    Ok(0),
+                    Err(ReceiveError::Closed),
+                ],
+            ),
+            Loss::Close => (
+                [Some(ReadRefusal::Closed); PROBES],
+                [Err(ReceiveError::Closed); PROBES],
+            ),
+        };
+        assert_eq!(
+            observed.probes.map(|probe| probe.read),
+            reads,
+            "{loss:?}: a live volume admits the read while an operation is free, and a closed one refuses Closed: {observed:?}"
+        );
+        assert_eq!(
+            observed.probes.map(|probe| probe.receive),
+            receives,
+            "{loss:?}: a live volume accepts the rest of the payload, and a closed one refuses Closed: {observed:?}"
+        );
         assert!(observed.stop_proven, "{loss:?}: {observed:?}");
-        assert_eq!(observed.early_ends.len(), 1, "{loss:?}: {observed:?}");
-        assert_ne!(
+        assert_eq!(
             observed.early_ends,
-            [ReadStatus::Lost],
-            "{loss:?}: {observed:?}"
+            [ReadStatus::Quiesced],
+            "{loss:?}: the read admitted first ends Quiesced exactly once, at the proven stop: {observed:?}"
         );
     }
 }

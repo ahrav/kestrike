@@ -26,7 +26,9 @@
 //!   phase `Unreserved` whose reservation the plan withholds for a refused fresh need (FRESH-FIRST in `plan`)
 //!   carries `CensusFull`, ahead of the host-side blocker. So does one whose entry the tick releases and whose start
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
-//!   start credit. When a hold or warm-up withholds an `Enrolling` shard's step, the plan's holds report it. When
+//!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
+//!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
+//!   `Enrolling` shard's step, the plan's holds report it. When
 //!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` counting the reservations the
 //!   tick admitted before it or at `attach_starts_per_window` in the start window, the shard reads `Enrolling` with
 //!   no blocker for that limit, and no status field names the limit: [`ZoneStatus::inflight`] counts the units in
