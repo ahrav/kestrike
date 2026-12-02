@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, SOCKET, Server, Stamp};
+use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -491,10 +491,22 @@ fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
     }
 }
 
+/// For an accepted open, `pinned` requires `reply.session` to match the session in the open record. For a refused open, `pinned` accepts any reply session.
+fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
+    match session {
+        Some(session) if session != reply.session => Err(format!(
+            "the owner answers under session {}, and the open record names session {session}",
+            reply.session
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `fill` records acknowledgments for the caller-supplied `session`. A session mismatch returns an error before `fill` appends the act's ledger row.
 pub(crate) fn fill(
     call: &mut dyn Call,
     dir: &Path,
-    header: &Header,
+    (header, session): (&Header, u64),
     pattern: &Pattern,
 ) -> Result<(), String> {
     let mut book = match Book::open(dir, header)? {
@@ -509,6 +521,7 @@ pub(crate) fn fill(
         if reply.replied != Replied::Acked {
             return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
         }
+        pinned(Some(session), &reply)?;
         book.append(act.op, act.key, act.version, reply.session)?;
     }
     Ok(())
@@ -605,9 +618,10 @@ pub(crate) fn check(
     };
     if let Some(call) = call {
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
-            let replied = call.call(asked(pattern, Op::Get, key, 0))?.replied;
+            let reply = call.call(asked(pattern, Op::Get, key, 0))?;
+            pinned(open.session, &reply)?;
             let received = clock();
-            let answer = match replied {
+            let answer = match reply.replied {
                 Replied::Hit {
                     version,
                     bytes,
@@ -640,6 +654,7 @@ pub(crate) fn check(
                     reply.replied
                 ));
             }
+            pinned(open.session, &reply)?;
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }

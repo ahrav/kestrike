@@ -1161,7 +1161,7 @@ fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_
     let peer = peer(scratch.path(), vec![foreign]);
     let mut remote = remote(scratch.path());
     let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
-    let refused = super::exercise::fill(&mut remote, scratch.path(), &header, &pattern());
+    let refused = super::exercise::fill(&mut remote, scratch.path(), (&header, 9), &pattern());
     assert!(
         refused
             .as_ref()
