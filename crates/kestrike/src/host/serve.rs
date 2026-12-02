@@ -205,6 +205,15 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
+    let enrolled = records
+        .as_deref()
+        .and_then(Renewal::enrolled)
+        .is_some_and(|read| read.names_tenure(owner.tenure()));
+    if owner.volume_label() != Labeled::Shared && !enrolled {
+        return Rising::Short(Exit::Held {
+            recovery: owner.tenure().target(),
+        });
+    }
     let waits = owner.window_basis() == Some(Basis::Record)
         && matches!(owner.readiness(), Readiness::Loaded | Readiness::Replaying);
     let mut turned = None;
@@ -419,7 +428,9 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps.
+/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. [`Exit::Held`]
+/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
+/// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -548,17 +559,18 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
+    let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
+    let unproven =
+        owner.volume_label() != Labeled::Shared && (records.is_none() || named.is_none());
     if let Some(records) = records {
-        let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
-        let unproven = owner.volume_label() != Labeled::Shared && named.is_none();
         records.enroll(named);
-        if unproven {
-            let recovery = owner.tenure().target();
-            return Err(Box::new(Unbrought {
-                exit: Exit::Held { recovery },
-                custody: Custody::Owner(Box::new(owner)),
-            }));
-        }
+    }
+    if unproven {
+        let recovery = owner.tenure().target();
+        return Err(Box::new(Unbrought {
+            exit: Exit::Held { recovery },
+            custody: Custody::Owner(Box::new(owner)),
+        }));
     }
     Ok(owner)
 }
