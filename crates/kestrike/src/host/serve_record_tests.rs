@@ -2715,5 +2715,64 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
     });
 }
 
+#[test]
+fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() {
+    use crate::failover::records::Reach;
+    use crate::failover::serving::{Outcome, Rejection};
+    for shared in [true, false] {
+        let world = World::new();
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        started!(world, owner, control, gate);
+        inline(|| {
+            cross(&mut owner, &control, &gate, &world);
+            advance(&mut owner, &world, STEP);
+            assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+            let opened = owner.serving_window();
+            assert!(
+                opened.0.is_some(),
+                "premise: the single-reach read opens the window"
+            );
+            if shared {
+                rewrite(&world.store, |record| {
+                    *record = ShardRecord {
+                        reach: Reach::Shared,
+                        label: None,
+                        binding: None,
+                        ..*record
+                    };
+                });
+            }
+            advance(&mut owner, &world, PERIOD);
+            let (_, named) = shard_now(&world.store);
+            let at = world.serving();
+            let renewed = owner.authority_renewal(naming_of(named, at), world.now());
+            match shared {
+                true => {
+                    assert_eq!(
+                        renewed,
+                        Outcome::Rejected(Rejection::Unsupported {
+                            state: owner.authority_state()
+                        })
+                    );
+                    assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+                    assert_eq!(
+                        owner.serving_window(),
+                        opened,
+                        "the open window keeps its bounds"
+                    );
+                }
+                false => {
+                    assert!(!matches!(renewed, Outcome::Rejected(_)), "{renewed:?}");
+                    assert!(
+                        owner.serving_window().1 > opened.1,
+                        "the single-reach control extends the window"
+                    );
+                }
+            }
+        });
+    }
+}
+
 #[path = "serve_label_tests.rs"]
 mod label_tests;

@@ -205,6 +205,20 @@ fn negative_control_a_format_that_draws_its_own_id() {
     the_format_takes_the_pending_label_s_id();
 }
 
+#[test]
+fn roots_of_another_id_than_the_pending_label_hold_the_bring_up_with_the_label_pending() {
+    let _plant = Planted::new(Plant::FormatDrawsItsOwnId);
+    let run = bring_up_over(&media(MEDIA), None, &[]);
+    assert!(held_short(&run), "{run:?}");
+    let pending = run.label.expect("the pending label");
+    assert_eq!(pending.state, LabelState::Pending, "no commit is written");
+    assert_ne!(
+        run.format,
+        Some(pending.id),
+        "premise: the roots carry another ID"
+    );
+}
+
 fn a_refused_commit_holds_short_of_live() {
     let device = media(MEDIA);
     let run = bring_up_over(
@@ -354,6 +368,11 @@ fn every_cut_of_the_enrollment_ends_as_stated_with_the_own_a_blank_and_another_d
     let (both, own) = formatted();
     let half = cut_with(&both, None);
     half.borrow_mut()[4096..8192].fill(0);
+    assert!(
+        both.borrow()[4096..8192].iter().any(|&byte| byte != 0)
+            && half.borrow()[..4096] == both.borrow()[..4096],
+        "premise: the cut clears slot B's root and keeps slot A's"
+    );
     let pending = label(LabelState::Pending, own);
     each_device_at_the_cut(&half, pending, |run| {
         assert_eq!(
@@ -501,7 +520,7 @@ fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
     assert_eq!(commits(&store), before, "no label write reaches the store");
 }
 
-fn warm_run(label: impl FnOnce(Option<FormatId>) -> Labeled, id: Option<FormatId>) -> (Run, usize) {
+fn warm_run(label: Labeled) -> (Run, usize) {
     let (store, device) = crate::host::serve::tests::warm_volume();
     let world = World {
         media: Some(device),
@@ -509,7 +528,7 @@ fn warm_run(label: impl FnOnce(Option<FormatId>) -> Labeled, id: Option<FormatId
     };
     let arena = arena_with(16, 9);
     let (mut tenure, control) = super::warm_tenure(&world, &arena);
-    tenure.authority = tenure.authority.labeled(label(id));
+    tenure.authority = tenure.authority.labeled(label);
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     let storage = storage(1);
@@ -532,25 +551,25 @@ fn warm_run(label: impl FnOnce(Option<FormatId>) -> Labeled, id: Option<FormatId
 
 #[test]
 fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another_id_is_refused() {
-    let (shared, _) = warm_run(|_| Labeled::Shared, None);
+    let (shared, _) = warm_run(Labeled::Shared);
     assert_eq!(
         shared.rising,
         Rising::Live,
         "premise: the warm volume loads"
     );
     let own = shared.format.expect("the roots' format ID");
-    let (committed, resident) = warm_run(|id| Labeled::Committed(id.unwrap()), Some(own));
+    let (committed, resident) = warm_run(Labeled::Committed(own));
     assert_eq!(committed.rising, Rising::Live, "{committed:?}");
     assert_eq!(committed.writes, 0, "a warm open writes nothing");
     assert!(resident > 0, "the open restored the saved entries");
     let other = FormatId([0x5c; 16]);
-    let (refused, resident) = warm_run(|id| Labeled::Committed(id.unwrap()), Some(other));
+    let (refused, resident) = warm_run(Labeled::Committed(other));
     assert_eq!(refused.outcome, MetadataOutcome::OtherDevice, "{refused:?}");
     assert_eq!(refused.writes, 0);
     assert_eq!(resident, 0, "a refused device loads nothing");
     assert!(held_short(&refused));
     for label in [Labeled::Unlabeled, Labeled::Pending(own)] {
-        let (run, resident) = warm_run(|_| label, None);
+        let (run, resident) = warm_run(label);
         assert_eq!(
             run.outcome,
             MetadataOutcome::OtherDevice,
