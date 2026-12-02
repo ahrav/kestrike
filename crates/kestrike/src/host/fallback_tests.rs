@@ -722,6 +722,97 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
 }
 
 #[test]
+fn a_clear_parked_at_the_store_lands_on_either_side_of_the_next_bump_and_the_run_ends_cold() {
+    use crate::host::recover_tests::ended;
+    use crate::storage::store::Outcome;
+    use crate::storage::store::sim::{Arm, Point, hooked};
+    let gate = HostGate::qualified();
+    for (row, point) in [
+        ("before the bump", Point::BeforeWrite),
+        ("after the bump", Point::AfterWrite),
+    ] {
+        let (store, media, _) = warm_volume_with(true);
+        let registry = own_holds();
+        let world = (&store, &registry, &media);
+        let before = shard_now(&store);
+        let key = Key::Shard(before.shard);
+        incarnation(world, |brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("{row}: the damaged load reached Live");
+            };
+            store.schedule(Arm::Hold);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store));
+            assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "{row}");
+        });
+        let named = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        let cleared = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..named
+        };
+        let parked = store.0.borrow().parked().len();
+        assert_eq!((shard_now(&store), parked), (named, 1), "{row}");
+        let released = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let release = {
+            let (store, released) = (store.clone(), released.clone());
+            move || *released.borrow_mut() = store.release()
+        };
+        let releasing = hooked(&store, key, point, release);
+        let mut next = Client::open(releasing, MemLog::default()).unwrap();
+        let at = commits(&store);
+        if point == Point::BeforeWrite {
+            let (arena, clock) = (arena_with(16, 9), Ticking::default());
+            let owner = Identity::owner();
+            let (disk, _control) = host_over(&registry, &media, owner.pair);
+            let (exit, _device) = ended(restarted_through(
+                owner,
+                (&mut next, reached_over(&store)),
+                (disk, &arena, &clock),
+                Box::new(ZeroClock),
+            ));
+            assert!(
+                matches!(released.borrow()[..], [Outcome::Committed(_)]),
+                "{row}: {:?}",
+                released.borrow()
+            );
+            assert!(matches!(exit, Exit::Held { .. }), "{row}: {exit:?}");
+            assert_eq!(
+                (shard_now(&store), commits(&store)),
+                (cleared, at + 1),
+                "{row}: the refused bump leaves the clear the newest version"
+            );
+        } else {
+            incarnation_through(world, &mut next, Run::owner(), |brought, read, _, next| {
+                assert!(
+                    matches!(
+                        released.borrow()[..],
+                        [Outcome::NotCommitted(Refusal::Condition)]
+                    ),
+                    "{row}: {:?}",
+                    released.borrow()
+                );
+                let Err(unbrought) = brought else {
+                    panic!("{row}: an incarnation opened under the named checkpoint");
+                };
+                let read = read.expect("a restart returns its committed read");
+                assert_eq!(read.value().checkpoint, before.checkpoint, "{row}");
+                let fallen = fall_back(&gate, unbrought, next);
+                assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+            });
+            assert_eq!(commits(&store), at + 2, "{row}: the bump and one drop");
+        }
+        assert_eq!(store.0.borrow().parked().len(), 0, "{row}");
+        let cold = the_next_incarnation_opens_cold(world, row);
+        assert_eq!(cold.checkpoint, None, "{row}");
+        no_version_behind_the_first_clear_names_a_checkpoint(&store, row);
+    }
+}
+
+#[test]
 fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
     use crate::failover::records::Record;
     use crate::storage::store::{Outcome, Store, Write};
