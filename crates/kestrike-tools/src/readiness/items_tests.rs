@@ -51,9 +51,17 @@ fn object_of(value: Value, what: &str) -> Object {
     }
 }
 
+/// `ids_of` uses the row's `runbook_ids` when present and the recorded context's otherwise.
+fn ids_of(row: &Value) -> BTreeSet<Text> {
+    match member(row, "runbook_ids") {
+        Some(ids) => items(ids).iter().map(string).cloned().collect(),
+        None => runbook_ids(),
+    }
+}
+
 /// `inputs` returns the edited record, the context and the runbook ids. Each list under `acceptance`,
 /// `fis`, `gamedays`, `catalog` and `packages` edits that member of the context, and the ids come from
-/// `runbook_ids` of the row when present and from the recorded context otherwise.
+/// [`ids_of`].
 fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     let (record, mut ctx) = edited(row, top());
     edit(&mut ctx.acceptance, row, "acceptance");
@@ -70,11 +78,7 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
         Value::Null => None,
         listed => Some(object_of(listed, "packages")),
     };
-    let ids = match member(row, "runbook_ids") {
-        Some(ids) => items(ids).iter().map(string).cloned().collect(),
-        None => runbook_ids(),
-    };
-    (record, ctx, ids)
+    (record, ctx, ids_of(row))
 }
 
 fn called(row: &Value) -> Result<Value, Refusal> {
@@ -256,13 +260,52 @@ const INPUTS: [&str; 9] = [
     "runbook_ids",
 ];
 
+fn listed<'a>(row: &'a Value, key: &str) -> &'a [Value] {
+    member(row, key).map(items).unwrap_or_default()
+}
+
+/// Two rows stand one input apart when they call one function and differ in one input alone: in the
+/// item they name, in the runbook ids, or in one step of one list of steps. One row holds that step
+/// and the other lacks it, or both hold it for one path with another member.
+fn one_input_apart(a: &Value, b: &Value) -> bool {
+    let differing: Vec<&str> = INPUTS
+        .iter()
+        .copied()
+        .filter(|key| match *key {
+            "runbook_ids" => ids_of(a) != ids_of(b),
+            key => listed(a, key) != listed(b, key),
+        })
+        .collect();
+    let [key] = differing.as_slice() else {
+        return false;
+    };
+    if function(a) != function(b) {
+        return false;
+    }
+    if matches!(*key, "arguments" | "runbook_ids") {
+        return true;
+    }
+    let (short, long) = if listed(a, key).len() <= listed(b, key).len() {
+        (listed(a, key), listed(b, key))
+    } else {
+        (listed(b, key), listed(a, key))
+    };
+    if short.len() == long.len() {
+        let unequal: Vec<(&Value, &Value)> =
+            short.iter().zip(long).filter(|(p, q)| p != q).collect();
+        return matches!(unequal.as_slice(), [(p, q)] if items(p)[..2] == items(q)[..2]);
+    }
+    long.len() == short.len() + 1
+        && (0..long.len()).any(|at| long[..at].iter().chain(&long[at + 1..]).eq(short))
+}
+
 const SITES: [u64; 43] = [
     938, 939, 942, 947, 952, 953, 957, 959, 961, 965, 966, 968, 971, 975, 976, 979, 982, 994, 995,
     996, 997, 1000, 1002, 1003, 1005, 1007, 1009, 1011, 1012, 1013, 1020, 1022, 1027, 1032, 1035,
     1041, 1044, 1052, 1055, 1060, 1061, 1084, 1087,
 ];
 
-const ORDERS: [(u64, u64); 36] = [
+const ORDERS: [(u64, u64); 37] = [
     (994, 995),
     (995, 996),
     (996, 997),
@@ -299,11 +342,12 @@ const ORDERS: [(u64, u64); 36] = [
     (982, 994),
     (1000, 1007),
     (1002, 1007),
+    (1002, 1007),
 ];
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 429);
+    assert_eq!(rows().len(), 433);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -369,6 +413,29 @@ fn of_two_broken_rules_the_earlier_refuses() {
     let mut expected = ORDERS.to_vec();
     expected.sort_unstable();
     assert_eq!(pairs, expected);
+}
+
+#[test]
+fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
+    let beside: Vec<&Value> = rows()
+        .iter()
+        .filter(|row| member(row, "beside").is_some())
+        .collect();
+    assert_eq!(beside.len(), 3);
+    for row in beside {
+        let neighbour = row_named(member(row, "beside").expect("the row names its neighbour"));
+        assert!(one_input_apart(row, neighbour), "{}", name(row));
+        assert_ne!(expected(row), expected(neighbour), "{}", name(row));
+        let _outcome = checked(row);
+        let _outcome = checked(neighbour);
+    }
+    let base = row("the base record");
+    assert!(!one_input_apart(base, base));
+    assert!(!one_input_apart(
+        base,
+        row("support-model with a blank id and criterion")
+    ));
+    assert!(!one_input_apart(base, row("waves of the unit az")));
 }
 
 #[test]
