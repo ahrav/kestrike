@@ -986,6 +986,39 @@ fn a_stepped_single_reach_bring_up_ends_where_the_whole_one_does_on_a_blank_and_
         "premise: the warm open restores entries"
     );
     assert_eq!(warm(true), whole, "a warm device");
+    let store = single_store();
+    let device = media(MEDIA);
+    let arm = crate::storage::store::sim::Arm::Timeout { commit: false };
+    let cut = enroll_through(&store, &device, Some((2, arm)));
+    let pending = cut.label.expect("the pending label");
+    assert_eq!(
+        pending.state,
+        LabelState::Pending,
+        "premise: the commit was lost"
+    );
+    let restarted = |stepped| {
+        let store = store_copy(&store);
+        let opened = opened(&store, &cut_with(&device, None), stepped);
+        (opened, shard_now(&store).1.label)
+    };
+    let (whole, label) = restarted(false);
+    assert_eq!(
+        (whole.readiness, whole.roots_carry_the_label, label),
+        (
+            Readiness::Live,
+            true,
+            Some(Label {
+                state: LabelState::Committed,
+                ..pending
+            })
+        ),
+        "premise: the whole restart commits the pending ID over its own roots"
+    );
+    assert_eq!(
+        restarted(true),
+        (whole, label),
+        "a restart over pending roots"
+    );
 }
 
 #[test]
