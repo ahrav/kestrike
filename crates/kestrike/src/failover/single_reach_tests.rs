@@ -1566,7 +1566,12 @@ fn single_reach_check_named_when_a_checkpoint_appears() {
 
 /// `BeforeShardWrite` runs callback `2` before forwarding the shard-record write selected by the one-based count in
 /// field `1`. When field `3` is set, the store receives that write and the caller reads `Outcome::Unknown`.
-struct BeforeShardWrite(Shared, usize, Option<Box<dyn FnOnce()>>, bool);
+struct BeforeShardWrite(
+    Shared,
+    usize,
+    Option<Box<dyn FnOnce()>>,
+    Option<crate::storage::store::Outcome>,
+);
 
 impl Store for BeforeShardWrite {
     fn read(
@@ -1588,10 +1593,7 @@ impl Store for BeforeShardWrite {
             {
                 then();
                 let outcome = self.0.write(key, write);
-                return match self.3 {
-                    true => crate::storage::store::Outcome::Unknown,
-                    false => outcome,
-                };
+                return self.3.unwrap_or(outcome);
             }
         }
         self.0.write(key, write)
@@ -1631,7 +1633,7 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         other.replace(&read, named).unwrap();
     });
     let mut racing = Client::open(
-        BeforeShardWrite(store.clone(), 3, Some(publish), false),
+        BeforeShardWrite(store.clone(), 3, Some(publish), None),
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
@@ -1774,12 +1776,22 @@ fn fresh_with_a_raced_confirm(
     lost: bool,
     before: impl FnOnce() + 'static,
 ) -> Refused {
+    let reply = lost.then_some(crate::storage::store::Outcome::Unknown);
+    fresh_with_a_confirm_reply(store, write, reply, before)
+}
+
+fn fresh_with_a_confirm_reply(
+    store: &Shared,
+    write: usize,
+    reply: Option<crate::storage::store::Outcome>,
+    before: impl FnOnce() + 'static,
+) -> Refused {
     let mut script = match write {
         2 => fresh_script(),
         _ => fresh_script().on("mint", rewrites_the_same_value(store.clone())),
     };
     let mut racing = Client::open(
-        BeforeShardWrite(store.clone(), write, Some(Box::new(before)), lost),
+        BeforeShardWrite(store.clone(), write, Some(Box::new(before)), reply),
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
@@ -1890,7 +1902,7 @@ fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_ten
             };
             let hook: Box<dyn FnOnce()> = Box::new(races(store.clone(), raced));
             let mut racing = Client::open(
-                BeforeShardWrite(store.clone(), write, Some(hook), false),
+                BeforeShardWrite(store.clone(), write, Some(hook), None),
                 crate::storage::store::sim::MemLog::default(),
             )
             .unwrap();
@@ -1956,6 +1968,44 @@ fn a_confirming_write_whose_reply_is_lost_and_whose_reread_passes_ends_confirm_u
             fenced,
             "shard write {write}: no page fenced"
         );
+    }
+}
+
+#[test]
+fn a_checkpoint_named_behind_a_denied_or_rejected_confirming_write_ends_named() {
+    use crate::host::{Exit, Role};
+    use crate::storage::store::Outcome;
+    for refusal in [Refusal::Denied, Refusal::Rejected] {
+        for write in [2, 3] {
+            let at = format!("{refusal:?} at shard write {write}");
+            let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+            let fenced = fences(&store);
+            let refused = fresh_with_a_confirm_reply(
+                &store,
+                write,
+                Some(Outcome::NotCommitted(refusal)),
+                races(store.clone(), Raced::Checkpoint),
+            );
+            assert_eq!(refused.check, SingleReachCheck::Named, "{at}");
+            assert_eq!(
+                crate::host::recover::single_exit(&refused, Role::Fresh).0,
+                Exit::Refused(crate::host::Refusal::SingleReach(SingleReachCheck::Named)),
+                "{at}: the incarnation parks"
+            );
+            assert_eq!(fences(&store), fenced, "{at}: no page fenced");
+            let clean = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+            let refused = fresh_with_a_confirm_reply(
+                &clean,
+                write,
+                Some(Outcome::NotCommitted(refusal)),
+                || {},
+            );
+            assert_eq!(
+                refused.check,
+                SingleReachCheck::Confirm(StoreError::Refused(refusal)),
+                "{at}: a record the reread passes returns the write's refusal"
+            );
+        }
     }
 }
 
@@ -3003,7 +3053,7 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
     let mut script = fresh_script().on("mint", rewrites_the_same_value(store.clone()));
     let again: Box<dyn FnOnce()> = Box::new(rewrites_the_same_value(store.clone()));
     let mut racing = Client::open(
-        BeforeShardWrite(store.clone(), 3, Some(again), false),
+        BeforeShardWrite(store.clone(), 3, Some(again), None),
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();

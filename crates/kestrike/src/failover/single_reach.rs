@@ -504,21 +504,21 @@ impl Fresh {
     ) -> Result<Read<ShardRecord>, SingleReachCheck> {
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
+                Ok(read) => return Ok(read),
                 Err(StoreError::Refused(Refusal::Condition)) => {}
-                Err(error @ StoreError::Unknown) => {
+                Err(error) => {
                     self.reread(client, own, bumped)?;
                     return Err(SingleReachCheck::Confirm(error));
                 }
-                result => return result.map_err(SingleReachCheck::Confirm),
             }
         }
         let read = self.reread(client, own, bumped)?;
         match client.replace(&read, *read.value()) {
-            Err(error @ (StoreError::Refused(Refusal::Condition) | StoreError::Unknown)) => {
+            Ok(read) => Ok(read),
+            Err(error) => {
                 self.reread(client, own, bumped)?;
                 Err(SingleReachCheck::Confirm(error))
             }
-            result => result.map_err(SingleReachCheck::Confirm),
         }
     }
 
