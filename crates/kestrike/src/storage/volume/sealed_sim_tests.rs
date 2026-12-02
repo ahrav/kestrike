@@ -25,10 +25,10 @@ use super::bootstrap_tests::{
     place, read_starts, run, submitted, tick,
 };
 use super::metadata::{JOURNAL, Target};
-use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes, session, tenure};
+use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, storage as suffix_storage};
-use crate::failover::records::{Layout as Slots, UNIT_ENTRIES};
+use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
+use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
     1,
@@ -286,7 +286,7 @@ fn reopened(
 fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     let mut write = None;
     for _ in 0..8 {
@@ -314,7 +314,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let bytes = block_at(&store, start);
     let expected = Block {
         shard: shard(),
-        session: session().get(),
+        session: predecessor_session().get(),
         lsn: LSN,
     };
     let mut read = bytes.clone();
@@ -336,7 +336,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         metadata_units: PREFIX,
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
-    if held != [Some(session().get()); 2] {
+    if held != [Some(predecessor_session().get()); 2] {
         return Err(format!(
             "the landing on a delta block left the roots {held:?}"
         ));
@@ -1385,23 +1385,28 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
 #[test]
 fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_block() {
     use super::super::volume_fixture::Device;
-    use super::suffix_rewrite_tests::LIMITS;
-    use super::warm::sim_tests::layout;
+    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
     use crate::failover::records::Suffix;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
     let own = Suffix {
-        session: session().get(),
+        session: predecessor_session().get(),
         start: 0,
         certified: 0,
         end: 16,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
+    let opened = storage.with_suffix(|log| {
+        log.open(
+            (Crc32c::detect(), shard()),
+            (SUFFIX_LIMITS, &layout()),
+            own,
+            0,
+        )
+    });
     assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
     let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session());
+    let authority = ServingAuthority::fixture_under(predecessor_session());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
     bootstrap(&mut volume, &control);
@@ -1549,5 +1554,40 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                 assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
             }
         }
+    }
+}
+
+/// A whole root of this version at a longer layout's slot B refuses `FormatMismatch` behind a slot A that lost its
+/// magic. Zeroing the sealed blocks at byte offsets 0 and 4096 leaves the longer layout's slot B intact, so cold
+/// attach still returns `FormatMismatch`.
+/// After the first `ROOT_UNITS` units are zeroed, the next cold attach returns `Unformatted`.
+#[test]
+fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let root_area = ROOT_UNITS as usize * IO_UNIT;
+    for unit in [8192u32, 12_288, 16_384] {
+        let mut slot_a = wide_root(unit, false, Slot::A);
+        slot_a[..8].fill(0);
+        let store = planted(0, &slot_a);
+        let whole_b = wide_root(unit, false, Slot::B);
+        store.borrow_mut()[unit as usize..2 * unit as usize].copy_from_slice(&whole_b);
+        assert_eq!(
+            cold(&store),
+            (MetadataOutcome::FormatMismatch, 0),
+            "unit {unit}"
+        );
+        store.borrow_mut()[..2 * IO_UNIT].fill(0);
+        assert_eq!(
+            cold(&store),
+            (MetadataOutcome::FormatMismatch, 0),
+            "unit {unit}: two zeroed sealed blocks leave slot B of the longer layout"
+        );
+        store.borrow_mut()[..root_area].fill(0);
+        let (outcome, requested, writes, _) = cold_then_format(&store);
+        assert_eq!(
+            (outcome, requested, writes),
+            (MetadataOutcome::Unformatted, Ok(()), 2),
+            "unit {unit}: the zeroed root area"
+        );
     }
 }

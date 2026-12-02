@@ -410,6 +410,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// time; with neither sample the stage seals and stages nothing and the retry time stands. A block whose
     /// write failed more than `metadata_retries` times, or whose unit the area cannot hold, ends the metadata
     /// `MetadataFailed`, which closes admission; until then appends stay bounded by the queue and the stall bound.
+    /// A pending block packed under a block-write verdict that differs from the area's ends the metadata
+    /// `MetadataFailed`.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;

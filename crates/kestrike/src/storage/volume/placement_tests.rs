@@ -189,8 +189,8 @@ fn fifty() -> Vec<crate::storage::recovery::CaptureEntry> {
         .collect()
 }
 
-/// The metadata commands the volume submitted and the submits a device refused, then the most bytes the recovery
-/// I/O share held in one window and the windows it refused a command in.
+/// The metadata commands the table accepted and the submits the table or its driver refused, then the most bytes the
+/// recovery I/O share charged in one window and the windows that refused a charge.
 fn share_counts(dev: &super::super::volume_fixture::Device<'_, '_>) -> (u64, u64, u64, u64) {
     let (volume, recovery) = (dev.volume.report(), dev.volume.recovery_report());
     (

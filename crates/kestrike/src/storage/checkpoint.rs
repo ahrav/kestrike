@@ -943,6 +943,8 @@ pub struct SuffixBounds {
 /// read and whether this call opened the log, false for a log already open or used: it stays closed while the record names no checkpoint, since restart and takeover
 /// refuse a suffix beside none, and while the floor is unsettled, the capture mutex is busy or `bounds.limits` are
 /// invalid, and a later call opens it over the same reservation.
+/// The log also stays closed, and the call returns the read with `false`, while `storage` returns `None` for its
+/// block-write verdict.
 ///
 /// # Errors
 ///

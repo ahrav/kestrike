@@ -66,12 +66,14 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
+    /// The LSNs at or above their suffix's certified end whose block passes every check of the other block-write
+    /// encoding.
     pub other: Vec<u64>,
 }
 
 impl SuffixReport {
-    /// Whether the replay's entries meet its condition for installing: no LSN is unread and no suffix has a damage
-    /// hole. The warm install also refuses a load that withheld a slot or suffix entry. An unread
+    /// The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty.
+    /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
     /// REMOVE the hole held. Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's
