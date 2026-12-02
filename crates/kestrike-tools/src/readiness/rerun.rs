@@ -261,7 +261,10 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
             other.to_string()
         )),
     })?;
-    let result = inside(request, program, words, &scratch);
+    let result = {
+        let _unwound = Unwound(&scratch);
+        inside(request, program, words, &scratch)
+    };
     match removed(&scratch) {
         Ok(()) => result,
         Err(error) => Err(failed(
@@ -270,6 +273,18 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
             " cannot be removed: ",
             &error,
         )),
+    }
+}
+
+/// During unwinding, `Unwound` attempts to remove the scratch directory and ignores cleanup errors. A
+/// drop outside a panic leaves the directory in place.
+struct Unwound<'a>(&'a Path);
+
+impl Drop for Unwound<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = removed(self.0);
+        }
     }
 }
 

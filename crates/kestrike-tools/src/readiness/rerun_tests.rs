@@ -1314,3 +1314,27 @@ fn the_rerun_roles_run_only_with_the_token_of_their_start() {
         "missing cannot be listed",
     );
 }
+
+#[test]
+fn an_unwind_past_the_guard_removes_the_scratch_directory_and_a_plain_drop_leaves_it() {
+    let scratch = Scratch::new("readiness-rerun");
+    let made = |name: &str| {
+        let path = scratch.0.join(name);
+        fs::create_dir(&path).expect("made");
+        put(&path.join("entry"), b"");
+        path
+    };
+    let unwound = made("unwound");
+    let caught = std::panic::catch_unwind(|| {
+        let _guard = Unwound(&unwound);
+        panic!("a panic inside the rerun");
+    });
+    assert!(caught.is_err());
+    assert!(
+        fs::symlink_metadata(&unwound).is_err(),
+        "the unwind left the scratch directory"
+    );
+    let kept = made("kept");
+    drop(Unwound(&kept));
+    assert!(fs::symlink_metadata(kept.join("entry")).is_ok());
+}
