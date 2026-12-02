@@ -1,22 +1,33 @@
 //! The rules that hold the failover readiness record to its pins, class rows, items, floors, launch plan, game-day catalog and runbook index.
 
+mod citations;
 mod classes;
 mod constants;
 mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
+mod effect;
 mod marks;
 mod reads;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
 mod scan;
+mod sections;
 
+pub use citations::{
+    Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
+    source_files,
+};
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
+pub use effect::{
+    EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
+    readings, routed, shown, stated_effect, unlived,
+};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
@@ -34,3 +45,6 @@ pub use record::{
     pin_digests, runbook_slug, same_person,
 };
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
+pub use sections::{
+    Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
+};

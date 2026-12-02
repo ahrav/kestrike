@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::acceptance::class_support::world;
-use crate::acceptance::context_support::{apply, edited, names_context};
+use crate::acceptance::context_support::{apply, edited, keeping_digest, names_context};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as text;
 use crate::measurement_frame::test_support::{items, members as object};
@@ -88,21 +88,27 @@ fn stand_in_among(results: &[Value], at: &Value) -> Result<Value, Refusal> {
             panic!("the result at {at} names its base by a place, not {of:?}");
         };
         let base: usize = base.to_string().parse().expect("a place is an index");
-        let whole = object(&results[base]);
-        assert!(
-            base < at && whole.get("result").is_some() && whole.get("of").is_none(),
-            "the result at {at} edits a whole value at an earlier place, not the one at {base}"
-        );
-        let mut value = stand_in_among(results, of).expect("edits apply to a value");
-        for edit in items(
-            result
-                .get("edits")
-                .expect("a result of another holds edits"),
-        ) {
+        let whole = match results.get(base) {
+            Some(Value::Object(whole)) if base < at && whole.len() == 1 => whole.get("result"),
+            _ => None,
+        };
+        let edits = result.get("edits").filter(|_| result.len() == 2);
+        let (Some(whole), Some(edits)) = (whole, edits) else {
+            panic!(
+                "the result at {at} edits a whole value at an earlier place, not the one at {base}"
+            );
+        };
+        let mut value = whole.clone();
+        for edit in items(edits) {
             apply(&mut value, items(edit));
         }
         return Ok(value);
     }
+    assert_eq!(
+        result.len(),
+        1,
+        "the result at {at} is one of a value, a refusal and a fault"
+    );
     match (
         result.get("result"),
         result.get("refusal"),
@@ -480,7 +486,19 @@ fn each_row_differs_from_its_control_in_one_part_and_in_outcome_unless_alike() {
                         .map(|(path, at)| (path.clone(), stand_in(at)))
                         .collect()
                 };
-                usize::from(decode(one) != decode(other))
+                let (one, other) = (decode(one), decode(other));
+                let alike = one.len() == other.len()
+                    && one
+                        .iter()
+                        .zip(&other)
+                        .all(|((left, mine), (right, theirs))| {
+                            left == right
+                                && match (mine, theirs) {
+                                    (Ok(mine), Ok(theirs)) => identical(mine, theirs),
+                                    (mine, theirs) => mine == theirs,
+                                }
+                        });
+                usize::from(!alike)
             }
             _ => 0,
         };
@@ -1392,21 +1410,25 @@ fn a_record_the_inputs_check_cannot_read_faults_behind_the_first_four_rules() {
     );
 }
 
-fn receipt_of(named: &str) -> Value {
-    let row = row(named);
-    Value::Object(
-        judged(row)
-            .0
-            .unwrap_or_else(|refusal| panic!("{named}: {refusal:?}")),
-    )
-}
-
-fn calls_of(named: &str) -> Vec<String> {
-    judged(row(named))
-        .1
+fn utf8(paths: &[Text]) -> Vec<String> {
+    paths
         .iter()
         .map(|path| path.to_str().expect("a path is UTF-8").to_owned())
         .collect()
+}
+
+fn run_of(named: &str) -> (Value, Vec<String>) {
+    let (result, calls) = judged(row(named));
+    let receipt = result.unwrap_or_else(|refusal| panic!("{named}: {refusal:?}"));
+    (Value::Object(receipt), utf8(&calls))
+}
+
+fn receipt_of(named: &str) -> Value {
+    run_of(named).0
+}
+
+fn calls_of(named: &str) -> Vec<String> {
+    utf8(&judged(row(named)).1)
 }
 
 fn log_of(named: &str) -> Vec<String> {
@@ -1498,6 +1520,12 @@ fn a_result_that_edits_no_earlier_whole_value_is_refused_by_its_place() {
         (vec![whole.clone(), of(2), whole.clone()], 1),
         (vec![whole.clone(), of(0), of(1)], 2),
         (vec![j(r#"{"refusal": "no"}"#), of(0)], 1),
+        (vec![whole.clone(), of(5)], 1),
+        (vec![j("3"), of(0)], 1),
+        (
+            vec![whole.clone(), j(r#"{"result": {}, "of": 0, "edits": []}"#)],
+            1,
+        ),
         (
             vec![
                 whole.clone(),
@@ -1518,7 +1546,9 @@ fn a_result_that_edits_no_earlier_whole_value_is_refused_by_its_place() {
 
 #[test]
 fn the_judges_after_one_that_errs_or_returns_another_shape_are_still_called() {
-    let every = log_of("judge/every-judge");
+    let (control, every) = replayed(row("judge/every-judge"));
+    let control = Value::Object(control.expect("every judge's result is a receipt"));
+    let every = every.log;
     assert_eq!(every.len(), 7);
     let erred = row("judge/early-errors");
     let (result, fake) = replayed(erred);
@@ -1534,7 +1564,6 @@ fn the_judges_after_one_that_errs_or_returns_another_shape_are_still_called() {
         word(read(&evidence, &["packages", "CR-1"])),
         "refused: Fault: no campaign"
     );
-    let control = receipt_of("judge/every-judge");
     for path in [
         ["lanes", r#"["quint", null]"#],
         ["packages", "PK-1"],
@@ -1653,7 +1682,7 @@ fn a_judges_refusal_and_fault_read_refused_in_the_identity_the_citation_and_the_
     let two = receipt_of("judge/reopen-two-reasons");
     assert_eq!(
         reasons(&two, &["reopen", "reasons"])[0],
-        "namespace record store-namespace-fixture is uncredited: c1: c1 reason; c2: c2 reason"
+        "namespace record store-namespace-fixture is uncredited: c2: c2 reason; c1: c1 reason"
     );
     for (named, path, reason) in [
         (
@@ -1756,13 +1785,13 @@ fn a_refusal_or_a_fault_outside_the_judges_leaves_judge_with_no_receipt() {
         "judge/frame-lacks-population-manifest",
         "judge/statistics-lack-power",
     ] {
-        let (result, _) = judged(row(named));
+        let (result, calls) = judged(row(named));
         assert_eq!(
             result.map_err(|refusal| refusal.kind()),
             Err(Kind::Fault),
             "{named}"
         );
-        assert_eq!(calls_of(named), every, "{named}");
+        assert_eq!(utf8(&calls), every, "{named}");
     }
     assert!(judged(row("judge/plain")).0.is_ok());
 }
@@ -1845,10 +1874,6 @@ fn a_result_that_holds_missing_reads_as_refused_and_is_identified_by_the_truth_o
 
 #[test]
 fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing() {
-    assert_eq!(
-        calls_of("judge/every-judge"),
-        ["workspace", "long-run", "quint", "cr", "pk", "cmp", "s"]
-    );
     let lanes =
         ["workspace", "long-run", "quint"].map(|job| format!("lane '{job}' None '{job}' '{REV}'"));
     let rest = [
@@ -1868,6 +1893,7 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
         ]
     );
     let paths = ["comparison 'z'", "comparison 'a'"];
+    let mut receipts = BTreeMap::new();
     for named in [
         "judge/two-paths-turned",
         "judge/three-classes-two-paths",
@@ -1876,10 +1902,17 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
         "judge/two-paths-fault",
     ] {
         assert_eq!(stated(row(named)), Some("order"), "{named}");
-        assert_eq!(log_of(named), paths, "{named}");
+        let (result, fake) = replayed(row(named));
+        assert_eq!(fake.log, paths, "{named}");
+        receipts.insert(named, result.map(Value::Object));
     }
-    assert_eq!(outcome(row("judge/two-paths-fault")), Outcome::Fault);
-    let refused = receipt_of("judge/first-path-refused");
+    let mut receipt = |named: &str| {
+        receipts
+            .remove(named)
+            .expect("the row was replayed")
+            .unwrap_or_else(|refusal| panic!("{named}: {refusal:?}"))
+    };
+    let refused = receipt("judge/first-path-refused");
     let compared = read(&refused, &["evidence", "comparisons"]);
     assert_eq!(
         word(read(compared, &["host-loss"])),
@@ -1889,7 +1922,7 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
         keys(read(compared, &["same-host-restart"])),
         ["campaign_sha256", "receipt_sha256"]
     );
-    let turned = receipt_of("judge/classes-turned");
+    let turned = receipt("judge/classes-turned");
     let compared = read(&turned, &["evidence", "comparisons"]);
     assert_eq!(
         keys(compared),
@@ -1903,14 +1936,14 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
         read(compared, &["same-host-restart"]),
         read(compared, &["host-loss"])
     ));
-    assert_eq!(calls_of("judge/packages-turned"), ["pk", "cr"]);
-    let turned = receipt_of("judge/packages-turned");
+    let (turned, calls) = run_of("judge/packages-turned");
+    assert_eq!(calls, ["pk", "cr"]);
     assert_eq!(
         keys(read(&turned, &["evidence", "packages"])),
         ["PK-1", "CR-1"]
     );
-    assert_eq!(calls_of("judge/shared-refusal"), ["z"]);
-    let refused = receipt_of("judge/shared-refusal");
+    let (refused, calls) = run_of("judge/shared-refusal");
+    assert_eq!(calls, ["z"]);
     for class in ["host-loss", "same-host-restart"] {
         assert_eq!(
             word(read(&refused, &["evidence", "comparisons", class])),
@@ -1918,11 +1951,8 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
         );
     }
     assert_eq!(calls_of("judge/one-path-two-classes"), ["z"]);
-    assert_eq!(calls_of("judge/two-paths-turned"), ["z", "a"]);
-    assert_eq!(calls_of("judge/three-classes-two-paths"), ["z", "a"]);
     for named in ["judge/two-paths-turned", "judge/three-classes-two-paths"] {
-        let receipt = receipt_of(named);
-        assert_eq!(stated(row(named)), Some("order"));
+        let receipt = receipt(named);
         assert_eq!(
             verdict(kind(&receipt, "host-loss", "progress", "hardware")),
             "pass",
@@ -1933,36 +1963,42 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
             "fail",
             "{named}"
         );
+        if named != "judge/three-classes-two-paths" {
+            continue;
+        }
+        let comparisons = read(&receipt, &["evidence", "comparisons"]);
+        assert_eq!(
+            keys(comparisons),
+            ["host-loss", "same-host-restart", "actual-volume-loss"]
+        );
+        assert!(identical(
+            read(comparisons, &["host-loss"]),
+            read(comparisons, &["actual-volume-loss"])
+        ));
+        assert!(!identical(
+            read(comparisons, &["host-loss"]),
+            read(comparisons, &["same-host-restart"])
+        ));
     }
-    let shared = receipt_of("judge/three-classes-two-paths");
-    let comparisons = read(&shared, &["evidence", "comparisons"]);
-    assert_eq!(
-        keys(comparisons),
-        ["host-loss", "same-host-restart", "actual-volume-loss"]
-    );
-    assert!(identical(
-        read(comparisons, &["host-loss"]),
-        read(comparisons, &["actual-volume-loss"])
-    ));
-    assert!(!identical(
-        read(comparisons, &["host-loss"]),
-        read(comparisons, &["same-host-restart"])
-    ));
+    let faulted = receipts
+        .remove("judge/two-paths-fault")
+        .expect("the row was replayed");
+    assert_eq!(faulted.map_err(|refusal| refusal.kind()), Err(Kind::Fault));
 }
 
 #[test]
 fn sizing_is_judged_where_the_inputs_file_names_it_and_identified_by_its_truth() {
     for named in ["judge/plain", "judge/sizing-null", "judge/empty-members"] {
-        assert!(calls_of(named).is_empty(), "{named}");
-        let receipt = receipt_of(named);
+        let (receipt, calls) = run_of(named);
+        assert!(calls.is_empty(), "{named}");
         assert_eq!(read(&receipt, &["evidence", "sizing"]), &Value::Null);
         assert_eq!(
             read(&receipt, &["evidence"]),
             &j(r#"{"lanes": {}, "packages": {}, "comparisons": {}, "sizing": null}"#)
         );
     }
-    assert_eq!(calls_of("judge/sizing"), ["s"]);
-    let sized = receipt_of("judge/sizing");
+    let (sized, calls) = run_of("judge/sizing");
+    assert_eq!(calls, ["s"]);
     let digest = canonical(&result_under(row("judge/sizing"), "s"));
     assert_eq!(word(read(&sized, &["evidence", "sizing"])), digest);
     for (named, expected) in [
@@ -1972,8 +2008,8 @@ fn sizing_is_judged_where_the_inputs_file_names_it_and_identified_by_its_truth()
         ("holds-missing", s("kept")),
     ] {
         let named = format!("judge/sizing-result-{named}");
-        assert_eq!(calls_of(&named), ["s"], "{named}");
-        let receipt = receipt_of(&named);
+        let (receipt, calls) = run_of(&named);
+        assert_eq!(calls, ["s"], "{named}");
         assert!(
             identical(read(&receipt, &["evidence", "sizing"]), &expected),
             "{named}"
@@ -2052,4 +2088,77 @@ fn the_receipt_holds_its_members_in_order_and_the_callers_three_digests() {
     );
     let reopen = keys(read(&receipt, &["reopen"]));
     assert_eq!(reopen[reopen.len() - 2..], ["verdict", "reasons"]);
+}
+
+/// When a lane report has a `null` `judge_sha256`, `judge` opens the reopen claim and writes the
+/// `null` into the lane's identity.
+#[test]
+fn a_lane_report_with_a_null_judge_digest_still_opens_the_reopen_claim() {
+    let row = row("judge/reopen");
+    let (record, ctx) = world_of(row);
+    let mut fake = Fake::of(row);
+    for (path, result) in &mut fake.results {
+        if path.to_str() == Some("w") {
+            let Ok(Value::Object(report)) = result else {
+                panic!("the lane's report is an object");
+            };
+            report.insert("judge_sha256", Value::Null);
+        }
+    }
+    let receipt = judge(
+        &record,
+        held(row, "inputs"),
+        &ctx,
+        &mut fake,
+        &ones(),
+        &twos(),
+        &recorded_digest(),
+    )
+    .expect("the lane's report is judged");
+    let receipt = Value::Object(receipt);
+    assert_eq!(verdict(read(&receipt, &["reopen"])), "open");
+    assert!(reasons(&receipt, &["reopen", "reasons"]).is_empty());
+    let digest = ["evidence", "lanes", WORKSPACE, "judge_sha256"];
+    assert_eq!(read(&receipt, &digest), &Value::Null);
+    let control = receipt_of("judge/reopen");
+    assert_eq!(verdict(read(&control, &["reopen"])), "open");
+    assert_ne!(read(&control, &digest), &Value::Null);
+}
+
+/// When the statistics' `power` is `accepted` with a `null` value, the quantitative part of the
+/// progress column of `host-loss` passes with no reason; with the status `provisional` it holds
+/// the reason `power None is provisional`.
+#[test]
+fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
+    let row = row("a_warm_class_passes_only_once_every_kind_and_owner_gate_is_lifted/1");
+    let progress_under = |status: &str| {
+        let (record, mut ctx) = world_of(row);
+        ctx.records = keeping_digest(&ctx.records, RecordKind::Statistics, |document| {
+            let Value::Object(document) = document else {
+                panic!("the statistics are an object");
+            };
+            let power = format!(r#"{{"value": null, "status": "{status}"}}"#);
+            document.insert("power", j(&power));
+        });
+        let receipt = judge(
+            &record,
+            held(row, "inputs"),
+            &ctx,
+            &mut Fake::of(row),
+            &ones(),
+            &twos(),
+            &recorded_digest(),
+        )
+        .expect("the lifted world is judged");
+        let receipt = Value::Object(receipt);
+        read(column(&receipt, "host-loss", "progress"), &["quantitative"]).clone()
+    };
+    let accepted = progress_under("accepted");
+    assert_eq!(verdict(&accepted), "pass");
+    assert!(reasons(&accepted, &["reasons"]).is_empty());
+    let provisional = progress_under("provisional");
+    assert_eq!(
+        reasons(&provisional, &["reasons"]),
+        ["power None is provisional"]
+    );
 }

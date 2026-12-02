@@ -7612,7 +7612,7 @@ fn a_returned_host_s_held_restart_reads_as_returning_once_its_rerun_is_queued() 
 type Published = Option<(usize, crate::failover::retire::Target)>;
 
 /// Commits `value` as the next version of the record stored under `key`.
-fn commit(fleet: &Fleet<'_>, key: Key, value: Vec<u8>) {
+pub(super) fn commit(fleet: &Fleet<'_>, key: Key, value: Vec<u8>) {
     let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored record");
     let write = Write::Exact {
         expect: stored.version,
