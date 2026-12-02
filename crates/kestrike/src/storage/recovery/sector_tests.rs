@@ -1004,7 +1004,7 @@ fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_read
     over[HEADER..HEADER + 4].copy_from_slice(&(rows as u32 + 1).to_le_bytes());
     assert_eq!(resealed(over), damaged, "a count of 42");
 
-    for count in [rows as u32 + 1, u32::MAX] {
+    for count in [rows as u32 + 1, 46, u32::MAX] {
         let mut counted = logical(1);
         assert!(counted[next..].iter().all(|&byte| byte == 0));
         counted[HEADER..HEADER + 4].copy_from_slice(&count.to_le_bytes());

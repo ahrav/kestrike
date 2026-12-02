@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -747,8 +747,13 @@ The code tells a volume of another format from a damaged one by the root pair:
   (`reserve_suffix` in `storage/checkpoint.rs`), so such a record is another build's: the layout before the root
   area started its slots at unit 1, and its region held `ROOT_UNITS` (8) more blocks. A named checkpoint of one
   unit, which an empty capture writes, loses no entry to a unit that was read in full and failed its header or
-  chunk check: with no missing block below a certified
-  end, no suffix block of the other encoding at or above one and no suffix longer than the region the load opens with an empty cache, the owner reaches `Live` and its
+  chunk check. What the load then does follows its suffix, in the stage's order (`stage_warm` in
+  `storage/volume/warm.rs`): a suffix block that went unread, or a suffix longer than the region, refuses
+  `Unloadable(Unreadable)`; a suffix block of the other encoding at or above a certified end refuses
+  `Unloadable(OtherEncoding)`; a missing block below a certified end, or other damaged suffix history, refuses
+  `Unloadable(StaleWrite)`; an entry the suffix withheld refuses `Unloadable(Unrestorable)`; the bring-up holds
+  in each. Where the suffix refuses nothing the load opens with the entries the suffix supplies, an empty cache
+  where it supplies none, the owner reaches `Live` and its
   entry reads `serving`, so no hold arises for that volume and step M2's list does not show it. Where that unit
   went unread the load refuses `Unloadable(Unreadable)`, and where it passes its checks and contradicts the named
   unit count or its own counts the load refuses `Unloadable(StaleWrite)`; the bring-up holds in both. At a 16384-byte
@@ -838,9 +843,13 @@ While the remedy is open, the operator does not:
   shard row reads `RetirementRequested`; the version, where it can be read, is `0x8003` for a volume an earlier build
   formatted. A damaged root, or an intact root of another version beside a valid root of this one:
   `entries.metadata` `unsupported`, `entries.readiness` `withheld` and `entries.flip`
-  false, and `entries.ended` `held`; the deviation tells the two apart. A slot that records another layout, or
-  roots of two format IDs: `entries.metadata` `format-mismatch`, `entries.readiness` `withheld`
-  and `entries.flip` false, and `entries.ended` `held`. An unread root slot:
+  false, and `entries.ended` `held`; the deviation tells the two apart on a sealed area alone, where a damaged
+  version field reads as an invalid root, and on an area admitted as atomic the label does not tell them apart.
+  A slot that records another layout, or roots of two format IDs, with no root of another version that ends the
+  pair first: `entries.metadata` `format-mismatch`, `entries.readiness` `withheld`
+  and `entries.flip` false, and `entries.ended` `held`. Behind a slot A whose longer root verified on a sealed
+  area, the block at byte `U` is the pair's second probe, and a whole root of another version there ends
+  `foreign-format`, which takes precedence over the mismatch of slot A's recorded layout. An unread root slot:
   `entries.metadata` `slot-unreadable`, `entries.readiness` `withheld` and `entries.flip` false, and
   `entries.ended` `held`. A warm load over a volume an earlier build formatted whose roots show no format:
   `entries.metadata` `unloadable`, `entries.load_refusal` `stale-write`, on a volume last served by a build whose
