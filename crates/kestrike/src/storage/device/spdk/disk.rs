@@ -446,6 +446,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         )
     }
 
+    /// `attach_mapped` supplies `mapped` as the expected binding for admission.
     pub fn attach_mapped(
         host: &Host,
         lock: &'l OwnerLock,
