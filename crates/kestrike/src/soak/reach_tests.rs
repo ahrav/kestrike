@@ -1072,6 +1072,13 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
         matches!(run.failure, Some(SoakFailure::Records { .. })),
         "{run:?}"
     );
+    assert!(
+        code(
+            &run.line,
+            "SingleReachCheck::Records error=Refused(Rejected)"
+        ),
+        "{run:?}"
+    );
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*device.borrow() == before, "the device keeps every byte");
     assert_eq!(run.label, None, "no label was written");
@@ -1109,6 +1116,13 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
     .unwrap();
     assert!(
         matches!(run.failure, Some(SoakFailure::Records { .. })),
+        "{run:?}"
+    );
+    assert!(
+        code(
+            &run.line,
+            "SingleReachCheck::Records error=Refused(Rejected)"
+        ),
         "{run:?}"
     );
     assert_eq!(

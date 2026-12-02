@@ -12,6 +12,7 @@ use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Session, 
 fn records(error: &StoreError) -> SoakFailure {
     SoakFailure::Records {
         class: StoreClass::from(error),
+        error: *error,
     }
 }
 

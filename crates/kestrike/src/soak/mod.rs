@@ -280,6 +280,7 @@ pub enum SoakFailure {
     /// The store returned an error of class `class` during a shard-record read.
     Records {
         class: crate::failover::report::StoreClass,
+        error: crate::storage::store::StoreError,
     },
     /// [`CLOSED_READS`] consecutive due reads each answered [`open::Step::Closed`]. `store` comes from the final
     /// [`open::Step::Closed`] response.
@@ -1011,10 +1012,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn reason(&self) -> OpenReason {
-        match self.volume.metadata_outcome() {
+        match (self.volume.metadata_outcome(), self.failure) {
             _ if self.live && self.formatted => OpenReason::OpenedFresh,
             _ if self.live => OpenReason::OpenedCold,
-            outcome => OpenReason::Metadata(outcome),
+            (_, Some(SoakFailure::Records { error, .. })) => OpenReason::SingleReach(
+                crate::failover::single_reach::SingleReachCheck::Records(error),
+            ),
+            (outcome, _) => OpenReason::Metadata(outcome),
         }
     }
 
