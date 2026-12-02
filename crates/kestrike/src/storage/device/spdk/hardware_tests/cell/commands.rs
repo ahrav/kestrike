@@ -264,17 +264,30 @@ pub(crate) fn settle_of(dir: &Path, pair: Option<(String, String)>) -> Settle {
 }
 
 pub(crate) fn settle_by(dir: &Path, pair: Option<(String, String)>, kind: &dyn Reads) -> Settle {
+    settle_held(dir, pair, kind).0
+}
+
+/// `settle_held` returns [`settle_by`]'s step with the record it read under the owner lock.
+pub(crate) fn settle_held(
+    dir: &Path,
+    pair: Option<(String, String)>,
+    kind: &dyn Reads,
+) -> (Settle, Option<Recorded>) {
     let held = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
             let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
-            let held = kind.held(&lock, (&instance, &boot))?;
-            Ok(held.map(|(_, current)| current))
+            kind.held(&lock, (&instance, &boot))
         });
+    let (held, read) = match held {
+        Ok(Some((record, current))) => (Ok(Some(current)), Some(record)),
+        Ok(None) => (Ok(None), None),
+        Err(why) => (Err(why), None),
+    };
     if let Ok(Some(false)) = held {
         eprintln!("cell: the mappings file is of an earlier boot: stop reads the block node");
     }
-    settle_step(held)
+    (settle_step(held), read)
 }
 
 /// `within_state` reports whether `path`, as its entry or as the file it resolves to, lies under the state directory
@@ -320,14 +333,16 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
 }
 
 fn settled(
-    binder: &dyn Steps,
+    binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
     limit_us: u64,
 ) -> (String, Result<(), String>) {
     let dir = binder.state_dir();
+    let (step, read) = settle_held(dir, binder.host().instance_and_boot(), binder);
+    let whole = whole.or(read.as_ref().filter(|_| binder.releases_whole()));
     settled_by(
-        settle_by(dir, binder.host().instance_and_boot(), binder),
+        step,
         || release(serial, whole, binder, || limit_us),
         || unrecorded_read(binder, serial),
         (&mut clock_us, limit_us),
@@ -372,7 +387,7 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(binder: &dyn Steps, serial: &str, whole: Option<&Recorded>, limit_us: u64) -> bool {
+fn released(binder: &dyn Owner, serial: &str, whole: Option<&Recorded>, limit_us: u64) -> bool {
     let settled = settled(binder, serial, whole, limit_us);
     released_by(settled, &mut std::io::stdout().lock())
 }
@@ -949,17 +964,19 @@ fn launched(
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     let bound = bind(&device, manifest, &*binder, lock, clock, base);
     let custody = || marked(dir, &boot);
-    let handed = |whole: Option<&Recorded>| {
+    let handed = |serial: &str, whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(&*binder, &device.serial, whole, limit))
+            .is_some_and(|limit| released(&*binder, serial, whole, limit))
     };
-    if let Some(exit) = rebound(&bound, binder.releases_whole(), |wrote| handed(Some(wrote))) {
+    let misbound = |wrote: &Recorded| handed(wrote.serial(), Some(wrote));
+    if let Some(exit) = rebound(&bound, binder.releases_whole(), misbound) {
         return exit;
     }
     let wrote = (bound.as_ref().ok())
         .filter(|_| binder.releases_whole())
         .cloned();
-    if let Some(exit) = prelaunch(bound, custody, |made| handed(made.or(wrote.as_ref()))) {
+    let release = |made: Option<&Recorded>| handed(&device.serial, made.or(wrote.as_ref()));
+    if let Some(exit) = prelaunch(bound, custody, release) {
         return exit;
     }
     let mut env = unit_env(var, ordinal);
