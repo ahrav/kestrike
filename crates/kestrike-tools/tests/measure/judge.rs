@@ -511,7 +511,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              ahead of the JSON",
             "measure-judge fio reads past exactly those four lines, or past none, and refuses any \
              other text ahead of the JSON",
-            "DEVICE and every directory of its path exist before fio",
+            "DEVICE and every directory of its path exist before fio starts: fio makes the missing \
+             directories of the path, with mode 0700, before it fails on an absent file, and no \
+             option of the job file prevents that.",
             "hold randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",
             "less than its rate less 1 percent and its slack",

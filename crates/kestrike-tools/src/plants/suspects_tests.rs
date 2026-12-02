@@ -309,11 +309,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// `returned` requires exactly one body for `function` and exactly one arm matching `pattern`
-    /// within that body. It returns the line of `=>` and the arm's result token indices. The result
-    /// contains the initial block's contents or the remaining sibling tokens up to the first comma or
-    /// group end. `returned` strips a leading `return` and a block's trailing `;`.
-    fn returned(&self, function: &str, pattern: &str) -> Result<(usize, Vec<usize>), String> {
+    fn body(&self, function: &str) -> Result<usize, String> {
         let entries = self.tokens.entries();
         let mut bodies = Vec::new();
         let named = |name: &usize| self.word(name - 1) == "fn" && self.word(*name) == function;
@@ -332,6 +328,26 @@ impl<'a> Source<'a> {
                 bodies.len()
             ));
         };
+        Ok(body)
+    }
+
+    fn written(&self, function: &str, word: &str) -> Result<usize, String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
+        let end = entries[body].range().end;
+        let inside = (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end);
+        Ok(inside
+            .filter(|&at| self.literal(&[at]) == Some(word))
+            .count())
+    }
+
+    /// `returned` requires exactly one body for `function` and exactly one arm matching `pattern`
+    /// within that body. It returns the line of `=>` and the arm's result token indices. The result
+    /// contains the initial block's contents or the remaining sibling tokens up to the first comma or
+    /// group end. `returned` strips a leading `return` and a block's trailing `;`.
+    fn returned(&self, function: &str, pattern: &str) -> Result<(usize, Vec<usize>), String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
         let tokens = rust_tokens::read(pattern).expect("the pattern lexes");
         let wanted = Source {
             text: pattern,
@@ -482,6 +498,19 @@ fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Resu
             return Err(differs(class, arm, "compared", held));
         }
     }
+    for (word, function, arms) in [
+        (made[0].0, "ending", 1),
+        (made[1].0, "ending", 1),
+        (replay, "compared", 2),
+    ] {
+        let written = source.written(function, word)?;
+        if written != arms {
+            return Err(format!(
+                "{SEEDS} writes the literal {word:?} {written} times in fn {function} where \
+                 {SUSPECTS} reads it at {arms} of that function's arms; {ROW}"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -557,7 +586,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 16] = [
+    let refused: [(&[(&str, &str)], &str); 18] = [
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
@@ -651,6 +680,17 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         (
             &[("\nfn compared(", "\nfn contrasted(")],
             "holds 0 bodies of fn compared",
+        ),
+        (
+            &[(
+                "Suspect(\"no terminal\".into())",
+                "Suspect(\"panic\".into())",
+            )],
+            "writes the literal \"panic\" 2 times in fn ending",
+        ),
+        (
+            &[("(\"left a process\", None)", "(\"replay differs\", None)")],
+            "writes the literal \"replay differs\" 3 times in fn compared",
         ),
     ];
     for (plants, reason) in refused {
