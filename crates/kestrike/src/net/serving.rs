@@ -32,8 +32,9 @@ pub(crate) struct Serving {
     #[cfg(test)]
     reported: bool,
     signal: libc::c_int,
-    /// The action the install replaced, as `sigaction` wrote it. The guard passes it back to
-    /// `sigaction` by pointer to restore the saved action.
+    /// The action the install replaced. The C library can leave part of the saved mask
+    /// unwritten, so the guard keeps the saved action in `MaybeUninit<libc::sigaction>` and
+    /// passes its pointer back to `sigaction` for restoration.
     previous: MaybeUninit<libc::sigaction>,
     /// Whether the installing thread had `signal` blocked when the install opened it.
     blocked: bool,
@@ -58,7 +59,7 @@ const _: () = {
     let _ = <Serving as AmbiguousIfSync<_>>::item;
 };
 
-pub(super) fn only(signal: libc::c_int) -> libc::sigset_t {
+pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
     // extends by `signal`; an invalid `signal` leaves the set empty.
     unsafe {
@@ -100,8 +101,10 @@ impl Serving {
         Self::installed_on(libc::SIGTERM)
     }
 
-    /// Takes the one-owner flag, installs the close handler for `signal` and unblocks `signal`
-    /// on the calling thread.
+    /// `installed_on` acquires `ACTIVE`, clears `REQUESTED`, and installs the close handler
+    /// before unblocking `signal` on the calling thread. A `signal` pending for the calling
+    /// thread, or pending for the process while every other thread blocks it, runs the handler
+    /// inside the unblock, so `REQUESTED` is set when `installed_on` returns.
     ///
     /// # Errors
     ///
@@ -109,9 +112,8 @@ impl Serving {
     ///   another guard holds `ACTIVE`; `ACTIVE` stays with that guard.
     /// - The error number of a refused `sigaction`; the mask and the action stay as they were,
     ///   and `ACTIVE` is released.
-    /// - If `pthread_sigmask` returns an error, `installed_on` attempts to restore the old
-    ///   action, releases `ACTIVE`, and returns the `pthread_sigmask` error as a
-    ///   `std::io::Error`.
+    /// - `installed_on` returns the `pthread_sigmask` error number as a `std::io::Error`.
+    ///   Dropping `serving` restores the saved action and releases `ACTIVE`.
     pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
         if ACTIVE.swap(true, Ordering::Relaxed) {
             return Err(std::io::Error::other(
@@ -136,21 +138,7 @@ impl Serving {
             ACTIVE.store(false, Ordering::Relaxed);
             return Err(refused);
         }
-        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
-        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
-        // `sigset_t` that receives the thread's earlier mask.
-        let opened =
-            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
-        if opened != 0 {
-            // SAFETY: `previous` is the storage `sigaction` filled above, and a null old action
-            // is valid.
-            unsafe { libc::sigaction(signal, previous.as_ptr(), std::ptr::null_mut()) };
-            ACTIVE.store(false, Ordering::Relaxed);
-            return Err(std::io::Error::from_raw_os_error(opened));
-        }
-        // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
-        let blocked = unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1;
-        Ok(Self {
+        let mut serving = Self {
             #[cfg(test)]
             start: Instant::now(),
             #[cfg(test)]
@@ -159,9 +147,22 @@ impl Serving {
             reported: false,
             signal,
             previous,
-            blocked,
+            blocked: false,
             _thread: PhantomData,
-        })
+        };
+        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
+        // `sigset_t` that receives the thread's earlier mask.
+        let opened =
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
+        if opened != 0 {
+            // With `blocked` false, dropping `serving` restores the saved action, releases
+            // `ACTIVE`, and preserves the calling thread's mask.
+            return Err(std::io::Error::from_raw_os_error(opened));
+        }
+        // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
+        serving.blocked = unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1;
+        Ok(serving)
     }
 
     /// Whether a SIGTERM ended the loop: `keep` saw the request and printed the

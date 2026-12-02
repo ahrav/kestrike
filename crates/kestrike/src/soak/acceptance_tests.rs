@@ -556,14 +556,18 @@ fn a_sigterm_ahead_of_the_attach_makes_no_native_call_and_ends_with_status_2() {
 
 fn every_thread_blocks_sigterm() -> bool {
     let bit = 1u64 << (libc::SIGTERM - 1);
-    std::fs::read_dir("/proc/self/task").unwrap().all(|task| {
-        let status = match std::fs::read_to_string(task.unwrap().path().join("status")) {
+    // SAFETY: `gettid` takes no argument and returns the calling thread's id.
+    let me = unsafe { libc::gettid() }.to_string();
+    let mut read_me = false;
+    for task in std::fs::read_dir("/proc/self/task").unwrap() {
+        let task = task.unwrap();
+        let status = match std::fs::read_to_string(task.path().join("status")) {
             Ok(status) => status,
             Err(gone)
                 if gone.kind() == std::io::ErrorKind::NotFound
                     || gone.raw_os_error() == Some(libc::ESRCH) =>
             {
-                return true;
+                continue;
             }
             Err(error) => panic!("a thread's status: {error}"),
         };
@@ -571,8 +575,44 @@ fn every_thread_blocks_sigterm() -> bool {
             .lines()
             .find_map(|line| line.strip_prefix("SigBlk:"))
             .expect("a thread's status holds its SigBlk line");
-        u64::from_str_radix(mask.trim(), 16).unwrap() & bit != 0
-    })
+        if u64::from_str_radix(mask.trim(), 16).unwrap() & bit == 0 {
+            return false;
+        }
+        read_me |= task.file_name() == me.as_str();
+    }
+    read_me
+}
+
+/// `SigtermBlocked::new` blocks SIGTERM on the calling thread and saves its previous signal mask;
+/// the drop sets that mask again, also when the scope unwinds.
+struct SigtermBlocked(MaybeUninit<libc::sigset_t>);
+
+impl SigtermBlocked {
+    fn new() -> Self {
+        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one `sigset_t`.
+        let blocked = unsafe {
+            libc::pthread_sigmask(
+                libc::SIG_BLOCK,
+                &crate::net::serving::only(libc::SIGTERM),
+                kept.as_mut_ptr(),
+            )
+        };
+        assert_eq!(blocked, 0);
+        Self(kept)
+    }
+}
+
+impl Drop for SigtermBlocked {
+    fn drop(&mut self) {
+        // SAFETY: the storage is the mask `pthread_sigmask` filled, and a null old mask is valid.
+        let restored = unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, self.0.as_ptr(), std::ptr::null_mut())
+        };
+        if !std::thread::panicking() {
+            assert_eq!(restored, 0);
+        }
+    }
 }
 
 #[test]
@@ -580,20 +620,7 @@ fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status
  {
     let name = "a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status_2_and_no_native_call";
     let parent = !crate::exact_child::is_child(&format!("soak::acceptance_tests::{name}"));
-    let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
-    if parent {
-        // SAFETY: `term` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill, and `kept` is writable
-        // storage for one `sigset_t`.
-        unsafe {
-            let mut term: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut term);
-            libc::sigaddset(&mut term, libc::SIGTERM);
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_BLOCK, &term, kept.as_mut_ptr()),
-                0
-            );
-        }
-    }
+    let blocked = parent.then(SigtermBlocked::new);
     child(name, || {
         assert!(
             every_thread_blocks_sigterm(),
@@ -605,19 +632,15 @@ fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status
         let _serving = crate::net::serving::Serving::try_installed().unwrap();
         let mut out = Vec::new();
         let ran = run(0, Live::Recorded, "0000:5c:1a.3", &mut out);
-        let calls = ran.calls.clone();
-        stopped_by_the_request(ran, &out);
-        assert!(calls.is_empty(), "{calls:?}");
-    });
-    if parent {
-        // SAFETY: `kept` is the storage `pthread_sigmask` filled on this thread, and a null old mask is valid.
-        assert_eq!(
-            unsafe {
-                libc::pthread_sigmask(libc::SIG_SETMASK, kept.as_ptr(), std::ptr::null_mut())
-            },
-            0
+        assert!(
+            ran.calls.is_empty(),
+            "{:?}; the step printed {}",
+            ran.calls,
+            String::from_utf8_lossy(&out)
         );
-    }
+        stopped_by_the_request(ran, &out);
+    });
+    drop(blocked);
 }
 
 #[test]

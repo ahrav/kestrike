@@ -62,7 +62,7 @@ fn reinstall_inherited(signal: libc::c_int) {
     }
 }
 
-fn thread_blocks(signal: libc::c_int) -> bool {
+fn thread_mask() -> Vec<bool> {
     let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: With a null new set, `pthread_sigmask` only queries the calling thread's mask. `mask` provides writable
     // storage for one `sigset_t`, and `sigismember` reads it after the query succeeds.
@@ -71,8 +71,23 @@ fn thread_blocks(signal: libc::c_int) -> bool {
             libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr()),
             0
         );
-        libc::sigismember(mask.as_ptr(), signal) == 1
+        (1..=64)
+            .map(|signal| libc::sigismember(mask.as_ptr(), signal) == 1)
+            .collect()
     }
+}
+
+fn bit(signal: libc::c_int) -> usize {
+    usize::try_from(signal - 1).expect("a signal number is positive")
+}
+
+fn thread_blocks(signal: libc::c_int) -> bool {
+    thread_mask()[bit(signal)]
+}
+
+fn with(mut mask: Vec<bool>, signal: libc::c_int, blocked: bool) -> Vec<bool> {
+    mask[bit(signal)] = blocked;
+    mask
 }
 
 fn mask_one(how: libc::c_int, signal: libc::c_int) {
@@ -435,19 +450,32 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
     crate::exact_child::run(REFUSED, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
+        let before = thread_mask();
         let refused = Serving::installed_on(libc::SIGKILL).map(drop);
         assert_eq!(
             refused.map_err(|error| error.raw_os_error()),
             Err(Some(libc::EINVAL))
         );
+        assert_eq!(
+            thread_mask(),
+            before,
+            "the refused install left the thread's mask as it was"
+        );
         assert_eq!(sigterm_action(), inherited);
         let later = Serving::try_installed().expect("the refused install released SIGTERM");
         let held = sigterm_action();
         assert_ne!(held.0, inherited.0, "the later install holds SIGTERM");
+        mask_one(libc::SIG_BLOCK, libc::SIGTERM);
+        let blocked = thread_mask();
         let beside = Serving::try_installed().map(drop);
         assert_eq!(
             beside.map_err(|error| (error.raw_os_error(), error.to_string())),
             Err((None, OWNERSHIP.to_owned()))
+        );
+        assert_eq!(
+            thread_mask(),
+            blocked,
+            "the install refused beside the live guard left SIGTERM blocked"
         );
         assert_eq!(sigterm_action(), held);
         drop(later);
@@ -461,6 +489,9 @@ fn a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop() {
         reinstall_inherited(libc::SIGTERM);
         reinstall_inherited(libc::SIGUSR1);
         let (term, user) = (sigterm_action(), action_of(libc::SIGUSR1));
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR1);
+        mask_one(libc::SIG_UNBLOCK, libc::SIGTERM);
+        let before = thread_mask();
         let guard = Serving::installed_on(libc::SIGUSR1).unwrap();
         assert_ne!(
             action_of(libc::SIGUSR1).0,
@@ -468,9 +499,19 @@ fn a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop() {
             "the guard holds SIGUSR1"
         );
         assert_eq!(sigterm_action(), term);
+        assert_eq!(
+            thread_mask(),
+            with(before.clone(), libc::SIGUSR1, false),
+            "the guard opened SIGUSR1 alone and left SIGTERM open"
+        );
         drop(guard);
         assert_eq!(action_of(libc::SIGUSR1), user);
         assert_eq!(sigterm_action(), term);
+        assert_eq!(
+            thread_mask(),
+            before,
+            "the guard's end blocked SIGUSR1 again and left SIGTERM open"
+        );
     });
 }
 
@@ -480,15 +521,28 @@ fn a_guard_opens_an_inherited_sigterm_block_and_blocks_sigterm_again_at_its_end_
     crate::exact_child::run(MASKED, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR1);
         mask_one(libc::SIG_UNBLOCK, libc::SIGUSR2);
         mask_one(libc::SIG_BLOCK, libc::SIGTERM);
         assert!(thread_blocks(libc::SIGTERM), "the premise: SIGTERM blocked");
+        let before = thread_mask();
         let guard = Serving::try_installed().unwrap();
         assert!(
             !thread_blocks(libc::SIGTERM),
             "the live guard opened SIGTERM on its thread"
         );
+        assert!(
+            !Serving::requested(),
+            "no SIGTERM was pending, so the install leaves the request clear"
+        );
+        assert_eq!(
+            thread_mask(),
+            with(before, libc::SIGTERM, false),
+            "the install opened SIGTERM alone and left SIGUSR1 blocked"
+        );
+        mask_one(libc::SIG_UNBLOCK, libc::SIGUSR1);
         mask_one(libc::SIG_BLOCK, libc::SIGUSR2);
+        let live = thread_mask();
         drop(guard);
         assert!(
             thread_blocks(libc::SIGTERM),
@@ -497,6 +551,11 @@ fn a_guard_opens_an_inherited_sigterm_block_and_blocks_sigterm_again_at_its_end_
         assert!(
             thread_blocks(libc::SIGUSR2),
             "the guard's end left the thread's own block of SIGUSR2"
+        );
+        assert_eq!(
+            thread_mask(),
+            with(live, libc::SIGTERM, true),
+            "the guard's end blocked SIGTERM alone and left SIGUSR1 open"
         );
         assert_eq!(sigterm_action(), inherited);
     });
@@ -526,6 +585,7 @@ fn a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end() {
 fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_return() {
     crate::exact_child::run(PENDING, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
         mask_one(libc::SIG_BLOCK, libc::SIGTERM);
         // SAFETY: `libc::raise` targets the calling thread, whose mask keeps SIGTERM pending.
         assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
@@ -536,5 +596,6 @@ fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_
         );
         drop(guard);
         assert!(thread_blocks(libc::SIGTERM));
+        assert_eq!(sigterm_action(), inherited);
     });
 }
