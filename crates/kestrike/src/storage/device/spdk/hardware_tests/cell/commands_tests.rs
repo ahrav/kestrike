@@ -30,7 +30,6 @@ use super::rules::{Event, Opening, superseded};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 use super::units::{Live, Stopped, Units};
-use crate::bind::fixture::Live as Quiet;
 
 struct Fake {
     live: Vec<String>,
@@ -191,7 +190,7 @@ fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
 /// `blank` accepts an absent ledger and leaves it absent; an existing ledger must hold only the expected header.
 #[test]
 fn fill_refuses_a_foreign_or_written_ledger_as_input() {
-    let _live = crate::bind::fixture::Live::enter();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let own = Header::new("made-run-1", 4, 7, 12);
     assert_eq!(blank(scratch.path(), &own), Ok(()));
@@ -329,7 +328,7 @@ fn an_owner_killed_ahead_of_its_open_record_on_a_host_with_an_iommu_reads_stop_0
 
 #[test]
 fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
-    let _quiet = Quiet::enter();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     assert_eq!(answering(dir), Ok(false), "no socket");
@@ -711,7 +710,7 @@ fn an_owner_run_by_hand_behind_a_start_that_never_launched_keeps_the_mark() {
 /// and calls no release; `custody_exit` then returns 1.
 #[test]
 fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() {
-    let _quiet = Quiet::enter();
+    let _quiet = super::binding::spawn_quiet();
     for early in [false, true] {
         let scratch = match early {
             true => marked_by_start(true),
@@ -741,7 +740,7 @@ fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() 
 /// `release`. It returns true only when the teardown finished, the mark is cleared and `release` succeeded.
 #[test]
 fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_each_step() {
-    let _quiet = Quiet::enter();
+    let _quiet = super::binding::spawn_quiet();
     use super::measure::Stopped::{Clean, Unfinished};
     let unfinished = || Unfinished("the arena stayed held".to_owned());
     let boot = || Some(BOOT.to_owned());
@@ -844,7 +843,7 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
     std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
     let link = scratch.path().join("link");
     std::os::unix::fs::symlink(&dir, &link).unwrap();
-    let premise = crate::bind::private_state_dir(scratch.path(), euid());
+    let premise = super::binding::private_state_dir(scratch.path(), euid());
     if premise.is_ok() {
         assert_eq!(ruled_by(&base(&dir), euid()), Ok(()), "a private control");
     }
@@ -871,7 +870,7 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         "nothing written"
     );
     let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
-    if crate::bind::private_state_dir(&run, euid()).is_ok() {
+    if super::binding::private_state_dir(&run, euid()).is_ok() {
         let why = refused(run.clone());
         assert!(why.contains("outside /run"), "{why}");
     }
@@ -952,12 +951,19 @@ fn opened(open: Opened) -> OpenRecord {
 struct Cell {
     _scratch: Scratch,
     exercise: Exercise,
-    _quiet: Quiet,
+    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
 
 impl Cell {
     fn new(open: Opened) -> Self {
-        let (quiet, scratch) = (Quiet::enter(), Scratch::new());
+        Self {
+            _quiet: Some(super::binding::spawn_quiet()),
+            ..Self::beside(open)
+        }
+    }
+
+    fn beside(open: Opened) -> Self {
+        let scratch = Scratch::new();
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
         let mut base = base(&dir);
@@ -981,7 +987,7 @@ impl Cell {
         Self {
             _scratch: scratch,
             exercise,
-            _quiet: quiet,
+            _quiet: None,
         }
     }
 
@@ -1163,7 +1169,7 @@ fn fill_and_check_of_other_weights_than_the_pattern_record_exit_2() {
     let mut mem = Mem::new();
     assert_eq!(cut.fill(&mut mem), 2);
     assert_eq!(mem.asked, 0);
-    let whole = Cell::new(Opened::Warm);
+    let whole = Cell::beside(Opened::Warm);
     assert_eq!(whole.fill(&mut mem), 0);
     std::fs::write(&whole.exercise.workload, &weights).unwrap();
     let asked = mem.asked;
@@ -1305,4 +1311,24 @@ fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_p
         1,
         "an unpublished record"
     );
+}
+
+/// All five command entry points share `run`'s startup contract: `command` runs only after `limits_as_errors` and
+/// `children_awaited` both return `Ok(())`.
+#[test]
+fn every_command_starts_behind_the_measure_commands_two_signal_dispositions() {
+    let source = include_str!("commands.rs");
+    let run = &source[source.find("\nfn run(").unwrap()..];
+    let run = &run[..run.find("\n}\n").unwrap()];
+    let set = run
+        .find("match limits_as_errors().and_then(|()| children_awaited()) {")
+        .unwrap();
+    let called = run.find("Ok(()) => command(").unwrap();
+    assert!(set < called, "{run}");
+    assert_eq!(run.matches("command(").count(), 1, "{run}");
+    assert_eq!(source.matches("std::process::exit(").count(), 1);
+    for case in ["owner", "start", "stop", "fill", "check"] {
+        let call = format!("    run({case}_command);\n");
+        assert_eq!(source.matches(&call).count(), 1, "{case}");
+    }
 }

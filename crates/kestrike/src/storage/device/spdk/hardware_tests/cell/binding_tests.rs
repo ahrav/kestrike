@@ -556,6 +556,40 @@ fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
 }
 
 #[test]
+fn private_state_dir_admits_a_private_directory_and_names_a_group_or_other_writable_entry() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let owner = std::fs::metadata(scratch.path()).unwrap().uid();
+    let (parent, state) = (
+        scratch.path().join("parent"),
+        scratch.path().join("parent/state"),
+    );
+    let mode = |path: &PathBuf, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    mode(&parent, 0o700);
+    mode(&state, 0o700);
+    let checked = |path: &PathBuf| super::binding::private_state_dir(path, owner);
+    if checked(&scratch.path().to_path_buf()).is_err() {
+        assert!(
+            checked(&state).is_err(),
+            "an ancestor of the scratch directory is shared"
+        );
+        return;
+    }
+    assert_eq!(checked(&state), Ok(()));
+    mode(&parent, 0o770);
+    assert_eq!(checked(&state), Err(parent.clone()));
+    mode(&parent, 0o700);
+    mode(&state, 0o702);
+    assert_eq!(checked(&state), Err(state.clone()));
+    mode(&state, 0o700);
+    assert_eq!(checked(&state), Ok(()));
+}
+
+#[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));
     for kind in ["nvme", "hdd", "ebs-io2", ""] {

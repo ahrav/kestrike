@@ -22,7 +22,7 @@ use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Opening};
 use super::state;
-use super::tools::sha256_of;
+use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{POLL, Systemd, Units, awaited, ended, prefix, run_words, stop_exit, unit_name};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -68,7 +68,7 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
         return Err(stated("a path spelled as its components".to_owned()));
     }
     state_rule(&base.state, owner).map_err(stated)?;
-    crate::bind::private_state_dir(&base.state, owner)
+    super::binding::private_state_dir(&base.state, owner)
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
 }
 
@@ -1129,7 +1129,11 @@ pub(crate) fn checked<C: Call>(
 }
 
 fn run(command: fn(Var<'_>) -> i32) -> ! {
-    std::process::exit(command(&|name| std::env::var(name).ok()))
+    let status = match limits_as_errors().and_then(|()| children_awaited()) {
+        Ok(()) => command(&|name| std::env::var(name).ok()),
+        Err(reason) => usage(&reason),
+    };
+    std::process::exit(status)
 }
 
 #[test]

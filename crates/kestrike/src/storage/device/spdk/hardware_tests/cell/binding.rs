@@ -360,6 +360,12 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
+/// the way to it. The error names an entry that breaks the rule.
+pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
+    bind::private_state_dir(state, owner)
+}
+
 impl Manifest {
     pub(crate) fn read(path: &Path, owner: u32) -> Result<Self, String> {
         use std::os::unix::fs::MetadataExt;
