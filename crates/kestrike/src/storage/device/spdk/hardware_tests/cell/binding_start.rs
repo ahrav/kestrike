@@ -415,7 +415,7 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 }
 
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// valid format 3 record with a volume serial. `recorded_serial` returns `Err` for all other records.
+/// format 3 record that `standing` admits. It returns `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
@@ -427,12 +427,9 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
-        Ok(mappings) if mappings.eni.is_some() => {
-            Err("the mappings record records an ENI".to_owned())
+        Ok(mappings) => {
+            standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
         }
-        Ok(mappings) => (mappings.nvme.and_then(|nvme| serial_of(&nvme.volume)))
-            .map(Some)
-            .ok_or_else(|| "the mappings record records no volume".to_owned()),
     }
 }
 
