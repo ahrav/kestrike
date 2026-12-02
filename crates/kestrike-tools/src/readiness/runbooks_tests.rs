@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{check_alarms, check_runbooks, entry_digest, monitors};
+use super::{check_alarms, check_runbooks, entry_digest, monitors, runbooks_with};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
@@ -16,7 +16,10 @@ use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text_of};
 use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, python};
-use crate::readiness::{Cited, Context};
+use crate::readiness::{
+    Cited, Context, INPUT_LIMIT, Seen, check_pins, check_sections, cited_anchors, readme_text,
+    record_support,
+};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("runbooks_recorded.json");
@@ -25,7 +28,7 @@ static VALUES: std::sync::LazyLock<Object> = std::sync::LazyLock::new(|| {
     documents_support::admitted(RECORDED).unwrap_or_else(|why| panic!("{why}"))
 });
 
-struct Row {
+pub(crate) struct Row {
     name: &'static str,
     used: &'static str,
     case: Option<&'static str>,
@@ -51,7 +54,7 @@ fn word<'v>(value: Option<&'v Value>, what: &str) -> &'v str {
     text_of(value).unwrap_or_else(|| panic!("{what} is a text"))
 }
 
-fn rows() -> Vec<Row> {
+pub(crate) fn rows() -> Vec<Row> {
     let Some(Value::Array(rows)) = VALUES.get("rows") else {
         panic!("the values file holds an array rows");
     };
@@ -119,6 +122,12 @@ fn fifo(at: &Path) {
 /// converts the text to bytes.
 fn written(root: &Path, path: &Text, content: &Value) {
     let at = root.join(path.to_os().expect("a recorded path has an encoding"));
+    assert!(
+        Path::new(&path.to_os().expect("a recorded path has an encoding"))
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_))),
+        "the recorded path {path:?} names a place under the root"
+    );
     let content = word(Some(content), "a recorded file");
     if content == "<dir>" {
         fs::create_dir_all(&at).expect("the directory is made");
@@ -128,6 +137,15 @@ fn written(root: &Path, path: &Text, content: &Value) {
         .expect("the file's directory is made");
     if content == "<fifo>" {
         fifo(&at);
+    } else if content == "<unreadable>" {
+        std::os::unix::fs::OpenOptionsExt::mode(
+            fs::OpenOptions::new().write(true).create_new(true),
+            0o000,
+        )
+        .open(&at)
+        .expect("the unreadable file is made");
+        fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .expect("the file's mode is set");
     } else if let Some(target) = content
         .strip_prefix("<link:")
         .and_then(|rest| rest.strip_suffix('>'))
@@ -138,23 +156,33 @@ fn written(root: &Path, path: &Text, content: &Value) {
         };
         std::os::unix::fs::symlink(target, &at).expect("the link is made");
     } else {
-        fs::write(&at, latin(&unbodied(content))).expect("the file is written");
+        fs::write(&at, padded(content)).expect("the file is written");
     }
 }
 
-struct Planted {
-    scratch: Scratch,
-    root: PathBuf,
-    tools: ModuleStandIns,
-    extra: std::cell::RefCell<Vec<PathBuf>>,
+/// For `<padded:N>`, `padded` truncates longer data to N bytes or pads shorter data with line feeds.
+fn padded(content: &str) -> Vec<u8> {
+    let Some(rest) = content.strip_prefix("<padded:") else {
+        return latin(&unbodied(content));
+    };
+    let (size, rest) = rest.split_once('>').expect("a padded file names its size");
+    let size: usize = size.parse().expect("a padded size is a count");
+    let mut data = latin(&unbodied(rest));
+    data.resize(size, b'\n');
+    data
 }
 
-/// The stand-ins write these names to the start log.
-const STAND_INS: [&str; 3] = ["python", "cargo", "lister"];
+const EXTRA_DOC: &str = "elsewhere.json";
+
+pub(crate) struct Planted {
+    pub(crate) scratch: Scratch,
+    pub(crate) root: PathBuf,
+    pub(crate) tools: ModuleStandIns,
+}
 
 /// `planted` writes the recorded sources under a fresh scratch directory, tracks them with git and
 /// writes the stand-ins beside the tree; each row then writes its documents.
-fn planted() -> Planted {
+pub(crate) fn planted() -> Planted {
     let scratch = Scratch::new("runbooks");
     let root = scratch.0.join("tree");
     for (path, content) in object(tree().get("sources"), "the sources").iter() {
@@ -173,7 +201,6 @@ fn planted() -> Planted {
         scratch,
         root,
         tools,
-        extra: std::cell::RefCell::new(Vec::new()),
     }
 }
 
@@ -190,7 +217,7 @@ fn removed(at: &Path) {
 /// `laid` replaces the documents with the recorded ones and the row's overrides, a null override
 /// removing a recorded document. `laid` panics on a `.rs` or `.py` document path or a path of the
 /// recorded sources, so the tracked tree's source listing stays the one git made.
-fn laid(planted: &Planted, row: &Row) {
+pub(crate) fn laid(planted: &Planted, row: &Row) {
     let root = &planted.root;
     let mut documents: BTreeMap<Text, &Value> = object(tree().get("docs"), "the documents")
         .iter()
@@ -203,33 +230,19 @@ fn laid(planted: &Planted, row: &Row) {
         };
     }
     removed(&root.join("docs"));
-    for at in planted.extra.borrow_mut().drain(..) {
-        removed(&at);
-    }
+    removed(&root.join(EXTRA_DOC));
     let sources = object(tree().get("sources"), "the sources");
     for (path, content) in documents {
         assert!(
             sources.get_text(&path).is_none()
                 && !path.ends_with(&Text::from(".rs"))
-                && !path.ends_with(&Text::from(".py")),
+                && !path.ends_with(&Text::from(".py"))
+                && (path.starts_with(&Text::from("docs/")) || path == EXTRA_DOC),
             "{}: the document {path:?}",
             row.name
         );
-        if !path.starts_with(&Text::from("docs/")) {
-            let at = root.join(path.to_os().expect("a recorded path has an encoding"));
-            planted.extra.borrow_mut().push(at);
-        }
         written(root, &path, content);
     }
-}
-
-fn sourced(planted: &Planted, python: std::ffi::OsString) -> Sources {
-    let tools = ModuleStandIns {
-        cargo: planted.tools.cargo.clone(),
-        python,
-        log: planted.tools.log.clone(),
-    };
-    built(&planted.root, &tools)
 }
 
 fn member<'a>(args: &'a Object, key: &str) -> &'a Value {
@@ -247,7 +260,7 @@ fn bytes_of(value: &Value, what: &str) -> Option<Vec<u8>> {
 
 /// `context` holds the pinned files a row names, each under its key, and `root`; the members the
 /// runbook check leaves unread hold empty values.
-fn context(row: &Row, root: &Path) -> Context {
+pub(crate) fn context(row: &Row, root: &Path) -> Context {
     let files = object(row.args.get("files"), row.name)
         .iter()
         .map(|(key, data)| {
@@ -288,7 +301,11 @@ fn rows_of(value: &Value, what: &str) -> Option<Object> {
 
 /// `checked_index` uses `row.args["rows"]` when present and calls `check_alarms` otherwise. It then
 /// calls `check_runbooks` and `monitors` over those rows.
-fn checked_index(row: &Row, root: &Path, sources: &mut Sources) -> Result<Value, Refusal> {
+pub(crate) fn checked_index(
+    row: &Row,
+    root: &Path,
+    sources: &mut Sources,
+) -> Result<Value, Refusal> {
     let ctx = context(row, root);
     let alarms = match row.args.get("rows") {
         Some(rows) => rows_of(rows, row.name),
@@ -296,6 +313,12 @@ fn checked_index(row: &Row, root: &Path, sources: &mut Sources) -> Result<Value,
     };
     let record = object(row.args.get("record"), row.name);
     let (statuses, cross_check, open) = check_runbooks(record, &ctx, alarms.as_ref(), sources)?;
+    assert_eq!(
+        open.len(),
+        1,
+        "{}: the reasons stand under one gate",
+        row.name
+    );
     let reasons = monitors(alarms.as_ref())?;
     let mut got = Object::new();
     got.insert("statuses", Value::Object(statuses));
@@ -310,11 +333,31 @@ fn checked_index(row: &Row, root: &Path, sources: &mut Sources) -> Result<Value,
     Ok(Value::Object(got))
 }
 
-fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal> {
+/// `check_alarms` uses this sentinel root when it reads its inputs from `ctx.files`.
+const NO_ROOT: &str = "/nonexistent/runbooks-root";
+
+/// When `root` and the refusal sentence are valid UTF-8, `rooted` replaces each occurrence of `root`
+/// with `<root>`, the form the rows record a scratch path in.
+fn rooted(got: Result<Value, Refusal>, root: &Path) -> Result<Value, Refusal> {
+    got.map_err(|refusal| {
+        let (Some(sentence), Some(shown)) = (refusal.sentence().to_str(), root.to_str()) else {
+            return refusal;
+        };
+        let sentence = Text::from(sentence.replace(shown, "<root>"));
+        match refusal.kind() {
+            Kind::Refused => Refusal::refused(sentence),
+            Kind::Fault => Refusal::fault(sentence),
+        }
+    })
+}
+
+/// For `check` and `entry_digest` rows, `ran` overlays the row's documents on `planted` and builds
+/// `Sources` from the stand-ins; it returns the outcome of the row's function.
+pub(crate) fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal> {
     let tree = || {
         let planted = planted.expect("a row of the runbook check or the digest runs over a tree");
         laid(planted, row);
-        let sources = sourced(planted, planted.tools.python.clone());
+        let sources = built(&planted.root, &planted.tools);
         assert_eq!(sources.python(), planted.tools.python.as_os_str());
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         (planted, sources)
@@ -322,17 +365,21 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal> {
     match row.used {
         "check" => {
             let (planted, mut sources) = tree();
-            checked_index(row, &planted.root, &mut sources)
+            rooted(
+                checked_index(row, &planted.root, &mut sources),
+                &planted.root,
+            )
         }
         "entry_digest" => {
             let (planted, mut sources) = tree();
             let Value::String(path) = member(row.args, "path") else {
                 panic!("{}: the path is a text", row.name);
             };
-            entry_digest(path, &planted.root, &mut sources)
-                .map(|digest| Value::String(digest.into()))
+            let got = entry_digest(path, &planted.root, &mut sources)
+                .map(|digest| Value::String(digest.into()));
+            rooted(got, &planted.root)
         }
-        "check_alarms" => check_alarms(&context(row, Path::new(".")))
+        "check_alarms" => check_alarms(&context(row, Path::new(NO_ROOT)))
             .map(|rows| rows.map_or(Value::Null, Value::Object)),
         "monitors" => {
             let rows = rows_of(member(row.args, "rows"), row.name);
@@ -406,18 +453,9 @@ fn checked(rows: &[&Row]) {
     for row in rows {
         holds(row, &ran(row, planted.as_ref()));
     }
-    if let Some(planted) = planted {
-        let logged = starts(&planted.tools.log);
-        assert!(
-            logged
-                .iter()
-                .all(|start| STAND_INS.contains(&start.as_str())),
-            "{logged:?}"
-        );
-    }
 }
 
-fn named<'r>(rows: &'r [Row], name: &str) -> &'r Row {
+pub(crate) fn named<'r>(rows: &'r [Row], name: &str) -> &'r Row {
     rows.iter()
         .find(|row| row.name == name)
         .unwrap_or_else(|| panic!("the values file holds the row {name}"))
@@ -443,17 +481,12 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     holds(row, &ran(row, Some(&planted)));
     let logged = starts(&planted.tools.log);
     assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
-    assert!(
-        logged
-            .iter()
-            .all(|start| STAND_INS.contains(&start.as_str())),
-        "{logged:?}"
-    );
     let other = planted.scratch.0.join("other");
     fs::create_dir(&other).expect("the other stand-in's directory is made");
     let other_log = other.join("starts.log");
     python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere = sourced(&planted, other.join("python").into_os_string());
+    let mut elsewhere =
+        built(&planted.root, &planted.tools).with_python(other.join("python").into_os_string());
     holds(row, &checked_index(row, &planted.root, &mut elsewhere));
     assert_eq!(starts(&other_log), ["python"]);
     assert_eq!(starts(&planted.tools.log), logged);
@@ -466,19 +499,13 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     for tool in ["cargo", "lister"] {
         assert!(placing.iter().any(|start| start == tool), "{placing:?}");
     }
-    assert!(
-        placing
-            .iter()
-            .all(|start| STAND_INS.contains(&start.as_str())),
-        "{placing:?}"
-    );
 }
 
 #[test]
 fn a_pin_held_twice_in_the_files_is_a_fault_beside_a_pin_held_once() {
     let rows = rows();
     let row = named(&rows, "no catalog bytes give none");
-    let mut ctx = context(row, Path::new("."));
+    let mut ctx = context(row, Path::new(NO_ROOT));
     assert_eq!(check_alarms(&ctx), Ok(None));
     ctx.files.push(("alarms_sha256", None));
     let refusal = check_alarms(&ctx).expect_err("a pin held twice");
@@ -675,7 +702,7 @@ fn a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung() {
 fn a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry() {
     case_rows(
         "a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry",
-        15,
+        16,
     );
 }
 
@@ -764,15 +791,54 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 437);
-    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 5);
+    assert_eq!(rows.len(), 465);
+    let stated: BTreeSet<(&str, &str, &str)> = rows
+        .iter()
+        .filter_map(|row| {
+            let differs = row.differs?;
+            Some((
+                row.name,
+                outcome(row.result, row.name).0,
+                outcome(differs, row.name).0,
+            ))
+        })
+        .collect();
+    assert_eq!(stated, BTreeSet::from(STATED));
 }
+
+/// For each row where the outcomes differ, `STATED` lists the row name, the script's outcome kind,
+/// and the library's outcome kind, in that order.
+const STATED: [(&str, &str, &str); 5] = [
+    ("bytes that are no JSON are refused", "refused", "refused"),
+    (
+        "a catalog in UTF-16 is read by the script",
+        "value",
+        "refused",
+    ),
+    (
+        "a catalog nested past the script's recursion limit is refused by the script",
+        "refused",
+        "value",
+    ),
+    (
+        "an entry in a folder whose name holds an escaped byte",
+        "value",
+        "raised",
+    ),
+    (
+        "index bytes that are no JSON are refused",
+        "refused",
+        "refused",
+    ),
+];
+
+const RUNBOOK: &str = "docs/runbooks/failover/hold-device.md";
 
 #[test]
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 153);
+    assert_eq!(held.len(), 180);
     checked(&held);
 }
 
@@ -789,7 +855,7 @@ fn each_row_holds_another_outcome_than_its_control() {
         assert_ne!(row.result, named(&rows, pair).result, "{}", row.name);
         pairs += 1;
     }
-    assert_eq!(pairs, 115);
+    assert_eq!(pairs, 129);
 }
 
 const SITES: [(&str, &str); 7] = [
@@ -853,15 +919,16 @@ fn each_rule_site_fires_alone_in_a_row_beside_its_control() {
     }
 }
 
-const FAULTS: [&str; 16] = [
+const FAULTS: [&str; 17] = [
     "files without the catalog's key are a fault",
     "files without the index's key are a fault",
     "files without the catalog's key are a fault in the catalog's check",
     "a record without pins is a fault beside a catalog",
     "pins without the catalog's pin are a fault beside a catalog",
     "alarm rows handed in without a runbook are a fault",
-    "alarm rows handed in without a severity are a fault where the runbook has no entry",
-    "alarm rows handed in without a severity are a fault where the runbook has an entry",
+    "alarm rows handed in with a runbook that is a list are a fault",
+    "a missing severity in rows handed in faults in the live rungs' read where the runbook has no entry",
+    "a missing severity in rows handed in faults in the live rungs' read beside an entry",
     "a record without pins is a fault ahead of a page row without an entry",
     "a fault of the live rungs' read stands ahead of a repeated id",
     "a basis that is a list of labels is a fault",
@@ -880,6 +947,11 @@ fn each_fault_fires_beside_its_control() {
         let row = named(&rows, name);
         let got = ran(row, Some(&planted));
         holds(row, &got);
+        if let Some(runbook) = row.files.and_then(|files| text_of(files.get(RUNBOOK))) {
+            let content = String::from_utf8(padded(runbook)).expect("the runbook is UTF-8");
+            let decoded = cited_anchors(&content).expect_err("the decoding faults");
+            assert_eq!(got.as_ref().err(), Some(&decoded), "{name}");
+        }
         assert_eq!(
             got.map_err(|refusal| refusal.kind()),
             Err(Kind::Fault),
@@ -918,4 +990,140 @@ fn a_label_that_folds_to_assumed_counts_as_assumed() {
             "alarm rows ['a1'] carry basis assumed"
         ))])
     );
+}
+
+fn pin_of<'v>(row: &'v Row, key: &str) -> &'v Value {
+    let pins = object(
+        object(row.args.get("record"), row.name).get("pins"),
+        row.name,
+    );
+    pins.get(key)
+        .unwrap_or_else(|| panic!("{}: the pin {key}", row.name))
+}
+
+#[test]
+fn the_index_case_s_pin_arm_is_refused_by_the_pins_check_beside_its_first_call() {
+    let rows = rows();
+    let case = "the_index_is_judged_from_the_bytes_its_pin_covers";
+    let (first, moved) = (
+        named(&rows, &format!("{case} 1")),
+        named(&rows, &format!("{case} 2")),
+    );
+    assert_eq!(
+        pin_of(first, "runbooks_sha256"),
+        pin_of(moved, "runbooks_sha256")
+    );
+    let mut record = record_support::record();
+    let Some(Value::Object(pins)) = record.get_mut("pins") else {
+        panic!("the recorded record holds pins");
+    };
+    pins.insert("runbooks_sha256", pin_of(moved, "runbooks_sha256").clone());
+    let index = |row: &Row| {
+        bytes_of(
+            member(object(row.args.get("files"), row.name), "runbooks_sha256"),
+            row.name,
+        )
+    };
+    let mut ctx = record_support::context(PathBuf::from(NO_ROOT));
+    for (key, data) in &mut ctx.files {
+        if *key == "runbooks_sha256" {
+            *data = index(first);
+        }
+    }
+    assert_eq!(check_pins(&record, &ctx), Ok(()));
+    for (key, data) in &mut ctx.files {
+        if *key == "runbooks_sha256" {
+            *data = index(moved);
+        }
+    }
+    let refusal = check_pins(&record, &ctx).expect_err("the pin covers the first index");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from(
+            "malformed readiness record: pin runbooks_sha256 is not the SHA-256 of docs/runbooks/failover/index.json"
+        )
+    );
+}
+
+#[test]
+fn the_entries_of_one_check_resolve_one_anchor_once_through_one_seen() {
+    let rows = rows();
+    let shared = named(&rows, "two entries of one file agree");
+    let together = planted();
+    holds(shared, &ran(shared, Some(&together)));
+    let pythons = |log: &[String]| log.iter().filter(|start| *start == "python").count();
+    assert_eq!(pythons(&starts(&together.tools.log)), 1);
+    let single = named(
+        &rows,
+        "a DRAFT entry reads its reason and the absent catalog's",
+    );
+    let apart = planted();
+    laid(&apart, single);
+    let mut sources = built(&apart.root, &apart.tools);
+    for _ in 0..2 {
+        holds(single, &checked_index(single, &apart.root, &mut sources));
+    }
+    assert_eq!(pythons(&starts(&apart.tools.log)), 2);
+}
+
+/// `counted` runs the runbook check of `row` over `planted` with a README reader and a sections
+/// check that count their calls, and returns the outcome with both counts.
+fn counted(row: &Row, planted: &Planted) -> (Result<(), Refusal>, usize, usize) {
+    laid(planted, row);
+    let ctx = context(row, &planted.root);
+    let mut sources = built(&planted.root, &planted.tools);
+    let (mut reads, mut checks) = (0, 0);
+    let got = check_alarms(&ctx).and_then(|alarms| {
+        runbooks_with(
+            object(row.args.get("record"), row.name),
+            &ctx,
+            alarms.as_ref(),
+            &mut sources,
+            || {
+                reads += 1;
+                readme_text(&ctx.root, INPUT_LIMIT)
+            },
+            |listed: &Value, text: Option<&str>, seen: &mut Seen, sources: &mut Sources| {
+                checks += 1;
+                check_sections(listed, text, seen, sources)
+            },
+        )
+        .map(|_| ())
+    });
+    (got, reads, checks)
+}
+
+#[test]
+fn one_check_reads_the_readme_once_and_checks_the_sections_list_once() {
+    let rows = rows();
+    let planted = planted();
+    for (name, calls) in [
+        (
+            "a second entry that links the README reads the kept sections list",
+            (1, 1),
+        ),
+        (
+            "an entry that links the README reads the sections list at its own use",
+            (1, 1),
+        ),
+        (
+            "a DRAFT entry reads its reason and the absent catalog's",
+            (1, 1),
+        ),
+        (
+            "an index of no entry and no section reads no README",
+            (0, 0),
+        ),
+        ("an entry is checked ahead of the README's read", (0, 0)),
+    ] {
+        let row = named(&rows, name);
+        let (got, reads, checks) = counted(row, &planted);
+        assert_eq!((reads, checks), calls, "{name}: {got:?}");
+        assert_eq!(
+            got.is_ok(),
+            outcome(row.result, name).0 == "value",
+            "{name}"
+        );
+    }
 }

@@ -56,15 +56,20 @@ fn texts<P: Piece>(items: impl IntoIterator<Item = P>) -> Text {
     ))
 }
 
-fn listed(row: &Value) -> bool {
+fn listed(row: &Value) -> Option<&Text> {
     let Value::Object(row) = row else {
-        return false;
+        return None;
     };
     let severe = matches!(
         row.get("severity"),
         Some(Value::String(severity)) if SEVERITIES.iter().any(|known| *severity == *known)
     );
-    row.get("id").is_some_and(filled) && severe && row.get("runbook").is_some_and(runbook_slug)
+    let shaped =
+        row.get("id").is_some_and(filled) && severe && row.get("runbook").is_some_and(runbook_slug);
+    match row.get("id") {
+        Some(Value::String(id)) if shaped => Some(id),
+        _ => None,
+    }
 }
 
 fn labelled(row: &Value) -> bool {
@@ -75,16 +80,6 @@ fn labelled(row: &Value) -> bool {
             Some(_) => false,
         },
         _ => false,
-    }
-}
-
-fn row_id(row: &Value) -> Option<&Text> {
-    match row {
-        Value::Object(row) => match row.get("id") {
-            Some(Value::String(id)) => Some(id),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -104,18 +99,23 @@ pub fn check_alarms(ctx: &Context) -> Result<Option<Object>, Refusal> {
         return Ok(None);
     };
     let rows = match recovery_packages::parse(data, &Text::from(CATALOG))? {
-        Value::Object(mut catalog) => match catalog.remove("rows") {
-            Some(Value::Array(rows)) if rows.iter().all(listed) => rows,
-            _ => return Err(Refusal::refused(Text::from(UNLISTED))),
-        },
-        _ => return Err(Refusal::refused(Text::from(UNLISTED))),
+        Value::Object(mut catalog) => catalog.remove("rows"),
+        _ => None,
     };
-    let count = rows.len();
+    let Some(Value::Array(rows)) = rows else {
+        return Err(Refusal::refused(Text::from(UNLISTED)));
+    };
+    let Some(ids) = rows
+        .iter()
+        .map(|row| listed(row).cloned())
+        .collect::<Option<Vec<Text>>>()
+    else {
+        return Err(Refusal::refused(Text::from(UNLISTED)));
+    };
+    let count = ids.len();
     let mut held = Object::new();
-    for row in rows {
-        if let Some(id) = row_id(&row).cloned() {
-            held.insert(id, row);
-        }
+    for (id, row) in ids.into_iter().zip(rows) {
+        held.insert(id, row);
     }
     need(
         held.len() == count,
@@ -225,30 +225,33 @@ fn words<'e>(entry: &'e Value, key: &str) -> Result<Vec<&'e Text>, Refusal> {
         .collect()
 }
 
-fn row_text<'r>(alarm: &Text, row: &'r Value, key: &str) -> Result<&'r Text, Refusal> {
+fn row_member<'r>(alarm: &Text, row: &'r Value, key: &str) -> Result<&'r Value, Refusal> {
     match row {
-        Value::Object(row) => match row.get(key) {
-            Some(Value::String(word)) => Ok(word),
-            _ => Err(Refusal::fault(text!(
-                "alarm row ",
-                alarm,
-                " holds no text ",
-                key
-            ))),
-        },
+        Value::Object(row) => row
+            .get(key)
+            .ok_or_else(|| Refusal::fault(text!("alarm row ", alarm, " holds no ", key))),
         _ => Err(Refusal::fault(text!("alarm row ", alarm, " is no object"))),
     }
 }
 
-/// `linked` maps each runbook slug the rows of `alarms` name to the sorted ids of those rows.
+/// `linked` maps each runbook the rows of `alarms` name to the sorted ids of those rows. A runbook
+/// that is a number, a boolean or null keys its rows under a text that starts with NUL, which no
+/// slug does, so those rows link no entry and their ids still count among the catalog's alarms.
 fn linked(alarms: &Object) -> Result<BTreeMap<Text, Vec<Text>>, Refusal> {
     let mut linked: BTreeMap<Text, Vec<Text>> = BTreeMap::new();
     for (alarm, row) in alarms.iter() {
-        let runbook = row_text(alarm, row, "runbook")?;
-        linked
-            .entry(runbook.clone())
-            .or_default()
-            .push(alarm.clone());
+        let key = match row_member(alarm, row, "runbook")? {
+            Value::String(runbook) => runbook.clone(),
+            Value::Array(_) | Value::Object(_) => {
+                return Err(Refusal::fault(text!(
+                    "alarm row ",
+                    alarm,
+                    " names its runbook by a list or an object"
+                )));
+            }
+            other => text!("\0", python::repr(other)),
+        };
+        linked.entry(key).or_default().push(alarm.clone());
     }
     for ids in linked.values_mut() {
         ids.sort();
@@ -271,9 +274,11 @@ fn kept<T: Clone>(
 /// `check_runbooks` returns each runbook index entry's status by id, the alarm cross-check's state and
 /// the runbooks gate's reasons under `runbooks`, for the index `ctx.files` holds under the pin
 /// `runbooks_sha256` and the alarm catalog's rows `alarms`, the rows [`check_alarms`] returns for
-/// `ctx`, `None` while the catalog is absent. Each entry passes through [`check_entry`] in list order
-/// with one [`Seen`] and `sources`, whose root is `ctx.root`; `sources` can start Git, Cargo, the
-/// lister and the Python command on the conditions [`check_entry`] states.
+/// `ctx`, `None` while the catalog is absent. Each entry of [`read_index`], whose parse bounds its
+/// nesting, passes through
+/// [`check_entry`] in list order with one [`Seen`] and `sources`. `ctx.root` and the root of `sources`
+/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo, the lister
+/// and the Python command on the conditions [`check_entry`] and [`check_sections`] state.
 /// [`readme_text`] reads the README at `ctx.root` and [`check_sections`] checks the index's sections
 /// list, each at most once: on first request or after entry processing for an index that holds an
 /// entry or a section. An entry with a stale reason reads `STALE`. The reasons are each stale reason,
@@ -290,51 +295,67 @@ fn kept<T: Clone>(
 /// for two entries of one file that differ in a member of [`SHARED`], and for the page rows whose
 /// runbook has no entry, their sentences joined by `; `. It returns [`Refusal::fault`] where
 /// `ctx.files` holds the pin's key zero times or more than once, where `record` holds no `pins`
-/// object with the member `alarms_sha256` while `alarms` is `Some`, and where an alarm row holds no
-/// text `runbook` or `severity`.
+/// object with the member `alarms_sha256` while `alarms` is `Some`, and where an alarm row is no
+/// object, holds no `runbook`, names its runbook by a list or an object, or, where its runbook has no
+/// entry, holds no `severity`.
 pub fn check_runbooks(
     record: &Object,
     ctx: &Context,
     alarms: Option<&Object>,
     sources: &mut Sources,
 ) -> Result<(Object, Text, Object), Refusal> {
+    runbooks_with(
+        record,
+        ctx,
+        alarms,
+        sources,
+        || readme_text(&ctx.root, INPUT_LIMIT),
+        check_sections,
+    )
+}
+
+fn runbooks_with(
+    record: &Object,
+    ctx: &Context,
+    alarms: Option<&Object>,
+    sources: &mut Sources,
+    mut read_readme: impl FnMut() -> Result<Option<String>, Refusal>,
+    mut check: impl FnMut(&Value, Option<&str>, &mut Seen, &mut Sources) -> Result<Sections, Refusal>,
+) -> Result<(Object, Text, Object), Refusal> {
+    debug_assert_eq!(sources.root(), ctx.root.as_path());
     let (entries, sections) = read_index(pinned(ctx, "runbooks_sha256")?)?;
     let linked = alarms.map(linked).transpose()?;
     let listing = !entries.is_empty() || !sections.is_empty();
     let sections = Value::Array(sections);
-    let (mut readme, mut checked): (Option<Option<String>>, Option<Sections>) = (None, None);
-    let read_readme = || readme_text(&ctx.root, INPUT_LIMIT);
+    let (mut readme, mut held): (Option<Option<String>>, Option<Sections>) = (None, None);
     let mut seen = Seen::default();
-    let mut read = Vec::with_capacity(entries.len());
+    let mut checked: Vec<(&Value, Option<Text>)> = Vec::with_capacity(entries.len());
+    let mut by_file = BTreeMap::new();
     for entry in &entries {
-        read.push(check_entry(
+        let (why, content) = check_entry(
             entry,
             linked.as_ref(),
             &ctx.root,
-            || kept(&mut readme, read_readme),
+            || kept(&mut readme, &mut read_readme),
             |text: Option<&str>, seen: &mut Seen, sources: &mut Sources| {
-                kept(&mut checked, || {
-                    check_sections(&sections, text, seen, sources)
-                })
+                kept(&mut held, || check(&sections, text, seen, sources))
             },
             &mut seen,
             sources,
-        )?);
-    }
-    if listing && checked.is_none() {
-        let text = kept(&mut readme, read_readme)?;
-        kept(&mut checked, || {
-            check_sections(&sections, text.as_deref(), &mut seen, sources)
-        })?;
-    }
-    let (whys, contents): (Vec<Option<Text>>, Vec<String>) = read.into_iter().unzip();
-    let mut by_file = BTreeMap::new();
-    for (entry, content) in entries.iter().zip(contents) {
+        )?;
         by_file.insert(word(entry, "file")?.clone(), content);
+        checked.push((entry, why));
+    }
+    if listing && held.is_none() {
+        let text = match readme {
+            Some(text) => text,
+            None => read_readme()?,
+        };
+        check(&sections, text.as_deref(), &mut seen, sources)?;
     }
     let needs = live_rungs(&entries, &by_file, alarms)?;
     let mut statuses = Object::new();
-    for (entry, why) in entries.iter().zip(&whys) {
+    for (entry, why) in &checked {
         let status = match why {
             Some(_) => Value::String(Text::from("STALE")),
             None => member(entry, "status")?.clone(),
@@ -345,7 +366,7 @@ pub fn check_runbooks(
         Text::from("a runbook id repeats")
     })?;
     shared(&entries)?;
-    let open_reasons = reasons(&entries, &whys, &needs)?;
+    let open_reasons = reasons(&checked, &needs)?;
     let (cross_check, open_reasons) =
         crossed(record, alarms, &statuses, entries.len(), open_reasons)?;
     let mut open = Object::new();
@@ -384,17 +405,16 @@ fn shared(entries: &[Value]) -> Result<(), Refusal> {
 }
 
 fn reasons(
-    entries: &[Value],
-    whys: &[Option<Text>],
+    checked: &[(&Value, Option<Text>)],
     needs: &BTreeMap<Text, Text>,
 ) -> Result<Vec<Text>, Refusal> {
-    let mut reasons: Vec<Text> = whys.iter().flatten().cloned().collect();
-    for entry in entries {
+    let mut reasons: Vec<Text> = checked.iter().filter_map(|(_, why)| why.clone()).collect();
+    for (entry, _) in checked {
         if *word(entry, "status")? == "DRAFT" {
             reasons.push(text!("runbook ", word(entry, "id")?, " is DRAFT"));
         }
     }
-    for (entry, why) in entries.iter().zip(whys) {
+    for (entry, why) in checked {
         if *word(entry, "status")? == "VERIFIED WITH LIMITATIONS" && why.is_none() {
             reasons.push(text!(
                 "runbook ",
@@ -404,7 +424,7 @@ fn reasons(
             ));
         }
     }
-    for (entry, why) in entries.iter().zip(whys) {
+    for (entry, why) in checked {
         let (id, status) = (word(entry, "id")?, word(entry, "status")?);
         if *status == "DRAFT" || why.is_some() {
             continue;
@@ -426,7 +446,7 @@ fn reasons(
             " before the first writable wave"
         ));
     }
-    if entries.is_empty() {
+    if checked.is_empty() {
         reasons.push(Text::from("the runbook index holds no entry"));
     }
     Ok(reasons)
@@ -462,17 +482,21 @@ fn crossed(
     }
     let mut missing = Vec::new();
     for (alarm, row) in alarms.iter() {
-        let runbook = row_text(alarm, row, "runbook")?;
-        if statuses.get_text(runbook).is_none() {
-            let severity = row_text(alarm, row, "severity")?;
+        let runbook = row_member(alarm, row, "runbook")?;
+        let entered = match runbook {
+            Value::String(runbook) => statuses.get_text(runbook).is_some(),
+            _ => false,
+        };
+        if !entered {
+            let severity = row_member(alarm, row, "severity")?;
             missing.push((
                 severity,
                 text!(
-                    severity,
+                    python::str_of(severity),
                     " alarm ",
                     alarm,
                     " names runbook ",
-                    runbook,
+                    python::str_of(runbook),
                     ", which has no index entry"
                 ),
             ));
@@ -480,7 +504,7 @@ fn crossed(
     }
     let paged: Vec<&Text> = missing
         .iter()
-        .filter(|(severity, _)| **severity == "page")
+        .filter(|(severity, _)| matches!(severity, Value::String(severity) if *severity == "page"))
         .map(|(_, why)| why)
         .collect();
     need_index(paged.is_empty(), || Text::join("; ", paged.iter().copied()))?;
@@ -503,9 +527,9 @@ fn crossed(
 /// them. The sources come from [`check_sections`] over the sections list of the index at the path of
 /// the pin `runbooks_sha256`, which [`optional_file`] reads under [`INPUT_LIMIT`], with a new
 /// [`Seen`]. After reading the runbook, `entry_digest` reads the README only if the runbook cites
-/// anchors. It reads the index only after all cited anchors resolve. `sources` reads the repository
-/// at its own root, which the caller keeps equal to `root`, and can start Git, Cargo, the lister and
-/// the Python command on the conditions [`check_sections`] states.
+/// anchors. It reads the index only after all cited anchors resolve. `root` and the root of `sources`
+/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo, the lister
+/// and the Python command on the conditions [`check_sections`] states.
 ///
 /// # Errors
 ///
@@ -513,6 +537,7 @@ fn crossed(
 /// [`readme_text`], [`optional_file`], [`read_index`], [`check_sections`] and [`rested_digest`]. It
 /// returns [`Refusal::refused`] naming the missing anchors where a cited README anchor is missing.
 pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
+    debug_assert_eq!(sources.root(), root);
     let (data, content) = runbook_file(path, path, root, INPUT_LIMIT)?;
     let cited = cited_anchors(&content)?;
     if cited.is_empty() {
@@ -532,12 +557,10 @@ pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<S
             unresolved(readme.as_deref(), "the README does not hold")
         )));
     }
-    let pin = PINS.iter().find(|(key, _, _)| *key == "runbooks_sha256");
-    let Some(&(_, index_path, _)) = pin else {
-        return Err(Refusal::fault(Text::from(
-            "the pins table holds no runbooks_sha256",
-        )));
-    };
+    let &(_, index_path, _) = PINS
+        .iter()
+        .find(|(key, _, _)| *key == "runbooks_sha256")
+        .expect("PINS holds the pin runbooks_sha256");
     let index = optional_file(root, index_path, INPUT_LIMIT)?;
     let (_, sections) = read_index(index.as_deref())?;
     let found = check_sections(
@@ -555,4 +578,4 @@ pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<S
 
 #[cfg(test)]
 #[path = "runbooks_tests.rs"]
-mod tests;
+pub(crate) mod tests;
