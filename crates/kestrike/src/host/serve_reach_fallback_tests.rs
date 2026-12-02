@@ -658,3 +658,36 @@ fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
         "negative control: a lineage arm with no final read carries the bump's read, one version behind"
     );
 }
+
+#[test]
+fn a_takeover_returns_the_read_of_its_last_tenure_check() {
+    use crate::failover::restart::tests as restart_tests;
+    use crate::failover::takeover::tests as takeover_tests;
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::MemLog;
+    let run = |at: usize| {
+        let store = restart_tests::store(takeover_tests::shard_record(), takeover_tests::with_c());
+        let reads = Rc::new(std::cell::Cell::new(0));
+        let moving = Moving {
+            inner: store.clone(),
+            reads: Rc::clone(&reads),
+            at,
+        };
+        let mut client = Client::open(moving, MemLog::default()).expect("a client");
+        let reservation = takeover_tests::a_holds_c_registered();
+        let mut card = takeover_tests::Card::new(takeover_tests::c_pair(), &reservation);
+        let taken = takeover_tests::takeover_of(&store, takeover_tests::c_host())
+            .run(&mut client, &takeover_tests::stored_c(), &mut card)
+            .expect("the takeover");
+        let carried = (taken.read().version(), *taken.read().value());
+        (reads.get(), carried, shard_now(&store), commits(&store))
+    };
+    let (reads, carried, stored, plain) = run(0);
+    assert_eq!(carried, stored);
+    let (again, carried, stored, moved) = run(reads);
+    assert_eq!((again, moved), (reads, plain + 1));
+    assert_eq!(
+        carried, stored,
+        "the takeover returns the read behind the move, one version past its own commit"
+    );
+}
