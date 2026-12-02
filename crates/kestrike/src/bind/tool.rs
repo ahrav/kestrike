@@ -19,33 +19,38 @@
 //! opened for the tool's PID before the wait: the tool held its PID from
 //! the spawn to that wait, so the descriptor opened in between names it. A
 //! wait that returns the tool's status settles the tool as reaped. A wait
-//! error such as `ECHILD`, or an open or a signal refused with `ESRCH`,
-//! settles it as released, as the kernel releases every exited child of a
-//! process that ignores `SIGCHLD`. The runner's signals and waits for a
-//! tool end once it is settled. It sends an unsettled tool `SIGKILL`
-//! through the confirmed descriptor. Where the kernel refused the descriptor for
-//! another cause, the runner repeats the open with its confirming wait at
-//! each point that needs the descriptor, and where the open is refused
-//! again it signals the tool by PID directly behind a wait that found the
-//! tool running.
+//! that fails with `ECHILD`, or an open or a signal that fails with
+//! `ESRCH`, settles it as released, as the kernel releases every exited
+//! child of a process that ignores `SIGCHLD`. The runner's signals and
+//! waits for a tool end once it is settled. The runner sends an unsettled
+//! tool `SIGKILL` through the confirmed descriptor. Where the open of the
+//! descriptor or the signal through it fails with an error other than
+//! `ESRCH`, the runner signals the tool by PID only where the wait
+//! immediately before that signal found the tool running: it repeats a
+//! failed open with its confirming wait at each point that needs the
+//! descriptor, and after a failed signal it waits once through the
+//! descriptor.
 //!
 //! The run's wait for a tool's exit and the stop's wait for its reap each
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
 //! readable once the tool has exited, so each ends at the exit or at its
 //! bound. Each wait for a tool with a confirmed descriptor goes through it
-//! (`waitid` with `P_PIDFD`), and only an exit or a death settles the tool.
-//! The drop's reap of a killed tool blocks in `waitid` until the exit. A
-//! signal the kernel refuses for another cause than `ESRCH` finds the tool
-//! still alive: the stop then awaits the tool's own exit for the cleanup
-//! bound, and the drop blocks until that exit.
+//! (`waitid` with `P_PIDFD`, which sets the module's kernel floor at Linux
+//! 5.4), and only an exit or a death report settles the tool. The drop's
+//! reap of a killed tool blocks in `waitid` until the exit. A wait that
+//! fails with an error other than `ECHILD` leaves the tool unsettled and
+//! ends the run or the stop with that error. That error ends the runner's
+//! waits for the tool, and a later signal goes through a descriptor
+//! confirmed before the failure. A signal that fails by descriptor and by
+//! PID ends the stop with the signal's error and ends the drop ahead of its
+//! reap.
 //!
-//! Three cases stay open under an ignored `SIGCHLD`. A second child of the
-//! same process that takes a released PID between the spawn and the
-//! confirming wait passes the confirmation. Where the descriptor is refused
-//! for another cause, a tool that ends between the confirming wait and its
-//! signal is named by a released PID. On a kernel before Linux 5.4 the waits
-//! go by PID, so a wait behind the tool's release can name a second child
-//! that took its PID.
+//! Under an ignored `SIGCHLD`, a second child of the same process that
+//! takes the tool's released PID between the spawn and the confirming wait
+//! passes the confirmation. If the tool exits after the wait ahead of a
+//! signal by PID reports it running, the runner signals the released PID.
+//! If the kernel has reassigned that PID, the signal targets the new
+//! process.
 //!
 //! A stopped tool may already have changed host state. The refusal leaves
 //! that state as the tool left it, and the caller reconciles it under the
@@ -94,9 +99,7 @@ pub(crate) enum Bound {
 /// A tool killed for passing `bound`: its PID, and whether its reap
 /// completed within the cleanup bound. Its effect on the host is unknown.
 /// A tool the kernel released before the stop's signal reached it also
-/// reads as killed with its reap incomplete. Where the signal fails with an
-/// error other than `ESRCH`, the tool also reads as killed, and its reap as
-/// complete only where a wait returns its status within the cleanup bound.
+/// reads as killed with its reap incomplete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stopped {
     pub(crate) pid: u32,
@@ -163,11 +166,27 @@ enum Process {
     /// The open's error, for a cause other than `ESRCH`, where the wait
     /// behind it found the tool running.
     Refused(io::Error),
+    /// The error, other than `ECHILD`, of a wait for the tool. The variant
+    /// carries a descriptor only if the runner had confirmed it before that
+    /// wait. The runner's waits for the tool end here.
+    Unwaited(Option<OwnedFd>, io::Error),
     /// The status a wait returned.
     Reaped(ExitStatus),
-    /// The error of the wait that failed, or of an open or a signal refused
-    /// with `ESRCH`. The runner's signals and waits for the tool end here.
+    /// The `ECHILD` of a wait, or the `ESRCH` of an open or a signal. The
+    /// runner's signals and waits for the tool end here.
     Released(io::Error),
+}
+
+impl Process {
+    fn unwaited(&mut self, error: io::Error) {
+        let confirmed = match std::mem::replace(self, Process::Unwaited(None, error)) {
+            Process::Confirmed(descriptor) => Some(descriptor),
+            _ => None,
+        };
+        if let Process::Unwaited(descriptor, _) = self {
+            *descriptor = confirmed;
+        }
+    }
 }
 
 /// A tool's input and the write of it to the tool's standard input.
@@ -265,8 +284,8 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
 
 impl Running {
     /// `child`, spawned just now: reads the deadline's start instant, then
-    /// opens a PID file descriptor for the tool's PID and confirms it by a
-    /// wait that does not block.
+    /// opens a PID file descriptor for the tool's PID and waits once without
+    /// blocking. A wait that finds the tool running confirms the descriptor.
     pub(crate) fn new(child: Child) -> Self {
         let started = Instant::now();
         let process = confirm(&child);
@@ -317,8 +336,8 @@ impl Running {
     /// `Other` with the captured standard error for a nonzero exit, the
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
-    /// an output past its bound, or a `pidfd_open`, `poll`, `fcntl` or wait
-    /// error.
+    /// an output past its bound, or a `pidfd_open`, `poll`, `fcntl`, wait or
+    /// signal error.
     pub(crate) fn run(&mut self) -> io::Result<String> {
         let deadline = self.started + LIMITS.total;
         let tool = self.tool.as_mut().ok_or(io::ErrorKind::Other)?;
@@ -344,16 +363,24 @@ impl Running {
     /// Kills the tool for passing `bound`, awaits its reap for the cleanup
     /// bound, and returns the refusal recording both. A tool already
     /// settled gets no signal and no wait: a reaped one reads as reaped and
-    /// a released one as unreaped. A wait that fails records the reap as
-    /// incomplete, and so does a repeated open of the descriptor refused
-    /// again behind a kill by PID.
+    /// a released one as unreaped. A wait that fails with `ECHILD` records
+    /// the reap as incomplete, and so does a repeated open of the descriptor
+    /// refused after a kill by PID.
     fn stop(&mut self, bound: Bound) -> io::Error {
         let Some(mut tool) = self.tool.take() else {
             return io::ErrorKind::Other.into();
         };
-        if !tool.settled() && tool.terminate() {
-            let until = Instant::now() + LIMITS.cleanup;
-            let _ended = tool.exit(until);
+        if !tool.settled() {
+            if let Err(error) = tool.terminate() {
+                return error;
+            }
+            if !tool.settled() {
+                let until = Instant::now() + LIMITS.cleanup;
+                let _ended = tool.exit(until);
+            }
+            if let Process::Unwaited(_, error) = &tool.process {
+                return again(error);
+            }
         }
         Stopped {
             pid: tool.child.id(),
@@ -368,10 +395,8 @@ impl Drop for Running {
     fn drop(&mut self) {
         if let Some(mut tool) = self.tool.take()
             && !tool.settled()
-            && tool.terminate()
+            && tool.terminate().is_ok()
         {
-            drop(tool.child.stdin.take());
-            self.input.pipe = None;
             tool.reap();
         }
     }
@@ -383,43 +408,53 @@ impl Tool {
         matches!(self.process, Process::Reaped(_) | Process::Released(_))
     }
 
-    /// Waits for the unsettled tool once without blocking, and settles it
-    /// on a returned status or a failed wait.
     fn settle_if_exited(&mut self) {
-        let descriptor = match &self.process {
-            Process::Confirmed(descriptor) => Some(descriptor),
-            _ => None,
+        let waited = match &self.process {
+            Process::Confirmed(descriptor) => wait(&self.child, Some(descriptor), false),
+            _ => return,
         };
-        if let Some(settled) = settled_by(wait(&self.child, descriptor, false)) {
-            self.process = settled;
+        match settled_by(waited) {
+            Ok(None) => {}
+            Ok(Some(settled)) => self.process = settled,
+            Err(error) => self.process.unwaited(error),
         }
     }
 
-    /// Whether a wait for the tool's exit may follow: false where the tool
-    /// was settled or the signal failed with `ESRCH`.
-    fn terminate(&mut self) -> bool {
+    fn terminate(&mut self) -> io::Result<()> {
         debug_assert!(!self.settled(), "a settled tool gets no signal");
         if let Process::Refused(_) = self.process {
             self.process = confirm(&self.child);
         }
-        let sent = match &self.process {
-            Process::Confirmed(descriptor) => signal(descriptor),
+        let mut sent = match &self.process {
+            Process::Confirmed(descriptor) | Process::Unwaited(Some(descriptor), _) => {
+                signal(descriptor)
+            }
             Process::Refused(_) => kill_by_pid(&mut self.child),
-            Process::Reaped(_) | Process::Released(_) => return false,
+            Process::Unwaited(None, error) => return Err(again(error)),
+            Process::Reaped(_) | Process::Released(_) => return Ok(()),
         };
+        if matches!(self.process, Process::Confirmed(_)) && refused(&sent) {
+            self.settle_if_exited();
+            sent = match &self.process {
+                Process::Confirmed(_) => kill_by_pid(&mut self.child),
+                Process::Unwaited(_, error) => Err(again(error)),
+                _ => return Ok(()),
+            };
+        }
         match sent {
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
                 self.process = Process::Released(error);
-                false
+                Ok(())
             }
-            Ok(()) | Err(_) => true,
+            sent => sent,
         }
     }
 
     fn reap(&mut self) {
         let descriptor = match &self.process {
             Process::Confirmed(descriptor) => Some(descriptor),
-            _ => None,
+            Process::Refused(_) => None,
+            Process::Unwaited(..) | Process::Reaped(_) | Process::Released(_) => return,
         };
         let _reaped = wait(&self.child, descriptor, true);
     }
@@ -439,13 +474,15 @@ impl Tool {
         match self.process {
             Process::Confirmed(_) => self.settle_if_exited(),
             Process::Refused(_) => self.process = confirm(&self.child),
-            Process::Reaped(_) | Process::Released(_) => {}
+            Process::Unwaited(..) | Process::Reaped(_) | Process::Released(_) => {}
         }
         loop {
             let exited = match &self.process {
                 Process::Confirmed(descriptor) => descriptor.as_raw_fd(),
                 Process::Reaped(status) => return Ok(Some(*status)),
-                Process::Refused(error) | Process::Released(error) => return Err(again(error)),
+                Process::Refused(error)
+                | Process::Unwaited(_, error)
+                | Process::Released(error) => return Err(again(error)),
             };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -453,7 +490,7 @@ impl Tool {
             }
             let [exited] = poll([(Some(exited), libc::POLLIN)], left)?;
             self.settle_if_exited();
-            if exited && !self.settled() {
+            if exited && matches!(self.process, Process::Confirmed(_)) {
                 // The kernel reports a traced child's exit here before its
                 // tracer releases the status, and the descriptor stays
                 // readable until then.
@@ -606,33 +643,47 @@ fn poll<const N: usize>(
 /// of it.
 fn confirm(child: &Child) -> Process {
     let opened = pidfd(child);
-    if let Some(settled) = settled_by(wait(child, None, false)) {
-        return settled;
-    }
-    match opened {
-        Ok(descriptor) => Process::Confirmed(descriptor),
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Process::Released(error),
-        Err(error) => Process::Refused(error),
+    match settled_by(wait(child, None, false)) {
+        Ok(Some(settled)) => settled,
+        Err(error) => Process::Unwaited(None, error),
+        Ok(None) => match opened {
+            Ok(descriptor) => Process::Confirmed(descriptor),
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Process::Released(error),
+            Err(error) => Process::Refused(error),
+        },
     }
 }
 
-fn settled_by(waited: io::Result<Option<ExitStatus>>) -> Option<Process> {
+fn settled_by(waited: io::Result<Option<ExitStatus>>) -> io::Result<Option<Process>> {
     match waited {
-        Ok(Some(status)) => Some(Process::Reaped(status)),
-        Ok(None) => None,
-        Err(error) => Some(Process::Released(error)),
+        Ok(Some(status)) => Ok(Some(Process::Reaped(status))),
+        Ok(None) => Ok(None),
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
+            Ok(Some(Process::Released(error)))
+        }
+        Err(error) => Err(error),
     }
 }
 
-/// A descriptor of `child`'s process, which `poll` reports readable once
-/// that process has exited. `pidfd_open` needs Linux 5.3 or later.
+fn refused(sent: &io::Result<()>) -> bool {
+    matches!(sent, Err(error) if error.raw_os_error() != Some(libc::ESRCH))
+}
+
+/// A descriptor of the process that holds `child`'s PID at the call, which
+/// `poll` reports readable once that process has exited. `pidfd_open` needs
+/// Linux 5.3 or later.
 fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
     // memory.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
+    let refused = (fd < 0).then(io::Error::last_os_error);
+    #[cfg(test)]
+    record(Act::Open {
+        opened: refused.is_none(),
+    });
+    if let Some(error) = refused {
+        return Err(error);
     }
     let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
     // SAFETY: `fd` is the open descriptor `pidfd_open` just returned, which
@@ -644,7 +695,7 @@ fn pidfd(child: &Child) -> io::Result<OwnedFd> {
 /// `pidfd_open` needs.
 fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
-    record(|acts| acts.descriptor_signals = acts.descriptor_signals.saturating_add(1));
+    record(Act::Signal(By::Descriptor));
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
     // absent. `descriptor` is a PID file descriptor the caller owns across
@@ -664,55 +715,54 @@ fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Linux kernels before 5.4 return `EINVAL` for a wait through the
-/// descriptor (`P_PIDFD`), and the wait then goes by PID. On a stop, trace
-/// or continue report, `wait` waits again if `block` is true and returns
-/// `Ok(None)` otherwise.
 fn wait(
     child: &Child,
     descriptor: Option<&OwnedFd>,
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
+    let waited = exited(child, descriptor, block);
     #[cfg(test)]
-    record(|acts| acts.waits = acts.waits.saturating_add(1));
+    record(Act::Wait {
+        by: descriptor.map_or(By::Pid, |_| By::Descriptor),
+        block,
+        found: match &waited {
+            Ok(None) => Found::Running,
+            Ok(Some(_)) => Found::Exited,
+            Err(error) => Found::Failed(error.raw_os_error()),
+        },
+    });
+    waited
+}
+
+fn exited(
+    child: &Child,
+    descriptor: Option<&OwnedFd>,
+    block: bool,
+) -> io::Result<Option<ExitStatus>> {
     let options = if block {
         libc::WEXITED
     } else {
         libc::WEXITED | libc::WNOHANG
     };
-    let mut through = descriptor;
+    let (kind, id) = match descriptor {
+        Some(descriptor) => (
+            libc::P_PIDFD,
+            libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?,
+        ),
+        None => (libc::P_PID, child.id()),
+    };
     loop {
-        let (kind, id) = match through {
-            Some(descriptor) => (
-                libc::P_PIDFD,
-                libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?,
-            ),
-            None => (libc::P_PID, child.id()),
-        };
         let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
         // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
         // `waitid` writes only to it. A descriptor in `id` is one the caller
         // owns across the call.
         let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
-        let error = (waited < 0).then(io::Error::last_os_error);
-        #[cfg(test)]
-        if through.is_some()
-            && !matches!(
-                error.as_ref().and_then(io::Error::raw_os_error),
-                Some(libc::EINVAL | libc::EINTR)
-            )
-        {
-            record(|acts| acts.descriptor_waits = acts.descriptor_waits.saturating_add(1));
-        }
-        if let Some(error) = error {
-            match error.raw_os_error() {
-                Some(libc::EINTR) => continue,
-                Some(libc::EINVAL) if through.is_some() => {
-                    through = None;
-                    continue;
-                }
-                _ => return Err(error),
+        if waited < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
             }
+            return Err(error);
         }
         // SAFETY: `info` was zeroed, and `waitid` filled it or left it so.
         let info = unsafe { info.assume_init() };
@@ -745,7 +795,7 @@ fn exit_status(code: libc::c_int, status: libc::c_int) -> Option<ExitStatus> {
 
 fn kill_by_pid(child: &mut Child) -> io::Result<()> {
     #[cfg(test)]
-    record(|acts| acts.pid_signals = acts.pid_signals.saturating_add(1));
+    record(Act::Signal(By::Pid));
     child.kill()
 }
 
@@ -756,28 +806,42 @@ fn again(error: &io::Error) -> io::Error {
     )
 }
 
+/// Each `Act` records a runner operation on the tool process in the calling
+/// thread's log.
 #[cfg(test)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Acts {
-    pub(crate) pid_signals: u32,
-    pub(crate) descriptor_signals: u32,
-    pub(crate) waits: u32,
-    pub(crate) descriptor_waits: u32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Act {
+    Open { opened: bool },
+    Wait { by: By, block: bool, found: Found },
+    Signal(By),
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    Pid,
+    Descriptor,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Found {
+    Running,
+    Exited,
+    Failed(Option<i32>),
 }
 
 #[cfg(test)]
 thread_local! {
-    static ACTS: std::cell::Cell<Acts> = std::cell::Cell::default();
+    static ACTS: std::cell::RefCell<Vec<Act>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
-pub(crate) fn acts() -> Acts {
-    ACTS.get()
+pub(crate) fn acts() -> Vec<Act> {
+    ACTS.take()
 }
 
 #[cfg(test)]
-fn record(count: impl FnOnce(&mut Acts)) {
-    let mut acts = ACTS.get();
-    count(&mut acts);
-    ACTS.set(acts);
+fn record(act: Act) {
+    ACTS.with_borrow_mut(|acts| acts.push(act));
 }

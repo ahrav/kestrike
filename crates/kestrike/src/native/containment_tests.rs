@@ -381,6 +381,28 @@ fn end_if_running(child: &mut Child) {
 }
 
 #[test]
+fn a_helper_s_drop_ends_a_running_child_and_sends_a_released_one_no_signal() {
+    use crate::bind::tool_tests::{await_release, forbid, spawn_released_at_exit, spawn_sh};
+    crate::exact_child::run(
+        "native::containment_tests::a_helper_s_drop_ends_a_running_child_and_sends_a_released_one_no_signal",
+        Duration::from_secs(60),
+        || {
+            let running = spawn_sh("exec sleep 60");
+            let pid = running.id();
+            drop(Reaped(running));
+            await_release(pid);
+
+            let mut released = spawn_released_at_exit("read line");
+            let pid = released.id();
+            drop(released.stdin.take());
+            await_release(pid);
+            forbid(libc::SYS_kill);
+            drop(Reaped(released));
+        },
+    );
+}
+
+#[test]
 fn a_parked_child_whose_parent_closed_its_pipes_exits_at_its_own_deadline() {
     // The child's setup, from its start to `retained`, took 0.08 s at a load average of 115; the deadline
     // leaves it ten seconds, so a loaded host still parks the child before the deadline fires.
