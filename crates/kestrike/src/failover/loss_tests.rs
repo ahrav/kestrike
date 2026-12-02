@@ -729,6 +729,24 @@ pub(crate) mod single_reach {
                 false,
             ),
             (
+                "a lost volume judged beside an earlier attempt retains",
+                attached,
+                lost_alone(&ShardRecord {
+                    attempts: attached.attempts - 1,
+                    ..attached
+                }),
+                false,
+            ),
+            (
+                "a lost volume judged beside another owner retains",
+                attached,
+                lost_alone(&ShardRecord {
+                    owner: crate::failover::records::Host::new(99).unwrap(),
+                    ..attached
+                }),
+                false,
+            ),
+            (
                 "lost volume on instance retains",
                 instance,
                 lost(&instance, 0),

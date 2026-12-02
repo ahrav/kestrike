@@ -43,7 +43,9 @@ exit B has no volume to activate. Its generation changes by one rule and one wri
 - the completed state `stopped` or `terminated` of the instance and execution incarnation that the record's
   binding names, on `Instance` reach;
 - the lost state of the active volume behind a complete loss run, with no shard unread and no other volume of the
-  zone impaired or lost, on `Attached` reach.
+  zone impaired or lost, on `Attached` reach, where the judgement is made beside the record's generation, owner
+  and attempts. A judgement made ahead of an owner's bump is void for the bumped record; a later observation that
+  still sees the volume lost can provision against it.
 
 Every other evidence retains the tenure: `stopping`, `shutting-down`, silence, absence from a listing, another
 instance or incarnation, a record with no binding under the ended-instance form, an outcome under no label or a

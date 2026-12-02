@@ -52,7 +52,8 @@
 //! - SINGLE-REACH-LOSS: [`single_reach`] returns [`Decision::Provision`] for a record of `Instance` or `Attached`
 //!   reach only on [`Evidence`] of three forms: `OtherDevice` or `BlankDevice` read by the record's own
 //!   `(g, owner, E)` under its committed label; `Stopped` or `Terminated` for the record's binding, on `Instance`
-//!   reach; and the loss of the active volume alone in its zone, on `Attached` reach.
+//!   reach; and loss of the active volume on `Attached` reach when a complete loss run reads every shard, finds
+//!   every other volume in the zone healthy, and the judgement's `(g, owner, E)` matches the record's.
 
 use std::marker::PhantomData;
 
@@ -176,6 +177,7 @@ enum Form {
     Volume {
         volume: VolumeId,
         others: usize,
+        tenure: Target,
     },
 }
 
@@ -227,6 +229,7 @@ impl Evidence {
             Self::of(Form::Volume {
                 volume: records.record.active,
                 others: judged.others,
+                tenure: Target::of(&records.record),
             })
         })
     }
@@ -260,9 +263,14 @@ pub fn single_reach(record: &ShardRecord, evidence: &Evidence) -> Decision {
                         .is_some_and(|held| held.instance == binding.instance));
             ended && bound
         }
-        (Reach::Attached, Form::Volume { volume, others }) => {
-            volume == record.active && others == 0
-        }
+        (
+            Reach::Attached,
+            Form::Volume {
+                volume,
+                others,
+                tenure,
+            },
+        ) => volume == record.active && others == 0 && Target::of(record) == tenure,
         _ => false,
     };
     match (lost, next(record)) {

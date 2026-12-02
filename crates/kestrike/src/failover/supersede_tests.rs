@@ -459,12 +459,28 @@ fn a_lost_volume_starts_the_next_generation_on_attached_reach_and_a_decider_behi
     let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
     assert_eq!(
         decider.supersede(shard(), lost_alone(&read), next),
-        Err(ReconcileError::Retry),
-        "the losing decider commits nothing and judges its evidence again"
+        Ok(Supersession::Retained),
+        "a judgement made beside the attempt ahead of the bump is void for the bumped record"
     );
     assert_eq!(commits(&store), before + 1, "the owner's bump alone");
-    assert_eq!(stored(&store).1.generation, read.generation);
+    assert_eq!(
+        reconciler(&store).supersede(shard(), lost_alone(&read), next),
+        Ok(Supersession::Retained),
+        "a second call with the same row"
+    );
+    assert_eq!(commits(&store), before + 1, "no write behind the bump");
+    let bumped = stored(&store).1;
+    assert_eq!(
+        (bumped.generation, bumped.attempts),
+        (read.generation, read.attempts + 1)
+    );
     assert!(!volume_held(&store, next.volume));
+    let observed = reconciler(&store).supersede(shard(), lost_alone(&bumped), next);
+    assert!(
+        matches!(observed, Ok(Supersession::Started(_))),
+        "a judgement made beside the bumped record still starts the successor: {observed:?}"
+    );
+    assert_eq!(stored(&store).1, expected(&bumped, next));
 }
 
 #[test]
