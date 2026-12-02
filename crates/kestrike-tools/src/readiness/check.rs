@@ -639,6 +639,12 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
 /// `check` propagates each check's refusals and faults. A missing `parent` in
 /// `ctx.context.acceptance`, a missing `digest` in that parent, or a missing `contract` when the
 /// digests are equal, is a fault.
+///
+/// # Panics
+///
+/// The caller builds `sources` and `ctx.context.root` over one absolute, resolved root;
+/// [`check_runbooks`] asserts in a debug build that `sources.root()` is that root, and panics where
+/// it differs.
 pub fn check(
     record: &Value,
     ctx: &Committed,
