@@ -677,6 +677,42 @@ pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {
     decoded_roots(store, root_layout(unit)).map(|root| root.map(|(_, root)| root.generation))
 }
 
+pub(crate) use super::recovery::Undecodable as RootRefusal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootProbe {
+    Root,
+    Refused(RootRefusal),
+    Unread,
+}
+
+pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
+    use super::recovery::{Area, Probe, Slot, probe};
+    let facts = facts(BUFFER);
+    let profile = super::device::PersistenceProfile::derive(&facts).ok();
+    let units = super::owner_fixture::PREFIX_UNITS;
+    let area = profile.and_then(|profile| Area::new(profile, units, facts.block_write).ok());
+    let slot = match slot {
+        0 => Slot::A,
+        1 => Slot::B,
+        _ => return RootProbe::Unread,
+    };
+    let media = store.borrow();
+    let block = area.as_ref().and_then(|area| {
+        let unit = usize::try_from(area.layout().unit).ok()?;
+        let at = usize::try_from(slot.block()).ok()?.checked_mul(unit)?;
+        Some((area, media.get(at..at.checked_add(unit)?)?))
+    });
+    let Some((area, block)) = block else {
+        return RootProbe::Unread;
+    };
+    match probe(Crc32c::detect(), area, block, slot, false) {
+        Probe::Decoded(Ok(_)) => RootProbe::Root,
+        Probe::Decoded(Err(refusal)) => RootProbe::Refused(refusal),
+        Probe::Read(_) => RootProbe::Unread,
+    }
+}
+
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
 pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
     fenced_over(covered, (0, 0))
