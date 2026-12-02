@@ -23,17 +23,25 @@ const EVIDENCE: &str = "the fault-injection evidence";
 
 const IDENTITY: &str = "the episode's identity";
 
+fn no_object(what: &str) -> Refusal {
+    Refusal::fault(text!(what, " is no object"))
+}
+
 fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
-        _ => Err(Refusal::fault(text!(what, " is no object"))),
+        _ => Err(no_object(what)),
     }
 }
 
-fn subscript<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a Value, Refusal> {
-    object(value, what)?
+fn member<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Value, Refusal> {
+    object
         .get(key)
         .ok_or_else(|| Refusal::fault(text!(what, " holds no ", key)))
+}
+
+fn subscript<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a Value, Refusal> {
+    member(object(value, what)?, key, what)
 }
 
 fn reads(value: &Value, text: &str) -> bool {
@@ -64,7 +72,8 @@ pub fn failed_injection(section: &Value) -> Result<bool, Refusal> {
 /// `lane_events` returns, in order, each member of each case's `observed` that is an object whose
 /// `kind` is `observed`. `section` is the lane receipt's section that holds `cases`. Where `cases`
 /// is no array it gives none, and a case that is no object, or whose `observed` is no array, gives
-/// none.
+/// none. `lane_events` clones each matching event, so callers keep `section` within
+/// [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -95,11 +104,13 @@ pub fn lane_events(section: &Value) -> Result<Vec<Value>, Refusal> {
 /// `witnessed` reads `start_ordinal` and `end_ordinal` from an `effect_window` object and uses
 /// null for both marks otherwise. An event stands past a mark where its `after` holds that mark
 /// under [`ROLE`], the controller's latest mark when the lane appended the event; the event's
-/// ordinal, the mark and the held mark must each satisfy `ordinal`, and the event's ordinal may be
-/// less than, equal to or greater than the mark. `witnessed` returns `false` when no `timeout` is
-/// past the start mark. Otherwise it returns `true` when the end mark exceeds the least such
-/// timeout ordinal and a `restored` is past the end mark, or when `stop_under_fault` exceeds that
-/// ordinal and equals the ordinal of a `stop` past the start mark.
+/// `ordinal`, the mark and the held mark are each a JSON integer that
+/// [`crate::hit_gate::integer`] accepts with no bounds given, and the event's ordinal may be less
+/// than, equal to or greater than the mark. `witnessed` returns `false` when no `timeout` is past
+/// the start mark. Otherwise it returns `true` when the end mark is such an integer above the
+/// least such timeout ordinal and a `restored` is past the end mark, or when `stop_under_fault` is
+/// such an integer above that ordinal and equals the ordinal of a `stop` past the start mark.
+/// `witnessed` reads the members of `events` regardless of their `kind`.
 ///
 /// # Errors
 ///
@@ -150,16 +161,17 @@ fn past<'a>(events: &[&'a Object], name: &str, mark: &Value) -> Vec<&'a Integer>
 /// [`python::truthy`]; a `hardware_manifest` that is no object or whose `sha256` differs from
 /// `ev.lane_manifest`; a `lane_receipt_sha256` that differs from `ev.identity.lane_sha256`; and a
 /// `profile_sha256` or `fis_profiles_sha256` that differs from the same field of `ev`. Each
-/// digest comparison uses [`python::equal`]. `held_doubts` reads missing section members as null.
-/// `section` and `ev` nest within [`crate::json::MAX_DEPTH`] levels.
+/// digest comparison uses [`python::equal`]. `held_doubts` reads missing section members as null,
+/// and an `observed` that is an empty text or object as no events. `section` and `ev` nest within
+/// [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
 /// `held_doubts` returns a fault when `section` is not an object; when `ev` is not an object or
 /// lacks `observed`, `identity`, `profile_sha256` or `fis_profiles_sha256`; when `ev` lacks
 /// `lane_manifest` and `section.hardware_manifest` is an object; when `observed` is a number, a
-/// boolean, null, or a text, array or object whose members [`witnessed`] refuses; and when
-/// `ev.identity` is not an object or lacks `lane_sha256`.
+/// boolean, null, a nonempty text or object, or an array with a member that is not an object; and
+/// when `ev.identity` is not an object or lacks `lane_sha256`.
 pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
     let fields = object(section, SECTION)?;
     let mut doubts = Vec::new();
@@ -170,9 +182,7 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
         Value::Array(events) => events.as_slice(),
         Value::String(text) if text.is_empty() => &[],
         Value::Object(members) if members.is_empty() => &[],
-        Value::String(_) | Value::Object(_) => {
-            return Err(Refusal::fault(text!(EVENT, " is no object")));
-        }
+        Value::String(_) | Value::Object(_) => return Err(no_object(EVENT)),
         _ => {
             return Err(Refusal::fault(Text::from(
                 "the evidence's observed events are no list",
@@ -202,33 +212,29 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
         ));
     }
     let identity = subscript(ev, "identity", EVIDENCE)?;
-    let bindings = [
-        (
-            "lane_receipt_sha256",
-            identity,
-            "lane_sha256",
-            IDENTITY,
+    if !python::equal(
+        got(fields, "lane_receipt_sha256"),
+        subscript(identity, "lane_sha256", IDENTITY)?,
+    ) {
+        doubts.push(Text::from(
             "names no SHA-256 of the lane receipt judged here",
-        ),
-        (
-            "profile_sha256",
-            ev,
-            "profile_sha256",
-            EVIDENCE,
+        ));
+    }
+    if !python::equal(
+        got(fields, "profile_sha256"),
+        subscript(ev, "profile_sha256", EVIDENCE)?,
+    ) {
+        doubts.push(Text::from(
             "names no digest of the pinned fault-injection profile",
-        ),
-        (
-            "fis_profiles_sha256",
-            ev,
-            "fis_profiles_sha256",
-            EVIDENCE,
+        ));
+    }
+    if !python::equal(
+        got(fields, "fis_profiles_sha256"),
+        subscript(ev, "fis_profiles_sha256", EVIDENCE)?,
+    ) {
+        doubts.push(Text::from(
             "names no SHA-256 of the pinned fault-injection manifest file",
-        ),
-    ];
-    for (key, holder, held, what, doubt) in bindings {
-        if !python::equal(got(fields, key), subscript(holder, held, what)?) {
-            doubts.push(Text::from(doubt));
-        }
+        ));
     }
     Ok(doubts)
 }
@@ -264,9 +270,9 @@ pub fn fis_grade(ev: Option<&Value>, revision: &Text) -> Result<Object, Refusal>
     let ev = ev.unwrap_or(&Value::Null);
     let section = subscript(ev, "episode", EVIDENCE)?;
     let identity = subscript(ev, "identity", EVIDENCE)?;
-    let status = subscript(section, "status", SECTION)?;
-    let verdict = subscript(section, "verdict", SECTION)?;
     let fields = object(section, SECTION)?;
+    let status = member(fields, "status", SECTION)?;
+    let verdict = member(fields, "verdict", SECTION)?;
     let grade = |grade: &str, reason: Text| Ok(graded(grade, reason, identity.clone()));
     if python::truthy(subscript(ev, "lane", EVIDENCE)?) {
         if let Some(stale) = bound(ev, revision, Some(identity))? {
