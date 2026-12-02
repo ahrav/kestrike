@@ -1286,6 +1286,125 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
     assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
 }
 
+#[path = "../tests/links/deadline.rs"]
+mod deadline;
+
+fn cited_text(label: &str) -> (Scratch, std::path::PathBuf) {
+    let scratch = Scratch::new(label);
+    let path = scratch.0.join("cited.txt");
+    fs::write(&path, "one\n").expect("the cited file is written");
+    (scratch, path)
+}
+
+/// A `..` after `docs/loop` cannot bypass the loop: the walk must resolve `docs/loop` before it can
+/// visit the parent.
+#[test]
+fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("links-resolve");
+    let root = scratch.0.join("root");
+    fs::create_dir_all(root.join("docs")).expect("the tree is made");
+    fs::write(scratch.0.join("outside.txt"), "one\n").expect("the outside file is written");
+    fs::write(root.join("docs/in.txt"), "one\n").expect("the inside file is written");
+    symlink("loop", root.join("docs/loop")).expect("the loop is made");
+    symlink(scratch.0.join("outside.txt"), root.join("docs/out.txt")).expect("the link is made");
+    symlink("loop/../out.txt", root.join("docs/via-out.txt")).expect("the link is made");
+    symlink("loop/../in.txt", root.join("docs/via-in.txt")).expect("the link is made");
+    symlink("in.txt", root.join("docs/direct.txt")).expect("the link is made");
+    let inside = Some(root.join("docs/in.txt"));
+    let rows = [
+        ("docs/via-out.txt", false, None),
+        ("docs/via-in.txt", false, None),
+        ("docs/out.txt", true, None),
+        ("docs/direct.txt", true, inside.clone()),
+        ("docs/in.txt", true, inside),
+    ];
+    for (cited, whole, resolved) in rows {
+        let walked = crate::paths::walks_whole(root.join(cited).as_os_str().as_bytes());
+        assert_eq!(walked.expect("the path is walked"), whole, "{cited}");
+        let found = super::anchor::resolved_under(&root, &Text::from(cited));
+        assert_eq!(found, resolved, "{cited}");
+    }
+}
+
+/// `path.is_file()` succeeds before the writerless FIFO takes the name. The open pins the FIFO,
+/// finds no regular file and returns before the deadline. In the control, `opened` returns the
+/// original file's text.
+#[test]
+fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
+    use super::anchor::{Opened, opened};
+    use crate::red_green::evidence::tests::mkfifo;
+    for swapped in [true, false] {
+        let (scratch, path) = cited_text("links-swap");
+        assert!(path.is_file(), "the name passes the test by name");
+        let fifo = scratch.0.join("fifo");
+        mkfifo(&fifo);
+        if swapped {
+            fs::rename(&fifo, &path).expect("the FIFO takes the name");
+        }
+        let waited_on = if swapped { &path } else { &fifo };
+        let (read, released) = deadline::within(waited_on, || opened(&path));
+        assert!(
+            !released,
+            "{swapped}: the open returns within {:?} with no writer on the FIFO",
+            deadline::DEADLINE
+        );
+        let expected = if swapped {
+            Opened::NoFile
+        } else {
+            Opened::Text("one\n".to_owned())
+        };
+        assert_eq!(read, expected, "{swapped}");
+    }
+}
+
+/// After `pinned` returns, a writerless FIFO or a second regular file takes the cited name.
+/// `read_through` returns the original text. A fresh `opened` call returns `Opened::NoFile` for the
+/// FIFO or `Opened::Text` containing the replacement file's text.
+#[test]
+fn the_read_through_a_pin_is_of_the_pinned_file_whatever_takes_its_name() {
+    use super::anchor::{Opened, opened, pinned, read_through};
+    use crate::red_green::evidence::tests::mkfifo;
+    for taken_by_fifo in [true, false] {
+        let (scratch, path) = cited_text("links-pin");
+        let pin = pinned(&path).expect("the regular file is pinned");
+        let other = scratch.0.join("other");
+        if taken_by_fifo {
+            mkfifo(&other);
+        } else {
+            fs::write(&other, "two\n").expect("the second file is written");
+        }
+        fs::rename(&other, &path).expect("the other entry takes the name");
+        let (read, released) = deadline::within(&path, || read_through(&pin));
+        assert!(!released, "{taken_by_fifo}: the read opens no FIFO");
+        assert_eq!(read, Opened::Text("one\n".to_owned()), "{taken_by_fifo}");
+        let (anew, released) = deadline::within(&path, || opened(&path));
+        assert!(!released, "{taken_by_fifo}: the new open waits on no FIFO");
+        let named = if taken_by_fifo {
+            Opened::NoFile
+        } else {
+            Opened::Text("two\n".to_owned())
+        };
+        assert_eq!(anew, named, "{taken_by_fifo}");
+    }
+}
+
+/// A descriptor of this process holds a write lease on the cited file. The open for the read
+/// begins the lease break and waits, and it returns the file's text once the holder gives the lease
+/// up.
+#[test]
+fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
+    use super::anchor::{Opened, opened};
+    let (_scratch, path) = cited_text("links-lease");
+    let Some(lease) = crate::red_green::evidence::tests::Lease::take(&path) else {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return;
+    };
+    let read = opened(&path);
+    assert!(lease.broken(), "the open for the read breaks the lease");
+    assert_eq!(read, Opened::Text("one\n".to_owned()));
+}
+
 /// The judge of the cases under the host's interpreter: its first statement marks its start beside its
 /// file, it requires the runner to have finished loading, marks its own load, reads a cited file with a
 /// strict UTF-8 reader and returns that text unchanged from both `code_text` and `masked_literals`.

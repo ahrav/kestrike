@@ -8,13 +8,18 @@
 //! keeps that answer for the path's later anchors. The module reads every other cited file itself
 //! and uses its text as both texts.
 //!
-//! The module trusts the tree it is given: a Rust file passes the regular-file test here by its
-//! resolved name and the child opens it by that name again, so a party that can write the tree
-//! between the two steps could change what the judge reads.
+//! The module trusts the tree it is given: a party that can write the tree while the check runs can
+//! change what the check reads. A cited Rust file passes the regular-file test here by its resolved
+//! name, and the child opens that name again in its own process. Every other cited file is pinned:
+//! the module opens the resolved name once with `O_PATH`, tests that descriptor for a regular file,
+//! and opens the file for the read through the descriptor's entry under `/proc/self/fd`, so the bytes
+//! it reads are the tested file's, whatever takes the name behind the pin. That read needs `/proc`
+//! mounted; without it the check ends at the first cited text file.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -67,12 +72,12 @@ pub(super) fn anchor(
     let Some(resolved) = resolved_under(root, cited) else {
         return no_file();
     };
-    if !resolved.is_file() {
-        return no_file();
-    }
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
     let (code, masked) = if rust {
+        if !resolved.is_file() {
+            return no_file();
+        }
         let points = judged(asker, across, label, cited, &resolved)?;
         (&points.code[..], &points.masked[..])
     } else {
@@ -172,12 +177,17 @@ pub(super) fn spelled(path: &Text) -> bool {
 
 /// `resolved_under` resolves `cited` under `root`, the caller's resolved root, and returns the
 /// resolved path where its components stand under `root` with the same root spelling. A NUL, a
-/// surrogate that no file name encodes and a resolve that fails give `None`. The resolve keeps the
-/// components behind a looping link as written, so the returned path can hold a link that a later
-/// open follows out of `root`.
+/// surrogate that no file name encodes and a resolve that fails give `None`. So does a walk that
+/// stops at a symlink cycle: the walk leaves the remaining components as written, and a remaining
+/// symlink can lead outside `root`. For each component of a returned path, the walk verified that
+/// the component was not a symlink.
 pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
     let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
-    let resolved = crate::paths::resolve(&root.join(file)).ok()?;
+    let joined = root.join(file);
+    if !crate::paths::walks_whole(joined.as_os_str().as_bytes()).ok()? {
+        return None;
+    }
+    let resolved = crate::paths::resolve(&joined).ok()?;
     let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
         == crate::paths::root(root.as_os_str().as_bytes());
     (same_root && resolved.starts_with(root)).then_some(resolved)
@@ -236,27 +246,53 @@ fn unjudged(label: &Text, cited: &Text, half: Half, failed: Failed) -> Text {
     }
 }
 
-enum Opened {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Opened {
     NoFile,
     Failed(String),
     Text(String),
 }
 
-/// `opened` opens `resolved` for reading and checks that the descriptor names a regular file. For a
-/// regular file, `opened` reads through that descriptor and decodes the bytes with the registry's
-/// decoder.
-fn opened(resolved: &Path) -> Opened {
+/// `opened` reads the file that `resolved` names when [`pinned`] opens it, even where `resolved`
+/// names another file afterwards.
+pub(super) fn opened(resolved: &Path) -> Opened {
+    match pinned(resolved) {
+        Ok(pin) => read_through(&pin),
+        Err(refused) => refused,
+    }
+}
+
+/// `pinned` opens `resolved` with `O_PATH` and returns the descriptor where it holds a regular file.
+/// `O_PATH` obtains a descriptor even while a FIFO awaits a peer or another process holds a write
+/// lease. A name that cannot be opened is [`Opened::Failed`] where its status by name shows a
+/// regular file, and [`Opened::NoFile`] otherwise.
+pub(super) fn pinned(resolved: &Path) -> Result<File, Opened> {
     let open = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOCTTY)
+        .custom_flags(libc::O_PATH)
         .open(resolved);
-    let mut file = match open {
+    let pin = match open {
+        Ok(pin) => pin,
+        Err(error) if resolved.is_file() => return Err(Opened::Failed(error.to_string())),
+        Err(_) => return Err(Opened::NoFile),
+    };
+    match pin.metadata() {
+        Ok(status) if status.is_file() => Ok(pin),
+        Ok(_) => Err(Opened::NoFile),
+        Err(error) => Err(Opened::Failed(error.to_string())),
+    }
+}
+
+/// `read_through` opens the regular file that `pin` holds for reading, by the descriptor's entry
+/// under `/proc/self/fd`, reads it whole and decodes the bytes with the registry's decoder. The
+/// entry names the file the descriptor holds, so the read is of that file even where its name now
+/// names another. The open waits while another process holds a write lease on the file and returns
+/// once the lease breaks.
+pub(super) fn read_through(pin: &File) -> Opened {
+    let mut file = match File::open(format!("/proc/self/fd/{}", pin.as_raw_fd())) {
         Ok(file) => file,
         Err(error) => return Opened::Failed(error.to_string()),
     };
-    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-        return Opened::NoFile;
-    }
     let mut bytes = Vec::new();
     if let Err(error) = file.read_to_end(&mut bytes) {
         return Opened::Failed(error.to_string());

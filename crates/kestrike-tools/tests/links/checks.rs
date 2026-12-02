@@ -638,15 +638,69 @@ fn a_registry_with_two_breaches_ends_at_the_first_rule() {
 }
 
 #[test]
-fn a_model_link_that_resolves_under_a_root_of_two_slashes_is_outside_the_tree() {
-    let mut tree = Tree::new("two-slashes");
-    std::os::unix::fs::symlink("loop", tree.path("tla/loop")).expect("the loop is made");
-    let target = format!("loop//{}/tla/Lifecycle.tla", tree.root.display());
-    std::os::unix::fs::symlink(target, tree.path("tla/Twisted.tla")).expect("the link is made");
-    tree.enroll(string("tla/Twisted.tla"), true);
-    tree.models("runner", &ALL);
-    assert_eq!(tree.check(), lines(&[&format!("tla/Twisted.tla{OUTSIDE}")]));
-    tree.asked();
+fn a_model_behind_a_looping_link_is_outside_the_tree() {
+    for (target, passes) in [
+        ("loop/../Real.tla", false),
+        ("loop//", false),
+        ("Real.tla", true),
+    ] {
+        let mut tree = Tree::new("model-loop");
+        std::fs::rename(tree.path(MODEL), tree.path("tla/Real.tla")).expect("the model moves");
+        std::os::unix::fs::symlink("loop", tree.path("tla/loop")).expect("the loop is made");
+        let mut link = std::ffi::OsString::from(target);
+        if target.ends_with('/') {
+            link.push(tree.path("tla/Real.tla"));
+        }
+        std::os::unix::fs::symlink(link, tree.path(MODEL)).expect("the link is made");
+        let refusal = format!("{MODEL}{OUTSIDE}");
+        let expected: &[&str] = if passes { &[] } else { &[&refusal] };
+        tree.models("runner", if passes { &ALL } else { &ALL[1..] });
+        assert_eq!(tree.check(), lines(expected), "{target}");
+        tree.asked();
+    }
+}
+
+/// `check` compares each resolved path with the root as spelled. Under the tree's root spelled with
+/// two leading slashes or with a `..` part, every model and every anchor is outside the tree. The
+/// same tree passes under its resolved root.
+#[test]
+fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside() {
+    for spelling in ["//", "..", ""] {
+        let mut tree = Tree::new("root-spelling");
+        let resolved = tree.root.clone();
+        tree.root = match spelling {
+            "//" => {
+                let mut spelled = std::ffi::OsString::from("/");
+                spelled.push(&resolved);
+                spelled.into()
+            }
+            ".." => resolved.join("../root"),
+            _ => resolved.clone(),
+        };
+        assert_eq!(
+            std::fs::canonicalize(&tree.root).expect("the spelled root resolves"),
+            resolved,
+            "{spelling}"
+        );
+        let anchor = |name: &str| {
+            format!("{MODEL} action {name} anchor 0: docs/anchors.txt is no file of the tree")
+        };
+        let outside = [
+            format!("{MODEL}{OUTSIDE}"),
+            format!("tla/Identity.tla{OUTSIDE}"),
+            format!("tla/Recovery.tla{OUTSIDE}"),
+            anchor("CBegin"),
+            anchor("CAbandon"),
+        ];
+        let expected: Vec<&str> = if spelling.is_empty() {
+            tree.models("runner", &ALL);
+            Vec::new()
+        } else {
+            outside.iter().map(String::as_str).collect()
+        };
+        assert_eq!(tree.check(), lines(&expected), "{spelling}");
+        tree.asked();
+    }
 }
 
 #[test]

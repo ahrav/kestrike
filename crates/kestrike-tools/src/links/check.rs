@@ -60,16 +60,18 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
     )
 }
 
-/// `root` is absolute with every link resolved; `check` compares paths with it as given, so under a
-/// relative root or one reached through a link every model and every anchor reads as outside the tree.
+/// `root` is absolute, spelled with one leading slash and no `..` part, with every link resolved.
+/// `check` compares paths against `root` as given. If `root` violates these requirements, `check`
+/// classifies every model and anchor as outside the tree.
 ///
-/// Each anchor of a row passes where its path is a tree-relative path in normal form that resolves to
-/// a regular file under `root`, its quote has one place in that file, and its digest, where it has
-/// one, equals the digest of the Rust item the quote opens. A path resolved behind a looping link can
-/// still hold a link, which the read follows, so that file can lie outside `root`. In a file whose
-/// path ends in `.rs`, a place counts where the quote's span holds a character other than white
-/// space outside comments and outside each string and character literal past its first character;
-/// every other file counts each occurrence of the quote.
+/// `check` treats an enrolled model or anchor file as outside the tree when path resolution stops
+/// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
+/// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
+/// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
+/// counts a match when its span contains a non-whitespace character in the judge's masked text.
+/// The judge blanks each comment, each string and character literal behind its opening quote, and
+/// each raw literal behind its `r`; a `b` or `c` prefix stays. In every other file, `check` counts
+/// each occurrence of the quote.
 #[must_use]
 pub fn check(
     root: &Path,
