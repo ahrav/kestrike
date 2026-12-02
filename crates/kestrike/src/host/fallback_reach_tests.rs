@@ -18,13 +18,13 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, SimControl, Stage};
 use crate::storage::gate_fixture::{Control, Reserving, Ticking, arena_with, foreign};
-use crate::storage::page_coverage::{Interval, page_of};
+use crate::storage::page_coverage::{Coverage, Interval, page_of};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::sim::Shared;
-use crate::storage::store::{Key, Read};
+use crate::storage::store::{Key, Read, Refusal, StoreError};
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{object_key, row_unit, storage};
+use crate::storage::warm_sim::{acknowledged_invalidation, object_key, row_unit, storage};
 use crate::storage::{
     CacheVersion, DeviceStatus, EngineBudget, LoadCause, LoadRefusal, MetadataOutcome,
     PhysicalClock, Readiness, Storage,
@@ -723,4 +723,121 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
             "the checkpoint stays named"
         );
     }
+}
+
+#[test]
+fn a_takeover_and_a_limit_drop_on_one_read_version_commit_exactly_one() {
+    let gate = HostGate::qualified();
+    for several_extents in [false, true] {
+        for takeover_first in [true, false] {
+            let row = format!("several extents {several_extents}, takeover first {takeover_first}");
+            let (store, media) = limit_volume(several_extents);
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let volume = storage(1);
+            let host = Host::over((&store, &registry, &media), &volume);
+            host.run(|brought, read, _| {
+                let Err(unbrought) = brought else {
+                    panic!("{row}: the load reached Live");
+                };
+                let target = Target::of(read.value());
+                let successor = read.value().standby.expect("the named standby");
+                let mut standby = client(&store);
+                let current = standby
+                    .read::<ShardRecord>(shard_key())
+                    .expect("the record");
+                assert_eq!(current.version(), read.version(), "{row}");
+                let at = commits(&store);
+                if takeover_first {
+                    let taken = standby.take_over(&current, target, successor);
+                    assert!(taken.is_ok(), "{row}: {taken:?}");
+                }
+                let fallen = fall_back(&gate, unbrought, &mut client(&store));
+                if !takeover_first {
+                    let taken = standby.take_over(&current, target, successor);
+                    let refused = StoreError::Refused(Refusal::Condition);
+                    assert_eq!(taken.err(), Some(refused), "{row}");
+                    assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+                } else {
+                    let refused = StoreError::Refused(Refusal::Condition);
+                    assert_eq!(fallen, Fallback::Refused(refused), "{row}");
+                }
+                assert_eq!(commits(&store), at + 1, "{row}: one write commits");
+            });
+            let after = shard_now(&store);
+            if takeover_first {
+                let kept = (after.checkpoint, after.cut, after.ancestry);
+                assert_eq!(kept, (before.checkpoint, before.cut, before.ancestry));
+                assert_eq!(after.attempts, before.attempts + 2, "{row}");
+                assert_eq!(Some(after.owner), before.standby, "{row}");
+            } else {
+                assert_eq!(after, cleared(before, 1), "{row}");
+            }
+        }
+    }
+}
+
+fn coverage_ahead_of_the_cold_fence(premature: bool) -> Result<(), String> {
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    let record = shard_now(&store);
+    acknowledged_invalidation(&store, object_key(1));
+    let sampled: Vec<CoveragePage> = (0..record.pages.get())
+        .map(|page| {
+            let at = Key::Page(record.shard, page);
+            let read = client(&store).read::<CoveragePage>(at);
+            read.expect("the page").value().clone()
+        })
+        .collect();
+    let sampled = Coverage::of_pages(record.pages, &sampled);
+    let version = CacheVersion(0);
+    if !sampled.excludes(&object_key(1), version) || sampled.excludes(&object_key(2), version) {
+        return Err("the sample holds the first invalidation alone".to_owned());
+    }
+    acknowledged_invalidation(&store, object_key(2));
+    let world = (&store, &registry, &media);
+    let volume = storage(1);
+    let fallen = Host::over(world, &volume).run(|brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        fall_back(&gate, unbrought, &mut client(&store))
+    });
+    if !matches!(fallen, Fallback::Dropped(_)) {
+        return Err(format!("the fallback ended {fallen:?}"));
+    }
+    let volume = storage(1);
+    Host::over(world, &volume).run(|brought, _, _| {
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        let fencing = owner.coverage_mut().expect("the installed fencing");
+        if premature {
+            fencing.replace_coverage(sampled);
+        }
+        if fencing.admits(&object_key(1), version) {
+            return Err("the cold incarnation admits the earlier covered fill".to_owned());
+        }
+        if fencing.admits(&object_key(2), version) {
+            return Err("the cold incarnation admits a fill its fence covers".to_owned());
+        }
+        match fencing.admits(&object_key(3), version) {
+            true => Ok(()),
+            false => Err("the cold incarnation refuses an uncovered key".to_owned()),
+        }
+    })
+}
+
+#[test]
+fn an_invalidation_acknowledged_after_a_coverage_sample_and_before_the_cold_fence_blocks_a_fill() {
+    assert_eq!(coverage_ahead_of_the_cold_fence(false), Ok(()));
+}
+
+#[test]
+fn negative_control_a_coverage_sampled_ahead_of_the_cold_fence_admits_a_fill_the_fence_covers() {
+    assert_eq!(
+        coverage_ahead_of_the_cold_fence(true),
+        Err("the cold incarnation admits a fill its fence covers".to_owned())
+    );
 }
