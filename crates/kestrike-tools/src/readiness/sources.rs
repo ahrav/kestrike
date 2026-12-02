@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -39,14 +40,14 @@ pub enum Decoding {
 /// For a `.py` path, `source_text` skips a leading UTF-8 byte-order mark and reads a coding name as
 /// the tokenizer does: from the first line, or from the second where the first holds only spaces, tabs
 /// and form feeds before a `#`, a carriage return, a line feed or its end. A line read for the name
-/// that is no UTF-8 gives [`Decoding::Undecodable`]. The tokenizer's rule reads a name as UTF-8 where its first twelve
-/// characters, lower-cased with each `_` as `-`, are `utf-8` or start with `utf-8-`. The lookup rule
-/// reads it as UTF-8 where the name, lower-cased, with each run of `-` and `_` as one `_` and such runs
-/// cut at both ends, is `utf_8`, `utf8`, `u8`, `utf`, `cp65001`, `utf8_ucs2` or `utf8_ucs4`, or is one
-/// of the last six once each `.` is `_`. With no mark, a name under either rule decodes where `data` is
-/// UTF-8 and any other name gives [`Decoding::Codec`]. With a mark, a name under the tokenizer's rule
-/// decodes where `data` is UTF-8 and any other name gives [`Decoding::Undecodable`]. With no name,
-/// `data` decodes where it is UTF-8.
+/// that is no UTF-8 gives [`Decoding::Undecodable`]. The tokenizer's rule reads a name as UTF-8 where
+/// its first twelve characters, lower-cased with each `_` as `-`, are `utf-8` or start with `utf-8-`.
+/// The lookup rule reads it as UTF-8 where the name, lower-cased, with each run of `-` and `_` as one
+/// `_` and such runs cut at both ends, is `utf_8`, `utf8`, `u8`, `utf`, `cp65001`, `utf8_ucs2` or
+/// `utf8_ucs4`, or is one of the last six once each `.` is `_`. With no mark, a name under either rule
+/// decodes where `data` is UTF-8 and any other name gives [`Decoding::Codec`]. With a mark, a name
+/// under the tokenizer's rule decodes where `data` is UTF-8 and any other name gives
+/// [`Decoding::Undecodable`]. With no name, `data` decodes where it is UTF-8.
 pub fn source_text(path: &Text, data: &[u8]) -> Decoding {
     let utf8 = || match std::str::from_utf8(data) {
         Ok(_) => Decoding::Decodes,
@@ -127,8 +128,10 @@ fn looked_up(name: &str) -> bool {
 
 /// The reads and resolved anchors of one check. By path, `reads` holds the resolved target and the
 /// bytes of the one read of that source; by path and symbol, `anchors` holds the bytes each anchor
-/// resolved in. [`anchored_source`] fills both where the path and the symbol are texts. Every call
-/// that uses a given `Seen` must use the same `Sources`, since `Seen` keys its caches by path and by
+/// resolved in. [`anchored_source`] fills both where the path and the symbol are texts. Both maps key
+/// a path by its text as written, so two spellings of one file, such as its characters and the
+/// escapes of their UTF-8 bytes, are read and resolved once for each spelling. Every call that uses a
+/// given `Seen` must use the same `Sources`, since `Seen` keys its caches by path and by
 /// `(path, symbol)`.
 #[derive(Debug, Default)]
 pub struct Seen {
@@ -159,14 +162,15 @@ const STEPS: Steps<'static> = Steps {
 /// as production code, for the anchor of kind `kind` (`action` or `source`) that `owner` holds.
 ///
 /// `anchored_source` returns cached bytes for a `(path, symbol)` hit in `seen`. Where the path and
-/// the symbol are texts, a hit of the path alone reuses the target and bytes from the path's first
-/// read; a non-text `symbol` bypasses both caches. On a miss, [`repository_path`]
-/// resolves a [`filled`] path, and [`open_beneath`] opens it relative to the root of `sources`;
+/// the symbol are texts, a hit of the path's text alone reuses the target and bytes from that text's
+/// first read; a non-text `symbol` bypasses both caches. On a miss, [`repository_path`] resolves a
+/// [`filled`] path, and [`open_beneath`] opens it relative to the root of `sources`;
 /// `anchored_source` checks the file size before reading once through the descriptor. For an
 /// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, [`resolve`]
 /// uses the supplied bytes and target, and reads parent module files to place a Rust source. Judging
 /// an anchor can start Git, Cargo, the lister and the Python command of `sources` on the conditions
-/// [`resolve`] states. The caller gives `sources` an absolute, resolved root, which [`repository_path`] requires.
+/// [`resolve`] states. The caller gives `sources` an absolute, resolved root, which
+/// [`repository_path`] requires.
 ///
 /// # Errors
 ///
@@ -315,10 +319,10 @@ fn first_read(
 ///
 /// `check_action` returns [`Refusal::refused`] under the runbook index for the first matching
 /// condition: a `sha256` that is neither null nor a [`digest`]; each refusal of [`anchored_source`]
-/// under the owner `runbook <name>` and the kind `action`, preserving any read refusal's message;
-/// a verified entry's action with a null `sha256`, or a DRAFT entry's action with a non-null
-/// `sha256`. `check_action` returns [`Refusal::fault`] if `action` lacks `path`, `symbol` or
-/// `sha256`, and propagates each fault of [`anchored_source`]. `sources` needs the root that
+/// under the owner `runbook <name>` and the kind `action`; a verified entry's action with a null
+/// `sha256`, or a DRAFT entry's action with a non-null `sha256`. `check_action` returns the read's
+/// refusal unchanged. It returns [`Refusal::fault`] if `action` lacks `path`, `symbol` or `sha256`,
+/// and propagates each fault of [`anchored_source`]. `sources` needs the root that
 /// [`anchored_source`] requires and can start its children on the same conditions.
 pub fn check_action(
     name: &Text,
@@ -453,12 +457,13 @@ fn texts<P: crate::text::Piece>(items: impl IntoIterator<Item = P>) -> String {
 /// condition: `sections` is no list of sections of the keys `anchor` and `sources` with a text anchor
 /// and a nonempty list of `{path, symbol}` sources; two sections share an anchor; the list is
 /// nonempty and the README absent; a nonempty anchor names no span of a README in form; each refusal
-/// of [`anchored_source`], section by section, preserving any read refusal's message; the README cites a Rust source that the module tree
+/// of [`anchored_source`], section by section; the README cites a Rust source that the module tree
 /// does not place, links an untracked source file, names a source file on a line read in part, or
 /// cites a path that names more than one production source; a listed source that no line of its
-/// section cites; a citing line that no listed section of that file holds. It propagates each fault
-/// of [`anchored_source`] and each refusal and fault of [`source_citations`]. A cited path with no
-/// listed anchor is a [`Refusal::fault`], which the refusal of an unanchored citing line precedes.
+/// section cites; a citing line that no listed section of that file holds. `check_sections` returns
+/// the read's refusal and each refusal and fault of [`source_citations`] unchanged, and propagates
+/// each fault of [`anchored_source`]. A cited path with no listed anchor is a [`Refusal::fault`],
+/// which the refusal of an unanchored citing line precedes.
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
@@ -499,23 +504,24 @@ fn sections_with(
         return Ok(Sections::new());
     };
     let formed = sectioned(readme);
-    let spans = if formed {
-        section_spans(readme).0
+    let (spans, count) = if formed {
+        let (spans, parts, _) = section_spans(readme);
+        (spans, parts.len())
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), lines(readme).len())
     };
-    let whole = 0..lines(readme).len();
-    let span_of = |anchor: &Text| match anchor.to_str().and_then(|anchor| spans.get(anchor)) {
-        Some(span) if !anchor.is_empty() => span.clone(),
-        _ => whole.clone(),
+    let whole = 0..count;
+    let span_of = |anchor: &Text| {
+        if anchor.is_empty() || !formed {
+            return Some(whole.clone());
+        }
+        anchor
+            .to_str()
+            .and_then(|anchor| spans.get(anchor))
+            .cloned()
     };
-    let unknown: Vec<&Text> = anchors
-        .iter()
-        .copied()
-        .filter(|anchor| {
-            !anchor.is_empty() && formed && anchor.to_str().is_none_or(|a| !spans.contains_key(a))
-        })
-        .collect();
+    let mut unknown = anchors;
+    unknown.retain(|anchor| span_of(anchor).is_none());
     need_index(unknown.is_empty(), || {
         text!(
             "the sections list names sections ",
@@ -545,7 +551,7 @@ fn sections_with(
     }
     let mut declared = BTreeMap::<Text, Vec<Declaration>>::new();
     for (anchor, pairs) in &listed {
-        let span = span_of(anchor);
+        let span = span_of(anchor).unwrap_or_else(|| whole.clone());
         for &(path, symbol) in pairs {
             let shown = python::str_of(path);
             let held = cited.get(&shown);
@@ -571,22 +577,7 @@ fn sections_with(
             ));
         }
     }
-    let mut loose: Vec<Text> = cited
-        .iter()
-        .flat_map(|(path, held)| {
-            let spans = declared.get(path);
-            held.iter()
-                .filter(move |line| {
-                    spans.is_none_or(|spans| {
-                        !spans
-                            .iter()
-                            .any(|(_, first, last, _)| (first..last).contains(line))
-                    })
-                })
-                .map(move |line| text!(path, " (line ", line + 1, ")"))
-        })
-        .collect();
-    loose.sort();
+    let loose = loose_lines(&cited, &declared);
     need_index(loose.is_empty(), || {
         text!(
             README,
@@ -609,6 +600,42 @@ fn sections_with(
         bound.insert(path, (digest.clone(), held.into_iter().collect(), anchored));
     }
     Ok(bound)
+}
+
+fn loose_lines(
+    cited: &BTreeMap<Text, BTreeSet<usize>>,
+    declared: &BTreeMap<Text, Vec<Declaration>>,
+) -> Vec<Text> {
+    let mut loose = Vec::new();
+    for (path, held) in cited {
+        let declarations = declared.get(path).into_iter().flatten();
+        let covered = merged(declarations.map(|(_, first, last, _)| *first..*last));
+        loose.extend(
+            held.iter()
+                .filter(|line| !within(&covered, **line))
+                .map(|line| text!(path, " (line ", line + 1, ")")),
+        );
+    }
+    loose.sort();
+    loose
+}
+
+fn merged(spans: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut spans: Vec<Range<usize>> = spans.into_iter().filter(|span| !span.is_empty()).collect();
+    spans.sort_by_key(|span| span.start);
+    let mut joined: Vec<Range<usize>> = Vec::new();
+    for span in spans {
+        match joined.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => joined.push(span),
+        }
+    }
+    joined
+}
+
+fn within(joined: &[Range<usize>], line: usize) -> bool {
+    let at = joined.partition_point(|span| span.end <= line);
+    joined.get(at).is_some_and(|span| span.start <= line)
 }
 
 fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
@@ -653,8 +680,8 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
 /// [`check_sections`] returned. Each source with a cited line in a linked span gives its path, the
 /// sorted pairs of section anchor and symbol whose span holds such a line, and its digest, in path
 /// order. `readme` is the text [`check_sections`] read to build `sources_of`, since the lines and
-/// spans `sources_of` holds are that text's. Every line counts as linked where `cited` holds the empty anchor or [`sectioned`] rejects
-/// `readme`. With no anchor or no README, the list is empty.
+/// spans `sources_of` holds are that text's. Every line counts as linked where `cited` holds the
+/// empty anchor or [`sectioned`] rejects `readme`. With no anchor or no README, the list is empty.
 pub fn bound_sources(
     cited: &BTreeSet<String>,
     readme: Option<&str>,
@@ -663,31 +690,26 @@ pub fn bound_sources(
     let Some(readme) = readme.filter(|_| !cited.is_empty()) else {
         return Vec::new();
     };
-    let linked: Option<Vec<std::ops::Range<usize>>> = (!cited.contains("") && sectioned(readme))
-        .then(|| {
-            let spans = section_spans(readme).0;
-            cited
-                .iter()
-                .filter_map(|anchor| spans.get(anchor).cloned())
-                .collect()
-        });
+    let linked: Option<Vec<Range<usize>>> = (!cited.contains("") && sectioned(readme)).then(|| {
+        let spans = section_spans(readme).0;
+        merged(cited.iter().filter_map(|anchor| spans.get(anchor).cloned()))
+    });
     let mut bound = Vec::new();
     for (path, (digest, held, anchored)) in sources_of {
         let read: Vec<usize> = held
             .iter()
             .copied()
-            .filter(|line| {
-                linked
-                    .as_ref()
-                    .is_none_or(|linked| linked.iter().any(|span| span.contains(line)))
-            })
+            .filter(|line| linked.as_ref().is_none_or(|linked| within(linked, *line)))
             .collect();
         if read.is_empty() {
             continue;
         }
         let pairs: BTreeSet<(Text, Text)> = anchored
             .iter()
-            .filter(|(_, first, last, _)| read.iter().any(|line| (first..last).contains(&line)))
+            .filter(|(_, first, last, _)| {
+                let at = read.partition_point(|line| line < first);
+                read.get(at).is_some_and(|line| line < last)
+            })
             .map(|(anchor, _, _, symbol)| (anchor.clone(), symbol.clone()))
             .collect();
         bound.push((path.clone(), pairs.into_iter().collect(), digest.clone()));
