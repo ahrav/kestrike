@@ -34,7 +34,7 @@
 //! - HELD-RESTART-MATCH: [`ShardRecords::held`] reads whether the record owner's report holds its diagnostic entry of a
 //!   restart held after a bump whose reply is unknown (`report::VolumeEntry::held_restart`) while the owner reads live,
 //!   for the active volume at the record's generation and at the record's tenure or one attempt below it, and
-//!   [`ShardRecords::entries`] leaves that entry out. The status builder reads the same entry ([`held_entry`]) from the
+//!   [`ShardRecords::entries`] leaves that entry out. The status builder reads the same entry (`held_entry`) from the
 //!   owner's fresh report for the shard's class. The match reads no record beyond the shard's own reads. After a later
 //!   incarnation of the owner bumps, the match stands until the loop holds the owner's first report sealed after the
 //!   agent took that incarnation's `Starting` status: one report period and a tick when reports arrive, and at most the
@@ -98,7 +98,7 @@ pub struct Completeness {
     /// alone leaves each shard's read status unchanged. A lookup or reread the store answered with bytes that do not
     /// decode counts as read here; [`VolumeJudgement::complete`] carries it. A shard whose own records do not decode,
     /// or whose active, spare or later-generation replacement volume has no record, is unread and clears this flag.
-    /// A shard with a census slot and no shard record is unread as well ([`ShardView::unread`]) and keeps this flag
+    /// A shard with a census slot and no shard record is unread as well (`ShardView::unread`) and keeps this flag
     /// set: the store answered its read with an absence, and the plan reads the shard `Unobserved`.
     pub store: bool,
 }

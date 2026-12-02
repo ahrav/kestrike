@@ -176,6 +176,9 @@ pub(super) struct State<'s, 'm> {
     fragment: u32,
     /// A turn saw the lost fragment's source held before its receipt.
     lost_held: bool,
+    /// The first turn after the lost fragment's receipt found its source
+    /// free, with no hold seen before it.
+    lost_unseen: bool,
     /// Session frames the owner had refused when the displaced client sent.
     noted_drops: u64,
     /// Session displacements the owner had counted when a replacement opened.

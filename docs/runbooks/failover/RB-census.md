@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -205,9 +205,9 @@
   it on every turn, and no operator act of this runbook moves it.
   This step takes no smaller value, because the operator cannot fix which shards a smaller one admits. Each tick
   the plan takes the shards that have no census entry in its own order: a fresh need first, then the longer
-  `exposure_us`, then the owner with more shards that lack a live named standby, then the lower shard number.
-  The owner's count takes its shards past `E = 0` that `Zone::protected` reads unprotected, which leaves out every
-  shard of `Instance` or `Attached` reach.
+  `exposure_us`, then the owner with more shards past `E = 0` that lack a live named standby whose pair is
+  enrolled, then the lower shard number. The owner's count takes its shards past `E = 0` that `Zone::protected`
+  reads unprotected, which leaves out every shard of `Instance` or `Attached` reach.
   Each one whose candidate passes the planner's other checks takes a place, until the census reaches the cap
   (`plan` and `Zone::admit` in `failover/zone_loop/plan.rs`). A shard that comes to need a standby between the
   approver's read and the restart, or after it, takes its turn in that order, a fresh need ahead of every row read

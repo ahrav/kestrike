@@ -42,7 +42,8 @@ labels! {
 labels! {
     /// A shard's standby state in an exception row.
     Standby, pub STANDBYS, [
-        /// The record names a standby whose host reads live.
+        /// The record names a standby whose host reads live and holds a live attach of the active volume with its
+        /// pair enrolled.
         Named,
         /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
         /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative

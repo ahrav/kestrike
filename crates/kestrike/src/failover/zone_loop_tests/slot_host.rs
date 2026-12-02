@@ -878,7 +878,7 @@ fn requested(cell: &Cell, named: Host) -> bool {
 }
 
 /// One tick in which `tight`, a host of `cell.silent`, reports its recovery gauge at its limit.
-fn tight_tick(cell: &mut Cell, tight: Host) -> (Survey, Vec<Outcome>) {
+pub(super) fn tight_tick(cell: &mut Cell, tight: Host) -> (Survey, Vec<Outcome>) {
     let roomy = cell.fixture.headroom;
     cell.fixture.headroom.recovery = Gauge::known(2, 2);
     cell.fixture.publish(tight.get(), &[]);

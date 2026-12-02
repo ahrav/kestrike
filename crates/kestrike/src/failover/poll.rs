@@ -42,7 +42,7 @@
 //!   whose verdict decides an activation. The owner's poll also bounds the serving deferral of a standby's
 //!   registration: the serving authority keeps the owner beside it for one serving window, so the owner polls with a
 //!   volume-record read within that window (`Volume::owner_poll`).
-//! - ENDED-PREEMPT and EndOrder: [`reclaim`] is the owner's reclaim selection over the Report and the volume record
+//! - ENDED-PREEMPT and EndOrder: `reclaim` is the owner's reclaim selection over the Report and the volume record
 //!   of a poll whose verdict was [`Verdict::Continue`], the record read after the Report, a precondition its caller
 //!   keeps. It selects at most one key, a key some registrant of the Report carries that no holder carries and that
 //!   the record ties to ended entries alone, never a key a recorded pair of a live attach carries, and the recorded

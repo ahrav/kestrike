@@ -853,8 +853,17 @@ fn an_attach_request_before_its_entry_fails_the_order_check() {
     let lost = probe.write(&key, &exact);
     assert!(matches!(lost, Written::Unknown), "{lost:?}");
     assert!(cell.fixture.early.borrow().is_empty(), "no entry is stored");
-    let committed = probe.write(&key, &exact);
-    assert!(matches!(committed, Written::Committed(_)), "{committed:?}");
+    cell.fault_next(Arm::Timeout { commit: true });
+    let unacknowledged = probe.write(&key, &exact);
+    assert!(
+        matches!(unacknowledged, Written::Unknown),
+        "{unacknowledged:?}"
+    );
+    assert_eq!(
+        cell.fixture.early.borrow().len(),
+        1,
+        "a commit behind a lost reply is reported"
+    );
     // A second loop's probe, opened with faults of its own, reports to the same cell.
     let quiet = Faults::default();
     let mut second = Cell::probe(&cell.fixture, &quiet, &cell.hook, &cell.after);
@@ -864,6 +873,14 @@ fn an_attach_request_before_its_entry_fails_the_order_check() {
     let value = again.encode();
     let committed = second.write(&key, &Write::Exact { expect, value });
     assert!(matches!(committed, Written::Committed(_)), "{committed:?}");
+    // Until a loop of the cell actuates, the cell's list is empty and both reports stand in the fixture's list,
+    // where `Cell::clean` reads them.
+    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    let unclean = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.clean()));
+    let named = unclean.unwrap_err();
+    let named = named.downcast_ref::<String>().unwrap();
+    let reports = named.matches("written before its slot").count();
+    assert_eq!(reports, 2, "{named}");
     let survey = cell.survey();
     cell.actuate(&survey);
     let early = |held: &&String| held.ends_with("written before its slot");
@@ -1280,6 +1297,9 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
             }
             if result.is_ok() && !cell.breaks.is_empty() {
                 result = Err(format!("{:?}", cell.breaks));
+            }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
             }
             if result.is_ok() && !cell.fixture.world.breaks.is_empty() {
                 result = Err(format!("{:?}", cell.fixture.world.breaks));

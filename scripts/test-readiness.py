@@ -5928,8 +5928,8 @@ class Runbooks(unittest.TestCase):
         for mark in ("This step takes no smaller value, because the operator cannot fix which shards a smaller one "
                      "admits",
                      "the plan takes the shards that have no census entry in its own order: a fresh need first, "
-                     "then the longer `exposure_us`, then the owner with more shards that lack a live named "
-                     "standby, then the lower shard number",
+                     "then the longer `exposure_us`, then the owner with more shards past `E = 0` that lack a "
+                     "live named standby whose pair is enrolled, then the lower shard number",
                      "Each one whose candidate passes the planner's other checks takes a place, until the census "
                      "reaches the cap (`plan` and `Zone::admit` in `failover/zone_loop/plan.rs`)",
                      "A shard that comes to need a standby between the approver's read and the restart, or after "
