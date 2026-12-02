@@ -114,6 +114,16 @@ fn within(until: Instant, done: impl Fn() -> bool) -> bool {
     }
 }
 
+fn finished_once(
+    child: ExactChild,
+    until: Instant,
+    gone: impl Fn() -> bool,
+) -> (bool, std::thread::Result<Outcome>) {
+    let seen = within(until, gone);
+    let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)));
+    (seen, end)
+}
+
 fn stat(pid: u32) -> Option<(String, u32)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
@@ -190,11 +200,19 @@ fn signals_behind_a_failed_wait() {
     let child = control("pass");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
-    let released_in_time = within(until, || reaped(pid));
-    let (polled, poll) = attempts(|| child.finish(until));
+    let (first, poll) = attempts(|| finished_once(child, until, || reaped(pid)));
+    let (released_in_time, polled) = first.expect("the release wait and the poll return");
     assert!(
         released_in_time,
         "the kernel kept child {pid} past {DEADLINE:?}"
+    );
+    let late = control("pass");
+    let late_pid = late.id();
+    let late_released = within(until, || reaped(late_pid));
+    let (late, unseen) = attempts(|| finished_once(late, Instant::now() + STALL, || false));
+    assert!(
+        late_released,
+        "the kernel kept child {late_pid} past {DEADLINE:?}"
     );
     let (hold, ended, member) = leading(until);
     let ended_pid = ended.id();
@@ -225,6 +243,10 @@ fn signals_behind_a_failed_wait() {
     let (killed, kill) = attempts(|| killed.kill());
     let stalled = stalling("stall", until);
     let (stalled, deadline) = attempts(|| stalled.finish(Instant::now() + STALL));
+    assert!(
+        ignores_sigchld(),
+        "SIGCHLD stays ignored through the wait of the deadline leg"
+    );
     let (unready, setup) = attempts(|| stalling("pass", until));
     assert!(
         ignores_sigchld(),
@@ -235,6 +257,7 @@ fn signals_behind_a_failed_wait() {
     let restored = unsafe { libc::signal(libc::SIGCHLD, previous) };
     assert_ne!(restored, libc::SIG_ERR, "restore SIGCHLD");
     exact_child::report(&format!("signals behind a failed poll {poll}"));
+    exact_child::report(&format!("signals behind an unseen release {unseen}"));
     exact_child::report(&format!("signals behind a refused kill {refused}"));
     exact_child::report(&format!("signals behind a failed wait of kill {kill}"));
     exact_child::report(&format!(
@@ -246,6 +269,13 @@ fn signals_behind_a_failed_wait() {
     assert_eq!(
         panic_text(&*polled),
         format!("wait for child {pid}: {echild}")
+    );
+    let (seen, late) = late.expect("a release wait that runs out returns");
+    assert!(!seen, "a probe that reads no release runs out");
+    let late = late.expect_err("the poll of a released child fails");
+    assert_eq!(
+        panic_text(&*late),
+        format!("wait for child {late_pid}: {echild}")
     );
     let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
     let ended = ended.expect_err("the kill of a released child fails");
@@ -269,8 +299,8 @@ fn signals_behind_a_failed_wait() {
         "{unready}"
     );
     assert_eq!(
-        (poll, refused, kill, deadline, setup),
-        (0, 1, 1, 1, 0),
+        (poll, unseen, refused, kill, deadline, setup),
+        (0, 0, 1, 1, 1, 0),
         "the supervisor signalled a child behind a failed wait or a refused kill"
     );
 }
@@ -535,6 +565,7 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
         [
             entered(CONTROL),
             "signals behind a failed poll 0".into(),
+            "signals behind an unseen release 0".into(),
             "signals behind a refused kill 1".into(),
             "signals behind a failed wait of kill 1".into(),
             "signals behind a failed wait at the deadline 1".into(),
