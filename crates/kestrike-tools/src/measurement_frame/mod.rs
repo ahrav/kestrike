@@ -52,6 +52,7 @@ pub(crate) mod sources_support;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod ticket;
 #[cfg(test)]
 pub(crate) mod tracked_tree;
 mod values;
@@ -96,6 +97,7 @@ pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
 pub use sources::{resolve, source_problem};
 pub use statistics::check_statistics;
+pub use ticket::{bound_text, ticket};
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
 };
