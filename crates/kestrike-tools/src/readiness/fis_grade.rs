@@ -205,22 +205,28 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
     let bindings = [
         (
             "lane_receipt_sha256",
-            subscript(identity, "lane_sha256", IDENTITY)?,
+            identity,
+            "lane_sha256",
+            IDENTITY,
             "names no SHA-256 of the lane receipt judged here",
         ),
         (
             "profile_sha256",
-            subscript(ev, "profile_sha256", EVIDENCE)?,
+            ev,
+            "profile_sha256",
+            EVIDENCE,
             "names no digest of the pinned fault-injection profile",
         ),
         (
             "fis_profiles_sha256",
-            subscript(ev, "fis_profiles_sha256", EVIDENCE)?,
+            ev,
+            "fis_profiles_sha256",
+            EVIDENCE,
             "names no SHA-256 of the pinned fault-injection manifest file",
         ),
     ];
-    for (key, pinned, doubt) in bindings {
-        if !python::equal(got(fields, key), pinned) {
+    for (key, holder, held, what, doubt) in bindings {
+        if !python::equal(got(fields, key), subscript(holder, held, what)?) {
             doubts.push(Text::from(doubt));
         }
     }
@@ -298,7 +304,7 @@ pub fn fis_grade(ev: Option<&Value>, revision: &Text) -> Result<Object, Refusal>
             "UNVERIFIED",
             text!(
                 "the hardware lane judge refuses its receipt: ",
-                python::str_of(&first(reasons)?)
+                first(reasons)?
             ),
         );
     }
@@ -358,16 +364,13 @@ fn joined(value: &Value) -> Result<Text, Refusal> {
     Ok(Text::join("; ", texts))
 }
 
-/// `first` returns the first member of a true `reasons`: an array's first element or a text's
-/// first code point.
-fn first(reasons: &Value) -> Result<Value, Refusal> {
+fn first(reasons: &Value) -> Result<Text, Refusal> {
     let found = match reasons {
-        Value::Array(items) => items.first().cloned(),
+        Value::Array(items) => items.first().map(python::str_of),
         Value::String(text) => text
             .code_points()
             .next()
-            .and_then(|code| Text::from_code_points([code]))
-            .map(Value::String),
+            .and_then(|code| Text::from_code_points([code])),
         _ => None,
     };
     found.ok_or_else(|| Refusal::fault(Text::from("the evidence's reasons hold no first member")))
