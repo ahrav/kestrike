@@ -1,0 +1,1321 @@
+//! The comparison cases of authority, citation, columns and retention report campaigns through the
+//! support's [`Comparison`] and [`run_report`] and check what reaches the receipt's ticket section,
+//! its columns, its sizing and a retained receipt's keys.
+
+use std::collections::{BTreeSet, HashMap};
+
+use crate::json::{self, Object, Value};
+use crate::measurement_frame::binding::tests::COMMIT;
+use crate::measurement_frame::campaign::campaign_id;
+use crate::measurement_frame::edits_support::string as text;
+use crate::measurement_frame::measure_support::{noise, regressing, scored};
+use crate::measurement_frame::records::{RecordKind, Records};
+use crate::measurement_frame::records_support::{build, committed, object};
+use crate::measurement_frame::report::comparison_support::{
+    AA_DERIVED, BASE, Comparison, DRIFT_DERIVED, HORIZON, IDLE, PATCH, TARGET, WARM,
+    assert_withheld, cited_receipt, entry, passing_gate, run_report, scored_campaign,
+};
+use crate::measurement_frame::report_support::{
+    Seams, at, at_mut, held, manifest, supported, word,
+};
+use crate::measurement_frame::samples_support::samples_file;
+use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::vocabulary::{
+    CLASSES, COLD, ENVELOPE, EVIDENCE, HEADER, RECORDS_PATH, REGRESSION, RETAINED, UNDECIDED,
+    WARM_ONLY,
+};
+use crate::measurement_frame::{
+    DECLARED, RESERVATION, aa_control, hardware_gaps, identity_values, improvement,
+};
+use crate::python::{hexdigest, repr};
+use crate::text::Text;
+
+/// The stack of the thread that reports a cited cell whose key nests 100,000 lists.
+const NESTED_STACK: usize = 32 << 20;
+
+type Valued = dyn Fn(&str, char, usize, usize) -> Value;
+
+fn string(value: &Value) -> String {
+    text(value).to_string()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    items(value).iter().map(string).collect()
+}
+
+fn holds(found: &[String], sentence: &str) {
+    assert!(
+        found.iter().any(|reason| reason == sentence),
+        "{sentence:?} stands in {found:?}"
+    );
+}
+
+fn lacks(found: &[String], sentence: &str) {
+    assert!(
+        !found.iter().any(|reason| reason == sentence),
+        "{sentence:?} is absent from {found:?}"
+    );
+}
+
+fn number(
+    value: fn(&str, char, usize, usize) -> f64,
+) -> impl Fn(&str, char, usize, usize) -> Value {
+    move |set, arm, i, slot| Value::Float(value(set, arm, i, slot))
+}
+
+fn list_mut(value: &mut Value) -> &mut Vec<Value> {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("a list, not {other:?}"),
+    }
+}
+
+fn listed(names: &[&str]) -> String {
+    repr(&Value::Array(names.iter().map(|name| word(name)).collect()))
+}
+
+fn warm_idle() -> String {
+    format!("{WARM}/{IDLE}")
+}
+
+fn key(member: &str) -> String {
+    format!("{WARM}/{IDLE}/{member}")
+}
+
+fn section(receipt: &Value) -> &Value {
+    at(receipt, "comparison")
+}
+
+fn ticket(receipt: &Value) -> &Value {
+    at(section(receipt), "ticket")
+}
+
+fn rto_of(section: &Value) -> &Value {
+    entry(section, "rto", WARM, IDLE)
+}
+
+fn scored_default(value: &Valued) -> (Comparison, Records, Value) {
+    scored_campaign(value, None, &[&warm_idle()])
+}
+
+fn fresh(records: &Records) -> Comparison {
+    Comparison::new(records)
+}
+
+fn blocks_mut(campaign: &mut Comparison) -> &mut Vec<Value> {
+    list_mut(at_mut(&mut campaign.value, "blocks"))
+}
+
+fn outcomes_mut(campaign: &mut Comparison) -> Vec<&mut Object> {
+    let mut found = Vec::new();
+    for block in blocks_mut(campaign) {
+        for position in list_mut(at_mut(block, "positions")) {
+            found.push(object(at_mut(position, "outcomes")));
+        }
+    }
+    found
+}
+
+fn safety(campaign: &mut Comparison) -> &mut Object {
+    object(at_mut(&mut campaign.value, "safety"))
+}
+
+fn literal(text: &str) -> Value {
+    json::parse(text).unwrap_or_else(|error| panic!("{text} is JSON: {error:?}"))
+}
+
+fn report(campaign: &mut Comparison, records: &Records, log: &Value) -> Value {
+    run_report(campaign, records, log, None)
+}
+
+fn reasons_of(value: &Value) -> Vec<String> {
+    strings(at(value, "reasons"))
+}
+
+type OutcomeEdit = fn(&mut Object);
+
+fn undeclared_level(outcomes: &mut Object) {
+    let retained = outcomes
+        .get_mut(RETAINED)
+        .expect("a warm position names the retained hit recovery");
+    object(retained).insert("75", Value::Float(100.0));
+}
+
+fn held_capacity(outcomes: &mut Object) {
+    outcomes.insert("held_capacity", Value::Float(100.0));
+}
+
+#[test]
+fn a_warm_only_value_on_a_cold_arm_and_an_undeclared_level_are_campaign_reasons() {
+    let frame = committed().0.get(RecordKind::Frame).document();
+    let levels = items(at(at(at(frame, "fields"), RETAINED), "levels"));
+    assert!(!levels.contains(&literal("75")), "{levels:?}");
+    let retained_75 = format!("{RETAINED}/75");
+    let cases: [(&str, &str, &str, OutcomeEdit, &str); 3] = [
+        (
+            "an undeclared level",
+            WARM,
+            "revision",
+            undeclared_level,
+            &retained_75,
+        ),
+        (
+            "a warm-only member on the cold class",
+            COLD,
+            "revision",
+            held_capacity,
+            "held_capacity",
+        ),
+        (
+            "a warm-only member in a class contrast",
+            WARM,
+            "class",
+            held_capacity,
+            "held_capacity",
+        ),
+    ];
+    for (name, cls, contrast, edit, extra) in cases {
+        let (records, log) = scored(None, &[&format!("{cls}/{IDLE}")]);
+        let mut campaign = Comparison::with(&records, contrast, BASE, PATCH);
+        campaign.full(&number(regressing), cls);
+        if contrast == "revision" {
+            campaign.cite(None);
+        }
+        let clean = report(&mut campaign, &records, &log);
+        assert_eq!(reasons_of(section(&clean)), Vec::<String>::new(), "{name}");
+        for outcomes in outcomes_mut(&mut campaign) {
+            edit(outcomes);
+        }
+        let edited = report(&mut campaign, &records, &log);
+        holds(
+            &reasons_of(section(&edited)),
+            &format!(
+                "block positions name {}, which no block contrast reads",
+                listed(&[extra])
+            ),
+        );
+        if contrast == "revision" {
+            assert_eq!(at(ticket(&clean), "verdict"), &word(REGRESSION), "{name}");
+            assert_eq!(at(ticket(&edited), "verdict"), &word(UNDECIDED), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_aws_safety_manifest_and_the_campaign_authority_bound_the_campaign() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let manifest = safety(&mut campaign);
+    manifest.insert("budget_usd", literal("500"));
+    manifest.insert("residue", literal(r#"["vol-1"]"#));
+    manifest.insert("standing", literal(r#"["i-ref"]"#));
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(
+        reasons_of(section(&receipt)),
+        [
+            "the admitted runs bind ['i-h1', 'vol-cal', 'vol-h1'], which the safety manifest lists \
+             neither as creates nor as standing",
+            "residue verification found ['vol-1']",
+            "the safety manifest's budget_usd 500 is not within the campaign authority's 100",
+        ]
+    );
+    assert_withheld(&receipt, "residue verification found ['vol-1']");
+    let manifest = safety(&mut campaign);
+    manifest.insert("budget_usd", literal("50"));
+    manifest.insert("residue", literal("[]"));
+    manifest.insert(
+        "standing",
+        literal(r#"["i-ref", "i-h1", "vol-h1", "vol-cal"]"#),
+    );
+    manifest.insert("preexisting", literal(r#"["vol-h1"]"#));
+    assert_eq!(
+        reasons_of(section(&report(&mut campaign, &records, &log))),
+        ["the campaign touched preexisting resources ['vol-h1']"]
+    );
+    safety(&mut campaign).insert("preexisting", literal("[]"));
+    for (hours, expected) in [
+        ("10", Vec::new()),
+        (
+            "11",
+            vec!["the safety manifest's host_hours 11 is not within the campaign authority's 10"],
+        ),
+    ] {
+        safety(&mut campaign).insert("host_hours", literal(hours));
+        assert_eq!(
+            reasons_of(section(&report(&mut campaign, &records, &log))),
+            expected
+        );
+    }
+    safety(&mut campaign)
+        .remove("host_hours")
+        .expect("the manifest names its host hours");
+    assert_eq!(
+        reasons_of(section(&report(&mut campaign, &records, &log))),
+        ["the safety manifest's host_hours None is not within the campaign authority's 10"]
+    );
+    object(&mut campaign.value)
+        .remove("safety")
+        .expect("the campaign holds a safety manifest");
+    holds(
+        &reasons_of(section(&report(&mut campaign, &records, &log))),
+        "the campaign records no safety manifest",
+    );
+}
+
+fn target_mut(campaign: &mut Comparison) -> &mut Object {
+    object(at_mut(&mut campaign.value, "target"))
+}
+
+fn uncited(receipt: &Value) -> (Value, Value) {
+    let ticket = ticket(receipt);
+    (at(ticket, "target").clone(), at(ticket, "verdict").clone())
+}
+
+type ReceiptEdit = fn(&mut Object);
+
+type ValueEdit = Box<dyn Fn(&mut Value)>;
+
+#[test]
+fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let cited = campaign.cite(None);
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(at(ticket(&receipt), "verdict"), &word(REGRESSION));
+    let mut expected = Object::new();
+    expected.insert("campaign_sha256", word(&"e".repeat(64)));
+    expected.insert("receipt_sha256", word(&hexdigest(&cited)));
+    expected.insert("cell", word(&TARGET));
+    expected.insert("class", word(WARM));
+    expected.insert("field", word("rto"));
+    expected.insert("stratum", word("recovery"));
+    assert!(
+        crate::python::equal(at(ticket(&receipt), "target"), &Value::Object(expected)),
+        "{:?}",
+        at(ticket(&receipt), "target")
+    );
+    let mut cells = Object::new();
+    cells.insert(TARGET.as_str(), Value::Object(Object::new()));
+    let mut base = Object::new();
+    base.insert("envelope", ENVELOPE.clone());
+    base.insert("campaign_sha256", word(&"e".repeat(64)));
+    base.insert("cells", Value::Object(cells));
+    let no_receipt = "the target receipt is no measurement-frame receipt with a campaign SHA-256 and \
+                      cells";
+    let other_cell = format!("the target receipt holds no cell {}", *TARGET);
+    let cases: [(&str, ReceiptEdit, &str); 5] = [
+        (
+            "a hit-gate receipt",
+            |r| drop(r.remove("envelope")),
+            no_receipt,
+        ),
+        (
+            "no campaign digest",
+            |r| drop(r.remove("campaign_sha256")),
+            no_receipt,
+        ),
+        (
+            "a non-hex campaign digest",
+            |r| r.insert("campaign_sha256", word("campaign")),
+            no_receipt,
+        ),
+        (
+            "another cell",
+            |r| r.insert("cells", literal(r#"{"other": {}}"#)),
+            &other_cell,
+        ),
+        (
+            "a cell that is no identity",
+            |_| {},
+            "the target cell row is no cell identity",
+        ),
+    ];
+    for (name, edit, reason) in cases {
+        let mut held = base.clone();
+        edit(&mut held);
+        campaign.cite(Some(&Value::Object(held.clone())));
+        if name == "a cell that is no identity" {
+            held.insert("cells", literal(r#"{"row": {}}"#));
+            campaign.cite(Some(&Value::Object(held)));
+            target_mut(&mut campaign).insert("cell", word("row"));
+        }
+        let receipt = report(&mut campaign, &records, &log);
+        holds(&reasons_of(ticket(&receipt)), reason);
+        assert_eq!(uncited(&receipt), (Value::Null, word(UNDECIDED)), "{name}");
+    }
+    let unread = campaign.file("cited.json", b"not json");
+    let mut target = Object::new();
+    target.insert("receipt", unread);
+    target.insert("cell", word(&TARGET));
+    object(&mut campaign.value).insert("target", Value::Object(target));
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(uncited(&receipt), (Value::Null, word(UNDECIDED)));
+    let reference = target_mut(&mut campaign)
+        .get_mut("receipt")
+        .expect("the target names its receipt");
+    object(reference).insert("sha256", word(&"0".repeat(64)));
+    let receipt = report(&mut campaign, &records, &log);
+    let reasons = reasons_of(ticket(&receipt));
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("is not the file its SHA-256 names")),
+        "{reasons:?}"
+    );
+    object(&mut campaign.value)
+        .remove("target")
+        .expect("the campaign cites a target");
+    let receipt = report(&mut campaign, &records, &log);
+    holds(
+        &reasons_of(ticket(&receipt)),
+        "the revision contrast cites no campaign artifact and cell",
+    );
+    assert_eq!(at(ticket(&receipt), "verdict"), &word(UNDECIDED));
+}
+
+#[test]
+fn the_baseline_takes_its_place_in_the_campaign_id() {
+    let records = &committed().0;
+    let digests = RecordKind::ALL.map(|kind| Text::from(records.get(kind).sha256()));
+    let other = "a".repeat(64);
+    let joined = [
+        digests
+            .iter()
+            .map(Text::to_string)
+            .collect::<Vec<_>>()
+            .join("/"),
+        COMMIT.to_owned(),
+        PATCH.to_owned(),
+        BASE.to_owned(),
+        other.clone(),
+    ]
+    .join("/");
+    let id = campaign_id(
+        [&digests[0], &digests[1], &digests[2]],
+        &Text::from(COMMIT),
+        &Text::from(PATCH),
+        Some([&Text::from(BASE), &Text::from(other.as_str())]),
+    )
+    .expect("the id's parts are UTF-8");
+    assert_eq!(
+        id,
+        Text::from(format!("measure-{}", &hexdigest(joined.as_bytes())[..16]))
+    );
+    let (mut campaign, records, log) = scored_default(&number(noise));
+    let baseline = at_mut(&mut campaign.value, "baseline");
+    object(baseline).insert("commit", word(&"d".repeat(40)));
+    let reasons = reasons_of(&report(&mut campaign, &records, &log));
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("the campaign id is not measure-")),
+        "{reasons:?}"
+    );
+}
+
+/// `refusal_of` reports `value` under the committed records, log and manifest with the held read
+/// of the committed records and a binding that panics, and panics where the report returns a
+/// receipt.
+fn refusal_of(campaign: &mut Comparison, value: &Value) -> crate::hit_gate::Refusal {
+    let (records, log) = committed();
+    campaign
+        .report_value(records, log, value, manifest(), uncalled(records))
+        .expect_err("the report refuses the campaign")
+}
+
+fn uncalled(records: &Records) -> Seams<'static> {
+    Seams::default()
+        .holding(records)
+        .binding(|_, _, _| panic!("the report refuses the campaign ahead of the hit gate"))
+}
+
+fn refused_with(campaign: &mut Comparison, value: &Value, message: &str) {
+    let refusal = refusal_of(campaign, value);
+    assert!(
+        refusal.sentence().contains(&Text::from(message)),
+        "{message:?} stands in {:?}",
+        refusal.sentence()
+    );
+}
+
+fn removed(value: &mut Value, keys: &[&str]) {
+    for key in keys {
+        object(value)
+            .remove(key)
+            .unwrap_or_else(|| panic!("the campaign holds {key}"));
+    }
+}
+
+fn block_of(set: &str, posture: &str, volumes: &str) -> Value {
+    literal(&format!(
+        r#"{{"set": "{set}", "class": "{WARM}", "posture": "{posture}", "order": "ABBA",
+            "hosts": ["h1"], "volumes": {volumes}, "positions": []}}"#
+    ))
+}
+
+#[test]
+fn contrast_keys_are_refused_outside_their_contrast() {
+    let mut campaign = fresh(&committed().0);
+    let target = r#"{"receipt": {"path": "r", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}, "cell": "c"}"#;
+    let types = "are off their types";
+    let declares = "blocks, a calibration and a safety manifest belong to a campaign that declares a \
+                    contrast";
+    let cases: Vec<(&str, ValueEdit, &str)> = vec![
+        (
+            "a revision contrast without a baseline",
+            Box::new(|v| removed(v, &["baseline"])),
+            "a revision contrast names a baseline",
+        ),
+        (
+            "a class contrast with a target",
+            Box::new(|v| {
+                removed(v, &["baseline"]);
+                object(v).insert("contrast", word("class"));
+                object(v).insert("target", literal(target));
+            }),
+            "a revision contrast names",
+        ),
+        (
+            "blocks without a contrast",
+            Box::new(|v| removed(v, &["contrast", "baseline", "safety", "calibration"])),
+            declares,
+        ),
+        (
+            "a safety manifest without a contrast",
+            Box::new(|v| removed(v, &["contrast", "baseline", "blocks", "calibration"])),
+            declares,
+        ),
+        (
+            "an unknown contrast",
+            Box::new(|v| object(v).insert("contrast", word("host"))),
+            types,
+        ),
+        (
+            "a block of an unknown set",
+            Box::new(|v| list_mut(at_mut(v, "blocks")).push(block_of("confirm", IDLE, r#"["v"]"#))),
+            types,
+        ),
+        (
+            "a block of an unknown posture",
+            Box::new(|v| list_mut(at_mut(v, "blocks")).push(block_of("null", "rest", r#"["v"]"#))),
+            types,
+        ),
+        (
+            "a block naming no volume",
+            Box::new(|v| list_mut(at_mut(v, "blocks")).push(block_of("null", IDLE, "[]"))),
+            types,
+        ),
+        (
+            "a calibration naming no host",
+            Box::new(|v| removed(at_mut(at_mut(v, "calibration"), "start"), &["host"])),
+            types,
+        ),
+        (
+            "a target naming no cell",
+            Box::new(|v| {
+                let mut named = literal(target);
+                removed(&mut named, &["cell"]);
+                object(v).insert("target", named);
+            }),
+            types,
+        ),
+    ];
+    for (name, edit, message) in cases {
+        let mut value = campaign.value.clone();
+        edit(&mut value);
+        assert_ne!(value, campaign.value, "{name} edits the campaign");
+        refused_with(&mut campaign, &value, message);
+    }
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut campaign = fresh(&records);
+    campaign.blocks("held-out", 1, &number(noise), "cold-host-loss", IDLE);
+    holds(
+        &reasons_of(section(&report(&mut campaign, &records, &log))),
+        "held-out block 0 of cold-host-loss/idle names no class",
+    );
+}
+
+fn names(value: &Value) -> BTreeSet<String> {
+    match value {
+        Value::Object(members) => members.iter().map(|(name, _)| name.to_string()).collect(),
+        Value::Array(items) => items.iter().map(string).collect(),
+        other => panic!("an object or a list, not {other:?}"),
+    }
+}
+
+fn order(value: &Value) -> Vec<String> {
+    members(value)
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+fn recovery() -> (&'static str, Value) {
+    ("stratum", word("recovery"))
+}
+
+#[test]
+fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
+    let (records, log) = committed();
+    let mut campaign = fresh(records);
+    campaign.hit(None, &[]);
+    campaign.cell("store_requests", "store", "h1", None, &[recovery()]);
+    campaign.cell("cold_refill", "hardware", "h1", None, &[recovery()]);
+    campaign.cell("rto", "hardware", "h1", None, &[recovery()]);
+    let receipt = run_report(&mut campaign, records, log, Some(manifest()));
+    let columns = at(&receipt, "columns");
+    assert_eq!(order(columns), EVIDENCE);
+    let label = |column: &str| at(at(columns, column), "label").clone();
+    assert_eq!(
+        label("hardware"),
+        word("Inconclusive: platform row unsupported")
+    );
+    assert_eq!(
+        label("store"),
+        word("Conditional: #123 records no ST1 to ST8 qualification")
+    );
+    assert_eq!(
+        (label("model"), label("simulation")),
+        (Value::Null, Value::Null)
+    );
+    assert_eq!(
+        names(at(at(columns, "store"), "header")),
+        BTreeSet::from(["c_page".to_owned()])
+    );
+    let simulated: BTreeSet<String> = members(&HEADER)
+        .iter()
+        .filter(|(_, kinds)| items(kinds).contains(&word("simulation")))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    assert_eq!(names(at(at(columns, "simulation"), "header")), simulated);
+    let rows = at(at(columns, "hardware"), "rows");
+    assert_eq!(order(rows), CLASSES.map(|(class, _)| class));
+    let warm = members(at(rows, WARM));
+    let cold = members(at(rows, COLD));
+    assert_eq!(warm.get("hit_latency/idle"), Some(&word("inconclusive")));
+    for stratum in ["publish", "takeover", "scan"] {
+        for field in ["hit_latency", "device_read"] {
+            assert_eq!(
+                warm.get(&format!("{field}/{stratum}")),
+                Some(&word("unrun")),
+                "{field}/{stratum}"
+            );
+        }
+    }
+    assert_eq!(cold.get("cold_refill/recovery"), Some(&word("unrun")));
+    assert_eq!(warm.get("cold_refill/recovery"), None);
+    assert_eq!(warm.get("rto/recovery"), None);
+    assert_eq!(warm.get("origin_excess/recovery"), Some(&word("unrun")));
+    assert_eq!(warm.get("foreground_use/volume_iops"), Some(&word("unrun")));
+    assert_eq!(warm.get("foreground_use/recovery"), None);
+    let store = members(at(at(at(columns, "store"), "rows"), WARM));
+    assert_eq!(
+        store.iter().cloned().collect::<Vec<_>>(),
+        [(Text::from("store_requests/recovery"), word("inconclusive"))]
+    );
+    let simulation = members(at(at(at(columns, "simulation"), "rows"), WARM));
+    assert_eq!(simulation.get("cold_refill/recovery"), None);
+    let sizing = at(&receipt, "sizing");
+    let [sized] = items(at(sizing, "cells")) else {
+        panic!("the sizing holds one cell: {sizing:?}");
+    };
+    assert_eq!(
+        (
+            at(sizing, "owner").clone(),
+            identity_values(text(sized)).get("field").cloned()
+        ),
+        (word("#141"), Some(word("store_requests")))
+    );
+    let receipt = run_report(&mut campaign, records, log, None);
+    assert_eq!(
+        at(at(at(&receipt, "columns"), "hardware"), "label"),
+        &Value::Null
+    );
+    let header = literal(r#"{"platform_row": "aarch64-r8gb-4xlarge-ebs"}"#);
+    let data = samples_file(&[800; 4000], "hit", "request-weighted", 0, &[]);
+    campaign.hit(Some(&data), &[("header", header)]);
+    let receipt = run_report(&mut campaign, records, log, None);
+    assert_eq!(
+        at(at(at(&receipt, "columns"), "hardware"), "label"),
+        &word("Inconclusive: platform row unsupported")
+    );
+}
+
+fn n_max(value: u64) -> (&'static str, Value) {
+    let mut header = Object::new();
+    header.insert("n_max", Value::Integer(value.into()));
+    ("header", Value::Object(header))
+}
+
+fn repeats(receipt: &Value) -> Vec<String> {
+    reasons_of(receipt)
+        .into_iter()
+        .filter(|reason| reason.ends_with("repeats a run identity"))
+        .collect()
+}
+
+#[test]
+fn cells_differing_only_in_their_n_max_column_keep_distinct_identities() {
+    let (records, log) = committed();
+    let mut campaign = fresh(records);
+    campaign.cell(
+        "engine_charge",
+        "hardware",
+        "h1",
+        Some(b"a\n"),
+        &[recovery()],
+    );
+    campaign.cell(
+        "engine_charge",
+        "hardware",
+        "h1",
+        Some(b"a\n"),
+        &[recovery(), n_max(2)],
+    );
+    campaign.cell("engine_charge", "model", "h1", Some(b"a\n"), &[recovery()]);
+    let receipt = report(&mut campaign, records, log);
+    let mut found: Vec<Value> = members(at(&receipt, "cells"))
+        .iter()
+        .map(|(key, _)| identity_values(key))
+        .filter(|values| values.get("evidence") == Some(&word("hardware")))
+        .map(|values| {
+            values
+                .get("n_max")
+                .cloned()
+                .expect("an identity names n_max")
+        })
+        .collect();
+    found.sort_by_key(json::line);
+    assert_eq!(found, [literal("1"), literal("2")]);
+    assert_eq!(repeats(&receipt), Vec::<String>::new());
+    let mut repeated = fresh(records);
+    repeated.cell(
+        "engine_charge",
+        "hardware",
+        "h1",
+        Some(b"a\n"),
+        &[recovery()],
+    );
+    repeated.cell(
+        "engine_charge",
+        "hardware",
+        "h1",
+        Some(b"a\n"),
+        &[recovery(), n_max(1)],
+    );
+    assert_eq!(repeats(&report(&mut repeated, records, log)).len(), 1);
+}
+
+#[test]
+fn a_per_millisecond_policy_unit_counts_as_clocked() {
+    for (unit, held) in [
+        ("requests/ms", 0),
+        ("requests/min", 0),
+        ("requests", HORIZON),
+    ] {
+        let edit = |policy: &mut Value| {
+            let demand = object(at_mut(at_mut(policy, "outcomes"), "origin_demand"));
+            demand.insert("unit", word(unit));
+            let normalization = if unit == "requests" {
+                Value::Null
+            } else {
+                word("per unit of the recovery window")
+            };
+            demand.insert("normalization", normalization);
+        };
+        let (records, log) = scored(Some(&edit), &[&warm_idle()]);
+        let mut campaign = fresh(&records);
+        let hosts = list_mut(at_mut(&mut campaign.value, "hosts"));
+        object(&mut hosts[1]).insert("clock", word("untrusted"));
+        campaign.full(&number(noise), WARM);
+        let receipt = report(&mut campaign, &records, &log);
+        let found = at(
+            at(
+                entry(section(&receipt), "origin_demand", WARM, IDLE),
+                "blocks",
+            ),
+            "held-out",
+        );
+        assert_eq!(found, &Value::Integer(u64::from(held).into()), "{unit}");
+    }
+}
+
+#[test]
+fn the_calibration_measures_one_volume_set_on_a_host_that_ran_a_block() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let unreached = "control calibration-drift is unreached: ";
+    let calibration = at_mut(&mut campaign.value, "calibration");
+    object(at_mut(calibration, "end")).insert("volumes", literal(r#"["vol-other"]"#));
+    list_mut(safety(&mut campaign).get_mut("standing").expect("standing")).push(word("vol-other"));
+    let receipt = report(&mut campaign, &records, &log);
+    assert_withheld(
+        &receipt,
+        &format!(
+            "{unreached}the calibration's start and end measured different volumes, so their \
+             drift compares nothing"
+        ),
+    );
+    let calibration = at_mut(&mut campaign.value, "calibration");
+    object(at_mut(calibration, "end")).insert("volumes", literal(r#"["vol-cal"]"#));
+    for phase in ["start", "end"] {
+        object(at_mut(calibration, phase)).insert("host", word("ref"));
+    }
+    let receipt = report(&mut campaign, &records, &log);
+    assert_withheld(
+        &receipt,
+        &format!(
+            "{unreached}the calibration host ref ran no usable block, so its drift describes no \
+             scored host"
+        ),
+    );
+}
+
+fn drift_derived(reasons: &[String]) -> bool {
+    reasons
+        .iter()
+        .any(|reason| reason.starts_with("control calibration-drift derived"))
+}
+
+/// The drift control describes the hosts that ran usable blocks, so with none it derives nothing,
+/// whether the campaign lists no block or every block it lists is missing.
+#[test]
+fn a_calibration_without_a_usable_block_leaves_the_drift_control_unreached() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let expected = "control calibration-drift is unreached: the campaign holds no usable block, so \
+                    the calibration's drift describes no scored host";
+    let clean = reasons_of(&report(&mut campaign, &records, &log));
+    lacks(&clean, expected);
+    assert!(drift_derived(&clean), "{clean:?}");
+    let blocks = blocks_mut(&mut campaign).clone();
+    let flipped: Vec<Value> = blocks
+        .iter()
+        .map(|block| {
+            let mut block = block.clone();
+            let reordered = if *at(&block, "order") == word("ABBA") {
+                "BAAB"
+            } else {
+                "ABBA"
+            };
+            object(&mut block).insert("order", word(reordered));
+            block
+        })
+        .collect();
+    for (name, replaced) in [("no block", Vec::new()), ("every block missing", flipped)] {
+        *blocks_mut(&mut campaign) = replaced;
+        let reasons = reasons_of(&report(&mut campaign, &records, &log));
+        holds(&reasons, expected);
+        assert!(!drift_derived(&reasons), "{name}: {reasons:?}");
+    }
+}
+
+fn calibration_values<'a>(campaign: &'a mut Comparison, phase: &str) -> &'a mut Object {
+    let calibration = at_mut(&mut campaign.value, "calibration");
+    object(at_mut(at_mut(calibration, phase), "values"))
+}
+
+fn terms(campaign: &mut Comparison) -> Vec<Text> {
+    calibration_values(campaign, "start")
+        .iter()
+        .map(|(term, _)| term.clone())
+        .collect()
+}
+
+fn set_term(campaign: &mut Comparison, phase: &str, term: &Text, key: &str, value: f64) {
+    let values = calibration_values(campaign, phase);
+    let named = values
+        .get_mut(term.to_str().expect("a term is UTF-8"))
+        .expect("the phase names the term");
+    object(named).insert(key, Value::Float(value));
+}
+
+#[test]
+fn the_calibration_drift_range_takes_the_start_interval() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let terms = terms(&mut campaign);
+    for term in &terms {
+        let start = calibration_values(&mut campaign, "start");
+        start.insert(
+            term.clone(),
+            literal(r#"{"value": 100.0, "uncertainty": 10.0}"#),
+        );
+        let end = calibration_values(&mut campaign, "end");
+        end.insert(
+            term.clone(),
+            literal(r#"{"value": 100.0, "uncertainty": 0.0}"#),
+        );
+    }
+    let unreached = "control calibration-drift is unreached: the uncertainty of calibration terms";
+    let joined =
+        |campaign: &mut Comparison| reasons_of(&report(campaign, &records, &log)).join(" ");
+    assert!(joined(&mut campaign).contains(unreached));
+    for term in &terms {
+        set_term(&mut campaign, "end", term, "value", 115.0);
+    }
+    assert!(joined(&mut campaign).contains(unreached));
+    for term in &terms {
+        set_term(&mut campaign, "end", term, "value", 126.0);
+    }
+    holds(
+        &reasons_of(&report(&mut campaign, &records, &log)),
+        "control calibration-drift derived 'drifted', not its declared 'stable'",
+    );
+    for term in &terms {
+        set_term(&mut campaign, "start", term, "uncertainty", 100.0);
+    }
+    let receipt = report(&mut campaign, &records, &log);
+    holds(
+        &reasons_of(at(section(&receipt), "calibration")),
+        "calibration term volume_iops's start uncertainty reaches zero, so its drift is unbounded",
+    );
+}
+
+fn warm_only_keys(section: &Value) -> Vec<String> {
+    members(at(at(at(section, "bounds"), WARM), IDLE))
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .filter(|key| WARM_ONLY.contains(&key.split('/').next().unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn a_class_contrast_bounds_no_warm_only_member_against_the_cold_arm() {
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut campaign = Comparison::with(&records, "class", BASE, PATCH);
+    campaign.full(&number(regressing), WARM);
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(warm_only_keys(section(&receipt)), Vec::<String>::new());
+    assert!(
+        members(at(at(at(section(&receipt), "bounds"), WARM), IDLE))
+            .get("rto")
+            .is_some()
+    );
+    let mut revision = fresh(&records);
+    revision.full(&number(regressing), WARM);
+    let receipt = report(&mut revision, &records, &log);
+    assert!(!warm_only_keys(section(&receipt)).is_empty());
+}
+
+fn first_of(campaign: &mut Comparison, set: &str) -> usize {
+    blocks_mut(campaign)
+        .iter()
+        .position(|block| *at(block, "set") == word(set))
+        .unwrap_or_else(|| panic!("the campaign holds a {set} block"))
+}
+
+fn first_outcomes(campaign: &mut Comparison, index: usize) -> &mut Object {
+    let block = &mut blocks_mut(campaign)[index];
+    object(at_mut(
+        &mut list_mut(at_mut(block, "positions"))[0],
+        "outcomes",
+    ))
+}
+
+#[test]
+fn a_null_or_pilot_block_missing_a_member_value_keeps_the_bound_from_deciding() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let null = first_of(&mut campaign, "null");
+    let pilot = first_of(&mut campaign, "pilot");
+    first_outcomes(&mut campaign, null)
+        .remove("rto")
+        .expect("the null position names rto");
+    let receipt = report(&mut campaign, &records, &log);
+    holds(
+        &reasons_of(ticket(&receipt)),
+        &format!(
+            "control aa is unreached: the A/A bounds on {} are unbounded",
+            listed(&[&key("rto")])
+        ),
+    );
+    assert_eq!(
+        at(at(ticket(&receipt), "members"), &key("rto")),
+        &word(UNDECIDED)
+    );
+    assert_eq!(at(ticket(&receipt), "verdict"), &word(UNDECIDED));
+    holds(
+        &reasons_of(rto_of(section(&receipt))),
+        &format!(
+            "{} of the {HORIZON} usable null blocks hold a usable value",
+            HORIZON - 1
+        ),
+    );
+    first_outcomes(&mut campaign, null).insert("rto", Value::Float(100.0));
+    first_outcomes(&mut campaign, pilot)
+        .remove("rto")
+        .expect("the pilot position names rto");
+    let receipt = report(&mut campaign, &records, &log);
+    holds(
+        &reasons_of(rto_of(section(&receipt))),
+        "2 of the 3 usable pilot blocks hold a usable value",
+    );
+    assert_eq!(
+        at(at(ticket(&receipt), "members"), &key("rto")),
+        &word(UNDECIDED)
+    );
+}
+
+fn noisy(kind: &str, arm: char, i: usize, slot: usize) -> f64 {
+    let value = regressing(kind, arm, i, slot);
+    if kind == "null" {
+        value * (1.0 + 0.3 * (((i + slot) % 3) as f64 - 1.0))
+    } else {
+        value
+    }
+}
+
+fn aa_of(bound: &str) -> Value {
+    literal(&format!(
+        r#"{{"{WARM}": {{"{IDLE}": {{"rto": {{"aa": {bound}, "tolerance": 0.1,
+            "blocks": {{"held-out": 12}}}}}}}}}}"#
+    ))
+}
+
+fn control(bounds: &Value) -> (Option<&'static str>, Vec<Text>) {
+    aa_control(bounds).expect("the nested bounds read")
+}
+
+#[test]
+fn a_wide_aa_bound_leaves_the_aa_control_unreached() {
+    let (mut campaign, records, log) = scored_default(&number(noisy));
+    let receipt = report(&mut campaign, &records, &log);
+    let found: Vec<String> = reasons_of(&receipt)
+        .into_iter()
+        .filter(|reason| reason.starts_with("control aa"))
+        .collect();
+    let [reason] = &found[..] else {
+        panic!("one reason of the aa control stands: {found:?}");
+    };
+    assert!(
+        reason.contains("reach past their tolerance or hold none"),
+        "{reason}"
+    );
+    assert_withheld(&receipt, reason);
+    assert_eq!(control(&aa_of("[0.0, 0.05]")), (Some("null"), Vec::new()));
+    for (bound, expected) in [
+        ("[-0.05, 0.0]", "null"),
+        ("[-0.05, -0.01]", "not-null"),
+        ("[0.01, 0.05]", "not-null"),
+    ] {
+        assert_eq!(control(&aa_of(bound)).0, Some(expected), "{bound}");
+    }
+    assert_eq!(control(&aa_of("[-0.1, 0.1]")), (Some("null"), Vec::new()));
+    let (derived, reasons) = control(&aa_of("[-0.1, 0.10000001]"));
+    assert_eq!(derived, None);
+    assert!(!reasons.is_empty());
+}
+
+fn cited_cell_reasons(
+    campaign: &mut Comparison,
+    records: &Records,
+    log: &Value,
+) -> (Vec<String>, (Value, Value)) {
+    let receipt = report(campaign, records, log);
+    (reasons_of(ticket(&receipt)), uncited(&receipt))
+}
+
+#[test]
+fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let identity = literal(&format!(
+        r#"["measure-{}", "{COMMIT}", "{PATCH}", "Graviton", ["{WARM}"], "rto", "recovery",
+            "hardware", "h1", null, 1]"#,
+        "0".repeat(16)
+    ));
+    let listed_key = json::line(&identity);
+    let other = format!("measure-{}", "1".repeat(16));
+    let (_, resolved) = cited_cell_reasons(&mut campaign, &records, &log);
+    assert!(matches!(resolved.0, Value::Object(_)), "{resolved:?}");
+    let rows: [(&str, String, String, String); 4] = [
+        (
+            "an empty cell",
+            TARGET.to_string(),
+            "{}".to_owned(),
+            format!(
+                "the target receipt holds no judged entry for cell {}",
+                *TARGET
+            ),
+        ),
+        (
+            "another campaign",
+            TARGET.to_string(),
+            String::new(),
+            format!(
+                "the target cell names campaign measure-{}, not the receipt's {other}",
+                "0".repeat(16)
+            ),
+        ),
+        (
+            "a list class",
+            listed_key.clone(),
+            r#"{"verdict": "inconclusive"}"#.to_owned(),
+            format!("the target cell {listed_key} is no cell identity"),
+        ),
+        (
+            "a deeply nested key",
+            nested.clone(),
+            r#"{"verdict": "inconclusive"}"#.to_owned(),
+            format!("the target cell {nested} is no cell identity"),
+        ),
+    ];
+    for (name, cell, entry_of, reason) in rows {
+        let mut receipt = cited_receipt();
+        if name == "another campaign" {
+            object(&mut receipt).insert("campaign", word(&other));
+        } else {
+            object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), literal(&entry_of));
+        }
+        campaign.cite(Some(&receipt));
+        target_mut(&mut campaign).insert("cell", word(&cell));
+        let (reasons, cited) = if name == "a deeply nested key" {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(NESTED_STACK)
+                    .spawn_scoped(scope, || cited_cell_reasons(&mut campaign, &records, &log))
+                    .expect("the thread of the nested key starts")
+                    .join()
+                    .expect("the report of the nested key returns")
+            })
+        } else {
+            cited_cell_reasons(&mut campaign, &records, &log)
+        };
+        holds(&reasons, &reason);
+        assert_eq!(cited, (Value::Null, word(UNDECIDED)), "{name}");
+    }
+}
+
+fn cited_target(cls: &str, field: &str, stratum: &str) -> Value {
+    let mut target = Object::new();
+    target.insert("class", word(cls));
+    target.insert("field", word(field));
+    target.insert("stratum", word(stratum));
+    Value::Object(target)
+}
+
+fn high_mut<'a>(bounds: &'a mut Value, member: &str) -> &'a mut Value {
+    let entry = at_mut(at_mut(at_mut(bounds, WARM), IDLE), member);
+    &mut list_mut(at_mut(entry, "bound"))[1]
+}
+
+fn improved(bounds: &Value, target: &Value) -> Vec<String> {
+    improvement(bounds, target)
+        .expect("the bounds and the target read")
+        .iter()
+        .map(Text::to_string)
+        .collect()
+}
+
+#[test]
+fn the_target_improvement_reads_its_own_class_field_and_posture() {
+    let (mut campaign, records, log) = scored_default(&number(noise));
+    let receipt = report(&mut campaign, &records, &log);
+    let mut bounds = at(section(&receipt), "bounds").clone();
+    *high_mut(&mut bounds, "rto") = Value::Float(-0.01);
+    let target = || cited_target(WARM, "rto", "recovery");
+    assert_eq!(improved(&bounds, &target()), Vec::<String>::new());
+    for (cited, reason) in [
+        (
+            cited_target("same-host-restart", "rto", "recovery"),
+            "no bound covers the target's rto on same-host-restart/recovery, so no improvement is \
+             measured"
+                .to_owned(),
+        ),
+        (
+            cited_target(WARM, "store_requests", "recovery"),
+            format!(
+                "no bound covers the target's store_requests on {WARM}/recovery, so no improvement \
+                 is measured"
+            ),
+        ),
+        (
+            cited_target(WARM, "rto", "publish"),
+            format!(
+                "no bound covers the target's rto on {WARM}/publish, so no improvement is measured"
+            ),
+        ),
+    ] {
+        assert_eq!(improved(&bounds, &cited), [reason]);
+    }
+    assert_eq!(
+        improved(&bounds, &cited_target(WARM, "rto", IDLE)),
+        Vec::<String>::new()
+    );
+    *high_mut(&mut bounds, "rto") = Value::Float(0.0);
+    assert_eq!(improved(&bounds, &target()).len(), 1);
+    assert_eq!(improved(&bounds, &cited_target(WARM, "rto", IDLE)).len(), 1);
+    *high_mut(&mut bounds, &format!("{RETAINED}/50")) = Value::Float(-0.01);
+    assert_eq!(
+        improved(&bounds, &cited_target(WARM, RETAINED, "recovery")).len(),
+        1
+    );
+    for level in [90, 99] {
+        *high_mut(&mut bounds, &format!("{RETAINED}/{level}")) = Value::Float(-0.01);
+    }
+    assert_eq!(
+        improved(&bounds, &cited_target(WARM, RETAINED, "recovery")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn each_validity_source_alone_withholds_a_regression() {
+    let reserved = |policy: &mut Value| {
+        object(policy).insert("foreground_reservation", Value::Null);
+    };
+    let (mut campaign, records, log) =
+        scored_campaign(&number(regressing), Some(&reserved), &[&warm_idle()]);
+    assert_withheld(&report(&mut campaign, &records, &log), RESERVATION);
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let pilot = first_of(&mut campaign, "pilot");
+    let position = &mut list_mut(at_mut(&mut blocks_mut(&mut campaign)[pilot], "positions"))[0];
+    object(at_mut(position, "evidence")).insert("sha256", word(&"0".repeat(64)));
+    let receipt = report(&mut campaign, &records, &log);
+    let found: Vec<String> = reasons_of(section(&receipt))
+        .into_iter()
+        .filter(|reason| reason.starts_with("pilot block 0"))
+        .collect();
+    let [reason] = &found[..] else {
+        panic!("one reason names pilot block 0: {found:?}");
+    };
+    assert_withheld(&receipt, reason);
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let version = json::line(at(at(&campaign.value, "policy"), "version"));
+    let registered = format!(
+        "commit {COMMIT} does not hold policy version {version}, so nothing shows it preceded the \
+         runs"
+    );
+    lacks(
+        &reasons_of(ticket(&report(&mut campaign, &records, &log))),
+        &registered,
+    );
+    let mut files: HashMap<Text, Vec<u8>> = held(&records);
+    files
+        .remove(&Text::from(format!("{RECORDS_PATH}/policy.json")))
+        .expect("the held read serves the policy record");
+    let seams = Seams::default()
+        .held(move |_, _, path| Ok(files.get(path).cloned()))
+        .pair(passing_gate());
+    let receipt = campaign
+        .report(&log, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_withheld(&receipt, &registered);
+}
+
+#[test]
+fn the_comparison_states_that_its_values_are_declarations() {
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut campaign = Comparison::with(&records, "class", BASE, PATCH);
+    campaign.full(&number(noise), WARM);
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(at(section(&receipt), "declared"), &word(DECLARED));
+    let withheld = strings(at(at(&receipt, "ranking"), "withheld"));
+    holds(&withheld, AA_DERIVED);
+    holds(&withheld, DRIFT_DERIVED);
+}
+
+#[test]
+fn the_hardware_column_label_stays_for_a_null_unknown_or_off_type_platform_row() {
+    let (records, log) = committed();
+    for row in [
+        "null",
+        r#""riscv-ebs""#,
+        r#"["x86_64-nitro-ebs"]"#,
+        r#"{"row": 1}"#,
+    ] {
+        let mut campaign = fresh(records);
+        object(at_mut(&mut campaign.value, "header")).insert("platform_row", literal(row));
+        let receipt = report(&mut campaign, records, log);
+        assert_eq!(
+            at(at(at(&receipt, "columns"), "hardware"), "label"),
+            &word("Inconclusive: platform row unsupported"),
+            "{row}"
+        );
+    }
+    let mut header = at(&fresh(records).value, "header").clone();
+    object(&mut header).insert("platform_row", word("riscv-ebs"));
+    let gaps = hardware_gaps(&header, at(&supported(), "platforms")).expect("the header reads");
+    assert_eq!(
+        gaps,
+        [Text::from(
+            "platform row 'riscv-ebs' is not in the manifest, so no block bound decides"
+        )]
+    );
+}
+
+#[test]
+fn one_pilot_block_and_an_oversized_block_are_named() {
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut campaign = fresh(&records);
+    campaign.blocks("null", HORIZON, &number(noise), WARM, IDLE);
+    campaign.blocks("pilot", 1, &number(noise), WARM, IDLE);
+    campaign.blocks("held-out", HORIZON, &number(regressing), WARM, IDLE);
+    campaign.cite(None);
+    let receipt = report(&mut campaign, &records, &log);
+    holds(
+        &reasons_of(rto_of(section(&receipt))),
+        "fewer than two exact pilot contrasts size the floor",
+    );
+    assert_eq!(
+        at(at(ticket(&receipt), "members"), &key("rto")),
+        &word(UNDECIDED)
+    );
+    let mut oversized = campaign.value.clone();
+    let first = &mut list_mut(at_mut(&mut oversized, "blocks"))[0];
+    let positions = list_mut(at_mut(first, "positions"));
+    positions.push(positions[0].clone());
+    let refusal = campaign
+        .report_value(&records, &log, &oversized, manifest(), uncalled(&records))
+        .expect_err("the report refuses an oversized block");
+    assert!(
+        refusal
+            .sentence()
+            .contains(&Text::from("are off their types")),
+        "{:?}",
+        refusal.sentence()
+    );
+}
+
+fn next_version(record: &mut Value) {
+    let Some(Value::Integer(version)) = members(record).get("version") else {
+        panic!("the record holds a whole version, not {record:?}");
+    };
+    let next = json::Integer::sum([version, &json::Integer::from(1_u64)]).expect("digits");
+    object(record).insert("version", Value::Integer(next));
+}
+
+const RETAINED_ABSENT: [&str; 8] = [
+    "hosts",
+    "hit_gate",
+    "cells",
+    "outcomes",
+    "columns",
+    "ranking",
+    "sizing",
+    "comparison",
+];
+
+#[test]
+fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
+    let (records, log) = committed();
+    let (relogged, relog) = build(None, None, Some(&next_version), true);
+    let mut campaign = fresh(records);
+    let value = campaign.value.clone();
+    let seams = || Seams::default().holding(records).pair(passing_gate());
+    let receipt = campaign
+        .report_value(&relogged, &relog, &value, manifest(), seams())
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(at(&receipt, "verdict"), &word("retained"));
+    for key in RETAINED_ABSENT {
+        assert!(
+            members(&receipt).get(key).is_none(),
+            "{key} stands in {receipt:?}"
+        );
+    }
+    let judged = campaign
+        .report_value(records, log, &value, manifest(), seams())
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_ne!(at(&judged, "verdict"), &word("retained"));
+    for key in RETAINED_ABSENT {
+        assert!(
+            members(&judged).get(key).is_some(),
+            "{key} stands in the judged receipt"
+        );
+    }
+}

@@ -737,3 +737,7 @@ mod blocks_tests;
 #[cfg(test)]
 #[path = "report_comparison_support.rs"]
 pub(crate) mod comparison_support;
+
+#[cfg(test)]
+#[path = "report_authority_tests.rs"]
+mod authority_tests;
