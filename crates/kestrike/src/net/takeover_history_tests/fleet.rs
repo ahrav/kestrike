@@ -3235,7 +3235,8 @@ impl Cell {
     /// the oracle holds no account of its tenure, and its sweep counts no object eligible.
     fn warm(&self) -> Vec<Recovered> {
         let cold = |r: &Recovered| {
-            (self.cold || self.dropped) && r.sweep.is_some_and(|(eligible, _)| eligible == 0)
+            (self.cold || (self.dropped && !self.activated_warm(r.tenure)))
+                && r.sweep.is_some_and(|(eligible, _)| eligible == 0)
         };
         (self.recoveries.iter())
             .filter(|r| !cold(r))
@@ -3245,14 +3246,28 @@ impl Cell {
 
     /// Whether the cut `tenure`'s activation names captured object `n`: the World holds a `Captured` row of `n` under
     /// that cut. An activation from no cut captured nothing.
+    fn activated_cut(&self, tenure: Tenure) -> Option<crate::oracle::CutId> {
+        use super::Event;
+        let activated = self
+            .world
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::Activate { tenure: of, cut } if *of == tenure => Some(*cut),
+                _ => None,
+            });
+        activated.flatten()
+    }
+
+    fn activated_warm(&self, tenure: Tenure) -> bool {
+        self.activated_cut(tenure).is_some()
+    }
+
     fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
         use super::Event;
         let events = &self.world.events;
-        let activated = events.iter().rev().find_map(|event| match event {
-            Event::Activate { tenure: of, cut } if *of == tenure => Some(*cut),
-            _ => None,
-        });
-        let Some(cut) = activated.flatten() else {
+        let Some(cut) = self.activated_cut(tenure) else {
             return false;
         };
         events.iter().any(|event| {
@@ -3567,7 +3582,7 @@ struct Fleet<'c> {
     /// The checkpoint drops the store committed, in commit order, which the report's evidence carries.
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
-    refuse_sweep: bool,
+    refuse_sweep: Option<u8>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -3836,7 +3851,7 @@ impl<'c> Fleet<'c> {
             recurred: std::collections::BTreeSet::new(),
             drops: Vec::new(),
             attempts: Vec::new(),
-            refuse_sweep: false,
+            refuse_sweep: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             retaken: std::collections::BTreeMap::new(),
@@ -4664,7 +4679,7 @@ impl<'c> Fleet<'c> {
     /// On local request or receive pressure: [`bounds::requests`] keeps an episode's GETs within one peer's
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
-        if self.refuse_sweep && matches!(purpose, Purpose::Sweep) {
+        if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
             return self.settle(at, (purpose, self.watching), (false, false));
         }
         let pages = self.page_counts(at);
@@ -5065,24 +5080,13 @@ impl<'c> Fleet<'c> {
         let after = cell.history(&self.store);
         let record = after.get(attempt.base)?;
         let named = &attempt.named;
-        let emptied = ShardRecord {
-            checkpoint: None,
-            cut: 0,
-            ancestry: Default::default(),
-            ..*named
-        };
         let committed = named.checkpoint.is_some()
             && named.checkpoint == attempt.restores
-            && *record == emptied;
+            && *record == hosts::emptied(named);
         if !committed {
             return Some(false);
         }
         let version = cell.history_versions(&self.store)[attempt.base];
-        assert_eq!(
-            (record.shard, record.checkpoint),
-            (cell.placement.shard, None),
-            "the drop cleared the checkpoint of the cell's shard"
-        );
         let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
         assert_eq!(
             (tenure, record.owner),

@@ -343,6 +343,48 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
 }
 
 #[test]
+fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_without_one() {
+    let quorum = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&quorum), Verdict::Pass);
+    let other = (hosts::QUORUM_CELL + 1) % quorum.shards.len();
+    let mut reordered = quorum.clone();
+    reordered.evidence.histories.swap(hosts::QUORUM_CELL, other);
+    assert_eq!(hosts::expected(&reordered), Verdict::Pass);
+    let mut foreign = quorum.clone();
+    let named = foreign.evidence.histories[other].0;
+    for record in &mut foreign.evidence.histories[hosts::QUORUM_CELL].1 {
+        record.shard = named;
+    }
+    assert_eq!(
+        hosts::expected(&foreign),
+        Verdict::Unrun(hosts::TAKEOVERS),
+        "a row whose records name another shard"
+    );
+    let brief = run_shared(&Config::impaired_brief(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&brief), Verdict::Pass);
+    let stalled = brief.volumes.stalled[0];
+    let id = brief.shards[stalled as usize - 1].placement.shard;
+    let mut cut = brief.clone();
+    cut.evidence.histories.retain(|(shard, _)| *shard != id);
+    let failed = hosts::expected(&cut);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::MOVED_TWICE),
+        "{failed:?}"
+    );
+    let healthy = (1..=brief.shards.len() as u32)
+        .find(|shard| !brief.volumes.stalled.contains(shard))
+        .expect("a shard whose volume is healthy");
+    let id = brief.shards[healthy as usize - 1].placement.shard;
+    let mut cut = brief.clone();
+    cut.evidence.histories.retain(|(shard, _)| *shard != id);
+    let failed = hosts::expected(&cut);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::HEALTHY_MOVED),
+        "{failed:?}"
+    );
+}
+
+#[test]
 fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_shards_row() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
@@ -365,11 +407,11 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
     let last = moved.evidence.histories[FAULTED].1.last_mut();
     last.expect("a version").owner = standby;
     let stall = (FAULTED as u32 + 1, 0, None);
-    assert_eq!(hosts::moved_in_stall(&moved, stall), 1);
+    assert_eq!(hosts::moved_in_stall(&moved, stall), Some(1));
     moved.evidence.histories.swap(FAULTED, other);
-    assert_eq!(hosts::moved_in_stall(&moved, stall), 1);
+    assert_eq!(hosts::moved_in_stall(&moved, stall), Some(1));
     moved.evidence.histories.remove(other);
-    assert_eq!(hosts::moved_in_stall(&moved, stall), 0);
+    assert_eq!(hosts::moved_in_stall(&moved, stall), None);
     let mut unlisted = legal.clone();
     unlisted.evidence.retention.remove(FAULTED);
     assert_eq!(
@@ -381,13 +423,20 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
     );
 }
 
+thread_local! {
+    static ACCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Then {
     End,
     Refill(u8),
-    RefusedSweep,
-    Captured(u8),
+    RefusedSweep(u8),
+    Captured(u8, u8),
+    Recut,
     Release,
+    Outrun,
+    ArmKept,
 }
 
 fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
@@ -421,6 +470,19 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         if matches!(then, Then::End) {
             return Ok(());
         }
+        if matches!(then, Then::Outrun) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            let mut client = crate::storage::store_tests::client(&fleet.store);
+            let shard = fleet.cells[FAULTED].placement.shard;
+            let read = client.read::<ShardRecord>(Key::Shard(shard));
+            let bumped = client.bump(&read.expect("the shard record"));
+            assert!(bumped.is_ok(), "the next restart's bump");
+            assert_eq!(fleet.store.release().len(), 1, "the parked drop");
+            fleet.settle_attempts();
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (0, 0));
+            assert!(!fleet.cells[FAULTED].dropped, "no drop stands");
+            return Ok(());
+        }
         if matches!(then, Then::Release) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert!(
@@ -437,15 +499,32 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             cut: world.cut_of(recorded.checkpoint),
         };
         assert!(world.steps.borrow().list.contains(&step), "{step:?}");
+        if matches!(then, Then::ArmKept) {
+            let member = fleet.cells[FAULTED].holder;
+            fleet.faults.restart_arms.insert(member, UNCOMMITTED);
+            let kept = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
+            let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
+            let requests = fleet.store.0.borrow().requests(&key);
+            fleet.fall_back(live, FAULTED, &kept);
+            assert_eq!(fleet.store.0.borrow().requests(&key), requests);
+            let pending = fleet.faults.restart_arms.remove(&member);
+            assert!(pending.is_some(), "the next incarnation's restart arm");
+            return Ok(());
+        }
         let serving = live[FAULTED].as_mut().expect("the cold tenure");
         let tenure = serving.tenure;
         match then {
-            Then::Refill(n) | Then::Captured(n) => {
+            Then::Refill(n) => {
                 assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
             }
-            _ => fleet.refuse_sweep = true,
+            Then::Captured(n, beside) => {
+                assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
+                assert!(filled(&mut fleet.cells[FAULTED].world, serving, beside));
+            }
+            Then::RefusedSweep(n) => fleet.refuse_sweep = Some(n),
+            Then::End | Then::Release | Then::Outrun | Then::ArmKept | Then::Recut => {}
         }
-        if let Then::Captured(n) = then {
+        if matches!(then, Then::Captured(..) | Then::Recut) {
             let dropped = fleet.drops[0].checkpoint;
             let world = &mut fleet.cells[FAULTED].world;
             let later = crate::failover::records::NamedCheckpoint {
@@ -454,20 +533,24 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             };
             let cut = world.cut_of(later);
             world.record_cut(later, cut);
-            let (label, units) = (first(n), (1 << 20, 1 << 21));
-            world.events.push(super::super::Event::Captured {
-                n,
-                label,
-                units,
-                cut,
-            });
+            if let Then::Captured(n, _) = then {
+                let (label, units) = (first(n), (1 << 20, 1 << 21));
+                world.events.push(super::super::Event::Captured {
+                    n,
+                    label,
+                    units,
+                    cut,
+                });
+            }
             let cut = Some(cut);
             world
                 .events
                 .push(super::super::Event::Activate { tenure, cut });
         }
         let swept = fleet.recovered(live, FAULTED, tenure, 0, (false, false));
-        fleet.refuse_sweep = false;
+        fleet.refuse_sweep = None;
+        let accounted = fleet.cells[FAULTED].warm();
+        ACCOUNTED.with(|tenures| tenures.set(accounted.iter().any(|r| r.tenure == tenure)));
         swept
     });
     ran.expect("a run that ends")
@@ -551,6 +634,24 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
 const STALE: &str = "Unloadable(StaleWrite)";
 
 #[test]
+fn a_fallback_that_keeps_the_checkpoint_leaves_the_members_restart_arm_pending() {
+    let (passes, _) = drop_write();
+    let report = hosted_drop(COMMITTED, Then::ArmKept, passes);
+    assert_eq!(report.evidence.drops.len(), 1);
+}
+
+#[test]
+fn a_parked_drop_released_behind_the_next_restarts_bump_leaves_no_drop() {
+    let (passes, _) = drop_write();
+    let report = hosted_drop(Arm::Hold, Then::Outrun, passes);
+    assert_eq!(report.evidence.drops, []);
+    let records = versions(&report);
+    let last = records.last().expect("the bumped record");
+    assert!(records.iter().all(|record| record.checkpoint.is_some()));
+    assert_eq!(last.attempts, records[records.len() - 2].attempts + 1);
+}
+
+#[test]
 fn a_cold_sweep_of_a_dropped_cell_counts_an_object_the_cold_tenure_served() {
     let (passes, _) = drop_write();
     let again = |then: Then| {
@@ -564,7 +665,21 @@ fn a_cold_sweep_of_a_dropped_cell_counts_an_object_the_cold_tenure_served() {
     let fresh = Config::cold_fallback(1, false).shape.objects + 2;
     let refilled = again(Then::Refill(fresh));
     assert_eq!(refilled, Some((0, 1)), "the sweep counts the served object");
-    assert_eq!(again(Then::RefusedSweep), None, "a sweep of refused GETs");
-    let captured = again(Then::Captured(fresh));
-    assert_eq!(captured, Some((1, 1)), "the captured object");
+    assert!(!ACCOUNTED.with(std::cell::Cell::get), "a cold tenure");
+    let refused = again(Then::RefusedSweep(1));
+    assert_eq!(refused, None, "one refused GET among the misses");
+    let captured = again(Then::Captured(fresh, fresh + 1));
+    assert_eq!(
+        captured,
+        Some((1, 1)),
+        "the captured object, and no count of the object served beside it"
+    );
+    assert!(ACCOUNTED.with(std::cell::Cell::get), "a warm tenure");
+    assert_eq!(
+        again(Then::Recut),
+        Some((0, 0)),
+        "a cut that captured nothing"
+    );
+    let accounted = ACCOUNTED.with(std::cell::Cell::get);
+    assert!(accounted, "a tenure whose activation names a cut");
 }

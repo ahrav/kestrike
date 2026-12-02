@@ -756,12 +756,8 @@ fn relaunch_covering_key_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let inputs = (None, Some(&coverage));
     let open = relaunched_covered(world, now, (&record, layout, session), inputs);
     let started = world.history.marks.contains(&LOADED_OPEN);
-    let storage = world.storage();
+    let kept = resident_keys(world)(world.storage());
     let warm = world.history.warm.as_ref().expect("the warm-load state");
-    let published = warm.published.iter().map(|p| p.0);
-    let kept: Vec<u8> = published
-        .filter(|&n| resident_unit(storage, n).is_some())
-        .collect();
     let agreed = warm.probe_kept.as_ref() == Some(&kept);
     COVERED.with(|covered| covered.set(Some((started, agreed, kept.contains(&1)))));
     open
@@ -833,10 +829,11 @@ fn a_bumped_record_that_names_no_checkpoint_ends_unsuccessful_with_no_relaunch()
 }
 
 type Routed = (Option<u64>, Option<u64>);
+type Probing = (Option<u64>, Option<Routed>, Option<u64>, u64);
 
 thread_local! {
     static CLAMPED: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
-    static ROUTED: Cell<Option<(Option<u64>, Option<Routed>, Option<u64>, u64)>> = const { Cell::new(None) };
+    static ROUTED: Cell<Option<Probing>> = const { Cell::new(None) };
 }
 
 const NEAR_CLAMP: u64 = (u32::MAX as u64 - 2) * SECOND_NS;

@@ -822,19 +822,16 @@ fn probed_open(
         successor,
         "the probe loads under the successor's session"
     );
-    let keys: Vec<u8> = world
-        .history
-        .warm
-        .as_ref()
-        .expect("the warm-load state")
-        .published
-        .iter()
-        .map(|p| p.0)
-        .collect();
-    world.probe_warm(now, (record, layout, session), inputs, |storage| {
+    world.probe_warm(now, (record, layout, session), inputs, resident_keys(world))
+}
+
+fn resident_keys(world: &Mixed<'_, '_, '_>) -> impl Fn(&Storage<TestPlatform>) -> Vec<u8> + use<> {
+    let warm = world.history.warm.as_ref().expect("the warm-load state");
+    let keys: Vec<u8> = warm.published.iter().map(|p| p.0).collect();
+    move |storage| {
         let held = |&&n: &&u8| resident_unit(storage, n).is_some();
         keys.iter().filter(held).copied().collect()
-    })
+    }
 }
 
 /// On relaunch, `PAGES_FENCED` identifies `Warm::records` as the store of
@@ -923,11 +920,7 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
-    let keys: Vec<u8> = warm_state(world).published.iter().map(|p| p.0).collect();
-    let resident = |storage: &Storage<TestPlatform>| {
-        let held = |&&n: &&u8| resident_unit(storage, n).is_some();
-        keys.iter().filter(held).copied().collect::<Vec<_>>()
-    };
+    let resident = resident_keys(world);
     let probed = world.probe_warm(now, (&record, CAPPED, session), (None, None), resident);
     mark(world, PROBED);
     let (resident, witness) = match probed {

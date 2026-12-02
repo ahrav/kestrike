@@ -1791,11 +1791,12 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
 /// published a checkpoint on, gives the restart no warm source: its tenure attaches cold and retains nothing, and
 /// an empty sweep is its whole retained set. A tenure whose bump the history does not hold owes one.
 fn owes_a_retained_set(report: &super::Report, shard: u32, tenure: Tenure) -> bool {
-    let (_, versions) = &report.evidence.histories[shard as usize - 1];
     let bumped = |version: &&ShardRecord| {
         version.generation.get() == tenure.g && u64::from(version.attempts) * 2 == tenure.a
     };
-    (versions.iter().find(bumped)).is_none_or(|version| version.checkpoint.is_some())
+    history_at(report, shard as usize - 1)
+        .and_then(|versions| versions.iter().find(bumped))
+        .is_none_or(|version| version.checkpoint.is_some())
 }
 
 /// The returning tenures the fence-before-admission check judged: those with a logged first admission.
@@ -2329,17 +2330,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let census = report.evidence.census_entries;
     let volumes = &report.volumes;
     let moved = |shard: u32| {
-        let (_, versions) = &report.evidence.histories[shard as usize - 1];
+        let versions = history_at(report, shard as usize - 1)?;
         let changes = versions.windows(2).filter(|pair| {
             pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner
         });
-        changes.count()
+        Some(changes.count())
     };
     let in_stall = |stall: &(u32, usize, Option<usize>)| moved_in_stall(report, *stall);
-    let moved_twice = (volumes.stall_versions.iter()).find(|stall| in_stall(stall) > 1);
+    let moves = |shard: u32, moved: Option<usize>| match moved {
+        Some(moved) => format!("shard {shard} moved {moved} times"),
+        None => format!("shard {shard} holds no single history"),
+    };
+    let moved_twice =
+        (volumes.stall_versions.iter()).find(|stall| in_stall(stall).is_none_or(|moves| moves > 1));
     if let Some(stall) = moved_twice {
-        let at = format!("shard {} moved {} times", stall.0, in_stall(stall));
-        return Err(Verdict::Fail(MOVED_TWICE, at));
+        return Err(Verdict::Fail(MOVED_TWICE, moves(stall.0, in_stall(stall))));
     }
     // A waiting phase holds no device: a standby wait that ended `Exit::Fault` held one.
     if let Some(shard) = (report.shards.iter()).position(|shard| {
@@ -2391,16 +2396,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         report.config.scenario,
         Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief
     ) && !volumes.stalled.is_empty();
-    let shards = 1..=report.evidence.histories.len() as u32;
+    let shards = 1..=report.shards.len() as u32;
     let host_lost = &report.evidence.losses.hosts;
     let healthy = |shard: &u32| {
         !volumes.stalled.contains(shard)
             && !volumes.lost.contains(shard)
             && !host_lost.contains(shard)
     };
-    if stall_only && let Some(shard) = shards.filter(healthy).find(|&shard| moved(shard) > 0) {
-        let at = format!("shard {shard} moved {} times", moved(shard));
-        return Err(Verdict::Fail(HEALTHY_MOVED, at));
+    let unmoved = |&shard: &u32| moved(shard) != Some(0);
+    if stall_only && let Some(shard) = shards.filter(healthy).find(unmoved) {
+        return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard, moved(shard))));
     }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
@@ -2427,7 +2432,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // A completed replacement retires the volume it displaces.
     let displaced = match scenario {
         Scenario::Replace(cell) if cell.strands() => (volumes.lost.first())
-            .and_then(|&shard| report.evidence.histories[shard as usize - 1].1.first())
+            .and_then(|&shard| history_at(report, shard as usize - 1)?.first())
             .map(|seeded| seeded.active),
         _ => None,
     };
@@ -2438,10 +2443,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             format!("volume {}", volume.as_str()),
         ));
     }
-    let stalled_moves = volumes.stall_versions.first().map(in_stall);
+    let stalled_moves = volumes.stall_versions.first().and_then(in_stall);
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
     // stalled shard at one move inside its stall.
-    let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == 1);
+    let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == Some(1));
     let warm = |shard: u32| {
         let recoveries = &report.shards[shard as usize - 1].recoveries;
         let swept = |r: &Recovered| {
@@ -2454,7 +2459,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let succeeded = |shard: u32| {
         let versions = history_at(report, shard as usize - 1);
         let last = report.shards[shard as usize - 1].recoveries.last();
-        (versions.first().zip(last)).is_some_and(|(first, last)| {
+        let first = versions.and_then(|versions| versions.first());
+        (first.zip(last)).is_some_and(|(first, last)| {
             last.host != first.owner
                 && last
                     .sweep
@@ -2544,8 +2550,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let blocked = (recon.runs.iter()).any(|&(shard, blocker, from, _)| {
                 shard == s2 && blocker == Blocker::QuorumUnreachable && outage(from)
             });
-            let versions = history_at(report, QUORUM_CELL);
-            let standby = versions.first().and_then(|first| first.standby);
+            let first = history_at(report, QUORUM_CELL).and_then(|versions| versions.first());
+            let standby = first.and_then(|first| first.standby);
             let moved = standby.is_some_and(|host| taken.contains(&(s2, host.get())));
             // The standby holds no tenure of s2 before its takeover, and recoveries are logged in run order, so its
             // first recovery of s2 is the takeover's. That recovery counts its rounds from the crash round of s2's
@@ -2595,9 +2601,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let shard = ATTACH_CELL as u32 + 1;
             let volume = report.shards[ATTACH_CELL].placement.volume;
             let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
-            let records = history_at(report, ATTACH_CELL);
-            let third =
-                (records.first()).and_then(|first| super::oracles::third_attach(versions, first));
+            let first = history_at(report, ATTACH_CELL).and_then(|records| records.first());
+            let third = first.and_then(|first| super::oracles::third_attach(versions, first));
             // The third attach's host is reclaimed whole: the loop's `End` step and an in-place `Ended` commit, the
             // owner's drop of the ended entry's pair, the loop's `Detach` and `ReleaseAttach` steps after the `End` in
             // that order, and the commit that marks the entry `Gone`. The commits are those of the seeded entry: the
@@ -3063,13 +3068,7 @@ fn drop_of<'d>(
     version: Option<u64>,
 ) -> Option<&'d super::Dropped> {
     let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(cleared));
-    let emptied = ShardRecord {
-        checkpoint: None,
-        cut: 0,
-        ancestry: Default::default(),
-        ..*named
-    };
-    if named.checkpoint.is_none() || *cleared != emptied {
+    if named.checkpoint.is_none() || *cleared != emptied(named) {
         return None;
     }
     let refused = row.is_some_and(|row| {
@@ -3088,13 +3087,22 @@ fn drop_of<'d>(
     (refused && matched).then_some(drop)
 }
 
-fn history_at(report: &super::Report, at: usize) -> &[ShardRecord] {
-    let id = (report.shards.get(at)).map(|shard| shard.placement.shard);
-    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| Some(*of) == id);
-    match (histories.next(), histories.next()) {
-        (Some((_, versions)), None) => versions,
-        _ => &[],
+pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
+    ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        ..*named
     }
+}
+
+fn history_at(report: &super::Report, at: usize) -> Option<&[ShardRecord]> {
+    let id = report.shards.get(at)?.placement.shard;
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| *of == id);
+    let (Some((_, versions)), None) = (histories.next(), histories.next()) else {
+        return None;
+    };
+    (versions.iter().all(|record| record.shard == id)).then_some(versions)
 }
 
 fn stored_versions(
@@ -5432,14 +5440,14 @@ impl<'c> Fleet<'c> {
     }
 
     /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge. `after_loss` arms the plants of
-    /// a recovery after a crash or a host loss; `dropped` records whether that fault dropped a live tenure.
+    /// a recovery after a crash or a host loss; `lost_tenure` records whether that fault dropped a live tenure.
     pub(super) fn recovered(
         &mut self,
         live: &mut Live<'_>,
         at: usize,
         tenure: Tenure,
         rounds: u64,
-        (after_loss, dropped): (bool, bool),
+        (after_loss, lost_tenure): (bool, bool),
     ) -> Result<(), Stopped> {
         let retained = match self.cells[at].cold || self.cells[at].dropped {
             true => 0,
@@ -5475,23 +5483,23 @@ impl<'c> Fleet<'c> {
             let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
-            let dropped = self.cells[at].dropped;
+            let cold = self.cells[at].dropped && !self.cells[at].activated_warm(tenure);
             let mut unanswered = false;
             let from = self.round - self.host_start;
             for n in objects {
                 let cell = &self.cells[at];
-                let captured = dropped && cell.activated_capture(tenure, n);
+                let captured = cell.dropped && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
                     && !cell.invalidated.contains(&n);
                 eligible += u32::from(counted);
                 let (before, missing) = (self.swept, self.swept_missing);
                 self.send(live, at, n, Purpose::Sweep);
                 self.drain(live)?;
-                unanswered |= dropped && self.swept == before && self.swept_missing == missing;
+                unanswered |= cold && self.swept == before && self.swept_missing == missing;
                 if !counted {
                     let invalidated = self.cells[at].invalidated.contains(&n);
                     self.log.stale_hits += u32::from(invalidated && self.swept > before);
-                    if !self.cells[at].dropped {
+                    if !cold {
                         self.swept = before;
                     }
                 } else if self.swept == before {
@@ -5511,7 +5519,7 @@ impl<'c> Fleet<'c> {
         self.cells[at].recoveries.push(Recovered {
             tenure,
             host,
-            after_crash: dropped,
+            after_crash: lost_tenure,
             rounds,
             sweep,
             share,
@@ -5530,13 +5538,13 @@ impl<'c> Fleet<'c> {
 pub(crate) fn moved_in_stall(
     report: &super::Report,
     (shard, from, until): (u32, usize, Option<usize>),
-) -> usize {
-    let versions = history_at(report, shard as usize - 1);
+) -> Option<usize> {
+    let versions = history_at(report, shard as usize - 1)?;
     let until = until.unwrap_or(versions.len()).min(versions.len());
     let pairs = versions[..until].windows(2).skip(from.saturating_sub(1));
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
-    changes.count()
+    Some(changes.count())
 }
 
 /// The run the fleet starts on `member` for cell `at`: the process id `member * 100 + at` with the incarnation

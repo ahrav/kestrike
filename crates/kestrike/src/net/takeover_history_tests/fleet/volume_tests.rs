@@ -1097,7 +1097,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
         .find(|(shard, ..)| *shard == S3)
         .copied()
         .expect("the stall of s3");
-    assert_eq!(hosts::moved_in_stall(&stalled, stall), 1);
+    assert_eq!(hosts::moved_in_stall(&stalled, stall), Some(1));
     let (_, from, _) = stall;
     let at = from.max(1);
     let mut twice = stalled.clone();
@@ -1110,12 +1110,12 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     versions.splice(at..at, [away, before]);
     assert_eq!(
         hosts::moved_in_stall(&twice, (S3, at + 2, None)),
-        1,
+        Some(1),
         "two moves before the stall"
     );
     assert_eq!(
         hosts::moved_in_stall(&twice, (S3, at, None)),
-        3,
+        Some(3),
         "two moves inside the window"
     );
     // The same two changes after the stall closed, at the end of the history, leave the window with its one move,
@@ -1129,17 +1129,17 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
         ..last
     };
     versions.extend([away, last]);
-    assert_eq!(hosts::moved_in_stall(&after, (S3, from, None)), 3);
+    assert_eq!(hosts::moved_in_stall(&after, (S3, from, None)), Some(3));
     assert_eq!(
         hosts::moved_in_stall(&after, (S3, from, Some(until))),
-        1,
+        Some(1),
         "two moves after the stall closed"
     );
     assert!(
         stall.2.is_some(),
         "the stall of s3 closed at its successor's restart"
     );
-    assert_eq!(hosts::moved_in_stall(&after, stall), 1);
+    assert_eq!(hosts::moved_in_stall(&after, stall), Some(1));
 
     // Judged as the impaired cases, the stall log lacks the impaired blocker; with that blocker logged it lacks each
     // outcome the stall did not have.
