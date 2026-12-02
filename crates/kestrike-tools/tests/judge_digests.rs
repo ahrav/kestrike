@@ -57,7 +57,9 @@ impl fmt::Display for Refusal {
             Form::Body => "a `mod` item with a body stands under no `#[cfg(test)]`",
             Form::Cfg => "a `cfg` other than `cfg(test)` stands on a `mod` item",
             Form::CfgAttr => "a `cfg_attr` stands on a `mod` item",
-            Form::Include => "an `include!` stands in a walked file",
+            Form::Include => {
+                "an `include!`, or an include macro named other than in its call, stands in a walked file"
+            }
             Form::Argument => {
                 "an include or a `#[path]` takes an argument other than one string literal"
             }
@@ -215,9 +217,10 @@ impl<'a> Walk<'a> {
         group.get(at + 1).is_some_and(|&next| self.is(next, "!"))
     }
 
-    /// `item_end` gives the end of the item or statement whose attributes start at `at` in `group`: its
-    /// first `;`, its first braced group where no `=` outside angle brackets stands ahead of that group,
-    /// or the end of `group`.
+    /// `item_end` gives the end of the item or statement whose attributes start at `at` in `group`. One that
+    /// opens with `let`, `const`, `static`, `type` or `use` after its visibility, with no `fn`, `unsafe`,
+    /// `async` or `extern` next, ends at its first `;`. Any other ends at its first `;`, at its first braced
+    /// group that no `else` follows, or at its first `,` outside angle brackets and ahead of a `where`.
     fn item_end(&self, group: &[usize], mut at: usize) -> usize {
         while at < group.len() {
             if self.outer(group, at) {
@@ -228,9 +231,32 @@ impl<'a> Walk<'a> {
                 break;
             }
         }
-        let (mut assigned, mut angles) = (false, 0usize);
-        for &index in &group[at.min(group.len())..] {
-            if self.is(index, ";") || (!assigned && self.bracket(index) == Some(Bracket::Brace)) {
+        let mut first = at;
+        if group.get(first).is_some_and(|&word| self.is(word, "pub")) {
+            first += 1;
+            if group
+                .get(first)
+                .is_some_and(|&scope| self.bracket(scope) == Some(Bracket::Parenthesis))
+            {
+                first += 1;
+            }
+        }
+        let opens = |words: &[&str], at: usize| {
+            group
+                .get(at)
+                .is_some_and(|&word| words.iter().any(|name| self.is(word, name)))
+        };
+        let assigned = opens(&["let", "const", "static", "type", "use"], first)
+            && !opens(&["fn", "unsafe", "async", "extern"], first + 1);
+        let (mut angles, mut bounded) = (0usize, false);
+        for (place, &index) in group.iter().enumerate().skip(at) {
+            if self.is(index, ";") {
+                return self.range(index).end;
+            }
+            if assigned {
+                continue;
+            }
+            if self.bracket(index) == Some(Bracket::Brace) && !opens(&["else"], place + 1) {
                 return self.range(index).end;
             }
             if self.is(index, "<") {
@@ -238,7 +264,10 @@ impl<'a> Walk<'a> {
             } else if self.is(index, ">") {
                 angles = angles.saturating_sub(1);
             }
-            assigned |= angles == 0 && self.is(index, "=");
+            bounded |= self.is(index, "where");
+            if angles == 0 && !bounded && self.is(index, ",") {
+                return self.range(index).end;
+            }
         }
         group
             .last()
@@ -281,8 +310,11 @@ impl<'a> Walk<'a> {
             if self.is(index, "mod") {
                 targets.extend(self.module(index)?);
             } else if self.is(index, "include_str") || self.is(index, "include_bytes") {
+                if !self.bang(index) {
+                    return Err((self.line(index), Form::Include));
+                }
                 targets.extend(self.include(index)?);
-            } else if self.is(index, "include") && self.bang(index) {
+            } else if self.is(index, "include") {
                 return Err((self.line(index), Form::Include));
             }
         }
@@ -392,8 +424,12 @@ fn parent(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(directory, _)| directory)
 }
 
-/// `joined` resolves `relative` against `directory` by its components, so `.` stays and `..` climbs.
+/// `joined` skips `.` components of `relative`, and each `..` removes the preceding ordinary component; a
+/// `..` above the package's directory stays in the path. `joined` returns an absolute `relative` unchanged.
 fn joined(directory: &str, relative: &str) -> String {
+    if relative.starts_with('/') {
+        return relative.to_owned();
+    }
     let mut parts: Vec<&str> = directory
         .split('/')
         .filter(|part| !part.is_empty())
@@ -401,7 +437,7 @@ fn joined(directory: &str, relative: &str) -> String {
     for part in relative.split('/') {
         match part {
             "" | "." => {}
-            ".." => {
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
                 parts.pop();
             }
             _ => parts.push(part),
@@ -437,27 +473,38 @@ fn hashed_by_name(path: &str) -> bool {
 }
 
 /// `listed` pushes onto `files` the path under `prefix` of each regular file named `*.rs` or `*.json` of
-/// `directory` at every depth, passing over names that begin with `.` as the build script does.
-fn listed(directory: &Path, prefix: &str, files: &mut Vec<String>) {
+/// `directory` at every depth, and onto `others` each entry that is neither a regular file nor a
+/// directory, passing over names that begin with `.` as the build script does.
+fn listed(directory: &Path, prefix: &str, files: &mut Vec<String>, others: &mut Vec<String>) {
     let entries = fs::read_dir(directory).unwrap_or_else(|error| panic!("{prefix}: {error}"));
-    let mut names: Vec<String> = entries
+    let mut names: Vec<_> = entries
         .map(|entry| {
-            let name = entry
+            entry
                 .unwrap_or_else(|error| panic!("{prefix}: {error}"))
-                .file_name();
-            name.into_string()
-                .unwrap_or_else(|name| panic!("{prefix}/{name:?} is no UTF-8"))
+                .file_name()
         })
         .collect();
     names.sort_unstable();
-    for name in names.into_iter().filter(|name| !name.starts_with('.')) {
-        let (at, path) = (directory.join(&name), format!("{prefix}/{name}"));
-        let kind = fs::symlink_metadata(&at)
-            .unwrap_or_else(|error| panic!("{path}: {error}"))
-            .file_type();
+    for name in names {
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".") {
+            continue;
+        }
+        let candidate = bytes.ends_with(b".rs") || bytes.ends_with(b".json");
+        let (at, path) = (
+            directory.join(&name),
+            format!("{prefix}/{}", name.to_string_lossy()),
+        );
+        let kind = match fs::symlink_metadata(&at) {
+            Ok(metadata) => metadata.file_type(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{path}: {error}"),
+        };
         if kind.is_dir() {
-            listed(&at, &path, files);
-        } else if kind.is_file() && (name.ends_with(".rs") || name.ends_with(".json")) {
+            listed(&at, &path, files, others);
+        } else if !kind.is_file() {
+            others.push(path);
+        } else if candidate {
             files.push(path);
         }
     }
@@ -477,10 +524,18 @@ fn faults(
     for path in walked.difference(hashed) {
         let fix = if !path.starts_with(&format!("src/{judge}/")) {
             "move it into the judge's directory"
-        } else if hashed_by_name(path) {
+        } else if path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with('.'))
+        {
+            "rename it without the leading `.`"
+        } else if !hashed_by_name(path) {
+            "put it on PRODUCTION"
+        } else if test_only.contains(&path.as_str()) {
             "take it off TEST_ONLY"
         } else {
-            "put it on PRODUCTION"
+            "build again, since the build script hashes it at its next run"
         };
         faults.push(format!(
             "{path}: the declarations reach it and the build script leaves it out; {fix}"
@@ -497,7 +552,11 @@ fn faults(
         ));
     }
     for path in listed {
-        if !hashed.contains(path) && hashed_by_name(path) && !test_only.contains(&path.as_str()) {
+        if !hashed.contains(path)
+            && !walked.contains(path)
+            && hashed_by_name(path)
+            && !test_only.contains(&path.as_str())
+        {
             faults.push(format!(
                 "{path}: the build script hashes it at its next run and no production declaration \
                  reaches it; put it on TEST_ONLY"
@@ -510,7 +569,7 @@ fn faults(
 #[test]
 fn the_hashed_set_is_the_production_set() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut found = Vec::new();
+    let (mut found, mut every, mut others) = (Vec::new(), Vec::new(), Vec::new());
     for judge in NAMES {
         let walked = production(judge, &checkout).unwrap_or_else(|refusal| panic!("{refusal}"));
         let hashed: BTreeSet<String> = judges::files(judge)
@@ -520,8 +579,26 @@ fn the_hashed_set_is_the_production_set() {
             .collect();
         let mut files = Vec::new();
         let directory = format!("src/{judge}");
-        listed(&package.join(&directory), &directory, &mut files);
+        listed(
+            &package.join(&directory),
+            &directory,
+            &mut files,
+            &mut others,
+        );
         found.extend(faults(judge, &walked, &hashed, &files, judges::TEST_ONLY));
+        every.extend(files);
+    }
+    for path in others {
+        found.push(format!(
+            "{path}: neither a regular file nor a directory, which stops the build script"
+        ));
+    }
+    for path in judges::TEST_ONLY {
+        if !every.iter().any(|listed| listed == path) {
+            found.push(format!(
+                "{path}: no file of a judge's directory; take it off TEST_ONLY"
+            ));
+        }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
@@ -533,6 +610,8 @@ fn each_fault_names_the_change_that_puts_it_right() {
     };
     let walked = set(&[
         "src/j/mod.rs",
+        "src/j/.hidden.json",
+        "src/j/late.rs",
         "src/j/moved.rs",
         "src/j/recorded_rows.json",
         "src/other/x.rs",
@@ -547,14 +626,21 @@ fn each_fault_names_the_change_that_puts_it_right() {
         "src/j/copy.rs",
         "src/j/fixture.json",
         "src/j/keep_tests.rs",
+        "src/j/late.rs",
     ]
     .map(str::to_owned)
     .to_vec();
+    let test_only = ["src/j/fixture.json", "src/j/moved.rs"];
     let reached = "the declarations reach it and the build script leaves it out";
     let unreached = "the build script hashes it and no production declaration reaches it";
     assert_eq!(
-        faults("j", &walked, &hashed, &listed, &["src/j/fixture.json"]),
+        faults("j", &walked, &hashed, &listed, &test_only),
         [
+            format!("src/j/.hidden.json: {reached}; rename it without the leading `.`"),
+            format!(
+                "src/j/late.rs: {reached}; build again, since the build script hashes it at its \
+                 next run"
+            ),
             format!("src/j/moved.rs: {reached}; take it off TEST_ONLY"),
             format!("src/j/recorded_rows.json: {reached}; put it on PRODUCTION"),
             format!("src/other/x.rs: {reached}; move it into the judge's directory"),
@@ -565,9 +651,9 @@ fn each_fault_names_the_change_that_puts_it_right() {
                 .to_owned(),
         ]
     );
-    let same = set(&["src/j/mod.rs", "src/j/copy.rs"]);
+    let same = set(&["src/j/mod.rs", "src/j/copy.rs", "src/j/late.rs"]);
     assert_eq!(
-        faults("j", &same, &same, &listed, &["src/j/fixture.json"]),
+        faults("j", &same, &same, &listed, &test_only),
         Vec::<String>::new()
     );
 }
@@ -754,6 +840,56 @@ const ROWS: &[Row] = &[
         control: None,
     },
     Row {
+        name: "a let under cfg(test) ends at its semicolon",
+        files: &[
+            ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    let t = S {}.len() + include_str!(\"t.json\").len();\n}\n"),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs"]),
+        control: None,
+    },
+    Row {
+        name: "an if let under cfg(test) ends at its block",
+        files: &[
+            ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    if let Some(h) = HOOK.take() { h(); }\n    let rows = include_str!(\"rows_recorded.json\");\n}\n"),
+            ("rows_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "rows_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "an if under cfg(test) ends behind its else",
+        files: &[
+            ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    if a {} else if b {} else { include_str!(\"t.json\"); }\n    include_str!(\"a.json\");\n}\n"),
+            ("a.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.json"]),
+        control: None,
+    },
+    Row {
+        name: "a field and a match arm under cfg(test) end at their comma",
+        files: &[
+            ("mod.rs", b"fn f(k: K) -> usize {\n    let s = S {\n        #[cfg(test)]\n        t: include_bytes!(\"t.bin\"),\n        p: include_bytes!(\"p.bin\"),\n    };\n    match k {\n        #[cfg(test)]\n        K::A => include_str!(\"t.json\").len(),\n        K::B => include_str!(\"p.json\").len(),\n    }\n}\n"),
+            ("p.bin", b""),
+            ("p.json", b""),
+            ("t.bin", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p.bin", "p.json"]),
+        control: None,
+    },
+    Row {
+        name: "a comma of a where clause ends no item under cfg(test)",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn t<A>() where A: Copy, A: Clone { include_str!(\"t.json\"); }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
         name: "attributes around cfg(test), a restricted visibility and a path back to the root",
         files: &[
             ("mod.rs", b"#[path = \"t.rs\"]\n#[cfg(test)]\nmod t;\n#[cfg(test)]\n/// u\nmod u;\npub(in crate::x) mod a;\n#[path = \"mod.rs\"]\nmod again;\n"),
@@ -899,6 +1035,12 @@ const ROWS: &[Row] = &[
         files: &[("mod.rs", b"const A: &str = include_str!(\"a.rs\");\n"), ("a.rs", b"")],
         outcome: Ok(&["mod.rs", "a.rs"]),
         control: None,
+    },
+    Row {
+        name: "an include macro named other than in its call",
+        files: &[("mod.rs", b"use std::include_str as load;\nconst A: &str = load!(\"a.rs\");\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 1, Form::Include)),
+        control: Some("include_str of a file"),
     },
     Row {
         name: "include! of a file",
