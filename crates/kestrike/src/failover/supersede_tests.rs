@@ -266,6 +266,27 @@ fn the_successor_write_refuses_shared_reach_the_active_volume_and_the_last_gener
     assert_eq!(store.0.borrow().requests(&Key::Shard(shard())), requests);
 }
 
+/// The test constructs `read` directly because the format-4 decoder returns `Field` for a present `spare`.
+#[test]
+fn the_successor_of_a_record_value_that_names_a_spare_names_none() {
+    let spare = (
+        VolumeId::new("vol-0d").unwrap(),
+        super::records::Host::new(12).unwrap(),
+    );
+    let read = ShardRecord {
+        spare: Some(spare),
+        ..populated(Reach::Attached)
+    };
+    let next = successor("vol-0c");
+    assert_ne!(
+        spare.0, next.volume,
+        "premise: the spare is not the successor"
+    );
+    let written = superseded(&read, next.volume, next.host).unwrap();
+    assert_eq!(written.spare, None);
+    assert_eq!(written, expected(&read, next));
+}
+
 #[test]
 fn of_two_deciders_on_one_read_version_one_commits_and_the_loser_rereads_and_retains() {
     let read = populated(Reach::Instance);
