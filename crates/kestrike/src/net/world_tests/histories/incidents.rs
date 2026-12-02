@@ -2774,12 +2774,8 @@ fn judge_pressured_outcome(
             "a pressured request outlived its one deadline",
         );
     }
-    if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
-        return fail(
-            world,
-            Obligation::Resources,
-            "a GET past the share ended without a typed pressure outcome",
-        );
+    if pressured_outcome_untyped(world, outcome) {
+        return 0;
     }
     let _ = world.scene.clients[1].retire(id);
     world.history.ids.truncate(2);
@@ -2787,6 +2783,23 @@ fn judge_pressured_outcome(
         world,
         "the GET past the share ended typed within its deadline",
     )
+}
+
+/// Fails a GET past the share whose `outcome` is other than the refusal typed
+/// `Status::RequestPressure`. Whether it failed.
+pub(super) fn pressured_outcome_untyped(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<Outcome>,
+) -> bool {
+    if outcome == Some(Outcome::Pressure(Status::RequestPressure)) {
+        return false;
+    }
+    fail(
+        world,
+        Obligation::Resources,
+        "a GET past the share ended without a typed pressure outcome",
+    );
+    true
 }
 
 const I4_GET_SHARE: [Step; 13] = [
