@@ -2487,6 +2487,7 @@ class LaneCancellation(unittest.TestCase):
                           "long-run-scaled-seeds-and-geometries-pass-on-one-engine-each",
                           "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery",
                           "warm-cycles-expose-no-entry-of-a-torn-row-unit",
+                          "a-next-generation-load-restores-nothing-of-a-superseded-record",
                           "publishing-restart-cycles-load-the-published-cut-plus-the-suffix",
                           "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation",
                           "fleet-runs-pass-on-roots-1-to-16",

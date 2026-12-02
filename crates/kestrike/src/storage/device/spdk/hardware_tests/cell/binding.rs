@@ -25,7 +25,9 @@ use crate::bind::{
 };
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
-use crate::storage::ReservationLimits;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::{Area, AreaRefusal};
+use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -155,6 +157,52 @@ pub(crate) fn attach<'l>(
     limits: ReservationLimits,
 ) -> Result<SpdkDisk<'l>, SpdkAttachError> {
     SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)
+}
+
+type Seal = (Crc32c, crate::storage::device::BlockWrite);
+
+pub(crate) fn seal(storage: &Storage<TestPlatform>) -> Option<Seal> {
+    Some((Crc32c::detect(), storage.block_write()?))
+}
+
+pub(crate) fn area(
+    profile: PersistenceProfile,
+    units: u64,
+    facts: &AttachFacts,
+) -> Result<Area, AreaRefusal> {
+    Area::new(profile, units, facts.block_write)
+}
+
+mod verdict_tests {
+    use super::{area, seal};
+    use crate::failover::records::ACTIVATION_UNIT;
+    use crate::storage::PersistenceProfile;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::AreaRefusal;
+
+    #[test]
+    fn the_seal_holds_no_verdict_until_the_storage_does_and_then_the_storage_s() {
+        let storage = crate::storage::owner_fixture::storage(2);
+        assert!(seal(&storage).is_none());
+        for write in [BlockWrite::Sealed, BlockWrite::Atomic] {
+            storage.set_block_write(write);
+            assert_eq!(seal(&storage).map(|(_, held)| held), Some(write));
+        }
+    }
+
+    /// The fixture's 4096-byte unit distinguishes the two verdicts: `Area::new` accepts it under `Atomic` and returns `AreaRefusal::SealedUnit` under `Sealed`.
+    #[test]
+    fn the_area_is_built_under_the_block_write_verdict_of_the_attach_facts() {
+        let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+        let profile = PersistenceProfile::derive(&facts).expect("the fixture's profile derives");
+        let units = ACTIVATION_UNIT + 1;
+        facts.block_write = BlockWrite::Atomic;
+        let atomic = area(profile.clone(), units, &facts).map(|area| area.block_write());
+        assert_eq!(atomic, Ok(BlockWrite::Atomic));
+        facts.block_write = BlockWrite::Sealed;
+        let sealed = area(profile, units, &facts).map(|area| area.block_write());
+        assert_eq!(sealed, Err(AreaRefusal::SealedUnit { unit: 4096 }));
+    }
 }
 
 /// `Capped` preserves the inner driver's single-reach statement.
