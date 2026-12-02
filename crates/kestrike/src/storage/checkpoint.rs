@@ -578,17 +578,26 @@ impl StagedCheckpoint {
         slot: u32,
         units: Vec<Box<[u8; UNIT_LEN]>>,
     ) -> Self {
+        let sealed = super::recovery::checkpoint::sectored_key(checkpoint.shard);
+        let atomic = key(checkpoint.shard);
+        let named = |unit: &[u8; UNIT_LEN]| match &unit[16..24] {
+            prefix if prefix == &sealed[..8] => Some(BlockWrite::Sealed),
+            prefix if prefix == &atomic[..8] => Some(BlockWrite::Atomic),
+            _ => None,
+        };
+        let first = units.first().and_then(|unit| named(unit));
+        for (at, unit) in units.iter().enumerate() {
+            assert_eq!(
+                named(unit),
+                first,
+                "unit {at} and unit 0 carry different key prefixes"
+            );
+        }
         possible.reserved = Some((slot, checkpoint));
-        let sectored = units
-            .first()
-            .is_some_and(|unit| unit[16..24] == *b"IMGCKCS1");
         Self {
             checkpoint,
             slot,
-            write: match sectored {
-                true => BlockWrite::Sealed,
-                false => BlockWrite::Atomic,
-            },
+            write: first.unwrap_or(BlockWrite::Atomic),
             verified: vec![false; units.len()],
             units,
             exposed: false,

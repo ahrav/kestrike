@@ -2126,6 +2126,62 @@ fn a_publish_the_store_refuses_keeps_its_slot() {
     );
 }
 
+#[test]
+fn the_test_constructor_refuses_a_later_unit_of_another_encoding_and_leaves_the_set_unreserved() {
+    use crate::storage::device::BlockWrite;
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 2,
+    };
+    let members = entries(60);
+    let encoded = |write| {
+        let counted = Counted::of(&members);
+        let crc = (Crc32c::detect(), write);
+        encode_counted(crc, checkpoint, (&members[..], counted), 4, &mut Vec::new())
+            .expect("the entries encode")
+    };
+    let sealed = encoded(BlockWrite::Sealed);
+    let atomic = encoded(BlockWrite::Atomic);
+    let unkeyed: Units = vec![Box::new([0x5A; UNIT_LEN]); 3];
+    assert_eq!(
+        (sealed.len(), atomic.len()),
+        (3, 3),
+        "unit 0 and two data units"
+    );
+    for (units, write) in [
+        (&sealed, BlockWrite::Sealed),
+        (&atomic, BlockWrite::Atomic),
+        (&unkeyed, BlockWrite::Atomic),
+    ] {
+        let mut possible = set(None);
+        let stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, 1, units.clone());
+        assert_eq!(stage.block_write(), write, "units of one encoding");
+        assert!(possible.admits(&stage), "the stage holds the reservation");
+    }
+    for (first, later, case) in [
+        (&sealed, &atomic, "an atomic unit behind a sealed unit 0"),
+        (&atomic, &sealed, "a sealed unit behind an atomic unit 0"),
+        (&sealed, &unkeyed, "an unkeyed unit behind a sealed unit 0"),
+        (&unkeyed, &sealed, "a sealed unit behind an unkeyed unit 0"),
+    ] {
+        for at in 1..first.len() {
+            let mut units = first.clone();
+            units[at] = later[at].clone();
+            let mut possible = set(None);
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                StagedCheckpoint::reserved_at(&mut possible, checkpoint, 1, units).block_write()
+            }));
+            assert_eq!(
+                built.ok(),
+                None,
+                "{case}, at unit {at}: the constructor built a stage of this verdict"
+            );
+            assert_eq!(possible.reserved, None, "{case}, at unit {at}");
+        }
+    }
+}
+
 /// Unit 0 holds only counts, so a torn unit 0 loses no entry: every entry of the data units loads.
 #[test]
 fn a_torn_unit_zero_loses_no_entry_and_raises_the_stale_write_alarm() {

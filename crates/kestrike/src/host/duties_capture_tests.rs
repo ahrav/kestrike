@@ -2715,6 +2715,7 @@ fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
 #[test]
 fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_and_no_unit_write() {
     use crate::storage::device::{BlockWrite, Operation};
+    use crate::storage::{CaptureEntry, Crc32c, ExtentLocator};
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         let writes = Cell::new(0);
@@ -2757,8 +2758,23 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
                     session: named.session,
                     capture: named.capture,
                 };
-                let mut units = staged.units().to_vec();
-                units[0][16..24].copy_from_slice(b"IMGCKCS1");
+                let member = CaptureEntry {
+                    allocation: 1,
+                    session: named.session,
+                    extents: vec![ExtentLocator::new(0, 1).unwrap().bits()],
+                    ..CaptureEntry::default()
+                };
+                let mut scratch = PossiblyNamed::new((shard(), named.session), layout(), None);
+                let mut encoded = StagedCheckpoint::new(
+                    (Crc32c::detect(), BlockWrite::Sealed),
+                    &mut scratch,
+                    (checkpoint, std::slice::from_ref(&member)),
+                    &EngineBudget::unlimited(),
+                )
+                .expect("one member encodes under the sealed verdict");
+                assert_eq!(encoded.block_write(), BlockWrite::Sealed);
+                let units = encoded.take_units();
+                assert_eq!(units.len(), 2, "unit 0 and one data unit");
                 let mut other = PossiblyNamed::new((shard(), named.session), layout(), None);
                 let sealed =
                     StagedCheckpoint::reserved_at(&mut other, checkpoint, named.slot, units);
