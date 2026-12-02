@@ -1337,7 +1337,7 @@ fn passing(
 }
 
 /// `observed` returns a reporter that passes the manifest's document, its digest, the catalog's ids,
-/// the lane and the judge digest to `hook`, then passes its whole argument list to [`standing`].
+/// the lane and both judge digests to `hook`, then passes its whole argument list to [`standing`].
 fn observed<'h>(
     mut hook: impl FnMut(&Value, &Text, &ObligationIds, &Lane<'_>, Judges<'_>) + 'h,
 ) -> Box<Reporter<'h>> {
