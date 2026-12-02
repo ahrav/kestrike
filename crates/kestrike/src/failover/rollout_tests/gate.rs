@@ -358,22 +358,63 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     }
 }
 
+fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
+    let mut rows = Family::ALL.map(|family| set.versions(family));
+    rows[Family::RecoveryBlock.position()] = versions;
+    FormatSet::new(rows).unwrap()
+}
+
+#[test]
+fn a_rollback_from_a_writer_of_sealed_roots_to_this_build_is_refused_before_any_action() {
+    let current = FormatSet::current();
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let writer = with_recovery(current, Versions::both(atomic, sealed));
+    let peer = with_recovery(current, Versions::one(atomic));
+    let refused = Decision::Refused(Reason::Incompatible);
+    for (what, present, expected) in [
+        ("a writer of sealed roots", writer, refused),
+        ("an atomic-only peer", peer, Decision::Accepted),
+    ] {
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, present), (NEW, current)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == refused,
+            "{what}: {:?}",
+            outcome.admitted
+        );
+    }
+}
+
 #[test]
 fn a_writer_of_the_sealed_root_version_is_refused_beside_this_build_in_both_directions() {
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
-    let with_recovery = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[unread.position()] = versions;
-        FormatSet::new(rows).unwrap()
-    };
+    let with_recovery = |versions: Versions| with_recovery(current, versions);
     let reader = with_recovery(Versions {
         reads: (atomic, sealed),
         writes: (atomic, atomic),
     });
     let writer = with_recovery(Versions::both(atomic, sealed));
+    let peer = with_recovery(Versions::one(atomic));
     for (what, present, target, expected) in [
         (
             "the writer as the target",
@@ -387,6 +428,8 @@ fn a_writer_of_the_sealed_root_version_is_refused_beside_this_build_in_both_dire
             current,
             Err(FormatRefusal::TargetReads(unread)),
         ),
+        ("an atomic-only peer as the target", current, peer, Ok(())),
+        ("an atomic-only peer rolled back", peer, current, Ok(())),
         ("a reader of both as the target", current, reader, Ok(())),
         ("a reader of both rolled back", reader, current, Ok(())),
         ("the writer over a reader of both", reader, writer, Ok(())),
