@@ -467,6 +467,86 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         record: crate::failover::record::LocalRecord,
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
+        Self::restart_reaching(
+            host,
+            lock,
+            registration,
+            config,
+            (record, None),
+            reservation_limits,
+        )
+    }
+
+    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
+    /// `reach_of` classifies the mapped device entry as another reach, it returns `AdmissionError::Binding` before
+    /// the device lock and the native connect.
+    pub fn attach_single_restart(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (record, reach, built): (
+            crate::failover::record::LocalRecord,
+            crate::failover::records::Reach,
+            &NvmeBinding,
+        ),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        if reach == crate::failover::records::Reach::Shared {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        let held = (record, Some((reach, built)));
+        Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
+    }
+
+    pub(crate) fn attach_single_fresh(
+        host: &Host,
+        lock: &'l OwnerLock,
+        metadata: &dyn crate::bind::Metadata,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        if !config.is_valid() {
+            return Err(SpdkAttachError::Config);
+        }
+        let entry = admitted.mapped();
+        single_entry(entry, reach)?;
+        let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        if current.nvme.as_ref() != Some(entry) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        if address_held(lock) {
+            return Err(SpdkAttachError::AlreadyAttached);
+        }
+        let reread = lock
+            .prepare_authority(host, metadata)
+            .map_err(SpdkAttachError::Authority)?;
+        if !reread.matches(&admitted) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        Self::connect_admitted(
+            host,
+            lock,
+            registration,
+            config,
+            admitted,
+            reservation_limits,
+        )
+    }
+
+    fn restart_reaching(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (record, single): (
+            crate::failover::record::LocalRecord,
+            Option<(crate::failover::records::Reach, &NvmeBinding)>,
+        ),
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
@@ -477,6 +557,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .restart_authority(host, record)
             .map_err(|_| SpdkAttachError::Mappings)?
             .map_err(SpdkAttachError::Authority)?;
+        if let Some((reach, built)) = single {
+            if authority.mapped() != built {
+                return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+            }
+            single_entry(built, reach)?;
+        }
         #[cfg(test)]
         if let Some(step) = BETWEEN_RESTART_READS.take() {
             step();
@@ -643,6 +729,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         Ok(disk)
     }
+}
+
+pub(super) fn single_entry(
+    mapped: &NvmeBinding,
+    reach: crate::failover::records::Reach,
+) -> Result<(), SpdkAttachError> {
+    let single = reach != crate::failover::records::Reach::Shared
+        && crate::storage::device::reach_of(mapped.kind, mapped.pci) == reach
+        && crate::storage::device::attaches_kind(mapped.kind);
+    if !single {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    if mapped.nsid == 0 {
+        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1669,9 +1771,11 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
+        let pci = self.acceptance.identity().pci;
+        let reach = crate::storage::device::reach_of(self.acceptance.kind(), pci);
         self.own
             .filter(|_| single && self.device.is_some() && self.reach_ready())
-            .map(crate::storage::SingleReach::stated)
+            .map(|own| crate::storage::SingleReach::stated(own, reach))
     }
 
     /// Installs the page-verified arena range `enable_reservations` recorded as the data range, on any driver that

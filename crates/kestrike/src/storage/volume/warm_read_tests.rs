@@ -2426,3 +2426,138 @@ fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_
         "the outcome of each checkpoint under each suffix end, over a region of {region} blocks"
     );
 }
+
+fn restart_over_a_raced_name(slot: u32, capture: u32, units: u32) -> WarmSource {
+    use crate::failover::restart::tests as restart_fixture;
+    use crate::failover::single_reach::tests::{
+        Script, instance, restart_for, restart_store, single,
+    };
+    let base = single(restart_fixture::shard_record(1), instance());
+    let named = NamedCheckpoint {
+        slot,
+        session: crate::net::ownership::session_of(base.generation.get() as u32, 2),
+        capture,
+        units,
+    };
+    let raced = ShardRecord {
+        checkpoint: Some(named),
+        cut: 0,
+        ..base
+    };
+    let store = restart_store(raced);
+    let mut script = Script::new(restart_fixture::own());
+    let (restarted, _) = restart_for(restart_fixture::restart().holder, instance())
+        .run(
+            &mut super::super::super::store_tests::client(&store),
+            &restart_fixture::sample(),
+            &mut script,
+        )
+        .expect("the new process's restart reaches the fencing boundary");
+    assert_eq!(
+        restarted.session().target().attempts,
+        2,
+        "the restart bumps from E = 1"
+    );
+    let source = restarted
+        .warm()
+        .expect("the restart's warm source is the checkpoint the record names")
+        .clone();
+    assert_eq!(source.named, named);
+    source
+}
+
+fn load_of(
+    store: &Media,
+    named: NamedCheckpoint,
+    layout: Layout,
+) -> (MetadataOutcome, State, usize, (u64, u32)) {
+    relaunch_sourced(
+        store,
+        1,
+        |session| {
+            WarmSource::new(
+                &manifest(named, 0, &[], session.generation().get()),
+                layout,
+                session,
+                &fenced(&[]),
+            )
+        },
+        |storage, volume, control| {
+            load(volume, control);
+            let report = volume.recovery_report().warm;
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                resident(storage),
+                (report.installed, report.failed_units),
+            )
+        },
+    )
+}
+
+fn unwritten_name(held: NamedCheckpoint, layout: &Layout, units: u32) -> NamedCheckpoint {
+    NamedCheckpoint {
+        slot: (held.slot + 1) % layout.slots,
+        capture: held.capture + 1,
+        units,
+        ..held
+    }
+}
+
+#[test]
+fn a_raced_name_of_two_units_with_no_bytes_on_the_device_is_the_restart_s_warm_source_and_its_load_refuses()
+ {
+    let (store, _, held, layout, session, _) = checkpointed(0);
+    assert_eq!(session, crate::net::ownership::session_of(1, 2));
+    let raced = unwritten_name(held, &layout, 2);
+    let source = restart_over_a_raced_name(raced.slot, raced.capture, raced.units);
+    assert_eq!(source.named.units, 2);
+    let before = store.borrow().clone();
+    let (outcome, readiness, resident, counts) = load_of(&store, raced, layout);
+    assert_eq!(
+        outcome,
+        MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+        "every unit of the named slot fails its identity"
+    );
+    assert_eq!(readiness, State::Withheld);
+    assert_eq!((resident, counts.0), (0, 0), "no entry is installed");
+    assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+#[test]
+fn a_raced_name_of_one_unit_with_no_bytes_on_the_device_is_the_restart_s_warm_source_and_its_load_opens_empty()
+ {
+    let (store, _, held, layout, session, _) = checkpointed(0);
+    assert_eq!(session, crate::net::ownership::session_of(1, 2));
+    let raced = unwritten_name(held, &layout, 1);
+    let source = restart_over_a_raced_name(raced.slot, raced.capture, raced.units);
+    assert_eq!(source.named.units, 1);
+    let before = store.borrow().clone();
+    let (outcome, readiness, resident, counts) = load_of(&store, raced, layout);
+    assert_eq!(outcome, MetadataOutcome::Open, "unit 0 holds counts alone");
+    assert_eq!(readiness, State::Loaded);
+    assert_eq!(
+        (resident, counts),
+        (0, (0, 1)),
+        "the read returned, unit 0 failed its identity, and no entry is installed"
+    );
+    assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+#[test]
+fn a_raced_name_whose_identity_seeded_bytes_match_is_the_restart_s_warm_source_and_its_load_restores_an_entry()
+ {
+    let (store, entries, held, layout, session, _) = checkpointed(1);
+    assert_eq!(session, crate::net::ownership::session_of(1, 2));
+    assert_eq!(entries.len(), 1);
+    let source = restart_over_a_raced_name(held.slot, held.capture, held.units);
+    assert_eq!(source.named.capture, held.capture);
+    let (outcome, readiness, resident, counts) = load_of(&store, held, layout);
+    assert_eq!(outcome, MetadataOutcome::Open);
+    assert_eq!(readiness, State::Loaded);
+    assert_eq!(
+        (resident, counts),
+        (1, (1, 0)),
+        "the seeded unit passes the identity check and its entry is restored"
+    );
+}

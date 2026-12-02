@@ -7,7 +7,7 @@
 //! the recovery attempt is the incarnation's recorded outcome; a process leaving a park records no second one.
 
 use crate::failover::retire::Target;
-use crate::failover::{fresh, restart};
+use crate::failover::{fresh, restart, single_reach};
 
 /// How one incarnation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,7 @@ pub enum Exit {
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
     /// retained refusal, which requests the flip and parks as [`Exit::Retire`].
+    /// `recover::single_exit` parks a single-reach sequence as `Refused(Refusal::SingleReach(check))`.
     Refused(Refusal),
     /// The role read found the volume retired ([`Role::Retired`](super::Role::Retired)). The process parks.
     Retired,
@@ -106,8 +107,6 @@ pub enum Rerun {
     /// version.
     Takeover,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
-    /// A waiting standby exits with `Exit::Rerun(Rerun::RoleChanged)` when its role read returns
-    /// [`Role::SingleReach`](super::Role::SingleReach).
     RoleChanged,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
@@ -147,6 +146,6 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
-    /// The role read returned [`Role::SingleReach`](super::Role::SingleReach).
-    SingleReach,
+    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks.
+    SingleReach(single_reach::SingleReachCheck),
 }
