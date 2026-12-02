@@ -2132,10 +2132,13 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
 fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
     mine: Suffix,
-    (attached, logged): (crate::net::ownership::Shard, crate::net::ownership::Shard),
+    (attached, logged): (
+        (crate::net::ownership::Shard, u64),
+        (crate::net::ownership::Shard, u64),
+    ),
 ) -> (Storage<TestPlatform>, Shared) {
     let storage = storage(1);
-    storage.set_attached_pair((attached, mine.session)).unwrap();
+    storage.set_attached_pair(attached).unwrap();
     storage.set_block_write(write).unwrap();
     let records = restart_tests::store(
         ShardRecord {
@@ -2148,10 +2151,14 @@ fn open_below_the_cut(
     );
     let opened = storage.with_suffix(|log| {
         log.seals(write);
+        let recorded = Suffix {
+            session: logged.1,
+            ..mine
+        };
         let opened = log.open(
-            (Crc32c::detect(), logged),
+            (Crc32c::detect(), logged.0),
             (SUFFIX_LIMITS, &layout()),
-            mine,
+            recorded,
             0,
         );
         log.inherits(true);
@@ -2179,7 +2186,8 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     };
     let slots = layout().entries as usize + 1;
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let (storage, records) = open_below_the_cut(write, mine, (shard(), shard()));
+        let (storage, records) =
+            open_below_the_cut(write, mine, ((shard(), session), (shard(), session)));
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let shard_key = super::super::super::store::Key::Shard(shard());
@@ -2262,7 +2270,8 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             end: region,
             ..mine
         };
-        let (storage, records) = open_below_the_cut(write, full, (shard(), shard()));
+        let (storage, records) =
+            open_below_the_cut(write, full, ((shard(), session), (shard(), session)));
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(shard_key).unwrap();
@@ -2344,11 +2353,14 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         },
         cause: Cause::Evict,
     };
+    let (tenure, later) = ((shard(), session), (shard(), session + 2));
     let pairs = [
-        (shard(), other),
-        (other, shard()),
-        (other, other),
-        (shard(), shard()),
+        (tenure, (other, session)),
+        ((other, session), tenure),
+        ((other, session), (other, session)),
+        (tenure, later),
+        (later, tenure),
+        (tenure, tenure),
     ];
     for (write, (attached, logged)) in [BlockWrite::Atomic, BlockWrite::Sealed]
         .into_iter()
@@ -2399,9 +2411,13 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         let requests = || keys.map(|key| records.0.borrow().requests(&key));
         let (before, held) = (state(), stored());
         let sent = requests();
+        let recorded = Suffix {
+            session: logged.1,
+            ..mine
+        };
         assert_eq!(
             (before.0, before.1, before.2, before.3, before.4),
-            (true, false, true, 22, mine),
+            (true, false, true, 22, recorded),
             "{arm}: premise: inherited, at the layout's entry cap and the capacity of floor 0"
         );
         let (stepped, due) = suffix_step(
@@ -2412,7 +2428,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             bounds,
         );
         let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
-        if (attached, logged) == (shard(), shard()) {
+        if (attached, logged) == (tenure, tenure) {
             let committed = Suffix {
                 certified: 5,
                 end: 11,
@@ -2449,29 +2465,32 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
     let slots = layout().entries as usize + 1;
     let record = super::super::super::store::Key::Shard(shard());
     let (atomic, sealed) = (Some(BlockWrite::Atomic), Some(BlockWrite::Sealed));
+    let (tenure, later) = ((shard(), session), (shard(), session + 2));
     let arms = [
-        (atomic, Some(other)),
-        (sealed, Some(other)),
+        (atomic, Some((other, session))),
+        (sealed, Some((other, session))),
+        (atomic, Some(later)),
+        (sealed, Some(later)),
         (atomic, None),
         (sealed, None),
-        (None, Some(shard())),
+        (None, Some(tenure)),
         (None, None),
-        (atomic, Some(shard())),
-        (sealed, Some(shard())),
+        (atomic, Some(tenure)),
+        (sealed, Some(tenure)),
     ];
     let mut signals = Vec::new();
     for (verdict, pair) in arms {
         let arm = format!("the verdict {verdict:?}, the pair of {pair:?}");
         let storage = storage(1);
-        if let Some(shard) = pair {
-            storage.set_attached_pair((shard, session)).unwrap();
+        if let Some(pair) = pair {
+            storage.set_attached_pair(pair).unwrap();
         }
         if let Some(write) = verdict {
             storage.set_block_write(write).unwrap();
         }
-        let matching = verdict.is_some() && pair == Some(shard());
+        let matching = verdict.is_some() && pair == Some(tenure);
         assert_eq!(
-            storage.attached_pair() == Some((shard(), session)),
+            storage.attached_pair() == Some(tenure),
             matching,
             "{arm}: premise"
         );
@@ -2528,7 +2547,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         signals.push((verdict, pair, due, inherited));
     }
     let expected = arms.map(|(verdict, pair)| {
-        let matching = verdict.is_some() && pair == Some(shard());
+        let matching = verdict.is_some() && pair == Some(tenure);
         let sampled = matching.then(SuffixDue::default);
         (verdict, pair, sampled, !matching)
     });
