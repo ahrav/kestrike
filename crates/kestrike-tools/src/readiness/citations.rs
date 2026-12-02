@@ -154,9 +154,14 @@ impl Reading {
 /// starting at the end of the previous match. `full` is a comment alternative, which opens with `<!--`
 /// and ends with `-->`, ahead of `tags`, and `tags` is its other alternative alone. A comment that
 /// opens at `from` ends at a `-->` that starts at `from + 4` or later, so from the first `from` past
-/// that bound for the last `-->` of `text` the search uses `tags`, which gives the same matches.
-fn matched(text: &str, full: &Regex, tags: &Regex) -> Vec<std::ops::Range<usize>> {
-    let last = text.rfind("-->");
+/// that bound for `last`, which is `text.rfind("-->")`, the search uses `tags`, which gives the same
+/// matches.
+fn matched(
+    text: &str,
+    full: &Regex,
+    tags: &Regex,
+    last: Option<usize>,
+) -> Vec<std::ops::Range<usize>> {
     let (mut ranges, mut from) = (Vec::new(), 0);
     while from < text.len() {
         let form = if last.is_some_and(|last| last >= from + 4) {
@@ -182,7 +187,7 @@ fn untagged(text: &str) -> String {
             kept.push('\n');
         }
         let mut from = 0;
-        for range in matched(part, &TAG, &TAG_ONLY) {
+        for range in matched(part, &TAG, &TAG_ONLY, part.rfind("-->")) {
             kept.push_str(&part[from..range.start]);
             from = range.end;
         }
@@ -715,7 +720,7 @@ fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let mut stops: Option<Stops> = None;
     let last = content.rfind("-->");
     let mut tails = READINGS.map(|readings| Tails::new(content, readings, last));
-    let spanning = matched(content, &SPANNING, &SPANNING_TAG);
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG, last);
     let quoting = QUOTING
         .find_iter(content)
         .map(|found| found.range())

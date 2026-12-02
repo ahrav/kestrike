@@ -177,7 +177,10 @@ fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
         "tag" => text(&untagged(input)),
         "extension" => Value::Bool(EXTENSION.is_match(input)),
         "named_sources" => texts(&named_sources(input, &listing(member("listing")))),
-        "spanning" => documents_support::spanned(input, matched(input, &SPANNING, &SPANNING_TAG)),
+        "spanning" => documents_support::spanned(
+            input,
+            matched(input, &SPANNING, &SPANNING_TAG, input.rfind("-->")),
+        ),
         "quoting" => documents_support::spanned(
             input,
             QUOTING
@@ -683,7 +686,7 @@ fn reread(content: &str) -> Result<BTreeSet<usize>, Refusal> {
         .chain(line_ends(content).into_iter().map(|end| end.end))
         .collect();
     let last = content.rfind("-->");
-    let spanning = matched(content, &SPANNING, &SPANNING_TAG);
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG, content.rfind("-->"));
     let quoting = QUOTING.find_iter(content).map(|found| found.range());
     for found in spanning.into_iter().chain(quoting) {
         if !content[found.clone()].contains(['\n', '\r']) {
@@ -751,7 +754,7 @@ fn agrees(content: &str, offsets: &[usize]) {
 /// The offsets [`hidden`] resumes at: the end of each match of [`SPANNING`] and of [`QUOTING`], with
 /// the start of the text.
 fn resumes(content: &str) -> Vec<usize> {
-    let spanning = matched(content, &SPANNING, &SPANNING_TAG);
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG, content.rfind("-->"));
     let quoting = QUOTING.find_iter(content).map(|found| found.range());
     let ends: BTreeSet<usize> = spanning
         .into_iter()
