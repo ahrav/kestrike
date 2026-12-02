@@ -1438,23 +1438,56 @@ fn a_path_lies_inside_a_tree_by_whole_components_of_its_exact_bytes() {
     }
 }
 
-/// The path walk keys the links it is resolving by their bytes, so a link reached by its escaped
-/// spelling and then by its decoded spelling folds one parent step fewer than the script's walk,
-/// which keys them by text. The walk's own loop sentence writes a byte off UTF-8 as U+FFFD, where
-/// the script names the path with its escaped byte. Each row holds the script's recorded answer
-/// beside the library's.
+/// The path walk keys a link still being resolved by the path's bytes, where the script keys it by
+/// the path's text as spelled, so a path that spells valid UTF-8 bytes by surrogate escapes takes one
+/// lap fewer: the library gives each escaped spelling the answer both give its plain spelling. The
+/// walk's own loop sentence writes a byte off UTF-8 as U+FFFD, where the script names the path with
+/// its escaped byte. Each row holds the script's recorded answer beside the library's.
 #[test]
 fn the_path_walk_keys_a_link_by_its_bytes_and_names_a_loop_by_its_display() {
-    assert_eq!(of_case(WALK).len(), 2);
-    let spelled = named("a link reached by its escaped spelling and by its decoded spelling");
-    let bench = Bench::new();
-    placed_before(&bench, spelled);
-    let path = moved(field(spelled, "path"), &bench.root.0);
-    let script = object([("value", Value::String(bench.text("sizing.json")))]);
-    assert_eq!(moved(field(spelled, "expected"), &bench.root.0), script);
-    assert_eq!(plain(field(spelled, "differs")), "the value");
-    let found = resolved(string(&path), plain(field(spelled, "what"))).expect("the path resolves");
-    assert_eq!(found, bench.at("w/sizing.json"));
+    let mut spelled = 0;
+    for row in of_case(WALK) {
+        let Some(control) = row.get("control") else {
+            continue;
+        };
+        spelled += 1;
+        let control = named(plain(control));
+        assert!(control.get("differs").is_none(), "{}", name_of(control));
+        assert!(
+            ["the value", "the outcome"].contains(&plain(field(row, "differs"))),
+            "{}",
+            name_of(row)
+        );
+        controlled(row);
+        assert_eq!(field(row, "before"), field(control, "before"));
+        let (plain_path, escaped) = (string(field(control, "path")), string(field(row, "path")));
+        assert_ne!(plain_path, escaped, "{}: two spellings", name_of(row));
+        assert_eq!(
+            plain_path.to_os(),
+            escaped.to_os(),
+            "{}: one path's bytes",
+            name_of(row)
+        );
+        for path in [plain_path, escaped] {
+            let bench = Bench::new();
+            placed_before(&bench, row);
+            let root = &bench.root.0;
+            let path = moved(&Value::String(path.clone()), root);
+            let found = resolved(string(&path), plain(field(row, "what")))
+                .map(|path| Value::String(Text::from_os(path.as_os_str())));
+            assert_eq!(
+                outcome(found),
+                moved(field(control, "expected"), root),
+                "{}: the library's answer is the plain spelling's",
+                name_of(row)
+            );
+        }
+    }
+    assert_eq!(
+        spelled, 3,
+        "three escaped spellings, each beside its control"
+    );
+    assert_eq!(of_case(WALK).len(), 7);
 
     let looped = named("a link loop named by a byte off UTF-8");
     let bench = Bench::new();
