@@ -743,11 +743,13 @@ pub(super) fn restart_authority(
         .ok_or(SpdkAttachError::Authority(AdmissionError::Instance))?;
     let mut mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
     let binding = record.binding();
-    let current = mappings.check_current(&instance, &boot).is_ok();
+    if mappings.check_current(&instance, &boot).is_err() || binding.instance != instance {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
     let Some(mapped) = mappings
         .nvme
         .take()
-        .filter(|nvme| current && binding.instance == instance && nvme.volume == binding.volume)
+        .filter(|nvme| nvme.volume == binding.volume)
     else {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     };

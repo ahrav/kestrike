@@ -393,54 +393,33 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
         };
         assert_eq!(prepared, expected, "{kind:?} {pci:x?} {deletion:?}");
         let key = crate::failover::identity::Key::attachment(assignment.fields().incarnation);
+        let before = fs::read(setup.state.join("authority")).unwrap();
+        let (fresh, order, steps) = setup.fresh_under(&assignment, 0);
         if admitted {
-            let mut swaps = 0;
-            let mut fresh = None;
-            let steps = reached(|| {
-                fresh = Some(setup.lock.prepare_fresh_verified(
-                    &setup.host.host,
-                    &Placement,
-                    &assignment,
-                    0,
-                    key,
-                    || -> Result<(), ()> {
-                        swaps += 1;
-                        Ok(())
-                    },
-                ));
-            });
             assert_eq!(
-                fresh.unwrap(),
+                fresh,
                 Ok(()),
                 "{kind:?} {pci:x?} {deletion:?}: the fresh preparation admits the row"
             );
+            assert_eq!(
+                order,
+                ["record", "cas"],
+                "{kind:?} {pci:x?} {deletion:?}: the local write precedes the compare-and-swap"
+            );
             assert_eq!(steps, WRITE, "{kind:?} {pci:x?} {deletion:?}");
-            assert_eq!(swaps, 1, "{kind:?} {pci:x?} {deletion:?}");
             let durable = local(&setup).unwrap();
             assert_eq!(durable.binding(), record().binding());
             assert_eq!(durable.pair().key, key);
             continue;
         }
-        let before = fs::read(setup.state.join("authority")).unwrap();
-        let mut fresh = None;
-        let steps = reached(|| {
-            fresh = Some(setup.lock.prepare_fresh_verified(
-                &setup.host.host,
-                &Placement,
-                &assignment,
-                0,
-                key,
-                || -> Result<(), ()> { panic!("compare-and-swap after a deletion refusal") },
-            ));
-        });
         assert_eq!(
-            fresh.unwrap(),
+            fresh,
             Err(FreshError::Admission(AdmissionError::DeleteOnTermination)),
             "{kind:?} {pci:x?} {deletion:?}"
         );
         assert!(
-            steps.is_empty(),
-            "{kind:?} {pci:x?} {deletion:?}: {steps:?}"
+            order.is_empty() && steps.is_empty(),
+            "{kind:?} {pci:x?} {deletion:?}: {order:?} {steps:?}"
         );
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
     }
@@ -1089,6 +1068,10 @@ type Fresh = (
 impl Setup {
     /// Runs the fresh path at attempt counter `attempt` with a compare-and-swap that succeeds, and returns its result, the order of its record write, logged as `record` at the directory sync, and its compare-and-swap, logged as `cas`, and the filesystem steps it reached.
     fn fresh(&mut self, attempt: u32) -> Fresh {
+        self.fresh_under(&assignment(), attempt)
+    }
+
+    fn fresh_under(&mut self, assignment: &AuthenticatedAssignment, attempt: u32) -> Fresh {
         let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (log, observed) = (std::rc::Rc::clone(&order), std::rc::Rc::clone(&order));
         SCRIPT.set(Some(Script {
@@ -1103,9 +1086,9 @@ impl Setup {
         let result = self.lock.prepare_fresh_verified(
             &self.host.host,
             &Placement,
-            &assignment(),
+            assignment,
             attempt,
-            crate::failover::identity::Key::attachment(assignment().fields().incarnation),
+            crate::failover::identity::Key::attachment(assignment.fields().incarnation),
             move || {
                 log.borrow_mut().push("cas");
                 Ok(())

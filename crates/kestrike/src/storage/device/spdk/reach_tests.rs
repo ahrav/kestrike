@@ -287,6 +287,7 @@ const CSTS_CFS: u32 = 1 << 1;
 
 struct Gated {
     outcome: crate::storage::MetadataOutcome,
+    unread: Vec<Call>,
     log: Vec<Call>,
     withheld: bool,
     fenced: bool,
@@ -401,8 +402,16 @@ fn gate_over(falsified: Falsified, index: usize) -> Gated {
         let _ = volume.poll_storage(0, &mut out);
         out.clear();
     }
+    let unread = calls()[before..].to_vec();
+    // The first naming read must precede probe submission.
+    crate::host::renewal::read_naming(&mut volume);
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
     Gated {
         outcome: volume.metadata_outcome(),
+        unread,
         log: calls()[before..].to_vec(),
         withheld: volume.table_mut().driver().medium_withheld(),
         fenced: volume.fenced(),
@@ -413,6 +422,7 @@ fn gate_over(falsified: Falsified, index: usize) -> Gated {
 fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_s_own_pair() {
     let Gated {
         outcome,
+        unread,
         log,
         withheld,
         fenced,
@@ -423,6 +433,10 @@ fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_
     );
     assert!(fenced, "the gate pass stored its fence value");
     assert!(!withheld, "the gate pass admitted the medium");
+    assert!(
+        !unread.contains(&Call::Submit),
+        "no probe precedes the first naming read: {unread:?}"
+    );
     assert!(
         log.contains(&Call::Submit),
         "the probes follow the gate: {log:?}"

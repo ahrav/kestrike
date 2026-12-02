@@ -660,6 +660,14 @@ pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
     source.named
 }
 
+pub(crate) fn carrying(
+    mut authority: crate::storage::ServingAuthority,
+    source: super::WarmSource,
+) -> crate::storage::ServingAuthority {
+    authority.warm = Some(Box::new(source));
+    authority
+}
+
 /// The shard record's manifest: generation, volume, checkpoint, cut and ancestry.
 pub(crate) fn manifest(store: &Shared) -> Manifest {
     let record = restart_tests::shard_now(store);
