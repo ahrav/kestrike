@@ -12,9 +12,8 @@
 //! unsettled [`ExactChild`] attempts to kill and reap the child, including
 //! during panic unwinding. Credit comes only from a child that exits after
 //! completing its one test, and the parent's own test result is the
-//! credited one. A signal that ends the
-//! parent without unwinding skips this cleanup, and the child can outlive
-//! the parent.
+//! credited one. A signal that ends the parent without unwinding skips this
+//! cleanup, and the child can outlive the parent.
 //!
 //! The supervisor attempts a signal to the child's process ID only until a
 //! wait for the child returns its status or fails, since the kernel may have
@@ -138,8 +137,8 @@ pub(crate) enum Outcome {
         stderr: Vec<String>,
     },
     /// It was still running at the deadline, after reporting `reports`; the
-    /// supervisor then killed and reaped it. `stdout` holds the collected
-    /// standard-output lines.
+    /// supervisor then attempted to kill and reap it. `stdout` holds the
+    /// collected standard-output lines.
     Stalled {
         reports: Vec<String>,
         stdout: Vec<String>,
@@ -269,7 +268,8 @@ impl ExactChild {
     }
 
     /// Waits until `deadline` for the child to exit and classifies its end.
-    /// A child still running at the deadline is killed and reaped.
+    /// The supervisor attempts to kill and reap a child still running at the
+    /// deadline.
     ///
     /// # Panics
     ///

@@ -80,7 +80,9 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 
 /// The control child runs only this case, with `SIGCHLD` ignored, so the
 /// kernel reaps each supervised child that ends and releases its process ID.
-/// The poll, `kill` wait, and deadline reap each fail with `ECHILD`. After
+/// The poll and the `kill` wait each fail with `ECHILD`, as the case
+/// asserts, and the deadline reap's wait fails the same way while `SIGCHLD`
+/// stays ignored. After
 /// the failed poll of a released child the supervisor's count of `SIGKILL`
 /// attempts reads zero. After each of the other two failed waits it reads
 /// one, the kill of the running child, so a drop after a failed wait adds
@@ -88,24 +90,25 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 fn signals_behind_a_failed_wait() {
     // SAFETY: `SIG_IGN` selects the kernel's ignore disposition for
     // `SIGCHLD`. It holds for this process, which runs only this case, and
-    // for the children it spawns.
+    // for the children it spawns. Only the thread running this case waits
+    // for children.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR, "ignore SIGCHLD");
     let child = control("pass");
-    let spawned = Instant::now();
+    let until = Instant::now() + DEADLINE;
     let pid = child.id();
     while !reaped(pid) {
         assert!(
-            spawned.elapsed() < DEADLINE,
+            Instant::now() < until,
             "the kernel kept child {pid} past {DEADLINE:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (polled, poll) = attempts(|| child.finish(spawned + DEADLINE));
-    let killed = stalling();
+    let (polled, poll) = attempts(|| child.finish(until));
+    let killed = stalling(until);
     let killed_pid = killed.id();
     let (killed, kill) = attempts(|| killed.kill());
-    let stalled = stalling();
+    let stalled = stalling(until);
     let (stalled, deadline) =
         attempts(|| stalled.finish(Instant::now() + Duration::from_millis(200)));
     // SAFETY: the successful first `signal` call returned `previous` as the
@@ -144,9 +147,8 @@ fn attempts<T>(run: impl FnOnce() -> T) -> (std::thread::Result<T>, u64) {
     (result, exact_child::signals_sent().saturating_sub(before))
 }
 
-fn stalling() -> ExactChild {
+fn stalling(until: Instant) -> ExactChild {
     let mut child = control("stall");
-    let until = Instant::now() + DEADLINE;
     assert_eq!(child.next_report(until), Some(entered(CONTROL)));
     assert_eq!(child.next_report(until).as_deref(), Some("stalling"));
     child
@@ -341,11 +343,12 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
         panic!("{outcome:?}");
     };
     assert_eq!(
-        reports[1..],
+        *reports,
         [
-            "signals behind a failed poll 0",
-            "signals behind a failed wait of kill 1",
-            "signals behind a failed wait at the deadline 1",
+            entered(CONTROL),
+            "signals behind a failed poll 0".into(),
+            "signals behind a failed wait of kill 1".into(),
+            "signals behind a failed wait at the deadline 1".into(),
         ],
         "{outcome:?}"
     );
