@@ -26,7 +26,34 @@ Pull requests and pushes to `main` run, in dependency order:
    memory in `peak-rss.txt` in the evidence; the lane fails when the
    library's test process, `kestrike-<hash>`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), and the message names the figure.
+   threads), and the message names the figure. Where
+   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   the lane has the runner start each test binary in a Landlock domain
+   in which no process opens a file under `EVIDENCE` to change it or
+   changes a name there or on its path, and the summary says so. One
+   file there stays the test processes' to change: `run.txt` is the
+   standard output and error each test binary inherits, and a held
+   process writes and truncates it through those streams. The files
+   outside `EVIDENCE` stay the suite's to write, among them the scripts
+   the lane runs after it, `scripts/peak-rss.py` and
+   `scripts/select-tests.py`. A held process mounts nothing, not in a
+   user namespace of its own either, so the one case of the suite that
+   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
+   its body. The lane therefore runs that case outside the hold in every
+   run, held or not, ahead of the suite and so ahead of the suite's
+   evidence, fails where that run changed `list.txt`, `ignored.txt` or
+   `selection.json`, and requires the case's passing line in
+   `unheld.txt`; the workspace receipt requires that file of every
+   completed lane, and `scripts/verify-receipts.py credit` reads the
+   line again. Where the probe does not exit 0 in that time, the suite
+   runs unheld and the reason goes to the lane's standard error. A
+   runner offers the hold with Linux 6.2 or later and `landlock` in
+   `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
+   path. A held test binary makes no entry directly in a directory above
+   `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
+   or a home directory that is `EVIDENCE` or below it, and a held lane
+   makes `~/.tmp` before the suite, under which the bind, SPDK connect
+   and soak tests keep their state.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -1851,7 +1878,26 @@ or mode that fails the same policy also vetoes the result. The final comparison
 checks the directory the pathname resolves to at that moment. The following
 `mkdir` resolves the path again. A push that adds no worktree
 under the scratch directory does not end for a path that names no directory. A default `/tmp` that is sticky and reports root as its owner
-passes.
+passes. The cases of the tools crate's `tools` test executable make their
+scratch directories in the directory `CARGO_TARGET_TMPDIR` names, `tmp` of
+the target directory in Cargo's default layout. Cargo makes it and the
+directory that holds it with the mode the run's umask leaves, which the
+group can write under a umask of 002, so the first case of a run that takes
+that root (`scratch_root` in `crates/kestrike-tools/tests/scratch_support.rs`)
+clears the group's and other users' write bits of those two directories,
+each where the run's user owns it and it has no sticky bit, and asks for no
+other change; the kernel also clears the set-group-ID bit of a directory
+whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
+another user of a group that shares the holding directory can then create no
+entry in those two directories. Every directory above the two keeps its
+mode: where the group or other users can write one that is not sticky, the
+scratch check of this section and the cases' own guards still refuse a
+scratch directory below it, and the cases that make one there fail. A target
+directory with further new directories above it needs those cleared once by
+hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
+on a host whose lanes run under a umask of 002, run
+`chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
@@ -2545,20 +2591,31 @@ escape whose fix is not delivered, and, for a model reference, the `tla/` and
 moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
-The tool starts `python3 scripts/verify-receipts.py admit` with no base, which
-compares no earlier text. After a change to an `invariant` of
-`verification/obligations.json`, run
-`python3 scripts/verify-receipts.py admit --base origin/main` yourself: it
-refuses a record whose `invariant` differs from the text at the merge base of
-`origin/main` and `HEAD` unless a `contract-change` row new since that merge
-base names it, as [Intake](#intake) states.
+Where a tip's checks hold the admission, the tool starts
+`python3 scripts/verify-receipts.py admit --base BASE`, BASE the full id of
+the tip's merge base with `origin/main`, also where the files are listed
+against the remote commit, and prints it so. `admit` then refuses a record
+whose `invariant` differs from the text at that merge base unless a
+`contract-change` row new since that merge base names it, as
+[Intake](#intake) states. The tool starts
+`python3 scripts/verify-receipts.py admit` with no base where the tip's
+`scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
+no ref under `refs/remotes/origin/main`, and where `origin/main` shares no
+history with the tip. In a clone without the hook, after a change to an
+`invariant` of `verification/obligations.json`, run
+`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
 
 Before the guard, each ref line with a comparison base runs the weakened-test
-scan of `scan-weakened-tests` over BASE..TIP inside the tool, with the push's
+scan of `scan-weakened-tests` over FROM..TIP inside the tool, FROM the line's
+comparison base (the remote commit where this clone holds it, else the tip's
+merge base with `origin/main`, so FROM and the admission's BASE can name two
+commits), with the push's
 environment and the tool's standard error as its report stream, and prints
-`pre-push: TIP: tool.sh scan-weakened-tests --base BASE` before it. Every
+`pre-push: TIP: tool.sh scan-weakened-tests --base FROM` before it, each id
+cut to 12 characters. Every
 nonzero scan exit is a failed check, named
-`scripts/tool.sh scan-weakened-tests --base BASE --head TIP`, and the
+`scripts/tool.sh scan-weakened-tests --base FROM --head TIP` with both ids in
+full, and the
 worktree checks still run after it. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
 at a tip that holds the registry or the tool's root
@@ -2601,7 +2658,9 @@ cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. A presence read, and a read of the inventory or the registry,
-whose Git command exits nonzero reads as an absent file, and a removal that
+whose Git command exits nonzero reads as an absent file, a `git merge-base`
+of `origin/main` and a tip that exits 1 with no output names no base, and a
+removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.
 
@@ -2981,9 +3040,10 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `contract-change`, a changed one that no `contract-change` row absent from
   the merge base names; the refusal names the record. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
-  none of the pull request's. A call that names no base compares no earlier
-  text and says so. The pre-push tool starts `admit` with no base, as
-  [the pre-push checks](#pre-push-checks) state. The
+  none of the pull request's. The pre-push tool names the base, the pushed
+  tip's merge base with `origin/main`, as
+  [the pre-push checks](#pre-push-checks) state. A call that names no base
+  compares no earlier text and says so. The
   `Obligation catalog admission` step of CI is such a call, so a reviewer
   still reports a changed `invariant` without its row. `admit` compares no
   rule text, model or cited item with a base: a reviewer reports one of those

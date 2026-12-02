@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
 use super::durable::{LSN_LIMIT, NO_RECORD};
+use crate::net::ownership::Shard;
 
 /// The position word a parking thread stores for a retirement registered under epoch 0 or 1 before its park's exchange, which service reads from a slot word carrying `ANCHORED` and `ABANDONED` without `RETIRED`.
 pub(crate) const PARKED_EPOCH: [u64; 2] = [u64::MAX - 4, u64::MAX - 5];
@@ -35,6 +36,10 @@ pub(crate) struct JournalWords {
     pub(crate) halted: AtomicBool,
     /// The block-write verdict word: `ATOMIC` and `SEALED` encode the `BlockWrite` variants, and readers read every other value, zero included, as `None`.
     block_write: std::sync::atomic::AtomicU8,
+    /// The shard of the attached authority; zero reads as absent.
+    attached_shard: std::sync::atomic::AtomicU32,
+    /// The session of the attached authority; zero reads as absent.
+    attached_session: AtomicU64,
 }
 
 const ATOMIC: u8 = 1;
@@ -55,6 +60,18 @@ impl JournalWords {
             SEALED => Some(BlockWrite::Sealed),
             _ => None,
         }
+    }
+
+    pub(crate) fn set_attached(&self, (shard, session): (Shard, u64)) {
+        self.attached_shard.store(shard.get(), Ordering::Relaxed);
+        self.attached_session.store(session, Ordering::Relaxed);
+    }
+
+    /// `attached` returns `None` if either `attached_shard` or `attached_session` is zero.
+    pub(crate) fn attached(&self) -> Option<(Shard, u64)> {
+        let shard = Shard::new(self.attached_shard.load(Ordering::Relaxed))?;
+        let session = self.attached_session.load(Ordering::Relaxed);
+        (session != 0).then_some((shard, session))
     }
 }
 

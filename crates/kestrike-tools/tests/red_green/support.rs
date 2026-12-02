@@ -344,8 +344,7 @@ impl Fixture {
     /// or a terminal could misread, with `origin/main` at the base.
     pub fn new() -> Self {
         prepare_host();
-        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(base).unwrap_or_else(|error| panic!("{}: {error}", base.display()));
+        let base = crate::scratch_support::scratch_root();
         let root = claimed(base, "red-green")
             .canonicalize()
             .expect("the scratch directory resolves");
