@@ -4,7 +4,7 @@ use super::super::device::identify_fixture::{NVME_CD01, facts};
 use super::super::device::{BlockWrite, PersistenceProfile};
 use super::super::record::Crc32c;
 use super::super::seeded::SplitMix64;
-use super::block::{Layout, PLANT, Plant, Undecodable};
+use super::block::{Fold, Layout, PLANT, Plant, Role, Undecodable};
 use super::capture::CaptureEntry;
 use super::checkpoint::{Checkpoint, UNIT_LEN, UnitDamage, encode as encode_slot};
 use super::checkpoint_tests::{Fed, entries, outside};
@@ -555,5 +555,25 @@ fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offs
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "block {block} takes a header of {other} bytes: {fed:?}"
         );
+    }
+}
+
+#[test]
+fn a_fold_begins_over_no_first_piece_shorter_than_the_block_header() {
+    let crc = Crc32c::detect();
+    let magic = recording(8192);
+    for unit in [4u32, 8, 16, 67, 68, 143] {
+        let layout = Layout {
+            unit,
+            metadata_units: 16,
+        };
+        let mut first = vec![0u8; unit as usize];
+        let held = first.len().min(8);
+        first[..held].copy_from_slice(&magic[..held]);
+        if unit >= 16 {
+            first[12..16].copy_from_slice(&(2 * unit).to_le_bytes());
+        }
+        let fold = Fold::begin(crc, layout, &first, Role::Root, None);
+        assert!(fold.is_none(), "unit {unit}: {fold:?}");
     }
 }

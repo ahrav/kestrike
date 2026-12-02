@@ -185,6 +185,7 @@ pub(crate) enum Folded {
 
 impl Fold {
     /// Returns a fold when `first` has exactly `layout.unit` bytes, starts with the root magic, and records a multiple of `layout.unit` greater than `layout.unit` and at most [`WIDER_READ`]. If supplied, `unit` must equal the recorded unit. Otherwise returns `None`.
+    /// `Fold::begin` requires at least [`HEAD`] bytes in `first` to read the block header.
     pub(crate) fn begin(
         crc: Crc32c,
         layout: Layout,
@@ -192,7 +193,8 @@ impl Fold {
         role: Role,
         unit: Option<u32>,
     ) -> Option<Self> {
-        if first.len() != layout.unit as usize || first[..VERSION_AT] != MAGIC {
+        if first.len() != layout.unit as usize || first.len() < HEAD || first[..VERSION_AT] != MAGIC
+        {
             return None;
         }
         #[cfg(test)]
