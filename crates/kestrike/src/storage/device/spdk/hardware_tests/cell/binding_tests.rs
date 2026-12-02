@@ -1102,6 +1102,48 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
 }
 
 #[test]
+fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_removed_by_the_next_release()
+ {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
+    let admitted = bound.record();
+    let unlinks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = unlinks.clone();
+    let at_the_record = move |step| {
+        if step == RecordStep::Unlink {
+            counted.set(counted.get() + 1);
+            assert!(counted.get() < 2, "the run is cut");
+        }
+    };
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let release = || freed(|| binder.release(SERIAL, None));
+        scripted(Vec::new(), Box::new(at_the_record), release)
+    }));
+    assert!(cut.is_err() && unlinks.get() == 2);
+    SCRIPT.with(|slot| slot.borrow_mut().take());
+    drop(locked(&bound.state));
+    assert_eq!(listing(&handoff), names(&["bind.lock"]));
+    assert_eq!(bound.record(), admitted);
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+
+    let before = listing(&bound.state);
+    let inputs = named(&inputs(&bound.state), "nvme1n1");
+    let lock = locked(&bound.state);
+    let refused = probed(&inputs, &bound.host, &lock);
+    drop(lock);
+    let live = "nvme1n1 is a live node beside the bound volume";
+    assert_eq!(refused, Err(live.to_owned()));
+    assert_eq!((bound.record(), listing(&bound.state)), (admitted, before));
+
+    let released = freed(|| binder.release(SERIAL, None));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(listing(&bound.state), names(&["bind.lock"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&bound.state));
+}
+
+#[test]
 fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_the_handoff_copy() {
     let _quiet = spawn_quiet();
     let bound = Bound::on("nvme");
@@ -1193,4 +1235,40 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     );
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     drop(locked(&bound.state));
+}
+
+#[test]
+fn a_handoff_copy_that_vanishes_ahead_of_the_product_s_read_keeps_the_record_and_the_device_bound()
+{
+    let _quiet = spawn_quiet();
+    for whole in [false, true] {
+        let bound = Bound::on("nvme");
+        let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
+        let before = (bound.record(), listing(&bound.state));
+        let gone = handoff.clone();
+        let vanish = move |step: RecordStep| {
+            if step == RecordStep::DirectorySync && mappings_path(&gone).exists() {
+                match whole {
+                    true => std::fs::remove_dir_all(&gone).unwrap(),
+                    false => std::fs::remove_file(mappings_path(&gone)).unwrap(),
+                }
+            }
+        };
+        let release = || freed(|| binder.release(SERIAL, None));
+        let (released, _) = scripted(Vec::new(), Box::new(vanish), release);
+        let refused = released.unwrap_err();
+        let product = match whole {
+            true => "release: Lock(",
+            false => "release: Mappings(",
+        };
+        assert!(refused.starts_with(product), "{refused}");
+        assert_eq!((bound.record(), listing(&bound.state)), before, "{whole}");
+        assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+        drop(locked(&bound.state));
+        let released = freed(|| binder.release(SERIAL, None));
+        assert_eq!(released.as_ref(), Ok(&bound.recorded));
+        assert_eq!(bound.record(), None);
+        assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+        drop(locked(&bound.state));
+    }
 }
