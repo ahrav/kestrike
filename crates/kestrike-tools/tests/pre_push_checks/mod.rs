@@ -3,6 +3,7 @@
 //! the scan's entry, each named by the hook case whose input it reuses, and the hook's cases that start the
 //! tool `pre-push-checks` over the self-test's repository.
 
+mod admit_base;
 mod cancelled;
 mod chaos_checks;
 mod exits;
@@ -16,7 +17,7 @@ mod reads;
 mod ref_lines;
 mod repository;
 #[cfg(target_os = "linux")]
-mod row_place;
+pub(crate) mod row_place;
 #[cfg(target_os = "linux")]
 mod row_unit;
 mod scanned;

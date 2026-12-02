@@ -613,6 +613,10 @@ impl StagedCheckpoint {
         self.write
     }
 
+    pub(crate) fn tenure(&self) -> (Shard, u64) {
+        (self.checkpoint.shard, self.checkpoint.session)
+    }
+
     /// The units, unit 0 first.
     pub fn units(&self) -> &[Box<[u8; UNIT_LEN]>] {
         &self.units
@@ -955,6 +959,9 @@ pub struct SuffixBounds {
 ///
 /// The call returns the first [`WriteRefused`]; earlier writes remain committed and the log remains closed.
 ///
+/// For a `read` that names a checkpoint and a `storage` that holds a verdict, the call returns `Tenure` when the
+/// set's shard and session differ from `storage.attached_pair()` or `possible` does not hold `read` under `own`.
+///
 /// The store refuses the reservation with `Chain` while the record's chain is at its cap.
 /// `open_suffix` tries the capture mutex once to place the log.
 /// A placed log seals the next capture pass's cut at [`suffix_start`], so [`publish`] of that pass drops the
@@ -969,6 +976,9 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     if read.value().checkpoint.is_none() || storage.block_write().is_none() {
         return Ok((read, false));
+    }
+    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
+        return Err(WriteRefused::Tenure);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     let (shard, session) = possible.tenure;
@@ -1022,9 +1032,12 @@ pub struct SuffixDue {
 /// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. A step whose one try of the capture mutex fails, on a held or poisoned
+/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
+/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
-/// signals. A log that never opened is sampled: the step writes nothing and returns `read` with the log's signals.
+/// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
+/// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
+/// another, the step writes nothing and returns `read` with `None` for the signals.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1032,12 +1045,20 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     storage: &super::Storage<P>,
     bounds: SuffixBounds,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
-    let floor = settled_floor(possible, read.value());
-    // A read outside the possible tenure preserves the log's inheritance flag.
-    let inherited = possible
-        .of_tenure(read.value())
-        .then(|| inherited(read.value(), possible.tenure.1));
+    let held = possible.holds(read.value(), own);
+    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
+    let floor = held
+        .then(|| settled_floor(possible, read.value()))
+        .flatten();
+    let inherited = held.then(|| inherited(read.value(), possible.tenure.1));
+    let tenure = possible.tenure;
     let state = storage.with_suffix(|log| {
+        // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
+        // step returns `read` with `None` for the signals.
+        let logged = log.tenure().is_none_or(|pair| pair == tenure);
+        if !logged || storage.attached_pair() != Some(tenure) {
+            return None;
+        }
         if let Some(inherited) = inherited {
             log.inherits(inherited);
         }
@@ -1050,19 +1071,19 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             handoff: log.handoff_due(bounds.margin),
             publication: log.publication_due(bounds.margin),
         };
-        (
+        Some((
             log.recorded(),
             extend.then_some(end),
             log.durable(),
             due,
             log.bound(),
-        )
+        ))
     });
-    let Ok((suffix, end, durable, due, bound)) = state else {
+    let Ok(Some((suffix, end, durable, due, bound))) = state else {
         return (Ok(read), None);
     };
     if suffix.session == 0 {
-        return (Ok(read), Some(due));
+        return (Ok(read), held.then_some(due));
     }
     let step = || -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
@@ -1098,7 +1119,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), Some(due))
+    (step(), held.then_some(due))
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling

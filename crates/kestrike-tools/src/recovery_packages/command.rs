@@ -4,9 +4,8 @@
 //! 0, 1, 2 or 120.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::{check, judge, parse};
@@ -16,6 +15,7 @@ use crate::hit_gate::{self, Form, MANIFEST, Refusal};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::python::hexdigest;
+use crate::stream::Unbuffered;
 use crate::text::{Text, text};
 
 const TOOL: &str = "recovery-packages";
@@ -84,31 +84,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     command(
         top,
         args,
-        &mut Standard(stdout.as_fd()),
-        &mut Standard(stderr.as_fd()),
+        &mut Unbuffered(stdout.as_fd()),
+        &mut Unbuffered(stderr.as_fd()),
     )
-}
-
-/// `Standard` writes each slice to a fresh duplicate of a descriptor, so a write to a descriptor opened
-/// for reading returns `EBADF`. Where the descriptor is closed, `Standard` takes every byte.
-struct Standard<'fd>(BorrowedFd<'fd>);
-
-impl Write for Standard<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        duplicated(self.0.try_clone_to_owned(), bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn duplicated(duplicate: io::Result<OwnedFd>, bytes: &[u8]) -> io::Result<usize> {
-    match duplicate {
-        Ok(owned) => File::from(owned).write(bytes),
-        Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
-        Err(error) => Err(error),
-    }
 }
 
 #[derive(Clone, Copy)]

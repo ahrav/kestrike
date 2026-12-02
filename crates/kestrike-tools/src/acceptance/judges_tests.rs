@@ -40,12 +40,14 @@ const PACKAGES: &str = "11111111111111111111111111111111111111111111111111111111
 const FRAME: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const SIZING: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const WORKSHEET: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+const GATE: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 const UNPINNED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn digests() -> Digests {
     Digests {
         packages: Text::from(PACKAGES),
         frame: Text::from(FRAME),
+        hit_gate: Text::from(GATE),
         worksheet: Text::from(SIZING),
     }
 }
@@ -374,7 +376,10 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
                 &Text::from(UNPINNED),
                 ids,
                 &lane,
-                &Text::from(FRAME),
+                mf::Judges {
+                    frame: &Text::from(FRAME),
+                    hit_gate: &Text::from(GATE),
+                },
             )
         };
         match owned(ids) {
