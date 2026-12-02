@@ -199,20 +199,20 @@ pub(crate) fn function(row: &Value) -> &str {
     .expect("a function's name is UTF-8")
 }
 
-pub(crate) fn arguments(row: &Value) -> Arguments {
-    let row = members(row);
-    let source = match row.get("judgment") {
+/// A row that names a `judgment` takes its arguments from that judgment. Its `verdict` and
+/// `valid_until` rows take as exceptions the value that the judgment's `register` row records.
+pub(crate) fn arguments(value: &Value) -> Arguments {
+    let row = members(value);
+    let judgment = row.get("judgment");
+    let source = match judgment {
         Some(judgment) => named(judgments(), string(judgment)),
         None => row,
     };
     let mut exceptions = source
         .get("exceptions")
         .map_or_else(Vec::new, |found| items(found).to_vec());
-    if let Some(judgment) = row.get("judgment")
-        && matches!(
-            function(&Value::Object(row.clone())),
-            "verdict" | "valid_until"
-        )
+    if let Some(judgment) = judgment
+        && matches!(function(value), "verdict" | "valid_until")
     {
         let registered = rows()
             .iter()

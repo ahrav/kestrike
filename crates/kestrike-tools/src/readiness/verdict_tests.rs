@@ -43,7 +43,8 @@ fn outcome(row: &Value) -> Object {
     match function(row) {
         "day_number" => value_of(Ok(day_number(string(argument()))), |day| {
             day.map_or(Value::Null, |day| {
-                Value::Integer(json::Integer::from(day.unsigned_abs()))
+                let day = u64::try_from(day).expect("a day number is positive");
+                Value::Integer(json::Integer::from(day))
             })
         }),
         "date_of" => value_of(Ok(date_of(integer(argument()))), text_or_null),
@@ -73,13 +74,16 @@ fn outcome(row: &Value) -> Object {
     }
 }
 
-/// `agrees` returns `Ok(())` when the JSON texts of the two values match, or when the library
-/// reports a fault where the script raised.
+/// With `library` absent, `agrees` returns `Ok(())` when the values have identical JSON text or
+/// both sides report faults. With `library` present, `agrees` requires a script value and a library
+/// fault: the row records a value that the library's return type cannot carry.
 fn agrees(row: &Value) -> Result<(), String> {
     let (found, expected) = (outcome(row), expected(row));
+    let differs = members(row).get("library").is_some();
     let agreed = match (expected.get("value"), expected.get("fault")) {
+        (Some(_), None) if differs => found.get("fault").is_some(),
         (Some(value), None) => found.get("value").map(json::text) == Some(json::text(value)),
-        (None, Some(_)) => found.get("fault").is_some(),
+        (None, Some(_)) => !differs && found.get("fault").is_some(),
         _ => false,
     };
     if agreed {
@@ -254,19 +258,19 @@ fn the_rows_hold_each_function_s_recorded_count() {
         *counts.entry(function(row)).or_insert(0) += 1;
     }
     let recorded = [
-        ("class_cells", 129),
+        ("class_cells", 147),
         ("date_of", 9),
         ("day_number", 71),
-        ("lift_contradictions", 111),
-        ("register", 123),
-        ("valid_until", 123),
-        ("verdict", 108),
+        ("lift_contradictions", 119),
+        ("register", 134),
+        ("valid_until", 144),
+        ("verdict", 113),
     ];
     assert_eq!(counts.into_iter().collect::<Vec<_>>(), recorded);
     assert_eq!(judgments().len(), 78);
 }
 
-fn row(named: &str) -> &'static Value {
+fn row_named(named: &str) -> &'static Value {
     rows()
         .iter()
         .find(|row| name(row) == named)
@@ -283,10 +287,10 @@ fn each_new_row_differs_from_its_control() {
         .collect();
     let mut controls = std::collections::BTreeSet::new();
     for found in &new {
-        let Some(control) = members(found).get("control") else {
+        if members(found).get("control").is_none() {
             continue;
-        };
-        let control = row(&string(control).to_string());
+        }
+        let control = control_of(found);
         controls.insert(name(control));
         assert_ne!(expected(found), expected(control), "{}", name(found));
         assert_ne!(outcome(found), outcome(control), "{}", name(found));
@@ -305,7 +309,7 @@ fn value(row: &Value) -> Value {
 }
 
 fn control_of(row: &Value) -> &'static Value {
-    self::row(
+    row_named(
         &string(
             members(row)
                 .get("control")
@@ -371,7 +375,7 @@ fn each_state_of_register_fires_alone_beside_its_control() {
         ),
         ("an accepted exception", "accepted"),
     ] {
-        let found = row(&format!("register: {label}"));
+        let found = row_named(&format!("register: {label}"));
         assert_eq!(states(found), [Text::from(state)], "{label}");
         assert_ne!(states(control_of(found)), [Text::from(state)], "{label}");
     }
@@ -414,7 +418,7 @@ fn each_reason_of_verdict_fires_alone_beside_its_control() {
         ),
         ("every item resolved", "READY", None),
     ] {
-        let found = row(&format!("verdict: {label}"));
+        let found = row_named(&format!("verdict: {label}"));
         let reasons_of = |reason: Option<&str>| {
             Value::Array(
                 reason
@@ -453,7 +457,7 @@ fn each_sentence_of_lift_contradictions_fires_alone_beside_its_control() {
             "acceptance",
         ),
     ] {
-        let found = row(&format!("lift_contradictions: {label}"));
+        let found = row_named(&format!("lift_contradictions: {label}"));
         let gates: Vec<Text> = members(&value(found))
             .iter()
             .map(|(gate, _)| gate.clone())
@@ -536,9 +540,23 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             "reason",
             text("the acceptance class reads fail"),
         ),
+        (
+            "an acceptance class of an unknown verdict",
+            "host-loss",
+            "acceptance_verdict",
+            "grade",
+            text("UNVERIFIED"),
+        ),
+        (
+            "a delegated class whose acceptance class reads unrun alone",
+            "host-loss",
+            "acceptance_verdict",
+            "grade",
+            text("MISSING"),
+        ),
     ];
     for (label, class, kind, key, expected) in forms {
-        let found = row(&format!("class_cells: {label}"));
+        let found = row_named(&format!("class_cells: {label}"));
         let (held, control) = (
             cell_member(found, class, kind, key),
             cell_member(control_of(found), class, kind, key),
@@ -548,10 +566,26 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             assert_eq!(held, expected, "{label}");
         }
         assert_ne!(held, control, "{label}");
+        if label != "no acceptance evidence" {
+            let (mut cells, mut others) = (value(found), value(control_of(found)));
+            for cells in [&mut cells, &mut others] {
+                let Value::Object(cells) = cells else {
+                    panic!("{label}: the cells are an object");
+                };
+                let Some(Value::Object(row)) = cells.get_mut(class) else {
+                    panic!("{label}: the cells hold {class}");
+                };
+                row.remove(kind);
+            }
+            assert_eq!(
+                cells, others,
+                "{label}: one cell differs from the control's"
+            );
+        }
     }
 }
 
-fn listed(key: &str) -> Vec<Text> {
+fn vocabulary_names(key: &str) -> Vec<Text> {
     let found = vocabulary().get(key).expect("the vocabulary holds the key");
     items(found).iter().map(string).cloned().collect()
 }
@@ -561,9 +595,9 @@ fn the_tables_hold_the_script_s_values() {
     let names =
         |found: &[&str]| -> Vec<Text> { found.iter().map(|name| Text::from(*name)).collect() };
     let lifted: Vec<&str> = LIFT_EVIDENCE.iter().map(|(gate, _)| *gate).collect();
-    assert_eq!(listed("LIFT_EVIDENCE"), names(&lifted));
-    assert_eq!(listed("KINDS"), names(&KINDS));
-    assert_eq!(listed("EXCEPTION_KEYS"), names(&EXCEPTION_KEYS));
+    assert_eq!(vocabulary_names("LIFT_EVIDENCE"), names(&lifted));
+    assert_eq!(vocabulary_names("KINDS"), names(&KINDS));
+    assert_eq!(vocabulary_names("EXCEPTION_KEYS"), names(&EXCEPTION_KEYS));
 }
 
 #[test]
@@ -613,8 +647,8 @@ fn the_passing_judgment_takes_the_passing_arguments() {
 
 #[test]
 fn day_number_numbers_the_texts_dated_admits_and_no_other() {
-    for year in [1, 2023, 2024, 9999] {
-        let mut last = None;
+    let mut last = None;
+    for year in 1..=9999 {
         for month in 0..=13 {
             for day in 0..=32 {
                 let date = Text::from(format!("{year:04}-{month:02}-{day:02}"));
@@ -664,4 +698,24 @@ fn the_rows_file_refuses_another_inputs_file_or_context() {
     assert!(admitted(ROWS, &other_inputs, CONTEXT).is_err());
     let other_context = format!("{CONTEXT} ");
     assert!(admitted(ROWS, INPUTS, &other_context).is_err());
+    for (member, other) in [
+        ("\"commit\": \"4", "\"commit\": \"5"),
+        ("\"script\": \"a", "\"script\": \"b"),
+        ("\"test\": \"7", "\"test\": \"8"),
+        ("\"inputs_commit\": \"4", "\"inputs_commit\": \"5"),
+        ("\"context_commit\": \"f", "\"context_commit\": \"e"),
+        ("\"python\": \"3.9.25\"", "\"python\": \"\""),
+        (
+            "\"command\": \"python3",
+            "\"command\": 5, \"was\": \"python3",
+        ),
+        (
+            "\"program\": \"import",
+            "\"program\": \"\", \"was\": \"import",
+        ),
+    ] {
+        let rows = ROWS.replacen(member, other, 1);
+        assert_ne!(rows, ROWS, "{member}");
+        assert!(admitted(&rows, INPUTS, CONTEXT).is_err(), "{member}");
+    }
 }

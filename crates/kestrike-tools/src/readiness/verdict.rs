@@ -1,9 +1,8 @@
 //! This module turns a readiness judgment's graded items into what the receipt reports beside them:
 //! each class row's cells by evidence kind, the exception register, the recommended verdict with its
 //! reasons, the lifted gates the graded evidence contradicts, and the last day the recommendation
-//! stands. Each function reads its arguments in the order the judgment's rules read them, and every
-//! error here is a [`Refusal::fault`] at the first read that the rules cannot take. The module
-//! compares the date texts of the input files by code point.
+//! stands. Every error here is a [`Refusal::fault`] for arguments that the rules cannot read. The
+//! module compares the date texts of the input files by code point.
 
 use super::{
     CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, REAL_PATH, RESOLVED, acceptance_cell,
@@ -21,8 +20,8 @@ const LAST_DAY: i64 = 3_652_059;
 /// The day number at which the count of [`civil_days`] is zero.
 const EPOCH_DAY: i64 = 719_163;
 
-/// Day counts above `MOST_DAYS` overflow under the judgment's rules.
-const MOST_DAYS: i64 = 999_999_999;
+/// The microseconds of one day, the unit in which [`aged`] counts a float age.
+const DAY_MICROSECONDS: i128 = 86_400_000_000;
 
 fn fault(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
@@ -71,7 +70,7 @@ fn listed<'a>(texts: impl IntoIterator<Item = &'a Text>) -> String {
     ))
 }
 
-fn members(value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, Refusal> {
+fn iterated(value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, Refusal> {
     python::iterated(value).ok_or_else(|| fault("a number, a boolean or null is iterated"))
 }
 
@@ -130,7 +129,7 @@ fn civil_date(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-fn record_field<'a>(record: &'a Object, key: &str) -> Result<&'a Value, Refusal> {
+fn member<'a>(record: &'a Object, key: &str) -> Result<&'a Value, Refusal> {
     record.get(key).ok_or_else(|| absent(&Text::from(key)))
 }
 
@@ -164,7 +163,7 @@ pub fn class_cells(
     ev: &Object,
     revision: &Text,
 ) -> Result<Object, Refusal> {
-    let Value::Object(classes) = record_field(record, "classes")? else {
+    let Value::Object(classes) = member(record, "classes")? else {
         return Err(fault("the record's classes are no object"));
     };
     let mut cells = Object::new();
@@ -218,7 +217,7 @@ fn cell(
     let citations = got(field(class, "evidence")?, kind)?.unwrap_or(&none);
     let delegated = Text::from(format!("{DELEGATE}:"));
     let (mut grades, mut ungraded, mut unjudged) = (Vec::new(), Vec::new(), Vec::new());
-    for cite in members(citations)?.iter() {
+    for cite in iterated(citations)?.iter() {
         let Value::String(cite) = cite else {
             return Err(fault("a citation is no text"));
         };
@@ -252,20 +251,22 @@ fn acceptance_grades(
     kind: &str,
     revision: &Text,
 ) -> Result<Vec<Text>, Refusal> {
-    let classes = field(record_field(ev, "acceptance_record")?, "classes")?;
+    let classes = field(member(ev, "acceptance_record")?, "classes")?;
     let evidence = field(keyed(classes, name)?, "evidence")?;
     let none = Value::Object(Object::new());
     let columns = got(evidence, kind)?.unwrap_or(&none);
     let kind = Text::from(kind);
     let mut grades = Vec::new();
-    for column in members(columns)?.iter() {
-        let accepted = Some(record_field(ev, "acceptance")?);
+    for column in iterated(columns)?.iter() {
+        let accepted = Some(member(ev, "acceptance")?);
+        // Column lookup requires a text key. A receipt's stop grade takes precedence over a
+        // column-type fault.
         let graded = match column {
             Value::String(column) => acceptance_cell(accepted, name, column, &kind, revision)?,
             _ => acceptance_stop(accepted, revision)?
                 .ok_or_else(|| fault("an acceptance column is no text"))?,
         };
-        grades.push(grade_text(record_field(&graded, "grade")?)?);
+        grades.push(grade_text(member(&graded, "grade")?)?);
     }
     Ok(grades)
 }
@@ -293,11 +294,11 @@ fn item_grades(
 }
 
 fn class_verdict(ev: &Object, name: &Text, revision: &Text) -> Result<Object, Refusal> {
-    let accepted = record_field(ev, "acceptance")?;
+    let accepted = member(ev, "acceptance")?;
     let mut verdict = Object::new();
     if let Some(stopped) = acceptance_stop(Some(accepted), revision)? {
-        verdict.insert("grade", record_field(&stopped, "grade")?.clone());
-        verdict.insert("reason", record_field(&stopped, "reason")?.clone());
+        verdict.insert("grade", member(&stopped, "grade")?.clone());
+        verdict.insert("reason", member(&stopped, "reason")?.clone());
         return Ok(verdict);
     }
     let classes = field(field(accepted, "receipt")?, "classes")?;
@@ -330,9 +331,10 @@ fn class_verdict(ev: &Object, name: &Text, revision: &Text) -> Result<Object, Re
 ///
 /// # Errors
 ///
-/// `register` returns a `Refusal` if the record lacks `items` or `authority`, if the items cannot be
-/// iterated, if an item lacks `floor` or a floor item lacks `id` or has a list or object `id`, if an
-/// exception is no object, or if a named item lacks `grade`.
+/// `register` returns a `Refusal` if the record lacks `items` or `authority`, if the record's items
+/// cannot be iterated, if one of them is no object or lacks `floor`, if a floor item of the record
+/// lacks `id` or has a list or object `id`, if `authority` is no object or lacks `risk` or `launch`,
+/// if an exception is no object, or if a named item of `items` lacks `grade`.
 pub fn register(
     exceptions: &[Value],
     record: &Object,
@@ -340,7 +342,7 @@ pub fn register(
     today: Option<&Text>,
 ) -> Result<Vec<Value>, Refusal> {
     let mut floors = Vec::new();
-    for item in members(record_field(record, "items")?)?.iter() {
+    for item in iterated(member(record, "items")?)?.iter() {
         if python::truthy(field(item, "floor")?) {
             match field(item, "id")? {
                 Value::String(id) => floors.push(id.clone()),
@@ -351,43 +353,14 @@ pub fn register(
             }
         }
     }
-    let authority = record_field(record, "authority")?;
+    let authority = member(record, "authority")?;
     let (risk, launch) = (field(authority, "risk")?, field(authority, "launch")?);
     let mut out = Vec::new();
     for exception in exceptions {
         let Value::Object(exception) = exception else {
             return Err(fault("an exception is no object"));
         };
-        let texts: Vec<Option<&Text>> = EXCEPTION_KEYS
-            .iter()
-            .map(|key| match exception.get(key) {
-                Some(value @ Value::String(text)) if filled(value) => Some(text),
-                _ => None,
-            })
-            .collect();
-        let state = match texts.iter().copied().collect::<Option<Vec<&Text>>>() {
-            None => {
-                let lacking = EXCEPTION_KEYS
-                    .iter()
-                    .zip(&texts)
-                    .filter(|(_, text)| text.is_none());
-                let lacking: Vec<Text> = lacking.map(|(key, _)| Text::from(*key)).collect();
-                text!("rejected: incomplete, it lacks ", listed(&lacking))
-            }
-            Some(texts) => match texts.as_slice() {
-                [approver, _, expiry, item, _, risk_owner] => {
-                    let judged = Judged {
-                        exception,
-                        approver,
-                        expiry,
-                        item,
-                        risk_owner,
-                    };
-                    judged.state(items, &floors, today, risk, launch)?
-                }
-                _ => return Err(fault("an exception holds other keys than six")),
-            },
-        };
+        let state = state(exception, items, &floors, today, risk, launch)?;
         let mut entry = Object::new();
         for key in EXCEPTION_KEYS {
             if let Some(value) = exception.get(key) {
@@ -405,81 +378,91 @@ pub fn register(
     Ok(out)
 }
 
-/// A complete exception: each text is one of its [`filled`] members of [`EXCEPTION_KEYS`].
-struct Judged<'a> {
-    exception: &'a Object,
-    approver: &'a Text,
-    expiry: &'a Text,
-    item: &'a Text,
-    risk_owner: &'a Text,
-}
-
-impl Judged<'_> {
-    fn state(
-        &self,
-        items: &Object,
-        floors: &[Text],
-        today: Option<&Text>,
-        risk: &Value,
-        launch: &Value,
-    ) -> Result<Text, Refusal> {
-        let mut outside: Vec<&Text> = self
-            .exception
-            .iter()
-            .map(|(key, _)| key)
-            .filter(|key| !EXCEPTION_KEYS.iter().any(|name| **key == *name))
+fn state(
+    exception: &Object,
+    items: &Object,
+    floors: &[Text],
+    today: Option<&Text>,
+    risk: &Value,
+    launch: &Value,
+) -> Result<Text, Refusal> {
+    let texts = EXCEPTION_KEYS.map(|key| match exception.get(key) {
+        Some(value @ Value::String(text)) if filled(value) => Some(text),
+        _ => None,
+    });
+    let [
+        Some(approver),
+        Some(_),
+        Some(expiry),
+        Some(named),
+        Some(_),
+        Some(risk_owner),
+    ] = texts
+    else {
+        let lacking = EXCEPTION_KEYS.iter().zip(&texts);
+        let lacking: Vec<Text> = lacking
+            .filter(|(_, text)| text.is_none())
+            .map(|(key, _)| Text::from(*key))
             .collect();
-        outside.sort();
-        outside.dedup();
-        if !outside.is_empty() {
-            let keys: Vec<Text> = EXCEPTION_KEYS.iter().map(|key| Text::from(*key)).collect();
-            return Ok(text!(
-                "rejected: it holds keys ",
-                listed(outside),
-                " outside ",
-                listed(&keys)
-            ));
-        }
-        if !dated(&Value::String(self.expiry.clone())) {
-            return Ok(Text::from("rejected: its expiry is no YYYY-MM-DD"));
-        }
-        let Some(item) = items.get_text(self.item) else {
-            return Ok(Text::from("rejected: it names no item"));
-        };
-        if floors.contains(self.item) {
-            return Ok(Text::from(
-                "rejected: the item is a floor, which no exception covers",
-            ));
-        }
-        if resolved(field(item, "grade")?) {
-            return Ok(Text::from("rejected: the item is resolved"));
-        }
-        let Some(today) = today else {
-            return Ok(Text::from(
-                "rejected: the inputs name no date to check its expiry by",
-            ));
-        };
-        if self.expiry < today {
-            return Ok(text!("rejected: it expired on ", self.expiry));
-        }
-        if !python::equal(&Value::String(self.approver.clone()), risk) {
-            return Ok(Text::from(
-                "rejected: its approver is not the risk authority",
-            ));
-        }
-        if same_person(self.approver, self.risk_owner) {
-            return Ok(Text::from("rejected: its approver approves its own risk"));
-        }
-        if let Value::String(launch) = launch
-            && filled(&Value::String(launch.clone()))
-            && same_person(self.approver, launch)
-        {
-            return Ok(Text::from(
-                "rejected: its approver is the launch authority, who may not be the only accepter of the risk",
-            ));
-        }
-        Ok(Text::from("accepted"))
+        return Ok(text!("rejected: incomplete, it lacks ", listed(&lacking)));
+    };
+    let mut outside: Vec<&Text> = exception
+        .iter()
+        .map(|(key, _)| key)
+        .filter(|key| !EXCEPTION_KEYS.iter().any(|name| **key == *name))
+        .collect();
+    outside.sort();
+    if !outside.is_empty() {
+        let keys: Vec<Text> = EXCEPTION_KEYS.iter().map(|key| Text::from(*key)).collect();
+        return Ok(text!(
+            "rejected: it holds keys ",
+            listed(outside),
+            " outside ",
+            listed(&keys)
+        ));
     }
+    if !exception.get("expiry").is_some_and(dated) {
+        return Ok(Text::from("rejected: its expiry is no YYYY-MM-DD"));
+    }
+    let Some(item) = items.get_text(named) else {
+        return Ok(Text::from("rejected: it names no item"));
+    };
+    if floors.contains(named) {
+        return Ok(Text::from(
+            "rejected: the item is a floor, which no exception covers",
+        ));
+    }
+    if resolved(field(item, "grade")?) {
+        return Ok(Text::from("rejected: the item is resolved"));
+    }
+    let Some(today) = today else {
+        return Ok(Text::from(
+            "rejected: the inputs name no date to check its expiry by",
+        ));
+    };
+    if expiry < today {
+        return Ok(text!("rejected: it expired on ", expiry));
+    }
+    if !exception
+        .get("approver")
+        .is_some_and(|approver| python::equal(approver, risk))
+    {
+        return Ok(Text::from(
+            "rejected: its approver is not the risk authority",
+        ));
+    }
+    if same_person(approver, risk_owner) {
+        return Ok(Text::from("rejected: its approver approves its own risk"));
+    }
+    if filled(launch)
+        && let Value::String(launch) = launch
+        && same_person(approver, launch)
+    {
+        return Ok(Text::from(
+            "rejected: its approver is the launch authority, who may not be the only accepter of the risk",
+        ));
+    }
+    Ok(Text::from("accepted"))
 }
 
 /// `verdict` returns `NOT READY` with its reasons, in order: the unresolved floor items, the other
@@ -541,7 +524,7 @@ pub fn verdict(
             " are unresolved and no accepted exception covers them"
         ));
     }
-    let Value::Object(authority) = record_field(record, "authority")? else {
+    let Value::Object(authority) = member(record, "authority")? else {
         return Err(fault("the record's authority is no object"));
     };
     for (role, holder) in authority.iter() {
@@ -549,7 +532,7 @@ pub fn verdict(
             reasons.push(text!("the authority gate is open: role ", role, " is null"));
         }
     }
-    let Value::Object(unmapped) = record_field(record, "unmapped")? else {
+    let Value::Object(unmapped) = member(record, "unmapped")? else {
         return Err(fault("the record's unmapped classes are no object"));
     };
     for (class, why) in unmapped.iter() {
@@ -562,6 +545,15 @@ pub fn verdict(
     if covered.is_empty() {
         return Ok(("READY", reasons));
     }
+    let sorted = ordered(covered)?;
+    let sentence = text!(
+        "accepted exceptions cover ",
+        python::repr(&Value::Array(sorted))
+    );
+    Ok(("READY WITH EXPLICIT EXCEPTIONS", vec![sentence]))
+}
+
+fn ordered(covered: Vec<&Value>) -> Result<Vec<Value>, Refusal> {
     let mut sorted: Vec<Value> = Vec::new();
     for item in covered {
         let mut at = sorted.len();
@@ -575,11 +567,7 @@ pub fn verdict(
         }
         sorted.insert(at, item.clone());
     }
-    let sentence = text!(
-        "accepted exceptions cover ",
-        python::repr(&Value::Array(sorted))
-    );
-    Ok(("READY WITH EXPLICIT EXCEPTIONS", vec![sentence]))
+    Ok(sorted)
 }
 
 type Selects = fn(&Text, &Value) -> Result<bool, Refusal>;
@@ -635,7 +623,6 @@ pub fn lift_contradictions(
     ev: &Object,
     revision: &Text,
 ) -> Result<Object, Refusal> {
-    let gates = record_field(record, "gates")?;
     let mut found = Object::new();
     for (gate, selects) in LIFT_EVIDENCE {
         let mut unresolved = Vec::new();
@@ -644,6 +631,7 @@ pub fn lift_contradictions(
                 unresolved.push(id);
             }
         }
+        let gates = member(record, "gates")?;
         if python::truthy(field(field(gates, gate)?, "lifted")?) && !unresolved.is_empty() {
             let sentence = text!(
                 "gate ",
@@ -655,7 +643,8 @@ pub fn lift_contradictions(
             found.insert(gate, Value::String(sentence));
         }
     }
-    let accepted = record_field(ev, "acceptance")?;
+    let accepted = member(ev, "acceptance")?;
+    let gates = member(record, "gates")?;
     if python::truthy(field(field(gates, "acceptance")?, "lifted")?)
         && (acceptance_stop(Some(accepted), revision)?.is_some()
             || !python::truthy(field(field(accepted, "identity")?, "accepted")?))
@@ -669,25 +658,25 @@ pub fn lift_contradictions(
 /// `valid_until` returns the least, as texts, of the `expiry` of each accepted exception and, for each
 /// `VERIFIED` item with a non-null `max_age_days`, a [`dated_source`] and an identity `date` true by
 /// [`python::truthy`], the day `max_age_days` days after that date, an inclusive bound; `None` where
-/// neither limit applies. A sum outside the calendar of [`date_of`] gives its last day.
+/// neither limit applies. A sum outside the calendar of [`date_of`] gives its last day. A sole limit
+/// that is a null `expiry` gives `None`.
 ///
 /// # Errors
 ///
-/// `valid_until` returns a `Refusal` if an exception lacks `state` or an accepted one lacks a text
-/// `expiry`, if an item or its truthy `identity` is not an object, if an item lacks `grade`, or if a
+/// `valid_until` returns a `Refusal` if an exception lacks `state` or an accepted one lacks `expiry`,
+/// if an accepted `expiry` is no text and is not the sole limit as null, if an item or its truthy
+/// `identity` is not an object, if an item lacks `grade`, or if a
 /// `VERIFIED` item lacks `max_age_days` or has a non-null `max_age_days` but lacks `source`. It also
 /// returns one if [`dated_source`] faults, if a date is no text or [`day_number`] rejects it, or if an
 /// age has a type other than integer, Boolean, or float, or is `NaN`.
 pub fn valid_until(items: &Object, exceptions: &[Value]) -> Result<Option<Text>, Refusal> {
-    let mut limits = Vec::new();
+    let mut expiries = Vec::new();
     for exception in exceptions {
         if is(field(exception, "state")?, "accepted") {
-            let Value::String(expiry) = field(exception, "expiry")? else {
-                return Err(fault("an accepted exception's expiry is no text"));
-            };
-            limits.push(expiry.clone());
+            expiries.push(field(exception, "expiry")?);
         }
     }
+    let mut limits = Vec::new();
     for (_, item) in items.iter() {
         let when = match got(item, "identity")? {
             Some(identity) if python::truthy(identity) => got(identity, "date")?,
@@ -704,30 +693,57 @@ pub fn valid_until(items: &Object, exceptions: &[Value]) -> Result<Option<Text>,
             limits.push(aged(when, age)?);
         }
     }
+    if let [Value::Null] = expiries.as_slice()
+        && limits.is_empty()
+    {
+        return Ok(None);
+    }
+    for expiry in expiries {
+        let Value::String(expiry) = expiry else {
+            return Err(fault("an accepted exception's expiry is no text"));
+        };
+        limits.push(expiry.clone());
+    }
     Ok(limits.into_iter().min())
 }
 
+/// `aged` counts a float age as the interpreter's day arithmetic does: the whole days, then the
+/// fraction in microseconds with its own fraction rounded half to even, floored to whole days. A sum
+/// outside the calendar of [`date_of`] gives its last day.
 fn aged(when: &Value, age: &Value) -> Result<Text, Refusal> {
     let Value::String(when) = when else {
         return Err(fault("an evidence date is no text"));
     };
     let day = day_number(when).ok_or_else(|| fault("an evidence date is no calendar date"))?;
-    let counted = -MOST_DAYS..=MOST_DAYS;
     let days = match age {
         Value::Integer(days) => days.to_string().parse::<i64>().ok(),
         Value::Bool(days) => Some(i64::from(*days)),
         Value::Float(days) if days.is_nan() => return Err(fault("an age is NaN")),
-        Value::Float(days) => {
-            let days = days.floor();
-            (days.abs() <= MOST_DAYS as f64).then_some(days as i64)
-        }
+        Value::Float(days) => float_days(*days),
         _ => return Err(fault("an age is no number")),
     };
     let limit = days
-        .filter(|days| counted.contains(days))
-        .and_then(|days| date_of(day + days))
-        .or_else(|| date_of(LAST_DAY));
-    limit.ok_or_else(|| fault("the calendar holds no last day"))
+        .and_then(|days| day.checked_add(days))
+        .and_then(date_of);
+    Ok(limit.unwrap_or_else(|| Text::from("9999-12-31")))
+}
+
+fn float_days(age: f64) -> Option<i64> {
+    let whole = age.trunc();
+    if whole.abs() > LAST_DAY as f64 {
+        return None;
+    }
+    let mut sum = whole as i128 * DAY_MICROSECONDS;
+    let scaled = (age - whole) * DAY_MICROSECONDS as f64;
+    sum += scaled.trunc() as i128;
+    let leftover = scaled - scaled.trunc();
+    let mut rounded = leftover.round();
+    if (rounded - leftover).abs() == 0.5 {
+        let odd = sum.rem_euclid(2) as f64;
+        rounded = 2.0 * ((leftover + odd) * 0.5).round() - odd;
+    }
+    sum += rounded as i128;
+    i64::try_from(sum.div_euclid(DAY_MICROSECONDS)).ok()
 }
 
 #[cfg(test)]
