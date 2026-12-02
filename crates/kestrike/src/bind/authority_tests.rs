@@ -2695,7 +2695,6 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(local.held(&own), Ok(landed), "{step:?}");
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
-        assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
         assert_eq!(
             local.hold(&own),
             Ok(()),
@@ -2729,6 +2728,32 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(hold_files(&setup), 0, "{step:?}: no hold where none stood");
         }
     }
+    for through_the_lock in [false, true] {
+        let steps = reached(|| {
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            assert_eq!(released, Ok(()));
+        });
+        assert_eq!(
+            steps,
+            [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+            "a release of an absent hold probes first and runs no unlink"
+        );
+    }
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let released = setup.lock.release_held(&own);
+    SCRIPT.take().unwrap();
+    assert_eq!(
+        released,
+        Ok(()),
+        "a denied unlink fails no release of an absent hold"
+    );
     let absent = reached(|| assert_eq!(setup.lock.held(&own), Ok(false)));
     assert_eq!(
         absent,
@@ -2945,7 +2970,13 @@ fn a_hold_of_another_attachment_is_neither_read_nor_removed() {
     assert_eq!(local.release_hold(&own), Ok(()));
     local.hold(&own).unwrap();
     assert_eq!(setup.lock.release_held(&own), Ok(()));
-    assert!(other.exists(), "the other attachment's hold stays");
+    local.hold(&own).unwrap();
+    assert_eq!(LocalSource::release_held(&local, &own), Ok(()));
+    assert_eq!(
+        fs::read(&other).unwrap(),
+        other_record().encode().unwrap(),
+        "the other attachment's hold keeps its bytes"
+    );
     assert_eq!(hold_files(&setup), 1);
 }
 
@@ -3147,9 +3178,10 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
     };
     use crate::storage::store::Key;
     use crate::storage::store_tests::{client, shard};
-    struct Admitted<'a>(&'a OwnerLock, LocalRecord);
+    struct Admitted<'a>(&'a OwnerLock, LocalRecord, std::cell::Cell<u32>);
     impl LocalSource for Admitted<'_> {
         fn local(&self) -> Result<LocalRecord, Local> {
+            self.2.set(self.2.get() + 1);
             Ok(self.1.clone())
         }
         fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
@@ -3220,13 +3252,15 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
         } else {
             switch();
         }
+        let admitted = Admitted(&setup.lock, own.clone(), std::cell::Cell::new(0));
         let refused = restart_for(crate::failover::fresh::tests::holder(), instance())
-            .run(
-                &mut client(&store),
-                &Admitted(&setup.lock, own.clone()),
-                &mut script,
-            )
+            .run(&mut client(&store), &admitted, &mut script)
             .map(drop);
+        assert_eq!(
+            admitted.2.get(),
+            1,
+            "the restart reads the local record once"
+        );
         let (check, attempts) = match (switch_at_the_connect, named) {
             (false, _) => (SingleReachCheck::Local(Local::Binding), 1),
             (true, false) => (SingleReachCheck::Release(AdmissionError::Binding), 2),
@@ -3270,6 +3304,48 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
             Ok(own.clone())
         );
     }
+}
+
+/// Each answer of the owner lock's gate, by the stored local record it reads.
+#[test]
+fn the_owner_lock_s_gate_answers_by_the_stored_local_record_s_state() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    owner_records(&setup).hold(&own).unwrap();
+    let same_binding = record();
+    assert_eq!(same_binding.binding(), own.binding());
+    assert_ne!(
+        same_binding.pair().key.incarnation(),
+        own.pair().key.incarnation()
+    );
+    fs::write(hold_path(&setup, &same_binding), [0x5a; 64]).unwrap();
+    assert_eq!(
+        setup.lock.held(&same_binding),
+        Err(Local::Binding),
+        "another key incarnation alone"
+    );
+    assert_eq!(
+        setup.lock.release_held(&same_binding),
+        Err(AdmissionError::Binding)
+    );
+    let authority = setup.state.join("authority");
+    let stored = fs::read(&authority).unwrap();
+    fs::write(&authority, [0x5a; 64]).unwrap();
+    assert_eq!(setup.lock.held(&own), Err(Local::Unreadable));
+    assert!(matches!(
+        setup.lock.release_held(&own),
+        Err(AdmissionError::RecordCodec(_))
+    ));
+    fs::remove_file(&authority).unwrap();
+    assert_eq!(setup.lock.held(&own), Err(Local::Absent));
+    assert_eq!(setup.lock.release_held(&own), Err(AdmissionError::Record));
+    assert_eq!(hold_files(&setup), 2, "no refused release removed a hold");
+    private(&authority, &stored);
+    assert_eq!(setup.lock.held(&own), Ok(true));
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    assert_eq!(hold_files(&setup), 1);
 }
 
 /// A state directory that fails its check reads no hold: each source refuses `Unreadable`, and the single-reach
