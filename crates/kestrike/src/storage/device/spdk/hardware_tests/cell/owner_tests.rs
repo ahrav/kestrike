@@ -5399,6 +5399,39 @@ fn cut_step(reached: &[Reached]) -> Option<&Reached> {
     reached.iter().find(failed)
 }
 
+/// The oracle of a recovery that puts the store `new` in place of the store `old`. `durable` is set once a directory sync returned with `new` at the live name.
+struct Replaced {
+    old: Vec<u8>,
+    new: Vec<u8>,
+    durable: bool,
+}
+
+impl Replaced {
+    /// The records of `new` read at the kept or the live name. Until the install is durable, the records of `old` read at the live or the staging name and the keep marker stands.
+    fn holds(&self, view: &Stores, at: &str) {
+        let new = Some(&self.new);
+        assert!(
+            view.live.as_ref() == new || view.kept.as_ref() == new,
+            "{at} {view:?}"
+        );
+        let old = Some(&self.old);
+        let standing = view.live.as_ref() == old || view.staged.as_ref() == old;
+        assert!(standing || self.durable, "{at} {view:?}");
+        assert!(view.marker || self.durable, "{at} {view:?}");
+    }
+
+    /// Holds every step of one call, in order, and then the state the call left.
+    fn call(&mut self, dir: &std::path::Path, reached: &[Reached], at: &str) {
+        for (step, outcome, view) in reached {
+            self.holds(view, at);
+            let returned = !matches!(outcome, Some(Scripted::Errno(_)));
+            let installed = view.live.as_ref() == Some(&self.new);
+            self.durable |= *step == RecordStep::DirectorySync && returned && installed;
+        }
+        self.holds(&stores(dir), at);
+    }
+}
+
 /// A recovery that runs behind one whose directory sync behind the install failed finds the keep marker with no entry at the kept name. It syncs the state directory while the replaced store's records still stand at the staging name, then unlinks them and removes both markers, so its `Ok` leaves the installed store alone. Where its own first sync fails it returns the failure and every entry stands.
 #[test]
 fn a_recovery_retried_behind_a_failed_install_sync_syncs_and_then_empties_the_replaced_store() {
@@ -5438,47 +5471,45 @@ fn a_recovery_retried_behind_a_failed_install_sync_syncs_and_then_empties_the_re
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
 }
 
-/// The first directory sync a recovery reaches behind `passed` of them fails. The case returns the recovery's result with whether the failure was reached.
-fn recovery_cut_behind(dir: &std::path::Path, passed: usize) -> (Result<(), Cut>, bool) {
-    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let mut script = vec![(failed.0, Scripted::Pass); passed];
-    script.push(failed);
-    let (recovered, reached) = scripted(script, Box::new(|_| {}), || owner::recover_store(dir));
-    (recovered, reached.contains(&(failed.0, Some(failed.1))))
-}
-
-/// A recovery replaces the live store with the kept one. Cut at any directory sync, and cut again at any directory sync of the recovery that follows, it leaves the kept store's records at the kept or the live name, and the live store's records at the live or the staging name until the kept store stands at the live name. A recovery that then runs to its end leaves the kept store at the live name, where the store admission admits it and a removal empties the state directory.
+/// A recovery replaces the live store with the kept one. Cut at any directory sync, and cut again at any directory sync of the recovery that follows, it leaves the kept store's records at the kept or the live name. At every record step of each call and behind each call, the live store's records read at the live or the staging name and the keep marker stands, until a directory sync has returned with the kept store at the live name. A recovery that then runs to its end leaves the kept store at the live name, where the store admission admits it and a removal empties the state directory.
 #[test]
 fn a_recovery_cut_at_any_sync_keeps_the_live_records_until_the_kept_store_stands_at_the_live_name()
 {
-    let mark = |root: std::path::PathBuf| std::fs::read(root.join("watermark")).ok();
     let (live, kept) = (b"the live store".to_vec(), b"the kept store".to_vec());
-    let held = |dir: &std::path::Path, cut: (usize, Option<usize>)| {
-        let store = mark(dir.join(crate::soak::STORE_DIR));
-        let staged = mark(dir.join("soak-store.removed"));
-        let aside = mark(dir.join(owner::KEPT));
-        let installed = store.as_ref() == Some(&kept);
-        assert!(installed || aside.as_ref() == Some(&kept), "{cut:?}");
-        let standing = store.as_ref() == Some(&live) || staged.as_ref() == Some(&live);
-        assert!(installed || standing, "{cut:?}");
-    };
     let (mut first_cuts, mut second_cuts) = (0, 0);
-    for (passed, again) in (0..8).flat_map(|passed| (0..8).map(move |again| (passed, again))) {
+    for (passed, again) in (0..10).flat_map(|passed| (0..10).map(move |again| (passed, again))) {
         let scratch = Scratch::new();
         let dir = scratch.path();
         kept_at(dir, &kept);
         store_at(&dir.join(crate::soak::STORE_DIR), &live);
-        let (recovered, cut) = recovery_cut_behind(dir, passed);
+        let (old, new) = (live.clone(), kept.clone());
+        let mut oracle = Replaced {
+            old,
+            new,
+            durable: false,
+        };
+        let recover = || owner::recover_store(dir);
+        let (recovered, reached) = store_cut_behind(dir, Some(passed), recover);
+        let cut = cut_step(&reached).is_some();
         assert_eq!(recovered.is_err(), cut, "{passed}");
-        held(dir, (passed, None));
+        oracle.call(dir, &reached, &format!("{passed}"));
         first_cuts += usize::from(cut && again == 0);
-        let (recovered, cut) = recovery_cut_behind(dir, again);
+        let (recovered, reached) = store_cut_behind(dir, Some(again), recover);
+        let cut = cut_step(&reached).is_some();
         assert_eq!(recovered.is_err(), cut, "{passed} {again}");
-        held(dir, (passed, Some(again)));
+        oracle.call(dir, &reached, &format!("{passed} {again}"));
         second_cuts += usize::from(cut);
-        assert_eq!(owner::recover_store(dir), Ok(()), "{passed} {again}");
-        assert_eq!(mark(dir.join(crate::soak::STORE_DIR)), Some(kept.clone()));
-        assert!(!dir.join(owner::KEPT).exists(), "{passed} {again}");
+        let (recovered, reached) = store_cut_behind(dir, None, recover);
+        assert_eq!(recovered, Ok(()), "{passed} {again}");
+        oracle.call(dir, &reached, &format!("{passed} {again} to the end"));
+        assert!(oracle.durable, "{passed} {again}");
+        let ended = Stores {
+            live: Some(kept.clone()),
+            staged: None,
+            kept: None,
+            marker: false,
+        };
+        assert_eq!(stores(dir), ended, "{passed} {again}");
         assert_eq!(owner::admit_store(dir), Ok(()), "{passed} {again}");
         assert_eq!(owner::remove_store(dir), Ok(()), "{passed} {again}");
         assert_eq!(
@@ -5488,13 +5519,68 @@ fn a_recovery_cut_at_any_sync_keeps_the_live_records_until_the_kept_store_stands
         );
     }
     assert!(
-        first_cuts >= 4,
+        first_cuts >= 6,
         "{first_cuts} syncs of a first recovery were cut"
     );
     assert!(
-        second_cuts >= 4,
+        second_cuts >= 6,
         "{second_cuts} syncs of a second recovery were cut"
     );
+}
+
+/// A recovery whose directory sync behind the rename of the kept store to the live name fails leaves the replaced store's records at the staging name: the store that was live as the recovery started, and the store an earlier cut recovery staged. The failed sync is the one the recovery reaches first with the kept store at the live name.
+#[test]
+fn a_recovery_cut_at_the_sync_behind_the_install_leaves_the_replaced_records_at_the_staging_name() {
+    let (live, kept) = (b"the live store".to_vec(), b"the kept store".to_vec());
+    let installed = |view: &Stores| view.live.as_ref() == Some(&kept) && view.kept.is_none();
+    let behind_install = |reached: &[Reached]| {
+        let failed = cut_step(reached).expect("the scripted sync is reached");
+        assert_eq!(failed.0, RecordStep::DirectorySync);
+        assert!(installed(&failed.2), "{failed:?}");
+        let sync = |step: &&Reached| step.0 == RecordStep::DirectorySync;
+        let first = reached.iter().filter(sync).find(|step| installed(&step.2));
+        let first = first.expect("a sync is reached behind the install");
+        assert!(
+            first.1.is_some_and(|outcome| outcome != Scripted::Pass),
+            "{first:?}"
+        );
+    };
+    let replaced = Stores {
+        live: Some(kept.clone()),
+        staged: Some(live.clone()),
+        kept: None,
+        marker: true,
+    };
+    let recover = |dir: &std::path::Path, passed| {
+        store_cut_behind(dir, Some(passed), || owner::recover_store(dir))
+    };
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, &kept);
+    store_at(&dir.join(crate::soak::STORE_DIR), &live);
+    let (recovered, reached) = recover(dir, 2);
+    assert!(recovered.is_err());
+    behind_install(&reached);
+    assert_eq!(stores(dir), replaced);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, &kept);
+    store_at(&dir.join(crate::soak::STORE_DIR), &live);
+    let (recovered, reached) = recover(dir, 1);
+    assert!(recovered.is_err() && cut_step(&reached).is_some());
+    let staged = Stores {
+        live: None,
+        staged: Some(live.clone()),
+        kept: Some(kept.clone()),
+        marker: true,
+    };
+    assert_eq!(stores(dir), staged);
+    let (recovered, reached) = recover(dir, 0);
+    assert!(recovered.is_err());
+    behind_install(&reached);
+    assert_eq!(stores(dir), replaced);
 }
 
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
