@@ -222,20 +222,14 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     assert!(during > 0, "the capture ended ahead of the first signal");
 }
 
-const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
-
-// The case runs in a child of the test executable that a shell starts with `SIGCHLD` ignored, since a disposition is the process's and an ignored one passes through the shell's `exec`.
+// The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.
 #[test]
 fn a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits() {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
-    if is_child(AWAITED) {
-        report(&entered(AWAITED));
-        return a_child_keeps_its_number_until_the_wait_behind_the_default_disposition();
-    }
-    let ignoring = ["-c", "trap '' CHLD; exec \"$@\"", "sh"];
-    let child = ExactChild::spawn_under("/bin/sh", &ignoring, AWAITED, &[]).unwrap();
-    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
-    assert!(credited(AWAITED, &outcome), "{outcome:?}");
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits",
+        Duration::from_secs(60),
+        a_child_keeps_its_number_until_the_wait_behind_the_default_disposition,
+    );
 }
 
 /// Whether `/proc/self/status` lists `signal` as ignored by this process.
@@ -246,8 +240,11 @@ fn ignored(signal: libc::c_int) -> bool {
     mask & (1 << (signal - 1)) != 0
 }
 
-/// The process starts with `SIGCHLD` ignored: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
+/// The case sets `SIGCHLD` to ignored itself, which leaves the process as one started with that disposition: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
 fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
+    // SAFETY: `SIG_IGN` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGCHLD` alone, in the one-case child.
+    let set = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    assert_ne!(set, libc::SIG_ERR);
     assert!(ignored(libc::SIGCHLD));
     let state = |id: u32| {
         let stat = std::fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
