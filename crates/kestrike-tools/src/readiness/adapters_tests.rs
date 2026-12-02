@@ -563,9 +563,6 @@ fn run(
     let adapters = Adapters::new(&ctx, &lane, owning, HIT_GATE, &command, root, &environ);
     let mut judges = OwningJudges::new(
         adapters,
-        &ctx,
-        &lane,
-        owning,
         ACCEPTANCE,
         |_, _| {
             Box::new(StandIn {
@@ -888,9 +885,6 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
         let adapters = Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
         let mut judges = OwningJudges::new(
             adapters,
-            &ctx,
-            &lane,
-            &owning,
             ACCEPTANCE,
             |_, _| {
                 Box::new(StandIn {
@@ -968,9 +962,6 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
         let adapters = Adapters::new(ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
         let mut judges = OwningJudges::new(
             adapters,
-            ctx,
-            &lane,
-            &owning,
             ACCEPTANCE,
             |context, log| {
                 handed
@@ -1038,9 +1029,6 @@ fn the_other_calls_are_the_first_adapters() {
     let mut first = Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
     let mut judges = OwningJudges::new(
         Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ),
-        &ctx,
-        &lane,
-        &owning,
         ACCEPTANCE,
         |_, _| {
             Box::new(StandIn {

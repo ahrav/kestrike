@@ -62,20 +62,19 @@ pub struct OwningJudges<'a> {
 }
 
 impl<'a> OwningJudges<'a> {
-    /// `new` holds `adapters` with the `ctx`, `lane` and `owning` they were built over,
-    /// `acceptance` as the acceptance judge's name in `owning`, and `registry` as the hardware
-    /// lane's check of its registry. It calls `judges` once, with `ctx.acceptance_ctx` and
-    /// `ctx.log`, and keeps the acceptance judges it returns, so [`OwningJudges::acceptance`]
-    /// judges over the context those judges were built from.
+    /// `new` holds `adapters` and reads from them the committed context, the hardware lane's
+    /// judgment and the owning map that every call judges under. It holds `acceptance_key` as the
+    /// acceptance judge's name in that map and `registry` as the hardware lane's check of its
+    /// registry. It calls `judges` once, with the context's `acceptance_ctx` and `log`, and keeps
+    /// the acceptance judges it returns, so [`OwningJudges::acceptance`] judges over the context
+    /// those judges were built from.
     pub fn new(
         adapters: Adapters<'a>,
-        ctx: &'a Committed,
-        lane: &'a Lane<'a>,
-        owning: &'a Object,
         acceptance_key: &'a str,
         judges: impl FnOnce(&'a acceptance::Context, &'a Value) -> Box<dyn acceptance::Judges + 'a>,
         registry: &'a Registry<'a>,
     ) -> Self {
+        let (ctx, lane, owning) = (adapters.ctx(), adapters.lane(), adapters.owning());
         let judges = judges(&ctx.acceptance_ctx, &ctx.log);
         Self {
             adapters,
