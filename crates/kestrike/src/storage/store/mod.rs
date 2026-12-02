@@ -18,8 +18,8 @@ pub(crate) use client::Naming;
 #[cfg(test)]
 pub(crate) use client::plant;
 pub use client::{
-    Alarm, Bumped, Client, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied, Tally,
-    Tracked, Transferred,
+    Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
+    Tally, Tracked, Transferred,
 };
 pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;

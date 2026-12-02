@@ -931,7 +931,8 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
             .enrolled
             .clone()
             .expect("the fresh sequence's read")
-            .into_read();
+            .read()
+            .clone();
         let (version, _) = shard_now(&store);
         assert_eq!(
             read.version(),
@@ -1068,7 +1069,8 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
             .enrolled
             .clone()
             .expect("the bump's read")
-            .into_read();
+            .read()
+            .clone();
         assert_eq!(bumped.value().attempts, 2, "{reach:?}");
         let run = live_from(restarted, &control, &store);
         let id = enrolled(&run);
@@ -1645,8 +1647,13 @@ fn production_sources(
     }
 }
 
+/// Only an acknowledged write mints the label writers' witness: `Enrolled`'s field is private to the store client,
+/// whose bump, confirming write and label writes alone build one. An enrollment is made from a witness alone
+/// (`Enrollment::of`, beside the test build's planted read), the handle enrolls an enrollment alone, and every token
+/// of the two writers' names stands where it stood: their definitions and the pure writes they call, and the two
+/// calls of the handle.
 #[test]
-fn only_recover_makes_an_enrollment_and_only_the_handle_calls_the_label_writers() {
+fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     production_sources(&root, &root, &mut sources);
@@ -1655,15 +1662,21 @@ fn only_recover_makes_an_enrollment_and_only_the_handle_calls_the_label_writers(
         let found = sources.iter().find(|(name, _)| name.ends_with(suffix));
         &found.expect("the source file").1
     };
-    let recover = source("host/recover.rs");
+    let client = source("storage/store/client.rs");
     assert!(
-        recover.contains("pub(crate) struct Enrollment(Read<ShardRecord>);"),
-        "the enrollment's read is private to host::recover"
+        client.contains("pub struct Enrolled(Read<ShardRecord>);"),
+        "the witness's read is private to the store client"
     );
     assert_eq!(
-        recover.matches("Some(Enrollment(read))").count(),
-        2,
-        "the fresh and the restart sequence each make one"
+        client.matches("Enrolled(").count() + client.matches("map(Enrolled)").count(),
+        5,
+        "the bump, the confirming write, the type and the two label writes"
+    );
+    let recover = source("host/recover.rs");
+    assert!(
+        recover.contains("pub(crate) struct Enrollment(Enrolled);")
+            && recover.contains("pub(crate) fn of(enrolled: Enrolled) -> Self {"),
+        "an enrollment holds a witness and is made from one"
     );
     assert!(
         recover.contains(
@@ -1679,27 +1692,39 @@ fn only_recover_makes_an_enrollment_and_only_the_handle_calls_the_label_writers(
         ),
         "the handle enrolls an Enrollment alone"
     );
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let tokens = |text: &str, word: &str| {
+        text.match_indices(word)
+            .filter(|&(at, _)| {
+                !text[..at].chars().next_back().is_some_and(ident)
+                    && !text[at + word.len()..].chars().next().is_some_and(ident)
+            })
+            .count()
+    };
     for (name, text) in &sources {
-        let calls = [
-            ".label_pending(",
-            ".label_commit(",
-            "::label_pending(",
-            "::label_commit(",
+        let named = tokens(text, "label_pending") + tokens(text, "label_commit");
+        let expected = [
+            ("host/renewal.rs", 2),
+            ("storage/store/client.rs", 8),
+            ("failover/flip.rs", 7),
+            ("failover/flip_kani.rs", 2),
         ]
         .iter()
-        .map(|call| text.matches(call).count())
-        .sum::<usize>();
-        let expected = if name.ends_with("host/renewal.rs") {
-            2
-        } else {
-            0
-        };
-        assert_eq!(calls, expected, "{name}: the label writers' callers");
-        if !name.ends_with("host/recover.rs") {
+        .find(|(file, _)| name.ends_with(file))
+        .map_or(0, |&(_, count)| count);
+        assert_eq!(
+            named, expected,
+            "{name}: every token of the label writers' names"
+        );
+        if !name.ends_with("storage/store/client.rs") {
             assert!(
-                !text.contains("recover::Enrollment(") && !text.contains("Enrollment::planted"),
-                "{name}: an Enrollment is made in host::recover alone"
+                !text.contains("Enrolled(") && !text.contains("map(Enrolled)"),
+                "{name}: a witness is minted in the store client alone"
             );
         }
+        assert!(
+            !text.contains("Enrollment::planted"),
+            "{name}: the planted enrollment is the test build's"
+        );
     }
 }
