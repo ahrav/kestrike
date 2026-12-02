@@ -113,10 +113,9 @@ impl Serving {
     ///
     /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while
     ///   another guard holds `ACTIVE`; `ACTIVE` stays with that guard.
-    /// - The error number of a refused `sigaction`; the mask and the action stay as they were,
-    ///   and `ACTIVE` is released.
+    /// - The installer returns the `sigaction` error number and releases `ACTIVE`.
     /// - The error number of a refused `pthread_sigmask`; the guard's drop attempts to restore the
-    ///   saved action and releases `ACTIVE`, and the thread's mask stays as it was.
+    ///   saved action and releases `ACTIVE`.
     pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
         #[cfg(test)]
         let start = Instant::now();
