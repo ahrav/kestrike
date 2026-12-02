@@ -473,6 +473,14 @@ fn holds(row: &Row, got: &Ran) {
                     row.name
                 );
             }
+            for (key, injected) in [
+                ("readme", "the README read faults"),
+                ("sections_call", "the sections list faults"),
+            ] {
+                if row.args.get(key).is_some() {
+                    assert_eq!(refusal.sentence(), &Text::from(injected), "{}", row.name);
+                }
+            }
         }
         (key, got) => panic!("{}: {got:?} where the outcome is {key} {value:?}", row.name),
     }
