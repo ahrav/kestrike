@@ -534,7 +534,8 @@ fn a_missing_manifest_ends_the_run_with_exit_1_its_name_and_no_measure_line() {
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], named.as_str());
     assert_eq!(end.record["release"], "no bind stood");
-    assert!(end.record["wc_manifest_sha256"].is_null());
+    let absent = end.record.get("wc_manifest_sha256");
+    assert_eq!(absent, Some(&serde_json::Value::Null));
     let mut out = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut out), 1);
     let printed = String::from_utf8(out).unwrap();

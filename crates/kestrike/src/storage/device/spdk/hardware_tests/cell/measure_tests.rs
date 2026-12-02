@@ -518,8 +518,10 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     let samples = scratch.path().join("cell-samples");
     let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
+    let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
     let run = Provenance {
         samples_sha256: stored,
+        wc_manifest_sha256: Some(sha256_of(manifest)),
         ..provenance()
     };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
@@ -529,9 +531,12 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     let handed = std::fs::read(&seen).unwrap();
     assert_eq!(handed, ran.samples.text().as_bytes());
-    let hashed: String = (Sha256::digest(&handed).iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hex = |bytes: &[u8]| -> String {
+        (Sha256::digest(bytes).iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let hashed = hex(&handed);
     let record = &end.record;
     for (key, value) in [
         ("commit", inputs.commit.as_str()),
@@ -543,6 +548,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         ("load_start", "0.10 0.20 0.30"),
         ("load_end", "0.40 0.50 0.60"),
         ("workload_sha256", &digest()),
+        ("wc_manifest_sha256", &hex(manifest)),
         ("kernel_read", "ok"),
         ("run", "made-run-1"),
         ("kind", "made"),
@@ -558,6 +564,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
+    let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
+    assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let handed = format!(
         "measure-judge samples --workload {} --samples {}",
