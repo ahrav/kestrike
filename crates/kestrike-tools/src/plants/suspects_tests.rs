@@ -343,8 +343,10 @@ impl<'a> Source<'a> {
 
     /// `returned` requires exactly one body for `function` and exactly one arm matching `pattern`
     /// within that body. It returns the line of `=>` and the arm's result token indices. The result
-    /// contains the initial block's contents or the remaining sibling tokens up to the first comma or
-    /// group end. `returned` strips a leading `return` and a block's trailing `;`.
+    /// holds the tokens inside an initial block that ends the arm, or the sibling tokens up to the
+    /// first comma or group end. A `.` or `?` behind an initial block continues the arm's
+    /// expression, so the result includes the block and all following sibling tokens up to the
+    /// first comma or group end. `returned` strips a leading `return` and a block's trailing `;`.
     fn returned(&self, function: &str, pattern: &str) -> Result<(usize, Vec<usize>), String> {
         let entries = self.tokens.entries();
         let body = self.body(function)?;
@@ -378,8 +380,11 @@ impl<'a> Source<'a> {
                 arms.len()
             ));
         };
+        let continued = behind
+            .get(1)
+            .is_some_and(|&next| matches!(self.word(next), "." | "?"));
         let mut result = match behind.first() {
-            Some(&block) if self.braced(block) => {
+            Some(&block) if self.braced(block) && !continued => {
                 let mut braced = self.inside(Some(block));
                 if braced.last().is_some_and(|&last| self.word(last) == ";") {
                     braced.pop();
@@ -586,7 +591,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 18] = [
+    let refused: [(&[(&str, &str)], &str); 21] = [
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
@@ -632,6 +637,13 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "the arm Some(Run::Panicked(_)) of fn ending returns another form",
         ),
         (
+            &[(
+                VIOLATION_ARM,
+                "Outcome::Violation => { Ending::Suspect(\"violation\".into()) }.keyed(),",
+            )],
+            "the arm Outcome::Violation of fn ending returns another form",
+        ),
+        (
             &[("fn ending(", "fn ended(")],
             "holds 0 bodies of fn ending",
         ),
@@ -660,6 +672,20 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             &[(
                 SOME_ARM,
                 "Some(replayed) => Some((\"replay differs\", Some(replayed))).map(keyed),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => { Some((\"replay differs\", Some(replayed))) }.filter(kept),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => { Some((\"replay differs\", Some(replayed))) }?,",
             )],
             "the arm Some(replayed) of fn compared returns another form",
         ),
@@ -697,7 +723,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         let refusal = held(&planted(plants)).expect_err(reason);
         assert!(refusal.contains(reason), "{plants:?}: {refusal}");
         assert!(
-            refusal.contains(SUSPECTS) && refusal.ends_with(ROW),
+            refusal.contains(SEEDS) && refusal.ends_with(ROW),
             "{refusal}"
         );
     }
