@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -185,9 +185,19 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   stopped: the verified batches keep running, the later hosts stay down, and the record names the shard, its
   blocker and the batches started. A stopped return continues once the shard's owner entry reads
   `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard
-  served by the host its record names. Then repeat step 2, start the hosts of the stopped batch that were not yet
-  started, verify the whole batch by step 4, and only then start the next batch. A stop that RB-blocker ends at
-  an escalation stays stopped until `{escalation_owner}` decides.
+  served by the host its record names. Then repeat step 2, and verify by step 4 the hosts of the stopped batch
+  that were started, every owner entry of theirs included: those two fields are short of step 4's reads, and step
+  4's Deviation applies, so an entry that serves without the warm load, a host that does not run or report, or an
+  origin rate past `{origin_load_budget}` above `{origin_baseline}` keeps the return stopped. Then repeat step 2
+  once more, right before the start, as the Precondition asks before each batch: that step 4 pass takes time and
+  reads the shards of the started hosts alone, and a write that a stopped host left in flight can commit in the
+  meantime (this step's Rollback row). Then start the hosts of the stopped batch that were not yet started, in
+  the Action's order within a batch: each shard's owner first, verified by step 4 before any other host of the
+  batch that holds a live attach of that shard's volume, and the hosts of a cycle together in one act. The
+  operator hold does not stand in for that order: it withholds a new attach and not the designation of a host
+  that holds a live attach (HOLDS in `failover/zone_loop/plan.rs`). Verify the whole batch by step 4, and only
+  then start the next batch. A stop that RB-blocker ends at an escalation stays stopped until
+  `{escalation_owner}` decides.
 - **Retry or reconcile:** the supervisor reruns; the operator starts each host once.
 - **Rollback or roll-forward:** keep a verified batch running and pause the later starts (step 4's deviation).
   Stopping hosts whose owners serve is no rollback: a live standby of an earlier batch is nominated and takes the

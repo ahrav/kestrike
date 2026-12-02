@@ -23,7 +23,7 @@ use crate::storage::ReservationLimits;
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
-const HANDOFF: &str = "cell-release";
+pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
 #[derive(Debug)]
@@ -139,6 +139,33 @@ pub(crate) fn attach<'l>(
     limits: ReservationLimits,
 ) -> Result<SpdkDisk<'l>, SpdkAttachError> {
     SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)
+}
+
+/// `Capped` preserves the inner driver's single-reach statement.
+macro_rules! forward_single_reach {
+    () => {
+        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+            self.disk.single_reach()
+        }
+    };
+}
+pub(crate) use forward_single_reach;
+
+mod reach_tests {
+    use super::super::cap::Capped;
+    use crate::storage::volume_fixture::{attached, config_for};
+    use crate::storage::{Disk, IO_UNIT, gate_fixture};
+
+    #[test]
+    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
+        let (disk, control) = attached(config_for(7));
+        let cap = disk.geometry().capacity - IO_UNIT as u64;
+        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+        assert!(capped.single_reach().is_none());
+        control.state_single_reach(gate_fixture::own());
+        let reach = capped.single_reach().map(|reach| reach.own());
+        assert_eq!(reach, Some(gate_fixture::own()));
+    }
 }
 
 fn standing(

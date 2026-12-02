@@ -711,7 +711,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
 
     let mut cut = whole(&scratch);
     let behind = format!(
-        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due a second or more before it",
+        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due 1000000 us or more before it",
         u64::MAX
     );
     cut.cut = Some(Cut::new(behind.as_str()));
@@ -741,7 +741,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
 }
 
-/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run, a clean teardown, a release and an unreached limit.
+/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run, a clean teardown, a release and an unreached limit. A limit that passes while the judge runs reads under `limit` as one reached ahead of the judge.
 #[test]
 fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() {
     let scratch = Scratch::new();
@@ -810,6 +810,13 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     let note = end.record["limit"].as_str().unwrap();
     assert!(note.contains("a run the controller ends at its limit"));
     assert!(note.contains("rebooted before the next bind"));
+
+    let lines = || Ok(vec!["MEASURE".to_owned()]);
+    let late = || guarded(true, lines, &mut || Some(10), 10);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), late, provenance());
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["judge"], "the judge ended past the limit");
+    assert_eq!(end.record["limit"], note);
 
     let unbound = Err("bind: Posture".to_owned());
     let end = ended(
@@ -900,6 +907,7 @@ fn a_refused_input_is_named_before_any_effect() {
         "cell-samples",
         "cell-measures",
         "mappings",
+        "cell-release",
     ] {
         let inside = state.join(own);
         let inside = inside.to_str().unwrap();
