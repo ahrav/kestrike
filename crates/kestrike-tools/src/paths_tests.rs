@@ -1,6 +1,8 @@
 //! `resolve` keeps a missing component as written, follows relative and absolute link targets, leaves a
 //! link loop and what follows it unresolved, and refuses a final path that loops and links nested past
 //! `DEPTH`.
+//! The byte entries key a link in progress by the path's bytes and the spelled entries by the path's
+//! text.
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
@@ -11,8 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::paths::{
-    DEPTH, Leaves, Outside, confined, plain, reached, realpath, resolve, single, within,
+    DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
+    resolve_spelled, single, within,
 };
+use crate::text::Text;
 
 const MAIN_THREAD_STACK: usize = 8 << 20;
 
@@ -137,7 +141,7 @@ fn a_link_loop_stays_unresolved_unless_the_final_path_loops() {
         let error = resolve(&at(looping)).expect_err("a looping final path is refused");
         assert_eq!(
             error.to_string(),
-            format!("symlink loop from {}", at(named).display()),
+            format!("symlink loop from {}", Text::from_os(at(named).as_os_str())),
             "{looping}"
         );
     }
@@ -493,4 +497,246 @@ fn pure_bytes_holds_the_rules_of_pure() {
         assert_eq!(pure(path), expected, "{path:?}");
     }
     assert_eq!(pure_bytes(b"x/\xff/./y"), b"x/\xff/y");
+}
+
+/// `spelled_tree` holds `F/é`, a link to `é/..`, `J/é`, a link to `é/down`, `R/é`, a link to the
+/// directory `R/t`, the directory `dé` with `dé/loop`, a link to itself, and `lf\xff`, a link to
+/// itself whose name is one byte outside UTF-8.
+fn spelled_tree() -> Scratch {
+    let scratch = Scratch::new("paths-spelled");
+    let base = &scratch.0;
+    for directory in ["F", "J", "R", "R/t", "dé"] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(base.join(directory))
+            .expect("the directory is made");
+    }
+    symlink("é/..", base.join("F/é")).expect("the link is made");
+    symlink("é/down", base.join("J/é")).expect("the link is made");
+    symlink("t", base.join("R/é")).expect("the link is made");
+    symlink("loop", base.join("dé/loop")).expect("the link is made");
+    let off = OsStr::from_bytes(b"lf\xff");
+    symlink(off, base.join(off)).expect("the link is made");
+    scratch
+}
+
+/// `escaped` is `rest` under `base` with each `é` written as the two surrogate escapes of its UTF-8
+/// bytes. The result encodes to the same bytes as `decoded(base, rest)` and differs from that text
+/// exactly when `rest` contains `é`.
+fn escaped(base: &Path, rest: &str) -> Text {
+    let mut text = Text::from_os(base.as_os_str());
+    for code in rest.chars() {
+        let codes: &[u32] = if code == 'é' {
+            &[0xdcc3, 0xdca9]
+        } else {
+            &[u32::from(code)]
+        };
+        for &code in codes {
+            text.push_code_point(code).expect("a code point of a text");
+        }
+    }
+    text
+}
+
+fn decoded(base: &Path, rest: &str) -> Text {
+    let mut text = Text::from_os(base.as_os_str());
+    text.push_str(rest);
+    text
+}
+
+/// A walk that keys by bytes meets a link in progress at its first return, whichever text spelled the
+/// path: the escaped and the decoded text of each row encode to the one path the byte entries take.
+#[test]
+fn the_byte_entries_stop_at_the_first_return_to_a_link_in_progress() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    for (rest, expected) in [
+        ("/F/é/file", "F/file"),
+        ("/J/é/../../out", "J/out"),
+        ("/J/é/../../../out", "out"),
+        ("/R/é/../é/x", "R/t/x"),
+    ] {
+        let bytes = decoded(base, rest).to_os().expect("the text has bytes");
+        assert_eq!(escaped(base, rest).to_os().as_ref(), Some(&bytes), "{rest}");
+        let path = Path::new(&bytes);
+        assert_eq!(
+            resolve(path).expect("resolves"),
+            base.join(expected),
+            "{rest}"
+        );
+        assert_eq!(
+            realpath(path).expect("walks"),
+            base.join(expected),
+            "{rest}"
+        );
+        assert_eq!(
+            super::walks_whole(bytes.as_bytes()).expect("walks"),
+            rest.starts_with("/R/"),
+            "{rest}"
+        );
+    }
+}
+
+/// A walk that keys by the path's text follows a link's target once more where the path spelled the
+/// link by escapes and the target names it decoded. Each row holds the decoded spelling's result and
+/// the escaped spelling's, which are those of `pathlib.Path(path).resolve()` on Python 3.9.25; a
+/// link that resolves gives both spellings one result.
+#[test]
+fn the_spelled_entries_key_a_link_in_progress_by_the_text_that_reached_it() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    let looping = format!(
+        "symlink loop from {}/J/é/out",
+        Text::from_os(base.as_os_str())
+    );
+    let rows = [
+        ("/F/é/file", Ok("F/file"), Ok("file"), false),
+        ("/J/é/../../out", Ok("J/out"), Err(looping.as_str()), false),
+        ("/J/é/../../../out", Ok("out"), Ok("J/out"), false),
+        ("/R/é/../é/x", Ok("R/t/x"), Ok("R/t/x"), true),
+    ];
+    for (rest, plain_result, escaped_result, whole) in rows {
+        for (text, expected) in [
+            (decoded(base, rest), plain_result),
+            (escaped(base, rest), escaped_result),
+        ] {
+            let found = resolve_spelled(&text).map_err(|error| error.to_string());
+            let expected = expected.map(|path| base.join(path)).map_err(str::to_owned);
+            assert_eq!(found, expected, "{text}");
+            assert_eq!(
+                super::walks_whole_spelled(&text).expect("walks"),
+                whole,
+                "{text}"
+            );
+        }
+    }
+    assert_eq!(
+        realpath_spelled(&escaped(base, "/J/é/../../out")).expect("walks"),
+        base.join("J/é/out"),
+        "the walk's result without the final lookup"
+    );
+    assert_eq!(
+        realpath_spelled(&decoded(base, "/J/é/../../out")).expect("walks"),
+        base.join("J/out")
+    );
+    assert_ne!(rows[0].1, rows[0].2, "the two spellings differ in a row");
+}
+
+/// The loop error of `resolve` writes a byte outside UTF-8 as its escape, and the loop error of
+/// `resolve_spelled` writes the final path as the walk spelled it: a directory the text spells by
+/// escapes stays escaped, where `resolve` of the same bytes writes the decoded name.
+#[test]
+fn a_loop_error_names_the_path_by_its_text() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    let shown = Text::from_os(base.as_os_str());
+    let off = base.join(OsStr::from_bytes(b"lf\xff"));
+    assert!(off.to_str().is_none(), "the name is outside UTF-8");
+    let named = format!("symlink loop from {shown}/lf\\udcff");
+    let error = resolve(&off).expect_err("the link loops");
+    assert_eq!(error.to_string(), named);
+    let error = resolve_spelled(&Text::from_os(off.as_os_str())).expect_err("the link loops");
+    assert_eq!(error.to_string(), named);
+
+    let bytes = decoded(base, "/dé/loop")
+        .to_os()
+        .expect("the text has bytes");
+    let error = resolve(Path::new(&bytes)).expect_err("the link loops");
+    assert_eq!(
+        error.to_string(),
+        format!("symlink loop from {shown}/dé/loop")
+    );
+    let error = resolve_spelled(&decoded(base, "/dé/loop")).expect_err("the link loops");
+    assert_eq!(
+        error.to_string(),
+        format!("symlink loop from {shown}/dé/loop")
+    );
+    let error = resolve_spelled(&escaped(base, "/dé/loop")).expect_err("the link loops");
+    assert_eq!(
+        error.to_string(),
+        format!("symlink loop from {shown}/d\\udcc3\\udca9/loop")
+    );
+}
+
+/// A text with a surrogate outside U+DC80 to U+DCFF has no bytes: each spelled entry returns an
+/// `InvalidInput` error where the walk inspects such a component or the result holds one, and
+/// `walks_whole_spelled` returns `Ok(false)` if the walk stops before reaching that component. The
+/// spelled entries treat a component containing NUL as an ordinary path component.
+#[test]
+fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    let lone = |rest: &str, tail: &str| {
+        let mut text = decoded(base, rest);
+        text.push_code_point(0xd800)
+            .expect("a code point of a text");
+        text.push_str(tail);
+        text
+    };
+    let refused = |found: io::Result<PathBuf>| {
+        let error = found.expect_err("the text has no bytes");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+        assert_eq!(
+            error.to_string(),
+            "the path holds a surrogate that names no file"
+        );
+    };
+    for text in [lone("/a", ""), lone("/a", "/../b"), lone("/dé/loop/a", "")] {
+        assert!(text.to_os().is_none(), "{text}");
+        refused(resolve_spelled(&text));
+        refused(realpath_spelled(&text));
+    }
+    let inspected = super::walks_whole_spelled(&lone("/a", "/b")).expect_err("no bytes");
+    assert_eq!(inspected.kind(), io::ErrorKind::InvalidInput);
+    assert!(!super::walks_whole_spelled(&lone("/dé/loop/a", "")).expect("the walk stops ahead"));
+    assert_eq!(
+        resolve_spelled(&decoded(base, "/dé/loop/../../x")).expect("the control resolves"),
+        base.join("x")
+    );
+
+    let nul = decoded(base, "/x\0/../y");
+    assert_eq!(realpath_spelled(&nul).expect("walks"), base.join("y"));
+    assert_eq!(resolve_spelled(&nul).expect("resolves"), base.join("y"));
+    assert!(super::walks_whole_spelled(&nul).expect("walks"));
+}
+
+#[test]
+fn a_relative_text_starts_at_the_working_directory() {
+    let here = std::env::current_dir().expect("the working directory reads");
+    assert_eq!(resolve_spelled(&Text::new()).expect("resolves"), here);
+    assert_eq!(
+        resolve_spelled(&Text::from("a/../b")).expect("resolves"),
+        here.join("b")
+    );
+    assert_eq!(
+        realpath_spelled(&Text::from("a/./b")).expect("walks"),
+        here.join("a/b")
+    );
+}
+
+#[test]
+fn the_bytes_of_a_text_read_back_as_that_text_and_other_bytes_as_none() {
+    let codes = [
+        0x2f, 0x61, 0xe9, 0x20ac, 0x1f600, 0xd800, 0xdbff, 0xdc80, 0xdcff, 0xdfff, 0xd7ff, 0xe000,
+        0, 0x10ffff,
+    ];
+    let text = Text::from_code_points(codes).expect("code points of a text");
+    assert_eq!(super::text_of(text.as_bytes()), Some(text.clone()));
+    assert_eq!(super::text_of(b""), Some(Text::new()));
+    for code in codes {
+        let one = Text::from_code_points([code]).expect("a code point of a text");
+        assert_eq!(super::text_of(one.as_bytes()), Some(one), "{code:x}");
+    }
+    for malformed in [
+        &b"\x80"[..],
+        b"\xff",
+        b"a\xed",
+        b"a\xed\xa0",
+        b"\xed\xa0\x41",
+        b"\xed\x41\x80",
+        b"\xc3",
+        b"\xf4\x90\x80\x80",
+    ] {
+        assert_eq!(super::text_of(malformed), None, "{malformed:?}");
+    }
 }
