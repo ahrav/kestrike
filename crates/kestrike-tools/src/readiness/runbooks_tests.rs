@@ -382,7 +382,11 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
         }
         ("raised", Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal:?}", row.name);
-            if let Some(key) = word(Some(value), row.name).strip_prefix("KeyError ") {
+            let raised = word(Some(value), row.name);
+            let named = raised
+                .strip_prefix("KeyError ")
+                .or_else(|| raised.strip_prefix("fault "));
+            if let Some(key) = named {
                 assert!(
                     refusal.sentence().contains(&Text::from(key)),
                     "{}: {refusal:?} names {key}",
@@ -453,6 +457,32 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     holds(row, &checked_index(row, &planted.root, &mut elsewhere));
     assert_eq!(starts(&other_log), ["python"]);
     assert_eq!(starts(&planted.tools.log), logged);
+    let placed = named(
+        &rows,
+        "a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry 1",
+    );
+    holds(placed, &ran(placed, Some(&planted)));
+    let placing = starts(&planted.tools.log);
+    for tool in ["cargo", "lister"] {
+        assert!(placing.iter().any(|start| start == tool), "{placing:?}");
+    }
+    assert!(
+        placing
+            .iter()
+            .all(|start| STAND_INS.contains(&start.as_str())),
+        "{placing:?}"
+    );
+}
+
+#[test]
+fn a_pin_held_twice_in_the_files_is_a_fault_beside_a_pin_held_once() {
+    let rows = rows();
+    let row = named(&rows, "no catalog bytes give none");
+    let mut ctx = context(row, Path::new("."));
+    assert_eq!(check_alarms(&ctx), Ok(None));
+    ctx.files.push(("alarms_sha256", None));
+    let got = check_alarms(&ctx).map_err(|refusal| refusal.kind());
+    assert_eq!(got, Err(Kind::Fault));
 }
 
 #[test]
@@ -730,15 +760,15 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 421);
-    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 3);
+    assert_eq!(rows.len(), 435);
+    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 5);
 }
 
 #[test]
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 137);
+    assert_eq!(held.len(), 151);
     checked(&held);
 }
 
@@ -755,7 +785,7 @@ fn each_row_holds_another_outcome_than_its_control() {
         assert_ne!(row.result, named(&rows, pair).result, "{}", row.name);
         pairs += 1;
     }
-    assert_eq!(pairs, 102);
+    assert_eq!(pairs, 113);
 }
 
 const SITES: [(&str, &str); 7] = [
@@ -819,7 +849,7 @@ fn each_rule_site_fires_alone_in_a_row_beside_its_control() {
     }
 }
 
-const FAULTS: [&str; 13] = [
+const FAULTS: [&str; 16] = [
     "files without the catalog's key are a fault",
     "files without the index's key are a fault",
     "files without the catalog's key are a fault in the catalog's check",
@@ -827,6 +857,9 @@ const FAULTS: [&str; 13] = [
     "pins without the catalog's pin are a fault beside a catalog",
     "alarm rows handed in without a runbook are a fault",
     "alarm rows handed in without a severity are a fault where the runbook has no entry",
+    "alarm rows handed in without a severity are a fault where the runbook has an entry",
+    "a record without pins is a fault ahead of a page row without an entry",
+    "a fault of the live rungs' read stands ahead of a repeated id",
     "a basis that is a list of labels is a fault",
     "a basis that is a text is a fault",
     "a basis label that is a number is a fault",
