@@ -1027,6 +1027,48 @@ fn single_reach_check_attach_pending_reruns_until_the_first_attach_lands() {
 }
 
 #[test]
+fn a_named_checkpoint_under_a_pending_attach_reruns_and_refuses_named_once_the_attach_lands() {
+    let record = ShardRecord {
+        checkpoint: Some(named_checkpoint()),
+        cut: 5,
+        ..single(fresh_fixture::shard_record(0), instance())
+    };
+    let attached = fresh_fixture::volume_record();
+    let pending = VolumeRecord {
+        events: Vec::new(),
+        next: 0,
+        pairs: Vec::new(),
+        ..attached.clone()
+    };
+    let store = created(record, |shared| fresh_fixture::store(shared, pending));
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::AttachPending,
+        "the pending attach is read ahead of the record's checkpoint"
+    );
+    assert!(reruns(&refused, crate::host::Role::Fresh));
+    assert_eq!(local.persists, 0);
+    let mut writer = client(&store);
+    let read = writer
+        .read::<VolumeRecord>(Key::Volume(attached.volume))
+        .unwrap();
+    writer.replace(&read, attached).unwrap();
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Named,
+        "the start behind the first attach refuses the named checkpoint"
+    );
+    assert!(!reruns(&refused, crate::host::Role::Fresh), "Named parks");
+    assert_eq!((local.persists, local.markers), (0, 0));
+    assert!(script.calls().is_empty());
+    assert_eq!(shard_now(&store), record, "no bump");
+}
+
+#[test]
 fn single_reach_check_exhausted_at_attempts_max() {
     let record = single(restart_fixture::shard_record(ATTEMPTS_MAX), instance());
     let check = refused_before_device(record, restart_fixture::volume_record());
