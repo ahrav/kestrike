@@ -485,6 +485,11 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
         );
         assert_eq!(sigterm_action(), held);
         drop(later);
+        assert_eq!(
+            thread_mask(),
+            blocked,
+            "the later guard's end left the thread's mask as the thread set it"
+        );
         assert_eq!(sigterm_action(), inherited);
     });
 }
@@ -573,15 +578,18 @@ fn a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end() {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         mask_one(libc::SIG_UNBLOCK, libc::SIGTERM);
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR1);
+        let before = thread_mask();
         let guard = Serving::try_installed().unwrap();
         assert!(
             !thread_blocks(libc::SIGTERM),
             "the live guard keeps SIGTERM open"
         );
         drop(guard);
-        assert!(
-            !thread_blocks(libc::SIGTERM),
-            "the guard's end leaves SIGTERM open"
+        assert_eq!(
+            thread_mask(),
+            before,
+            "the guard's end leaves SIGTERM open and SIGUSR1 blocked"
         );
         assert_eq!(sigterm_action(), inherited);
     });
