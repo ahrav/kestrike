@@ -86,10 +86,10 @@ pub(super) struct Fixture {
 static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// A fixture's or a lock-holding test's membership in [`LIVE`].
-pub(crate) struct Live;
+pub(super) struct Live;
 
 impl Live {
-    pub(crate) fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         Self
     }
