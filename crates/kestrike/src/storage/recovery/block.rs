@@ -94,6 +94,12 @@ pub(crate) fn seal(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]
     block[CRC_AT..CRC_AT + 4].copy_from_slice(&sum.to_le_bytes());
 }
 
+/// Seals `block` as a root of the [`SECTORED`] encoding: frames `header` and `layout`, zeroes the bytes between the
+/// head and the trailer, stamps each sector with the header's write identity and seals the block with its crc32c.
+///
+/// # Panics
+///
+/// When `block.len()` differs from one checkpoint unit or from `layout.unit`.
 pub(crate) fn seal_sectored(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]) {
     assert_eq!(
         block.len(),
@@ -122,6 +128,15 @@ fn sectored(layout: Layout, block: &[u8]) -> bool {
         && u16::from_le_bytes(field(block, VERSION_AT)) == SECTORED
 }
 
+/// Opens `block` as [`open`] does; a block of one checkpoint unit that carries the root magic and [`SECTORED`] takes
+/// the sealed checks.
+///
+/// # Errors
+///
+/// `Invalid` for a block shorter than [`HEAD`] or of another length than `layout.unit`. For a sealed block:
+/// `ForeignLayout` for another recorded layout, then `Invalid` for a failed crc, for a sector whose write identity
+/// differs from the header's, and for a wrong role, zero format ID, zero generation or self-index. Every other block
+/// returns the refusal of [`open`].
 pub(crate) fn open_sectored(
     crc: Crc32c,
     layout: Layout,
