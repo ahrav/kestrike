@@ -366,13 +366,46 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
     assert!(!scratch.path().join("words").exists());
 }
 
-/// A refused tools image reads as a refused step ahead of the bind: its name with the standing the admitted step leaves, then exit 1, no measure and a record whose `cut` names the step and whose `tools_sha256` is null.
+/// The preflight ends with the usage text for a tools file with no execute bit or no ELF magic, and admits an executable whose sealed image is refused. That refusal reads as a refused step ahead of the bind: its name with the standing the admitted step leaves, then exit 1, no measure and a record whose `cut` names the step and whose `tools_sha256` is null.
 #[test]
 fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measure() {
+    use std::os::unix::fs::FileExt;
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
-    let why = "the tools image: memfd_create: Unsupported".to_owned();
-    let refused: Result<super::tools::Tools, String> = Err(why.clone());
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    let sparse = scratch.path().join("tools");
+    let above = File::create(&sparse).unwrap();
+    above.write_all_at(b"\x7fELF", 0).unwrap();
+    above.set_len(super::tools::IMAGE_BYTES + 1).unwrap();
+    let variables = super::measure_tests::variables(scratch.path());
+    let preflight = |tools: &Path| {
+        let mut given = variables.clone();
+        let tools = tools.to_str().unwrap().to_owned();
+        given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
+        checked(&|name| given.get(name).cloned())
+    };
+    let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
+    let mode = |file: &File, mode| {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .unwrap()
+    };
+    mode(&above, 0o644);
+    assert_eq!(preflight(&sparse).err(), usage);
+    let script = scratch.path().join("script");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    mode(&File::open(&script).unwrap(), 0o755);
+    assert_eq!(preflight(&script).err(), usage);
+    mode(&above, 0o755);
+    let Ok(read) = preflight(&sparse) else {
+        panic!("a refused image ended the preflight with the usage text");
+    };
+    let why = format!(
+        "the tools image: the binary is above {} bytes",
+        super::tools::IMAGE_BYTES
+    );
+    assert_eq!(pinned(&read.inputs).err(), Some(why.clone()));
+    let (inputs, refused) = (read.inputs, read.tools);
+    assert_eq!(refused.as_ref().err(), Some(&why));
     let standings = [
         (Binding::Bind, Standing::None),
         (Binding::Reuse, Standing::Unrestored),
