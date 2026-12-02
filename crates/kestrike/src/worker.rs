@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 60 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 63 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -271,6 +271,11 @@ mod cases {
             deeper_composed_bounded_trees_account_every_leaf_and_frontier,
         ),
         (CYCLES, seeded_warm_cycles_pass_on_seeds_1_to_16),
+        (TORN, torn_row_units_expose_no_entry_on_seeds_1_8_and_11),
+        (
+            NEXT_GENERATION,
+            a_next_generation_load_is_refused_on_the_pinned_roots,
+        ),
         (FLEET_REPORT, fleet_report),
         (
             "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run",
@@ -308,6 +313,10 @@ mod cases {
             HANDOFF,
             seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts,
         ),
+        (
+            COLLISION,
+            a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
+        ),
         #[cfg(protocol_contract)]
         (contract::NAME, contract::every_form_parses),
     ];
@@ -325,6 +334,13 @@ mod cases {
 
     /// The case that runs the seeded warm takeover and restart cycles; ignored, as [`LONG_RUN`] is.
     const CYCLES: &str = "cycles::seeded_warm_cycles_pass_on_seeds_1_to_16";
+
+    /// The long-run lane selects `TORN` with `--ignored`.
+    const TORN: &str = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11";
+
+    /// The long-run lane selects `NEXT_GENERATION` with `--ignored`.
+    const NEXT_GENERATION: &str =
+        "histories::a_next_generation_load_is_refused_on_the_pinned_roots";
 
     const FLEET_REPORT: &str = "fleet::pinned_runs_report_their_digests";
 
@@ -370,17 +386,23 @@ mod cases {
     const HANDOFF: &str =
         "handoff::seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts";
 
+    /// The long-run lane selects `COLLISION` with `--ignored`.
+    const COLLISION: &str =
+        "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
+
     /// The cases of [`CASES`] a run reports ignored unless `--ignored` or
     /// `--include-ignored` selects them, as libtest treats an ignore
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 16] = [
+    pub(super) const IGNORED: [&str; 19] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
         DEEPER,
         CYCLES,
+        TORN,
+        NEXT_GENERATION,
         FLEET_ROOTS,
         PUBLISHING,
         ROLLING,
@@ -392,6 +414,7 @@ mod cases {
         FLEET_DELAYS,
         FLEET_ERRORS,
         FLEET_RECONCILERS,
+        COLLISION,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -5739,6 +5762,22 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(())
     }
 
+    /// Each seed runs six warm cycles with one torn checkpoint row unit.
+    #[ignore = "seeded warm cycles across one torn checkpoint row unit, 3 seeds of 6 cycles each; the long-run lane runs it with --ignored"]
+    fn torn_row_units_expose_no_entry_on_seeds_1_8_and_11() -> Result<(), String> {
+        for line in crate::net::takeover_history_tests::cycles::torn_discovery(&[1, 8, 11])? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// Each `wl6` warm-load history must reach its declared outcome on all three pinned roots.
+    #[ignore = "the wl6 warm-load histories on the family's 3 pinned roots; the long-run lane runs it with --ignored"]
+    fn a_next_generation_load_is_refused_on_the_pinned_roots() -> Result<(), String> {
+        use crate::net::world_tests::histories::warm_loads::tests::next_generation_loads;
+        next_generation_loads(|line| println!("{line}"))
+    }
+
     /// Every pinned fleet run's digest line, then the crash table's line over all its cells.
     fn fleet_pinned() -> Result<Vec<String>, String> {
         use crate::net::takeover_history_tests::fleet;
@@ -5952,6 +5991,16 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     fn seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts()
     -> Result<(), String> {
         for line in crate::host::duties::transfer_tests::handoff_cycles(1..=16, 8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// On roots 1 to 16, reading an unpublished key that shares the resident object's fingerprint returns `Missing`.
+    /// On root 1, the test also reads the unpublished key when the two fingerprints differ and counts no false positive.
+    #[ignore = "the fingerprint-collision scenario on 16 roots and root 1 with the keys apart; the long-run lane runs it with --ignored"]
+    fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
+        for line in crate::net::world_tests::boundary::tests::collision_lines()? {
             println!("{line}");
         }
         Ok(())

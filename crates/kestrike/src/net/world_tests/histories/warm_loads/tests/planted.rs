@@ -64,6 +64,26 @@ fn run_witnessed(
     Ok(first)
 }
 
+fn ended_witnessed(
+    name: &'static str,
+    (script, witnesses): (&'static [Step], &'static [&'static str]),
+    expect: Expect,
+    root: u64,
+) -> (Terminal, Option<Failure>) {
+    PLANTED.with(|planted| planted.set(false));
+    let built = history(name, script, witnesses, JUDGED, expect);
+    let built = control(warm(relaunching(built, 1)), &[]);
+    ended(Box::leak(Box::new(built)), root)
+}
+
+fn completed(outcome: Ending) -> Terminal {
+    Terminal::Complete {
+        outcome,
+        fired: 3,
+        required: 3,
+    }
+}
+
 fn plant_once(world: &mut Mixed<'_, '_, '_>, change: impl FnOnce(&mut Mixed<'_, '_, '_>) -> bool) {
     if !PLANTED.with(Cell::get) && change(world) {
         PLANTED.with(|planted| planted.set(true));
@@ -711,5 +731,151 @@ fn a_covered_warm_successor_holds_a_fresh_invalidate() {
             }
         );
         assert!(passed, "holds at {root}: {terminal:?}");
+    }
+}
+
+fn probe_record_changed(
+    world: &mut Mixed<'_, '_, '_>,
+    change: fn(&mut crate::failover::records::NamedCheckpoint),
+) -> u64 {
+    let mut probing = probing_session(world, true);
+    plant_once(world, |_| {
+        let named = probing
+            .as_mut()
+            .and_then(|probing| probing.0.checkpoint.as_mut());
+        named.map(change).is_some()
+    });
+    probe_under(world, true, probing)
+}
+
+fn probe_past_generation(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_record_changed(world, |named| named.session += 1 << 32)
+}
+
+fn probe_below_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_record_changed(world, |named| named.session |= 0xFFFF_FFFE)
+}
+
+static NEXT_PAST_GENERATION: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "probe-next-generation",
+    step("probe-past-generation", relaunchable, probe_past_generation),
+);
+
+static NEXT_BELOW_EPOCH: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "probe-next-generation",
+    step("probe-below-epoch", relaunchable, probe_below_epoch),
+);
+
+#[test]
+fn a_probe_outside_the_next_generation_premise_ends_the_case_unsuccessful_under_it() {
+    let expect = Expect::Unsuccessful(NEXT_GENERATION);
+    let scripts: [(&str, &'static [Step], bool); 3] = [
+        ("next-past-generation", &NEXT_PAST_GENERATION, true),
+        ("next-below-epoch", &NEXT_BELOW_EPOCH, true),
+        ("next-same-generation", &WL6_SAME, false),
+    ];
+    for (name, script, planted) in scripts {
+        for root in ROOTS {
+            let witnessed = (script, WL6_REFUSED_WITNESSES);
+            let first = run_witnessed(name, witnessed, expect, &[], 1, root);
+            assert_eq!(PLANTED.with(Cell::get), planted, "{name} at {root}");
+            assert_eq!(first, Ok(expect.failure()), "{name} at {root}");
+        }
+    }
+}
+
+#[test]
+fn an_open_probe_ends_unsuccessful_under_the_refusal_witness() {
+    let asked = |&witness: &&'static str| match witness {
+        PROBE_OPEN => STALE_REFUSED,
+        witness => witness,
+    };
+    let witnesses: Vec<&'static str> = WL6_SAME_WITNESSES.iter().map(asked).collect();
+    assert!(witnesses.contains(&STALE_REFUSED) && !witnesses.contains(&NEXT_GENERATION));
+    let witnesses: &'static [&'static str] = witnesses.leak();
+    let expect = Expect::Unsuccessful(STALE_REFUSED);
+    for root in ROOTS {
+        let ended = ended_witnessed("open-probe", (&WL6_SAME, witnesses), expect, root);
+        assert_eq!(ended.1, expect.failure(), "at {root}");
+        assert_eq!(ended.0, completed(Ending::Unsuccessful), "at {root}");
+    }
+}
+
+/// `probe_opened_as_next` loads under the family's own bump of generation
+/// `g`, then replaces the recorded probe's session and cut with those of
+/// the generation `g + 1` session. The change is planted when the load kept
+/// keys 1 and 2 resident.
+fn probe_opened_as_next(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let next = probing_session(world, true);
+    let same = probing_session(world, false);
+    let ran = probe_under(world, false, same);
+    plant_once(world, |world| {
+        let probe = warm_state(world).probe.as_mut();
+        let (Some((_, cut, session)), Some(probe)) = (next, probe) else {
+            return false;
+        };
+        if probe.resident != [1, 2] {
+            return false;
+        }
+        (probe.session, probe.cut) = (session.get(), cut);
+        true
+    });
+    ran
+}
+
+static NEXT_OPENED: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "probe-next-generation",
+    step("probe-opened-as-next", relaunchable, probe_opened_as_next),
+);
+
+/// A probe that kept keys 1 and 2 resident, judged under the generation
+/// `g + 1` session, fails `Obligation::History` by `UNNAMED` under each
+/// pinned root.
+#[test]
+fn a_next_generation_probe_that_kept_keys_resident_fails_by_the_restore_rule() {
+    let expect = Expect::Violation(Obligation::History, UNNAMED);
+    for root in ROOTS {
+        let witnessed = (&NEXT_OPENED[..], WL6_REFUSED_WITNESSES);
+        let ended = ended_witnessed("next-opened", witnessed, expect, root);
+        assert!(PLANTED.with(Cell::get), "next-opened at {root}");
+        assert_eq!(ended.1, expect.failure(), "next-opened at {root}");
+        assert_eq!(ended.0, completed(Ending::Violation), "at {root}");
+    }
+}
+
+/// `probe_capped` probes under the family's own bump of generation `g` with
+/// a layout whose entry cap of 1 lies below the two published keys.
+fn probe_capped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    warm_state(world).layout = Layout {
+        entries: 1,
+        ..LAYOUT
+    };
+    let probing = probing_session(world, false);
+    let Some((reader, probed)) = probe_loaded(world, false, probing) else {
+        return 0;
+    };
+    let refused = Some(Err(MetadataOutcome::Unloadable(LoadRefusal::Entries)));
+    plant_once(world, |_| probed == refused);
+    probe_kept(world, reader, probed)
+}
+
+static PROBE_CAPPED: [Step; 14] = replaced(
+    WL6_SAME,
+    "probe-same-generation",
+    step("probe-capped", relaunchable, probe_capped),
+);
+
+#[test]
+fn a_probe_refused_by_the_entry_cap_ends_unsuccessful_under_probed() {
+    let expect = Expect::Unsuccessful(PROBED);
+    for root in ROOTS {
+        let witnessed = (&PROBE_CAPPED[..], WL6_SAME_WITNESSES);
+        let ended = ended_witnessed("probe-capped", witnessed, expect, root);
+        assert!(PLANTED.with(Cell::get), "probe-capped at {root}");
+        assert_eq!(ended.1, expect.failure(), "probe-capped at {root}");
+        assert_eq!(ended.0, completed(Ending::Unsuccessful), "at {root}");
     }
 }

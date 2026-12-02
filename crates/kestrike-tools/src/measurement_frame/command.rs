@@ -150,8 +150,9 @@ impl Write for Standard<'_> {
 /// `checkout_sources` returns the `Sources` whose root and build directory are `top` resolved by
 /// [`paths::resolve`], with the first variable of each name of `environ` in order and the defaults of
 /// [`Sources::new`]: `cargo`, `python3`, the 600-second limit and the blob limit. Each Cargo, lister
-/// and Python child of a check runs under the 600-second limit, and the Git children of the tracked
-/// listing and of [`prior_log`] run with no bound.
+/// and Python child of a check runs under that limit, and so does the `git ls-files` child of
+/// [`tracked`](super::tracked), which takes the limit of its `Sources`. The Git children of
+/// [`prior_log`] and [`git_show`](super::git_show) run with no bound.
 ///
 /// # Errors
 ///

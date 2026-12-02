@@ -136,10 +136,10 @@ fn unpaired(mut records: ShardRecords, standby: u64) -> ShardRecords {
     records
 }
 
-/// Shard `number`'s records naming `standby`, whose live attach of the active volume holds no enrolled pair, as after
-/// its ended entry is recorded again.
-fn reattached(number: u32, owner: u64, standby: u64) -> ShardRecords {
-    let mut records = unattached(number, owner, Some(standby), volume_record());
+/// Shard `number`'s records under `OWNER`, the host of the fixture history's first entry and pair, naming `standby`,
+/// whose live attach of the active volume holds no enrolled pair, as after its ended entry is recorded again.
+fn reattached(number: u32, standby: u64) -> ShardRecords {
+    let mut records = unattached(number, OWNER, Some(standby), volume_record());
     records
         .active
         .push(EventKind::Attach, host(standby), ERA)
@@ -2140,7 +2140,7 @@ fn a_named_standby_slot_that_enrolls_again_holds_an_inflight_unit() {
     let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
     for attached in [false, true] {
         let named = match attached {
-            true => reattached(1, OWNER, 16),
+            true => reattached(1, 16),
             false => unattached(1, OWNER, Some(16), volume_record()),
         };
         let mut scene = Scene::new(vec![named, records(2, OWNER, None, volume_record())]);
@@ -2173,7 +2173,7 @@ fn a_named_standby_slot_that_enrolls_again_holds_an_inflight_unit() {
 fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_start() {
     let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
     let mut scene = Scene::new(vec![
-        reattached(1, OWNER, 16),
+        reattached(1, 16),
         records(2, OWNER, None, volume_record()),
     ]);
     scene.census = census_of(&[(scene.shards[0].record, 16)]);
@@ -2223,7 +2223,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
 fn a_named_standby_slot_on_a_volume_no_reservation_accepts_holds_no_inflight_unit() {
     let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
     let mut scene = Scene::new(vec![
-        reattached(1, OWNER, 16),
+        reattached(1, 16),
         records(2, OWNER, None, volume_record()),
     ]);
     scene.census = census_of(&[(scene.shards[0].record, 16)]);
@@ -2546,7 +2546,7 @@ fn a_current_slot_of_a_lost_host_is_reserved_for_another_candidate() {
 /// while its reservation is withheld.
 #[test]
 fn a_named_standby_that_attached_again_enrolls_at_its_slot_before_it_protects() {
-    let scene = || Scene::new(vec![reattached(1, OWNER, 13)]);
+    let scene = || Scene::new(vec![reattached(1, 13)]);
     let plain = scene().plan();
     assert!(!plain.shards[0].protected);
     assert_ne!(state_of(&plain, 1).0, ShardState::Protected);
@@ -2590,7 +2590,7 @@ fn a_named_standby_that_attached_again_enrolls_at_its_slot_before_it_protects() 
 /// the same loss leaves the slot's `RecordAttach` under `Need::Fresh`.
 #[test]
 fn a_lost_owner_during_reenrollment_needs_fresh_and_attaches_the_slot_host() {
-    let mut recorded = Scene::new(vec![reattached(1, OWNER, 13)]);
+    let mut recorded = Scene::new(vec![reattached(1, 13)]);
     recorded.census = census_of(&[(recorded.shards[0].record, 13)]);
     recorded.verdicts.insert(OWNER, HostEvidence::Lost);
     let target = Target::of(&recorded.shards[0].record);
@@ -2634,7 +2634,7 @@ fn a_lost_owner_during_reenrollment_needs_fresh_and_attaches_the_slot_host() {
 fn an_unenrolled_named_standby_with_no_slot_stays_the_incumbent() {
     let scene = || {
         let mut scene = Scene::new(vec![
-            reattached(1, OWNER, 13),
+            reattached(1, 13),
             records(2, 12, None, volume_record()),
         ]);
         scene.census = census_of(&[(scene.shards[1].record, 13)]);
@@ -3710,7 +3710,7 @@ fn a_draining_slot_host_whose_unbound_entry_holds_no_pair_takes_no_attach_reques
 /// host; with no live attach, the slot moves.
 #[test]
 fn a_draining_named_standby_keeps_the_slot_of_an_attach_that_takes_no_end() {
-    let mut scene = Scene::new(vec![reattached(1, OWNER, 16)]);
+    let mut scene = Scene::new(vec![reattached(1, 16)]);
     assert_eq!(end_ready(&scene.shards[0].active, host(16)), None);
     scene.census = census_of(&[(scene.shards[0].record, 16)]);
     drain(&mut scene, 16);
@@ -7213,7 +7213,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
 fn a_named_standby_slot_at_a_full_pair_set_holds_no_inflight_unit() {
     let scene = || {
         let mut scene = Scene::new(vec![
-            reattached(1, OWNER, 16),
+            reattached(1, 16),
             records(2, OWNER, None, volume_record()),
         ]);
         let volume = &mut scene.shards[0].active;
@@ -7272,7 +7272,7 @@ fn plan_stuck(scene: &Scene, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
 /// Shard 1 names standby 13, whose unenrolled attach of the active volume is live, while its census entry names host
 /// 12 at the record's target and host 12 reads `Lost`.
 fn displaced_from_a_lost_slot_host() -> Scene {
-    let mut scene = Scene::new(vec![reattached(1, OWNER, 13)]);
+    let mut scene = Scene::new(vec![reattached(1, 13)]);
     scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
     scene.verdicts.insert(12, HostEvidence::Lost);
     scene
@@ -7454,7 +7454,7 @@ fn a_host_past_the_standby_limit_by_its_displaced_designations_re_reserves_its_o
     let cap = bounds_with(|_| {}).config().standbys_per_host_max;
     let held = 4..=cap + 1;
     let mut shards = vec![
-        reattached(1, OWNER, 16),
+        reattached(1, 16),
         records(2, OWNER, Some(16), volume_record()),
         records(3, OWNER, Some(16), volume_record()),
     ];

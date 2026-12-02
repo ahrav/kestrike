@@ -1,8 +1,9 @@
 //! The store client: exact-version writes on read values, adoption only from acknowledged commits, and the durable
 //! watermark every result is checked against.
 //!
-//! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::take_over`],
-//!   [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit [`Write::Exact`] expecting the version
+//! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::bump_bound`],
+//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit
+//!   [`Write::Exact`] expecting the version
 //!   their [`Read`] holds, with the whole next value; the flip, the bump, the takeover, the transfer, the designation
 //!   and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
 //!   issues a request.
@@ -32,12 +33,13 @@ use std::panic::{self, AssertUnwindSafe};
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bumped, designated, flipped, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, VolumeRecord,
+    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
+    VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -333,9 +335,9 @@ impl Flipped {
 }
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
-/// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`], the standby for
-/// [`Client::take_over`]. Only those two make one, each from an acknowledged commit, and an attempt
-/// adopts `n` only from this value.
+/// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
+/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
     committed: Read<ShardRecord>,
@@ -980,6 +982,33 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.consume(read, &next)
     }
 
+    /// A single-reach bump increments `E` by one and records `binding` in one exact-version compare-and-swap on
+    /// `read`'s version ([`bound`]). Only the acknowledged write returns [`Bumped`].
+    ///
+    /// The caller verifies that `read`'s value names its host as owner and supplies the instance and execution
+    /// incarnation of that host's current execution.
+    ///
+    /// # Errors
+    ///
+    /// Before any request: [`StoreError::Withdrawn`] after an earlier withdrawal,
+    /// [`StoreError::AttemptsExhausted`] when `read` holds `E` at
+    /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), [`StoreError::Namespace`], which withdraws the
+    /// client, when the record names another store instance, and [`StoreError::Codec`] for a `read` of
+    /// [`Reach::Shared`](crate::failover::records::Reach::Shared). Only the single-reach format encodes `binding`.
+    /// After the request: [`StoreError::Refused`] when the class reports the write as uncommitted, including when the
+    /// exact-version condition fails; [`StoreError::Unknown`] for a write that may have committed; and
+    /// [`StoreError::Log`] and [`StoreError::Regression`], which withdraw the client after the store reported the
+    /// commit.
+    pub fn bump_bound(
+        &mut self,
+        read: &Read<ShardRecord>,
+        binding: TenureBinding,
+    ) -> Result<Bumped, StoreError> {
+        self.admit()?;
+        let next = bound(&read.value, binding)?;
+        self.consume(read, &next)
+    }
+
     /// The takeover CAS: writes `read`'s record with `successor` as owner, `E` consumed (`n -> n + 1`) and no standby,
     /// by an exact-version compare-and-swap on `read`'s version. Every other field is the read value's, so the
     /// retained volume keeps `g`, its identity, `ck` and the recovery manifest, and the witness names the successor.
@@ -1059,8 +1088,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.shard_write(read, &next)
     }
 
-    /// Writes `next`, the record [`bumped`] or [`taken_over`] computed from `read`'s value, by an exact-version
-    /// compare-and-swap: the shared write of [`Client::bump`] and [`Client::take_over`].
+    /// Writes `next`, the record [`bumped`], [`bound`] or [`taken_over`] computed from `read`'s value, by an
+    /// exact-version compare-and-swap: the shared write of [`Client::bump`], [`Client::bump_bound`] and
+    /// [`Client::take_over`].
     fn consume(
         &mut self,
         read: &Read<ShardRecord>,
