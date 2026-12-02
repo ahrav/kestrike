@@ -2508,7 +2508,7 @@ class Runbooks(unittest.TestCase):
             # The check reaches exactly the procedures the row's procedure cell links, with no line unread.
             self.assertEqual(rd.routed(text, row["id"], files), linked, row["id"])
             pairs |= {(row["id"], file) for file in linked}
-        self.assertEqual((len({alarm for alarm, _ in pairs}), len(pairs)), (12, 16))
+        self.assertEqual((len({alarm for alarm, _ in pairs}), len(pairs)), (12, 17))
 
     def test_an_unresolved_action_anchor_reads_stale_with_the_anchor_named(self):
         anchor = {"path": "scripts/readiness.py", "symbol": "def release_hold", "sha256": None}
