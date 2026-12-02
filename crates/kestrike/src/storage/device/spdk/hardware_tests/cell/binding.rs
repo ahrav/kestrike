@@ -185,7 +185,7 @@ mod verdict_tests {
         let storage = crate::storage::owner_fixture::storage(2);
         assert!(seal(&storage).is_none());
         for write in [BlockWrite::Sealed, BlockWrite::Atomic] {
-            storage.set_block_write(write);
+            storage.set_block_write(write).unwrap();
             assert_eq!(seal(&storage).map(|(_, held)| held), Some(write));
         }
     }

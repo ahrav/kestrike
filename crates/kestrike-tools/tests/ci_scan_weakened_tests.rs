@@ -24,8 +24,7 @@ impl Drop for Tree {
 
 impl Tree {
     fn new(name: &str) -> Self {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(&scratch).expect("the scratch root is made");
+        let scratch = crate::scratch_support::scratch_root();
         let root = (0..1000)
             .map(|at| {
                 scratch.join(format!(

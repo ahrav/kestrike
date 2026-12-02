@@ -273,7 +273,8 @@ pub(crate) fn tenure_a_on(
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
-    tenure_on(shard, predecessor_session(), count, content, None).0
+    let session = crate::storage::session_on(shard, 3, 3);
+    tenure_on(shard, session, count, content, None).0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -954,7 +955,7 @@ pub(crate) fn warm_device<'s, 'a>(
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and
 /// restores the flag's prior value when `body` returns or unwinds.
-fn inline<R>(body: impl FnOnce() -> R) -> R {
+pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {

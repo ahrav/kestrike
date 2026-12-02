@@ -7,13 +7,18 @@
 //! body runs only where the marker names it. A child started through
 //! [`ExactChild::spawn_under`] runs under a wrapper program and also passes
 //! `--include-ignored`, so it runs an ignored case. The parent owns the
-//! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline, and a child
-//! still running at that deadline, or when its [`ExactChild`] drops,
-//! including during a panic's unwind, is killed and waited for. Credit
-//! comes only from a child that exits after completing its one test, and
-//! the parent's own test result is the credited one. A signal that ends the
-//! parent without unwinding skips this cleanup, and the child can outlive
-//! the parent.
+//! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline
+//! and attempts to kill and reap a child still running at it. Dropping an
+//! unsettled [`ExactChild`] attempts to kill and reap the child, including
+//! during panic unwinding. Credit comes only from a child that exits after
+//! completing its one test, and the parent's own test result is the
+//! credited one. A signal that ends the parent without unwinding skips this
+//! cleanup, and the child can outlive the parent.
+//!
+//! The supervisor attempts a signal to the child's process ID only until a
+//! wait for the child returns its status or fails, or a signal to the child
+//! fails with `ESRCH`, since the kernel may have released the ID by then. A
+//! child can remain running after a wait error.
 //!
 //! The child spawns through [`spawn_quiet`] once no fixture or
 //! lock-holding test membership of the parent lives, and the crate opens
@@ -21,6 +26,7 @@
 //! descriptors closed. Callers release every fixture and lock-holding test
 //! membership before spawning, because `spawn_quiet` waits for them to end.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -43,6 +49,17 @@ const PREFIX: &str = "exact child: ";
 const DRAIN: Duration = Duration::from_secs(5);
 
 pub(crate) const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
+
+thread_local! {
+    /// Counts each `SIGKILL` attempt by supervisors on this thread, including
+    /// attempts that return an error.
+    static SIGNALS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of `SIGKILL` attempts by supervisors on the calling thread.
+pub(crate) fn signals_sent() -> u64 {
+    SIGNALS.with(Cell::get)
+}
 
 /// Runs `body` as test `id` in a fresh child and panics unless that child
 /// completes exactly one passing test, after entering `body`, before
@@ -121,8 +138,8 @@ pub(crate) enum Outcome {
         stderr: Vec<String>,
     },
     /// It was still running at the deadline, after reporting `reports`; the
-    /// supervisor then killed and reaped it. `stdout` holds the collected
-    /// standard-output lines.
+    /// supervisor then attempted to kill and reap it. `stdout` holds the
+    /// collected standard-output lines.
     Stalled {
         reports: Vec<String>,
         stdout: Vec<String>,
@@ -155,11 +172,14 @@ impl fmt::Debug for Outcome {
     }
 }
 
-/// One supervised child running one test ID. Dropping it kills and reaps
-/// a child that has not been reaped.
+/// One supervised child running one test ID. Dropping an unsettled
+/// supervisor attempts to kill and reap its child.
 pub(crate) struct ExactChild {
     child: Child,
-    reaped: bool,
+    /// True once a wait for the child returned its status or failed, or a
+    /// signal to the child failed with `ESRCH`. The supervisor signals the
+    /// child's process ID only while it is false.
+    settled: bool,
     stdout: Receiver<String>,
     stderr: Receiver<String>,
     seen: Vec<String>,
@@ -220,7 +240,7 @@ impl ExactChild {
         drop(quiet);
         let mut supervised = Self {
             child,
-            reaped: false,
+            settled: false,
             stdout: mpsc::channel().1,
             stderr: mpsc::channel().1,
             seen: Vec::new(),
@@ -250,11 +270,14 @@ impl ExactChild {
     }
 
     /// Waits until `deadline` for the child to exit and classifies its end.
-    /// A child still running at the deadline is killed and reaped.
+    /// The supervisor attempts to kill and reap a child still running at the
+    /// deadline.
     ///
     /// # Panics
     ///
-    /// If polling the child's exit status fails.
+    /// If polling the child's exit status fails. On that error `finish`
+    /// settles the supervisor before panicking, and the panic message names
+    /// the child's ID.
     pub(crate) fn finish(self, deadline: Instant) -> Outcome {
         self.finish_observed(deadline).0
     }
@@ -264,7 +287,7 @@ impl ExactChild {
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => {
-                    self.reaped = true;
+                    self.settled = true;
                     return self.exited(status);
                 }
                 Ok(None) if Instant::now() < deadline => {
@@ -283,7 +306,10 @@ impl ExactChild {
                         stderr,
                     );
                 }
-                Err(error) => panic!("wait for child {}: {error}", self.child.id()),
+                Err(error) => {
+                    self.settled = true;
+                    panic!("wait for child {}: {error}", self.child.id())
+                }
             }
         }
     }
@@ -294,16 +320,17 @@ impl ExactChild {
     ///
     /// # Panics
     ///
-    /// If the kill or the wait fails.
+    /// If the kill or the wait fails. `kill` settles the supervisor before
+    /// panicking on a failed wait and on a kill that fails with `ESRCH`.
     pub(crate) fn kill(mut self) -> Outcome {
-        self.child
-            .kill()
-            .unwrap_or_else(|error| panic!("kill child {}: {error}", self.child.id()));
-        let status = self
-            .child
-            .wait()
-            .unwrap_or_else(|error| panic!("wait for child {}: {error}", self.child.id()));
-        self.reaped = true;
+        if let Err(error) = self.signal() {
+            self.settled |= error.raw_os_error() == Some(libc::ESRCH);
+            panic!("kill child {}: {error}", self.child.id());
+        }
+        let waited = self.child.wait();
+        self.settled = true;
+        let status =
+            waited.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.child.id()));
         self.exited(status).0
     }
 
@@ -331,10 +358,16 @@ impl ExactChild {
     }
 
     fn kill_and_reap(&mut self) {
-        if !self.reaped {
-            let _ = self.child.kill();
-            self.reaped = self.child.wait().is_ok();
+        if !self.settled {
+            let _ = self.signal();
+            let _ = self.child.wait();
+            self.settled = true;
         }
+    }
+
+    fn signal(&mut self) -> std::io::Result<()> {
+        SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
+        self.child.kill()
     }
 
     fn drain_stdout(&mut self) -> Vec<String> {
