@@ -1111,8 +1111,13 @@ pub(crate) fn guarded(
     }
 }
 
-/// For each level of `path` with a parent, `walked` passes the canonical parent and the level to `visit`, in that order. At a symlink, `walked` also visits the target path, resolving relative targets against the canonical parent.
-fn walked(path: &Path, links: usize, visit: &mut dyn FnMut(&Path, &Path)) -> io::Result<()> {
+/// For each level of `path` with a parent, `walked` passes the canonical parent and the level to `visit`, in that order. `walked` tests the path that `probe` returns for that pair for a symlink and reads the link through it. At a symlink, `walked` also visits the target path, resolving relative targets against the canonical parent.
+fn walked(
+    path: &Path,
+    links: usize,
+    probe: &dyn Fn(&Path, &Path) -> PathBuf,
+    visit: &mut dyn FnMut(&Path, &Path),
+) -> io::Result<()> {
     let levels: Vec<&Path> = path.ancestors().collect();
     for level in levels.into_iter().rev() {
         let Some(parent) = level.parent() else {
@@ -1124,7 +1129,8 @@ fn walked(path: &Path, links: usize, visit: &mut dyn FnMut(&Path, &Path)) -> io:
         };
         let holder = fs::canonicalize(parent)?;
         visit(&holder, level);
-        let linked = match fs::symlink_metadata(level) {
+        let probed = probe(&holder, level);
+        let linked = match fs::symlink_metadata(&probed) {
             Ok(meta) => meta.file_type().is_symlink(),
             Err(error) if error.kind() == io::ErrorKind::NotFound && level == path => false,
             Err(error) => return Err(error),
@@ -1132,7 +1138,8 @@ fn walked(path: &Path, links: usize, visit: &mut dyn FnMut(&Path, &Path)) -> io:
         if linked {
             let fewer = links.checked_sub(1);
             let fewer = fewer.ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
-            walked(&holder.join(fs::read_link(level)?), fewer, visit)?;
+            let target = holder.join(fs::read_link(&probed)?);
+            walked(&target, fewer, probe, visit)?;
         }
     }
     Ok(())
@@ -1147,7 +1154,8 @@ pub(crate) fn persisted_by(
     sync: &mut dyn FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut found: Vec<PathBuf> = Vec::new();
-    walked(dir, 40, &mut |holder, _| {
+    let spelled = |_: &Path, level: &Path| level.to_owned();
+    walked(dir, 40, &spelled, &mut |holder, _| {
         if !found.iter().any(|known| known == holder) {
             found.push(holder.to_owned());
         }
@@ -1222,14 +1230,14 @@ fn owned(state: &Path, entry: &Path) -> bool {
 fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
     let mut crossed = false;
-    walked(
-        standing.unwrap_or(Path::new("/")),
-        40,
-        &mut |holder, level| {
-            let entry = level.file_name().map(|name| holder.join(name));
-            crossed |= entry.is_some_and(|entry| owned(state, &entry));
-        },
-    )?;
+    let entry = |holder: &Path, level: &Path| match level.file_name() {
+        Some(name) => holder.join(name),
+        None => level.to_owned(),
+    };
+    let standing = standing.unwrap_or(Path::new("/"));
+    walked(standing, 40, &entry, &mut |holder, level| {
+        crossed |= level.file_name().is_some() && owned(state, &entry(holder, level));
+    })?;
     Ok(crossed || owned(state, &located(path)?))
 }
 

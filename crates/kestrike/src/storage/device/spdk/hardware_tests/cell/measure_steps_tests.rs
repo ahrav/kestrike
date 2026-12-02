@@ -1237,7 +1237,11 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     symlink(&crossing, &alias).unwrap();
     let relative = scratch.path().join("relative");
     symlink("state/cell-release/mappings.tmp", &relative).unwrap();
-    for through in [&crossing, &alias, &relative] {
+    let slash = scratch.path().join("slash");
+    symlink("alias/", &slash).unwrap();
+    let slashdot = scratch.path().join("slashdot");
+    symlink("alias/.", &slashdot).unwrap();
+    for through in [&crossing, &alias, &relative, &slash, &slashdot] {
         let spelling = through.join("workload.json");
         let refused = refusal("WORKLOAD", &spelling);
         let named = Some("KESTRIKE_CELL_WORKLOAD");
