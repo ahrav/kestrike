@@ -458,6 +458,7 @@ const TENANCY_PERIOD_US: u64 = 1_000_000;
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
+        state: PathBuf,
         volume: String,
         reach: Reach,
         own: crate::failover::evidence::Pair,
@@ -469,7 +470,19 @@ impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
             Self::Drawn(tenancy) => return Ok(*tenancy),
-            Self::Deferred { volume, reach, own } => {
+            Self::Deferred {
+                state,
+                volume,
+                reach,
+                own,
+            } => {
+                if lock.state_dir() != state {
+                    return Err(format!(
+                        "soak store: a draw of {} taken under the lock of {}",
+                        state.display(),
+                        lock.state_dir().display()
+                    ));
+                }
                 let (dir, owner) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach)?, own)
             }
@@ -515,6 +528,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
         "the driver attaches the recorded kind"
     );
     Draw::Deferred {
+        state: lock.state_dir().to_owned(),
         volume: nvme.volume,
         reach,
         own,

@@ -437,6 +437,9 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             };
             while !requested() && ops.failed().is_none() {
                 turn(&mut ops, &mut server, &mut clock);
+                if ops.failed().is_some() {
+                    break;
+                }
                 server.turn(&mut ops);
             }
             let window = limit_s.checked_mul(DRAIN_US_PER_LIMIT_S);

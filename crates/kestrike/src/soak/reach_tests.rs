@@ -900,3 +900,27 @@ fn a_deferred_draw_taken_behind_the_store_s_removal_opens_a_fresh_record() {
     assert_eq!(record.label, None);
     assert_eq!(tenancy.authority.session().target().attempts, 1);
 }
+
+#[test]
+fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_that_store() {
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    mappings.nvme = Some(NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let draw = super::draw(&mut setup.lock, own());
+    let (other_state, other_lock) = scratch("reach-draw-other-lock");
+    let taken = draw.take(&other_lock).map(drop);
+    assert!(taken.is_err(), "{taken:?}");
+    assert!(
+        !other_state.join(super::STORE_DIR).exists(),
+        "the other directory's store stays absent"
+    );
+    drop(other_lock);
+    remove(&other_state);
+}
