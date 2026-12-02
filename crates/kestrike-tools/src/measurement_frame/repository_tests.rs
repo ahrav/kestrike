@@ -770,6 +770,78 @@ fn a_failed_listing_gives_gits_code_and_its_stripped_standard_error_whole() {
 }
 
 #[test]
+fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
+    let scratch = repository("tracked-limit", &[("file", b"bytes\n")]);
+    let bin = Scratch::new("tracked-limit-bin");
+    let log = bin.0.join("git.log");
+    let limit = Duration::from_secs(2);
+    let held = git_stand_in(&bin.0, &log, "*\"ls-files\"*) exec /usr/bin/sleep 30;;");
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), held).with_limit(limit);
+    let started = std::time::Instant::now();
+    let found = refused(tracked(&mut reader));
+    let took = started.elapsed();
+    assert_eq!(
+        found,
+        (
+            Kind::Refused,
+            "the tracked files cannot be listed: git ls-files timed out after 2 seconds".to_owned()
+        )
+    );
+    assert!(took >= limit && took < Duration::from_secs(20), "{took:?}");
+    let exiting = git_stand_in(&bin.0, &log, "");
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting).with_limit(limit);
+    let listed = tracked(&mut reader).expect("a Git that exits within the limit is listed");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("file")]));
+}
+
+#[test]
+fn a_listing_that_leaves_the_framing_of_its_records_is_refused() {
+    let scratch = repository("tracked-framing", &[("file", b"bytes\n")]);
+    let bin = Scratch::new("tracked-framing-bin");
+    let log = bin.0.join("git.log");
+    let listing = |written: &str| {
+        let answers = format!("*\"ls-files\"*) printf '{written}'; exit 0;;");
+        let environ = git_stand_in(&bin.0, &log, &answers);
+        tracked(&mut Sources::new(
+            scratch.0.clone(),
+            scratch.0.clone(),
+            environ,
+        ))
+    };
+    for (written, reason) in [
+        ("one.py", "git ls-files ended its last record with no NUL"),
+        (
+            "one.py\\000src/two.py",
+            "git ls-files ended its last record with no NUL",
+        ),
+        (
+            "/one.py\\000",
+            "git ls-files listed a record that starts with `/`",
+        ),
+        (
+            "one.py\\000/src/two.py\\000",
+            "git ls-files listed a record that starts with `/`",
+        ),
+    ] {
+        assert_eq!(
+            refused(listing(written)),
+            (
+                Kind::Refused,
+                format!("the tracked files cannot be listed: {reason}")
+            ),
+            "{written}"
+        );
+    }
+    let listed = listing("one.py\\000src/two.py\\000").expect("framed records are listed");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("one.py")]));
+    assert_eq!(
+        names(&listed, "src"),
+        BTreeSet::from([Text::from("two.py")])
+    );
+    assert_eq!(listing(""), Ok(Arc::new(Tracked::new())));
+}
+
+#[test]
 fn a_fresh_value_holds_the_defaults_and_a_setting_drops_the_kept_listing() {
     let scratch = repository("defaults", &[("kept.rs", b"")]);
     let mut reader = sources(&scratch.0);

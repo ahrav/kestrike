@@ -22,17 +22,18 @@ use crate::text::{Text, text};
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `parent_gates` finds every line that declares its module gated out of a build without
 /// `test`. `resolve` uses the sentence of a read refusal unchanged as the problem, and prefixes a
-/// refusal of the lister, the Python child or `parent_gates` with `source <path>`.
+/// refusal of the lister, the Python child or `parent_gates` with `source <path>`. The root of
+/// `sources` is an absolute, resolved path, since `resolve` compares the target's components with it.
 ///
 /// When the caller supplies `target`, `resolve` uses it as the anchor's resolved path. Supplied
 /// `content` holds the bytes the caller read from that file. With `content` set to `None`, `resolve`
 /// reads the file and requires a regular file within the blob limit of `sources`.
 ///
-/// Judging an anchor can start the Python command, the build of the lister and the lister through
-/// the runner of `python_declarations`, under its conditions: the call is each child's only waiter
-/// until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns. It can also start Git to list
-/// the tracked files.
+/// Judging an anchor can start the Python command, the build of the lister, the lister and Git's
+/// listing of the tracked files through the runner of `python_declarations`, each under the limit of
+/// `sources` and under the runner's conditions: the call is each child's only waiter until the child
+/// is reaped, SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
+/// SIGPIPE stays ignored until the call returns.
 ///
 /// # Errors
 ///
@@ -207,6 +208,11 @@ fn keyed(members: &Object, keys: &[&str]) -> bool {
 /// `source_problem` returns the problem of one field source, or `None`: a producer names a production
 /// file and declaration, a campaign its computation and an optional anchor, a ticket its owner and
 /// draft text, and a hand-off the completion plan's report unit, labels of [`LABELS`] and draft text.
+///
+/// A producer and an anchored campaign go to [`resolve`], which can start children. Until the call
+/// returns, the caller keeps the conditions [`resolve`] states: the call is each child's only waiter
+/// until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
 ///
 /// # Errors
 ///

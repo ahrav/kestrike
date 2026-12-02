@@ -41,7 +41,9 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// the end of both streams and the child's exit, so a descendant that holds a stream open holds the call
 /// until the limit. At the limit the call closes its pipes, sends SIGKILL to the child alone and waits for
 /// it with no bound. A write that fails because the child closed its input or exited ends the input, and
-/// the call goes on reading.
+/// the call goes on reading. Once both streams have ended, each turn of the wait asks whether the child
+/// has ended before it reads the clock, so an exit seen in the turn that reaches the limit is returned
+/// as [`Ended::Exited`].
 ///
 /// Signaling the child by its process id requires the call to be the child's one waiter. When
 /// `environ::check` returns an error, the call returns [`Ended::Unstarted`] before the spawn, and when

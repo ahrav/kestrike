@@ -57,6 +57,10 @@ pub(super) struct Listed {
 /// reads `content` from standard input and writes three tab-separated fields per line. On a lister-path
 /// cache miss, `rust_declarations` builds the lister with the Cargo program and build directory from
 /// `sources`. Both Cargo and the lister run under `sources.limit()`.
+///
+/// # Errors
+///
+/// `rust_declarations` returns a fault for a row whose build is neither `production` nor `gated`.
 pub fn rust_declarations(
     sources: &mut Sources,
     content: &str,
@@ -98,6 +102,14 @@ pub fn rust_declarations(
                 Text::from(line).repr()
             )));
         };
+        if !matches!(build, "production" | "gated") {
+            return Err(Refusal::fault(text!(
+                "`",
+                named,
+                "` listed a row whose build is neither production nor gated: ",
+                Text::from(line).repr()
+            )));
+        }
         rows.push(Declaration {
             build: build.into(),
             kind: kind.into(),

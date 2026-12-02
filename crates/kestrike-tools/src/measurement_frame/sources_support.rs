@@ -39,7 +39,9 @@ pub(crate) struct Replayed {
 /// refusals of the lister beside the replaying lister, and writes [`REPLAY`] as `python/python3`
 /// beside the recorded replies of the Python child. Each recorded key names a file, so `replayed`
 /// checks the `rows` and `refused` keys of `replay::recorded` as SHA-256 digests before it calls
-/// [`replay`], and the keys of `recorded` before it writes their replies.
+/// [`replay`], and the keys of `recorded` before it writes their replies. The replaying lister
+/// returns rows when available, so `replayed` checks each digest from `recorded("rows")` or
+/// `recorded("refused")` for a conflicting entry in the opposite category in either recording.
 pub(crate) fn replayed(directory: &Path) -> Replayed {
     for member in ["rows", "refused"] {
         replies(replay::recorded(member), member);
@@ -58,6 +60,17 @@ pub(crate) fn replayed(directory: &Path) -> Replayed {
         ("declared", &python, ""),
     ] {
         for (digest, reply) in replies(recorded(member), member) {
+            let other = match member {
+                "rows" => Some("refused"),
+                "refused" => Some("rows"),
+                _ => None,
+            };
+            if let Some(other) = other {
+                assert!(
+                    !holds(replay::recorded(other), digest) && !holds(recorded(other), digest),
+                    "the recordings hold {digest} under {member} and under {other}"
+                );
+            }
             let written = match member {
                 "declared" => None,
                 _ => match replay::recorded(member) {
@@ -80,6 +93,10 @@ pub(crate) fn replayed(directory: &Path) -> Replayed {
         rust_log: rust.join("listed.log"),
         python_log: python.join("listed.log"),
     }
+}
+
+fn holds(recorded: &Value, digest: &Text) -> bool {
+    matches!(recorded, Value::Object(replies) if replies.get_text(digest).is_some())
 }
 
 fn replies<'a>(recorded: &'a Value, member: &str) -> Vec<(&'a Text, &'a Text)> {

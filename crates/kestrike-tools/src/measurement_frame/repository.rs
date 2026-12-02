@@ -9,10 +9,11 @@ use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::child::{Ended, output_within};
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
 use crate::environ::{self, Environ, first_of_each};
-use crate::git::{self, GitError};
+use crate::git;
 use crate::hit_gate::{self, READ_LIMIT, Refusal};
 use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
@@ -221,14 +222,23 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 }
 
 /// Each `Sources` caches the first successful listing of its root's Git index, and `tracked` returns
-/// it on every later call.
+/// it on every later call. The listing is `git --no-optional-locks -C <root> ls-files -z`, which
+/// [`output_within`] starts in the caller's working directory under the limit of `sources`. Until
+/// the call returns, the caller keeps the conditions of [`output_within`]: the call is the child's
+/// only waiter, and SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`.
+///
+/// # Errors
+///
+/// `tracked` refuses with `the tracked files cannot be listed: <reason>` a Git that does not start,
+/// that passes the limit (`git ls-files timed out after <limit> seconds`) or that exits other than
+/// 0, a listing whose last record has no NUL behind it, and a record that starts with `/`. A fault
+/// of [`output_within`] passes through.
 pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     if let Some(tracked) = &sources.tracked {
         return Ok(Arc::clone(tracked));
     }
     let unlisted =
         |reason: Text| Refusal::refused(text!("the tracked files cannot be listed: ", reason));
-    environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     let args = [
         OsStr::new("--no-optional-locks"),
         OsStr::new("-C"),
@@ -236,12 +246,21 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
         OsStr::new("ls-files"),
         OsStr::new("-z"),
     ];
-    let done = git::output(&sources.environ, &args).map_err(|error| {
-        unlisted(Text::from(match error {
-            GitError::Start(start) => start.to_string(),
-            other => other.to_string(),
-        }))
-    })?;
+    let mut environ = sources.environ.clone();
+    environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
+    let (git, here, limit) = (OsStr::new("git"), Path::new("."), sources.limit);
+    let done = match output_within(git, &args, here, &environ, None, limit)? {
+        Ended::Exited(done) => done,
+        Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
+        Ended::Passed(_) => {
+            let seconds = limit.as_secs_f64().to_string();
+            return Err(unlisted(text!(
+                "git ls-files timed out after ",
+                seconds,
+                " seconds"
+            )));
+        }
+    };
     if !done.status.success() {
         return Err(unlisted(text!(
             "git ls-files exited ",
@@ -250,10 +269,18 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
             lossy(&done.stderr).strip()
         )));
     }
+    if done.stdout.last().is_some_and(|&last| last != 0) {
+        let unended = "git ls-files ended its last record with no NUL";
+        return Err(unlisted(Text::from(unended)));
+    }
     let mut found = Tracked::new();
     for path in done.stdout.split(|&byte| byte == 0) {
         if path.is_empty() {
             continue;
+        }
+        if path.starts_with(b"/") {
+            let rooted = "git ls-files listed a record that starts with `/`";
+            return Err(unlisted(Text::from(rooted)));
         }
         let (folder, name) = Text::from_os(OsStr::from_bytes(path)).rpartition(b'/');
         found.entry(folder).or_default().insert(name);

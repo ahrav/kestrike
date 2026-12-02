@@ -1,6 +1,6 @@
 use std::ffi::CString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
@@ -38,6 +38,17 @@ fn pairs(tree: &'static Object, key: &str) -> Vec<(&'static str, &'static str)> 
         .collect()
 }
 
+/// A recorded file's text holds each byte that is no UTF-8 as the surrogate U+DC00 plus the byte.
+fn bytes(value: &Value) -> Vec<u8> {
+    match value {
+        Value::String(text) => text
+            .to_os()
+            .expect("a recorded file's text encodes as bytes")
+            .into_vec(),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
 fn case(name: &str) -> &'static [Value] {
     items(Some(recorded("cases")))
         .iter()
@@ -70,10 +81,13 @@ fn planted(tree: &'static Object) -> Planted {
     for (path, text) in pairs(tree, "above") {
         fs::write(scratch.0.join(path), text).expect("the file above is written");
     }
-    for (path, text) in pairs(tree, "files") {
-        let path = root.join(path);
+    for file in items(tree.get("files")) {
+        let [path, text] = items(Some(file)) else {
+            panic!("a file is a path and its text, not {file:?}");
+        };
+        let path = root.join(word(Some(path)));
         fs::create_dir_all(path.parent().expect("a file has a directory")).expect("it is made");
-        fs::write(path, text).expect("the file is written");
+        fs::write(path, bytes(text)).expect("the file is written");
     }
     for (link, target) in pairs(tree, "links") {
         symlink(named(target), root.join(link)).expect("the link is made");
@@ -294,6 +308,25 @@ fn a_linked_or_untracked_source_resolves_by_its_target() {
     answers("a_linked_or_untracked_source_resolves_by_its_target");
 }
 
+#[test]
+fn a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text() {
+    let name = "a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text";
+    for tree in case(name).iter().map(members) {
+        for file in items(tree.get("files")) {
+            let [path, text] = items(Some(file)) else {
+                panic!("a file is a path and its text, not {file:?}");
+            };
+            let source = word(Some(path)).ends_with(".rs") || word(Some(path)).ends_with(".py");
+            assert_eq!(
+                String::from_utf8(bytes(text)).is_err(),
+                source,
+                "each source of the tree holds bytes that are no UTF-8: {path:?}"
+            );
+        }
+    }
+    answers(name);
+}
+
 fn anchor(path: &str, symbol: &str) -> Value {
     let mut anchor = Object::new();
     anchor.insert("path", Value::String(Text::from(path)));
@@ -415,6 +448,66 @@ fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
     }
     let found = resolve(&mut sources, &source, false, Some(&content), Some(&inside));
     assert_eq!(found.expect("a target below the root resolves"), None);
+}
+
+#[test]
+fn a_target_equal_to_the_root_is_a_fault() {
+    let scratch = Scratch::new("sources");
+    let root = scratch.0.join("root.py");
+    fs::create_dir(&root).expect("the root is made");
+    let python = scratch.0.join("python");
+    crate::fixtures::tests::script(
+        &python,
+        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef real\\n'\n",
+    );
+    let mut sources =
+        Sources::new(root.clone(), root.clone(), environ()).with_python(python.into());
+    let content: &[u8] = b"def real():\n    pass\n";
+    let source = anchor("tool.py", "def real");
+    let fault = resolve(&mut sources, &source, false, Some(content), Some(&root))
+        .expect_err("a target that is the root faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!(
+            "the source {} is not below the root",
+            Text::from_os(root.as_os_str()).repr()
+        )
+    );
+    let inside = root.join("tool.py");
+    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    assert_eq!(found.expect("a target below the root resolves"), None);
+}
+
+#[test]
+fn a_row_whose_name_starts_with_a_digit_is_the_child_s_fault_in_resolve() {
+    let (planted, sources) = given();
+    let source = anchor("tool.py", "def 9lives");
+    let replying = |name: &str, reply: &str| {
+        let python = planted.scratch.0.join(name);
+        crate::fixtures::tests::script(
+            &python,
+            &format!("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf '{reply}'\n"),
+        );
+        python
+    };
+    let mut named = sources.with_python(replying("digit", "declared\\ndef 9lives\\n").into());
+    let fault = resolve(&mut named, &source, false, None, None).expect_err("the row faults");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert!(
+        fault
+            .sentence()
+            .to_string()
+            .ends_with(" replied the row 'def 9lives', which names no def or class"),
+        "{fault:?}"
+    );
+    let mut plain = named.with_python(replying("plain", "declared\\ndef real\\n").into());
+    assert_eq!(
+        resolve(&mut plain, &source, false, None, None).expect("the anchor is judged"),
+        Some(Text::from(
+            "tool.py declares no 'def 9lives' outside docstrings and test items"
+        ))
+    );
 }
 
 #[test]
