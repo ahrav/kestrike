@@ -7,7 +7,7 @@ use std::io::{self, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -239,7 +239,7 @@ fn over(name: &str, budget: u64) -> String {
     format!("{name}: printed more than {budget} bytes")
 }
 
-/// `turn` gives output errors precedence over wait errors, and both take precedence over `timely`. While `timely` holds, `Staged` requests another turn even after the child exits. A `Quiet` turn returns the child's exit code, reports signal termination, or requests another turn if the child is still running.
+/// `turn` gives a wait error precedence over an output error, and both take precedence over `timely`. While `timely` holds, `Staged` requests another turn even after the child exits. A `Quiet` turn returns the child's exit code, reports signal termination, or requests another turn if the child is still running.
 pub(crate) fn turn(
     (name, budget): (&str, u64),
     output: io::Result<Output>,
@@ -247,9 +247,9 @@ pub(crate) fn turn(
     timely: bool,
 ) -> Result<Option<i32>, String> {
     match (output, waited) {
+        (_, Err(error)) => Err(format!("{name}: its wait: {:?}", error.kind())),
         (Ok(Output::Over), _) => Err(over(name, budget)),
         (Err(error), _) => Err(format!("{name}: its output: {:?}", error.kind())),
-        (_, Err(error)) => Err(format!("{name}: its wait: {:?}", error.kind())),
         (Ok(Output::Staged), Ok(_)) | (Ok(Output::Quiet), Ok(None)) if timely => Ok(None),
         (Ok(Output::Quiet), Ok(Some(status))) if timely => {
             (status.code().map(Some)).ok_or_else(|| format!("{name}: ended by a signal"))
@@ -259,7 +259,49 @@ pub(crate) fn turn(
     }
 }
 
-/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped.
+pub(crate) trait Watched {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+
+    fn kill(&mut self) -> io::Result<()>;
+
+    fn wait(&mut self) -> io::Result<ExitStatus>;
+}
+
+impl Watched for Child {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        Child::try_wait(self)
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        Child::kill(self)
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        Child::wait(self)
+    }
+}
+
+pub(crate) fn watched(
+    named: (&str, u64),
+    child: &mut dyn Watched,
+    mut output: impl FnMut() -> io::Result<Output>,
+    mut timely: impl FnMut() -> bool,
+) -> Result<i32, String> {
+    let (seen, held) = loop {
+        let waited = child.try_wait();
+        let held = waited.is_ok();
+        if let Some(seen) = turn(named, output(), waited, timely()).transpose() {
+            break (seen, held);
+        }
+    };
+    if seen.is_err() && held {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    seen
+}
+
+/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped by `watched`.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
@@ -316,19 +358,12 @@ fn captured(
         let mut child =
             spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         let mut left = budget;
-        let seen = loop {
-            let waited = child.try_wait();
-            let output = drained(&mut pipe, &mut stage, &mut left);
-            let timely = clock().is_some_and(|now| now < limit_us);
-            if let Some(seen) = turn((name, budget), output, waited, timely).transpose() {
-                break seen;
-            }
-        };
-        if seen.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        seen
+        watched(
+            (name, budget),
+            &mut child,
+            || drained(&mut pipe, &mut stage, &mut left),
+            || clock().is_some_and(|now| now < limit_us),
+        )
     });
     ended.and_then(|code| {
         stage.seek(SeekFrom::Start(0)).map_err(failed)?;

@@ -99,6 +99,8 @@ struct Watched<'a, 'c> {
     gone_from_us: Option<u64>,
     unproven_from_us: Option<u64>,
     attached_at: Vec<u64>,
+    caps: Cell<u32>,
+    other_cap_at: Option<u32>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -112,6 +114,8 @@ impl<'a, 'c> Watched<'a, 'c> {
             gone_from_us: None,
             unproven_from_us: None,
             attached_at: Vec::new(),
+            caps: Cell::new(0),
+            other_cap_at: None,
         }
     }
 }
@@ -164,7 +168,11 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     }
 
     fn cap(&self) -> u64 {
-        self.sim.cap()
+        self.caps.set(self.caps.get() + 1);
+        match self.other_cap_at {
+            Some(call) if call == self.caps.get() => self.sim.cap() + 4096,
+            _ => self.sim.cap(),
+        }
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
@@ -220,6 +228,7 @@ impl<'a> Bench<'a> for Watched<'a, '_> {
 
 pub(crate) struct Watch {
     pub(crate) ran: Ran,
+    caps: u32,
     starts: u32,
     stops: u32,
     attached_at: Vec<u64>,
@@ -236,6 +245,7 @@ struct Faults {
     refusal_unproven: bool,
     gone_from_us: Option<u64>,
     unproven_from_us: Option<u64>,
+    other_cap_at: Option<u32>,
     jump: Option<(u64, u64)>,
     back_reading: Option<u64>,
     budget: Option<usize>,
@@ -249,6 +259,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         refusal_unproven,
         gone_from_us,
         unproven_from_us,
+        other_cap_at,
         jump,
         back_reading,
         budget,
@@ -259,7 +270,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
     (rig.gone_from_us, rig.unproven_from_us) = (gone_from_us, unproven_from_us);
-    rig.refusal_unproven = refusal_unproven;
+    (rig.refusal_unproven, rig.other_cap_at) = (refusal_unproven, other_cap_at);
     rig.sim.budget = budget.unwrap_or(rig.sim.budget);
     let writes = Rc::new(RefCell::new(Vec::new()));
     let (stopped, live) = (Rc::clone(&writes), RefCell::new(None::<SimControl>));
@@ -286,6 +297,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     });
     Watch {
         ran,
+        caps: rig.caps.get(),
         starts: rig.starts,
         stops: rig.sim.stops,
         attached_at: rig.attached_at,
@@ -634,15 +646,45 @@ fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
         }
         let until_us = command_us + span_us;
         let open = taped(TAPE, "open");
-        let due = open.iter().filter(|row| row.0 + SECOND_US <= span_us);
+        let due = open.iter().filter(|row| row.0 + 300_000 <= span_us);
         let named = format!(
-            "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due a second or more before it",
+            "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due 300000 us or more before it",
             due.count()
         );
         assert_eq!(cut_of(&watch.ran), Some(named.as_str()));
         assert!(restart.end_us.is_none() && restart.rows.is_empty());
         assert_eq!(names(&ran), PHASES[..4]);
     }
+}
+
+#[test]
+fn a_restart_of_one_second_that_stalls_behind_its_first_row_is_cut_for_the_rows_it_left() {
+    let short = Plan {
+        steady_s: 3,
+        restart_span_s: 1,
+        ..plan()
+    };
+    let whole = watched(&short, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(whole.ran.cut, None);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let restart = &phases[3];
+    let command_us = restart.command_us.unwrap();
+    let first = restart.rows.iter().map(|row| row.start_us).min().unwrap();
+    assert_eq!(offsets(restart, command_us), taped(TAPE, "open")[..3]);
+    let stalled = Faults {
+        jump: Some((reading_of(&whole, first) + 1, SECOND_US)),
+        ..Faults::default()
+    };
+    let watch = watched(&short, TAPE, &Scratch::new(), stalled);
+    let until_us = command_us + SECOND_US;
+    let named = format!(
+        "replay-behind: restart reached its cutoff {until_us} with 2 rows unstarted that were due 100000 us or more before it"
+    );
+    assert_eq!(cut_of(&watch.ran), Some(named.as_str()));
+    let (_, _, cut) = form(watch.ran.samples.text());
+    assert_eq!(names(&cut), PHASES[..4]);
+    assert!(cut[3].end_us.is_none() && cut[3].gets().len() == 1);
+    assert_eq!(watch.starts, watch.stops);
 }
 
 /// A restart span of two seconds replays the six open rows whose instants lie inside it and starts none at or past `command_us` plus the span.
@@ -790,6 +832,11 @@ fn a_limit_at_a_commanded_attach_reading_or_inside_the_refill_is_named_limit() {
             };
             let watch = watched(&limited, TAPE, &Scratch::new(), faults);
             assert_eq!(cut_of(&watch.ran), Some("limit"), "{refused_attach:?}");
+            assert_eq!(watch.attached_at.len(), attach + 1, "the attach is tried");
+            let last = watch.ran.opens.last().unwrap();
+            let refused = (Opened::Refused, "attach");
+            let fired = (last.open, last.reason_code.as_str()) == refused && last.cut.is_none();
+            assert_eq!(fired, refused_attach.is_some(), "{refused_attach:?}");
             let (_, _, cut) = form(watch.ran.samples.text());
             assert_eq!(names(&cut), PHASES[..begun]);
             assert!(watch.ran.samples.whole());
@@ -1027,7 +1074,15 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
     );
     let ranged: Vec<&str> = ranged.iter().map(String::as_str).collect();
     let classed = parsed(&ranged);
-    let whole = Tape::parse(TAPE).unwrap();
+    let loaded: Vec<String> = (lines.iter())
+        .map(|line| match line.split_once(",\"get\",") {
+            Some((offset, "8,1,1]" | "9,1,1]")) => format!("{offset},\"get\",0,1,1]"),
+            _ => (*line).to_owned(),
+        })
+        .collect();
+    let loaded: Vec<&str> = loaded.iter().map(String::as_str).collect();
+    let whole = parsed(&loaded);
+    assert!(whole.open().iter().all(|row| row.request.key < 8));
     let populated = Plan {
         population: 9,
         ..plan()
@@ -1121,14 +1176,19 @@ fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
 }
 
 #[test]
-fn each_phase_ends_at_the_instant_its_last_operation_ended() {
+fn each_phase_ends_at_its_last_end_and_the_saturation_at_the_later_of_that_and_its_cutoff() {
     let watch = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     assert_eq!(watch.ran.cut, None);
     let (_, _, phases) = form(watch.ran.samples.text());
     assert_eq!(names(&phases), PHASES);
     for phase in &phases {
         let last = phase.rows.iter().map(|row| row.end_us).max();
-        assert_eq!(phase.end_us, last, "{}", phase.name);
+        let cutoff = phase.begin_us + plan().saturation_s * SECOND_US;
+        let end = match phase.name.as_str() {
+            "saturation" => last.map(|last| last.max(cutoff)),
+            _ => last,
+        };
+        assert_eq!(phase.end_us, end, "{}", phase.name);
     }
     assert_eq!(watch.starts, watch.stops);
 }
@@ -1207,13 +1267,53 @@ fn a_cut_between_phases_stops_the_live_tenure_and_names_a_failed_stop() {
     assert_eq!(refused.ran.cut, Some(Cut::new("clock; stop stop-driver")));
     assert_eq!((refused.starts, refused.stops), (2, 2));
 
-    let far = Plan {
-        saturation_s: u64::MAX,
-        ..plan()
+    let with_span = |name: &str, seconds: u64| {
+        let base = Plan {
+            population: 9,
+            ..plan()
+        };
+        match name {
+            "saturation_s" => Plan {
+                saturation_s: seconds,
+                ..base
+            },
+            "restart_span_s" => Plan {
+                restart_span_s: seconds,
+                ..base
+            },
+            _ => Plan {
+                refill_cap_s: seconds,
+                ..base
+            },
+        }
     };
-    let spanned = watched(&far, TAPE, &Scratch::new(), Faults::default());
-    assert_eq!(cut_of(&spanned.ran), Some("a span past the clock"));
-    assert_eq!((spanned.starts, spanned.stops), (2, 2));
+    let far = with_span("saturation_s", u64::MAX / SECOND_US);
+    let far = Plan {
+        population: 8,
+        ..far
+    };
+    let summed = watched(&far, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(cut_of(&summed.ran), Some("a span past the clock"));
+    assert_eq!((summed.starts, summed.stops), (2, 2));
+    let (_, _, begun) = form(summed.ran.samples.text());
+    assert_eq!(names(&begun), PHASES[..3]);
+    assert!(begun[2].end_us.is_none() && begun[2].rows.is_empty());
+
+    for name in ["saturation_s", "restart_span_s", "refill_cap_s"] {
+        let far = with_span(name, u64::MAX / SECOND_US + 1);
+        let scratch = Scratch::new();
+        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        let spanned = watched(&far, TAPE, &scratch, Faults::default());
+        let named = format!("{name}: a span past the clock");
+        assert_eq!(cut_of(&spanned.ran), Some(named.as_str()));
+        assert_eq!((spanned.starts, spanned.stops), (0, 0));
+        assert!(spanned.log.is_empty() && spanned.ran.opens.is_empty());
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner.as_deref(), Some("stands\n"));
+        let far = with_span(name, u64::MAX / SECOND_US);
+        let edge = watched(&far, TAPE, &Scratch::new(), Faults::default());
+        assert_eq!(cut_of(&edge.ran), Some("tape"), "{name}");
+    }
 }
 
 #[test]
@@ -1483,6 +1583,30 @@ fn the_runner_stamps_a_get_with_the_reading_between_the_poll_and_the_settling() 
 }
 
 #[test]
+fn a_saturation_that_stalls_behind_its_first_get_ends_at_its_cutoff() {
+    let mut plan = plan();
+    plan.shape.concurrency = 1;
+    let whole = watched(&plan, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(whole.ran.cut, None);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let first = &phases[2].rows[0];
+    let stalled = Faults {
+        jump: Some((reading_of(&whole, first.end_us) + 1, SECOND_US)),
+        ..Faults::default()
+    };
+    let watch = watched(&plan, TAPE, &Scratch::new(), stalled);
+    assert_eq!(watch.ran.cut, None);
+    let (_, _, ran) = form(watch.ran.samples.text());
+    assert_eq!(names(&ran), PHASES);
+    let saturation = &ran[2];
+    let cutoff = saturation.begin_us + plan.saturation_s * SECOND_US;
+    assert_eq!(saturation.rows, std::slice::from_ref(first));
+    assert!(first.end_us < cutoff);
+    assert_eq!(saturation.end_us, Some(cutoff));
+    assert_eq!(watch.starts, watch.stops);
+}
+
+#[test]
 fn command_us_is_the_reading_just_ahead_of_the_open_s_first_attach() {
     for (plan, tape) in [(plan(), TAPE), (planned(200_000), WARM_TAPE)] {
         let watch = watched(&plan, tape, &Scratch::new(), Faults::default());
@@ -1580,6 +1704,36 @@ fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_a
 }
 
 #[test]
+fn an_open_refused_for_its_shape_names_the_code_and_the_reason_in_the_run_s_cut() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let calls = whole.caps;
+    assert!(calls >= 2, "a zeroing and an open each read the capacity");
+    let wide = plan().shape.bytes + 4096;
+    let mut cuts = Vec::new();
+    for call in 1..=calls {
+        let other = Faults {
+            other_cap_at: Some(call),
+            ..Faults::default()
+        };
+        let watch = watched(&plan(), TAPE, &Scratch::new(), other);
+        assert_eq!(watch.starts, watch.stops, "call {call}");
+        let cut = cut_of(&watch.ran).unwrap().to_owned();
+        if let Some(last) = watch
+            .ran
+            .opens
+            .last()
+            .filter(|last| last.open == Opened::Refused)
+        {
+            assert_eq!(last.reason_code, "shape");
+            assert_eq!(last.reason, Some(format!("capacity {wide}")));
+            assert_eq!(cut, format!("open refused shape capacity {wide}"));
+            cuts.push(call);
+        }
+    }
+    assert!(!cuts.is_empty(), "an open read the other capacity");
+}
+
+#[test]
 fn a_plan_with_a_class_of_no_body_is_refused_ahead_of_its_tape() {
     for class in [0, 1] {
         let mut plan = Plan {
@@ -1644,6 +1798,34 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
         let owner = state::read(scratch.path(), state::OWNER).unwrap();
         assert_eq!(owner.as_deref(), Some("stands\n"));
         assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+    }
+}
+
+#[test]
+fn an_opening_line_behind_a_phase_s_end_grows_no_text() {
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let longest = (u64::MAX - 1, Some(u64::MAX));
+    for (next, (begin_us, command_us)) in [("saturation", longest), ("steady", (2, None))] {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "r").unwrap();
+        samples.begin("load", 1, None).unwrap();
+        for key in 0..1_000 {
+            let row = Sample {
+                intended_us: 1,
+                start_us: 1,
+                end_us: 2,
+                op: super::ops::Op::Fill,
+                key,
+                bytes: 4096,
+                outcome: super::ops::Outcome::Acked,
+            };
+            samples.take(row).unwrap();
+        }
+        samples.end(3).unwrap();
+        let (room, written) = (samples.text_capacity(), samples.text().len());
+        samples.begin(next, begin_us, command_us).unwrap();
+        assert_eq!(samples.text_capacity(), room, "{next}");
+        assert!(samples.text().len() > written);
     }
 }
 
@@ -1964,7 +2146,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert!(whole.writes[0] > 1, "a prefix of several writes");
 
     let second_write = Faults {
-        jump: Some((4, late)),
+        jump: Some((5, late)),
         ..Faults::default()
     };
     let cut = watched(&limited, TAPE, &Scratch::new(), second_write);
@@ -1994,7 +2176,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     let zeroing = reading_of(&whole, phases[3].end_us.unwrap()) + 1;
     let scratch = Scratch::new();
     let refill_write = Faults {
-        jump: Some((zeroing + 3, late)),
+        jump: Some((zeroing + 4, late)),
         ..Faults::default()
     };
     let cut = watched(&limited, TAPE, &scratch, refill_write);
@@ -2038,6 +2220,18 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
         assert_eq!(cut.log.len() as u64, reading, "reading {reading}");
         assert_eq!((cut.starts, cut.attached), (cut.stops, false));
         let (_, _, begun) = form(cut.ran.samples.text());
-        assert!(begun.len() <= phases.len(), "reading {reading}");
+        let opened = |phase: &&Phase| {
+            let opening = phase.command_us.unwrap_or(phase.begin_us);
+            reading_of(&whole, opening) < reading
+        };
+        let expected = phases.iter().filter(opened).count();
+        assert_eq!(begun.len(), expected, "reading {reading}");
+        for (cut, whole) in begun.iter().zip(&phases) {
+            let same = (cut.name == whole.name, cut.begin_us == whole.begin_us);
+            assert_eq!(same, (true, true), "reading {reading}");
+            let closed = cut.end_us.is_none_or(|end| Some(end) == whole.end_us);
+            assert!(closed, "reading {reading}: {}", cut.name);
+            assert!(whole.rows.starts_with(&cut.rows), "reading {reading}");
+        }
     }
 }

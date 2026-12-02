@@ -14,8 +14,8 @@ use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
-    IMAGE_BYTES, Output, Tools, Unpinned, anonymous, imaged, memory_file, relayed, sha256_of,
-    sha256_through, taped, tool, turn,
+    IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, memory_file, relayed,
+    sha256_of, sha256_through, taped, tool, turn, watched,
 };
 
 fn staged(scratch: &Scratch) -> Vec<String> {
@@ -119,13 +119,25 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         turn(named, Err(fault()), running(), true),
         refused("its output: PermissionDenied")
     );
-    for output in [Output::Quiet, Output::Staged] {
-        assert_eq!(
-            turn(named, Ok(output), Err(fault()), true),
-            refused("its wait: PermissionDenied")
-        );
+    for output in [
+        Ok(Output::Quiet),
+        Ok(Output::Staged),
+        Ok(Output::Over),
+        Err(fault()),
+    ] {
+        for timely in [true, false] {
+            assert_eq!(
+                turn(
+                    named,
+                    output.as_ref().map_err(|_| fault()).copied(),
+                    Err(fault()),
+                    timely
+                ),
+                refused("its wait: PermissionDenied")
+            );
+        }
     }
-    for waited in [running(), ended(0), Err(fault())] {
+    for waited in [running(), ended(0)] {
         let over = refused("printed more than 9 bytes");
         assert_eq!(turn(named, Ok(Output::Over), waited, false), over);
     }
@@ -149,6 +161,79 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
             refused("unfinished at the limit")
         );
     }
+}
+
+struct Scripted {
+    waits: std::collections::VecDeque<io::Result<Option<ExitStatus>>>,
+    calls: Vec<&'static str>,
+}
+
+impl Scripted {
+    fn new(waits: impl IntoIterator<Item = io::Result<Option<ExitStatus>>>) -> Self {
+        Self {
+            waits: waits.into_iter().collect(),
+            calls: Vec::new(),
+        }
+    }
+}
+
+impl Watched for Scripted {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.calls.push("try_wait");
+        self.waits.pop_front().expect("a reading for each turn")
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.calls.push("kill");
+        Ok(())
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.calls.push("wait");
+        Ok(ExitStatus::from_raw(libc::SIGKILL))
+    }
+}
+
+#[test]
+fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
+    let lost = || io::Error::from_raw_os_error(libc::ECHILD);
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let named = ("cell-out", 9);
+    let unwaited = Err(format!("cell-out: its wait: {:?}", lost().kind()));
+    let outputs: [fn() -> io::Result<Output>; 4] = [
+        || Ok(Output::Quiet),
+        || Ok(Output::Staged),
+        || Ok(Output::Over),
+        || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+    ];
+    for output in outputs {
+        for timely in [true, false] {
+            let mut child = Scripted::new([Err(lost())]);
+            let ended = watched(named, &mut child, output, || timely);
+            assert_eq!(ended, unwaited, "{:?} {timely}", output());
+            assert_eq!(child.calls, ["try_wait"], "{:?} {timely}", output());
+        }
+    }
+    let mut child = Scripted::new([running(), running(), Err(lost())]);
+    let ended = watched(named, &mut child, || Ok(Output::Quiet), || true);
+    assert_eq!(ended, unwaited);
+    assert_eq!(child.calls, ["try_wait"; 3]);
+
+    let ends = [
+        (outputs[0], false, "unfinished at the limit"),
+        (outputs[2], true, "printed more than 9 bytes"),
+        (outputs[3], true, "its output: PermissionDenied"),
+    ];
+    for (output, timely, text) in ends {
+        let mut child = Scripted::new([running()]);
+        let ended = watched(named, &mut child, output, || timely);
+        assert_eq!(ended, Err(format!("cell-out: {text}")));
+        assert_eq!(child.calls, ["try_wait", "kill", "wait"], "{text}");
+    }
+    let mut child = Scripted::new([running(), Ok(Some(ExitStatus::from_raw(3 << 8)))]);
+    let ended = watched(named, &mut child, || Ok(Output::Quiet), || true);
+    assert_eq!(ended, Ok(3));
+    assert_eq!(child.calls, ["try_wait"; 2]);
 }
 
 #[test]

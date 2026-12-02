@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 16 |
 | Status | DRAFT |
-| Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. |
+| Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` reads; `{oncall}` and `{approver}` change the cap. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3) |
 | Execution ownership | `{oncall}` executes. |
-| Verification | By the branch taken. A cap raise (step 3): `census-refused-full` and `census-cap-below-shards` stop; the shard rows move from `NoCandidate` with `CensusFull` to `Enrolling` or `Protected`, or to another blocker that the full census had masked: any blocker the plan names once the census no longer stops the shard, such as `Placement`, `Headroom`, `DeviceFailureHold`, `PerHostCap`, `AttachClosed`, `ControlPlaneUnavailable` or `NoEligibleHost` (`fn choose` in `failover/zone_loop/plan.rs`), which is that blocker's reading and no failure of the raise. Each goes to its own procedure: `AttachClosed` to [RB-attach-slots](RB-attach-slots.md), `DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold), `ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md), and every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A cap kept below the shard count by choice (step 4): the recorded decision, `cap_below` reading non-null and `census-cap-below-shards` still firing, and each shard past the cap reading a named state with its owner entry `serving` unless its need is fresh. |
+| Verification | By the branch taken. A cap raise (step 3): `census-refused-full` and `census-cap-below-shards` stop; the shard rows move from `NoCandidate` with `CensusFull` to `Enrolling` or `Protected`, or to another blocker that the full census had masked, which is that blocker's reading and no failure of the raise. The plan names two kinds of blocker once the census no longer stops the shard. The enrollment names one of its own: `Placement`, `Headroom`, `DeviceFailureHold`, `PerHostCap`, `AttachClosed`, `ControlPlaneUnavailable` or `NoEligibleHost` (`Zone::enroll` and `Zone::choose` in `failover/zone_loop/plan.rs`). Each goes to its own procedure: `AttachClosed` to [RB-attach-slots](RB-attach-slots.md), `DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold), `ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md), and every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A row that reads `Enrolling` with no blocker of the enrollment's own, or `Protected`, can show the shard's host-side blocker, which `CensusFull` stood ahead of: `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect` (`Zone::assess` and `Zone::host_side`). None of the four is an observation: `RestartHeld` goes to [RB-unknown-write](RB-unknown-write.md), `DeviceFailureHold` to RB-hold-device as above, and `RecordedHolderHold` and `SelfSuspect` each to the procedure step 3's Deviation opens for it. A `Protected` row whose owner reads lost while its named standby is short of a quorum reads that standby's `SelfSuspect` or else `QuorumUnreachable` in place of the host-side blocker (`Zone::protected_blocker`); `QuorumUnreachable` is no observation either and goes to the procedure step 3's Deviation opens for it. A cap kept below the shard count by choice (step 4): the recorded decision, `cap_below` reading non-null and `census-cap-below-shards` still firing, and each shard past the cap reading a named state with its owner entry `serving` unless its need is fresh. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `census-refused-full`, `census-cap-below-shards`, `census-near-cap` (ticket). |
 | Evidence | `status.json` before and after, the configuration versions, in `{evidence_store}`. |
@@ -53,6 +53,13 @@
   (`failover/zone_loop/plan.rs`). So does a standby re-reservation that the tick leaves out because that fresh
   need took the in-flight unit or the start credit it needed, when the tick releases its entry. Both read
   `Enrolling` in phase `Unreserved` with `CensusFull`, ahead of the shard's host-side blocker.
+- A row prints one blocker: the enrollment's own or, where the enrollment names none, the shard's host-side
+  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The host-side blocker is
+  `RestartHeld` for a held restart, else `RecordedHolderHold` or `DeviceFailureHold` by the owner's entry, else
+  the named standby's `SelfSuspect` (`Zone::host_side`). `CensusFull` is the enrollment's own, so a full census
+  hides the host-side blocker of each shard it stops, and the row shows it once the enrollment goes on with no
+  blocker of its own. A `Protected` row prints it as well, unless the owner reads lost with the standby short of
+  a quorum: that row reads the standby's `SelfSuspect` or `QuorumUnreachable` (`Zone::protected_blocker`).
 
 ### Step 1: Read the census
 
@@ -222,7 +229,21 @@
   [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
   is older than the file's last modification, or reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start.
+  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
+  opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
+  itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
+  no failure of the raise and no observation: open its procedure. `RestartHeld`, a restart of the shard held on an
+  attempt bump of unknown outcome: [RB-unknown-write](RB-unknown-write.md), whose entry conditions name the blocker.
+  `RecordedHolderHold`, an owner entry that withdrew for a recorded holder or holds on a restart refused
+  `recorded-holder` outside its lineage arm: [a recorded-holder hold](RB-blocker.md#a-recorded-holder-hold).
+  `SelfSuspect`, a named standby that suspects itself while the owner reads other than live or reports itself
+  unhealthy: [a host that suspects itself](RB-blocker.md#a-host-that-suspects-itself). `DeviceFailureHold`, an
+  owner entry held on its device: [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold). `QuorumUnreachable`
+  on a `Protected` row, which stands there in place of the host-side blocker: the loop reads the owner lost, and
+  the shard's named standby, which can be the host the raise admitted, can draw probers from fewer than two
+  partitions (`Zone::protected_blocker`, which reads that standby's `SelfSuspect` ahead of it):
+  [a lost owner whose standby cannot gather a quorum](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap

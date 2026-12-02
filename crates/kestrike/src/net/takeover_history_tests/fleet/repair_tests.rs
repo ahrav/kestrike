@@ -140,6 +140,46 @@ fn a_store_write_of_a_settled_zone_fails_the_fixpoint_rule_and_the_quiet_sibling
     );
 }
 
+/// Control: the slot move of `Config::slot_moved` leaves the profile's plant due. The move commits inside loop 0's
+/// first designation after the loss, ahead of the round on which every shard reads settled, so each settled plant
+/// falls due after it: the census write and the create request are each made once, counted by the loop actuation's
+/// fold, and fail LOOP-FIXPOINT by its rule text in a run whose slot moved.
+#[test]
+fn a_settled_write_and_a_settled_call_after_a_moved_slot_fail_the_fixpoint_rule() {
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let written = planted(Config::slot_moved(1), Plant::SettledWrite, 0);
+    assert!(written.recon.slot_moved.is_some(), "the slot moved");
+    let writes = written.recon.after_settle.map(|(writes, _)| writes);
+    assert_eq!(writes, Some(1), "the plant's census write");
+    assert_eq!(hosts::expected(&written).rule(), Some(fixpoint));
+    let called = planted(Config::slot_moved(1), Plant::SettledCall, 0);
+    assert!(called.recon.slot_moved.is_some(), "the slot moved");
+    assert_eq!(called.recon.after_settle, Some((0, 1)), "the plant's call");
+    assert_eq!(hosts::expected(&called).rule(), Some(fixpoint));
+}
+
+/// Control: the slot move of `Config::slot_moved` leaves the loss-evidence plant due. The plant waits until the
+/// takeover of its lost host's shard has swept, which falls after the move's commit inside loop 0's first designation
+/// after the loss. The zone double then lists s0's volume in state `error` with no volume lost by the injector, the
+/// production replacement makes one volume with one create call and flips s0 to it, and fleet oracle F2 fails by its
+/// host-loss rule at shard 1, which the summary line's credit names, in a run whose slot moved.
+#[test]
+fn a_host_loss_reported_as_volume_loss_after_a_moved_slot_fails_host_loss_keeps_volume() {
+    let rule = "a host loss changed a shard's generation or provisioned a volume";
+    let report = planted(Config::slot_moved(1), Plant::LossEvidence, 0);
+    assert!(report.recon.slot_moved.is_some(), "the slot moved");
+    let volumes = &report.volumes;
+    assert!(volumes.lost.is_empty(), "the injector lost no volume");
+    let replaced = (volumes.calls, volumes.made, volumes.flipped);
+    assert_eq!(replaced, (1, 1, 1), "the plant's replacement");
+    let failed = Verdict::Fail(rule, "shard 1".to_owned());
+    assert_eq!(report.verdicts.keeps_volume, failed);
+    let credit = format!("credit FAIL [{rule}] at shard 1");
+    assert!(report.summary().contains(&credit), "{}", report.summary());
+    let provisioned = Verdict::Fail(hosts::PROVISIONED, "1 create calls".to_owned());
+    assert_eq!(hosts::expected(&report), provisioned);
+}
+
 /// Control: every reconciler actor down once the fixpoint count started counts no tick, so the settle run ends with
 /// its fixpoint witness unrun.
 #[test]
@@ -531,7 +571,11 @@ fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_reco
 /// zone host hold on every tick, and reconciler 1's, on the tick after each of reconciler 0's, reports neither. The log
 /// keeps each reconciler's latest cap warning and hold count apart: reconciler 0 reads (5, 6) and one more held tick a
 /// round up to [`reconcile::RETIRE_TICKS`], reconciler 1 reads none and zero, and the longest hold of any reconciler
-/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`.
+/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`. Reconciler 1
+/// then reports both for three ticks: it reads the warning and three held ticks, and the longest hold stays
+/// reconciler 0's count, which a sum of the two counts exceeds. One tick of reconciler 0 that reports neither then
+/// removes its warning and returns its count to zero, while reconciler 1 keeps its warning and its three ticks, now
+/// the longest hold.
 #[test]
 fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() {
     use crate::failover::zone_loop::config::CapBelowShards;
@@ -582,11 +626,36 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
         .map(|round| 2 * round)
         .collect();
     assert_eq!(log.zone_held_rounds, rounds);
+
+    let later = 2 * u64::from(held);
+    for round in later..later + 3 {
+        log.cap_below_by(1, &warned);
+        log.held_by(1, &warned, round);
+    }
+    let counts = |log: &reconcile::ReconLog| {
+        let each = [log.held_ticks_of(0), log.held_ticks_of(1)];
+        (each, log.held_ticks())
+    };
+    assert_eq!(counts(&log), ([held, 3], held), "the longer of two holds");
+
+    log.cap_below_by(0, &quiet);
+    log.held_by(0, &quiet, later + 3);
+    let warnings = (log.cap_below_of(0), log.cap_below_of(1));
+    assert_eq!(warnings, (None, Some((5, 6))), "a warning that cleared");
+    assert_eq!(counts(&log), ([0, 3], 3), "a hold that ended");
 }
 
+/// The rounds since the hosts started past which [`stalled_on_reconciler_1`] stops its run of the exhausted-attach
+/// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
+/// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
+/// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
+/// the first round past this bound.
+const ALONE_HORIZON: u64 = 200;
+
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
-/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run stops stalled at its
-/// settle, and the report is the fleet's as the stall left it.
+/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
+/// stalled at its settle in the first round past [`ALONE_HORIZON`], and the report is the fleet's as the stall left
+/// it.
 fn stalled_on_reconciler_1(mut config: Config) -> Report {
     config.shape.reconcilers = 2;
     let mut draws = Draws::record(config.root);
@@ -595,15 +664,17 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
     let mut stalled = None;
     let report = fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.reconcilers[0].status = reconcile::Status::Down { until: u64::MAX };
+        fleet.horizon = ALONE_HORIZON;
         match fleet.run_hosts(live, slots) {
             Err(Stopped::Stalled(stall)) => {
-                stalled = Some(stall.waited);
+                stalled = Some((stall.waited, stall.round - fleet.host_start));
                 Ok(())
             }
             other => other,
         }
     });
-    assert_eq!(stalled, Some("the host scenario's settle"));
+    let past = ("the host scenario's settle", ALONE_HORIZON + 1);
+    assert_eq!(stalled, Some(past), "the stall and its round");
     report.expect("the stalled fleet's report")
 }
 
@@ -3061,7 +3132,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         ("rerun-and-retake-controls", 1, |root| {
             let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
-            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
             super::restarting_tests::rerun_and_retake_controls_on(root)
         }),

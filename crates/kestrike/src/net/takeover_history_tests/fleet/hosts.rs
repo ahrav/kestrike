@@ -251,10 +251,13 @@ pub(crate) enum Scenario {
     Cycles,
     /// s3's volume holds the metadata prefix of an earlier build's layout under a whole `0x8003` root, and its record
     /// names the boot checkpoint when `warm` and no checkpoint otherwise. The boot restart of s3 refuses the volume's
-    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once the loop's status names
-    /// the request, the operator serves it through RB-retirement exit B ([`Action::Retire`]): a spare on the named
-    /// standby's host, the flip to it and the refused volume's retirement, after which the standby's fresh activation
-    /// formats the spare and serves s3 from a cold start.
+    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once that process raised its
+    /// request (the cell's count of flip requests), the operator serves it through RB-retirement exit B
+    /// ([`Action::Retire`]): a spare on the named standby's host, the flip to it and the refused volume's retirement,
+    /// after which the standby's fresh activation formats the spare and serves s3 from a cold start. The operator
+    /// reads the host's request and not the zone loop's status: the fleet publishes no entry for a bring-up that
+    /// parked with `Retire`, so the loop names no blocker for s3, and no run of this scenario exercises the loop's
+    /// reading of a `foreign-format` entry, which `failover::zone_loop`'s survey test holds.
     EarlierFormat {
         warm: bool,
     },
@@ -739,7 +742,7 @@ impl Scenario {
             ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
             Self::Cycles => verdict != "untouched shards",
-            Self::Wave { .. } | Self::WaveCase(_) => {
+            Self::Wave { .. } | Self::WaveCase(_) | Self::EarlierFormat { .. } => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
             Self::PlannedHandoff | Self::PlannedHandoffEnded | Self::HandoffFault(_) => {
@@ -2574,14 +2577,23 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)]
         }
         Scenario::EarlierFormat { .. } => {
-            // The operator served s3's request, and the named standby's fresh activation of the spare activated.
+            // The operator served s3's request, and one tenure started the spare cold, on the named standby's host:
+            // the shard's first recovery is on that host, under a tenure the activation log names there. The earlier
+            // volume serves no tenure, so the first recovery is that of the first tenure that served the spare, the
+            // tenure the cold start counts (`Fleet::risen`). The activation log alone names a bring-up that started,
+            // before its load.
             let shard = FAULTED as u32 + 1;
             let standby = report.shards[FAULTED].standby;
             let served = (volumes.served_retirements.iter())
                 .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
-            let activated =
-                (report.shards[FAULTED].activated.iter()).any(|&(_, host)| host == standby);
-            vec![(served, RETIREMENT), (served && activated, SPARE_SERVED)]
+            let cold = volumes.cold.contains(&shard);
+            let activated = &report.shards[FAULTED].activated;
+            let recovered = (report.shards[FAULTED].recoveries.first())
+                .is_some_and(|r| r.host == standby && activated.contains(&(r.tenure, r.host)));
+            vec![
+                (served, RETIREMENT),
+                (served && cold && recovered, SPARE_SERVED),
+            ]
         }
         Scenario::Racing => vec![
             (recon.condition >= 1, CONDITION),
@@ -4632,7 +4644,8 @@ impl<'c> Fleet<'c> {
     /// refusal ([`Fleet::recurred`]) with no start round of an earlier entry ([`Fleet::rerun_starts`]); the next
     /// incarnation of an activation's hold (`Held::activation`), whichever kind it reports, is the activation's
     /// retry ([`Fleet::fresh_due`]) while the record names the installed replacement active and the member's host
-    /// owner, and a restart otherwise. The process and device holds belong to the incarnation that returned
+    /// owner, as every version committed since the hold's boundary did ([`Fleet::fresh_unbroken`]), and a restart
+    /// otherwise. The process and device holds belong to the incarnation that returned
     /// `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a
     /// retry).
     pub(super) fn rerun_held(&mut self, at: usize) {
@@ -4644,13 +4657,16 @@ impl<'c> Fleet<'c> {
         let record = self.record_now(at);
         for (member, activation) in held {
             // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
-            // record names that replacement active and the member's host owner. An activation's hold stands only
-            // over the replacement its activation installed: a replacement's first activation sets the placement's
-            // volume and clears the cell's holds.
+            // record names that replacement active and the member's host owner and no version since the hold's
+            // boundary named another owner: a marker behind such a version stands for no retry
+            // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
+            // replacement its activation installed: a replacement's first activation sets the placement's volume
+            // and clears the cell's holds.
             let volume = self.cells[at].placement.volume;
             let fresh = activation
                 && record.active == volume
-                && self.member_of(record.owner) == Some(member);
+                && self.member_of(record.owner) == Some(member)
+                && self.fresh_unbroken(at, member);
             if fresh {
                 self.mark_fresh(at, (ended, volume, member));
                 continue;
@@ -5227,8 +5243,9 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge. `after_loss` arms the plants of
-    /// a recovery after a crash or a host loss; `dropped` records whether that fault dropped a live tenure.
+    /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge, and once the hosts started, the
+    /// sweep's row (`HostLog::sweeps`). `after_loss` arms the plants of a recovery after a crash or a host loss;
+    /// `dropped` records whether that fault dropped a live tenure.
     pub(super) fn recovered(
         &mut self,
         live: &mut Live<'_>,
@@ -5288,7 +5305,9 @@ impl<'c> Fleet<'c> {
                     self.cells[at].unserved.push((tenure, n));
                 }
             }
-            if self.host_start > 0 {
+            // The hosts started once the fleet holds them, in whatever round that was: a fleet started before its
+            // first round counts its rounds from zero.
+            if !self.hosts.is_empty() {
                 let shard = self.cells[at].placement.shard.get();
                 (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }

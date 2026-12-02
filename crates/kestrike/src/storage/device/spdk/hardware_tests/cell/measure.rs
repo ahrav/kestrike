@@ -16,7 +16,7 @@ use super::device::{
 use super::inputs::{Inputs, USAGE, Workload};
 use super::owner::{Shape, recover_store};
 use super::phases::{Plan, Ran, five_phases};
-use super::record::{Binding, Ended, Provenance, Released, ended, identity};
+use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, ended, identity};
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
@@ -649,7 +649,10 @@ pub(crate) fn custody_ended<T>(
         (Ok((ran, Stopped::Unproven(what))), Err(error)) => {
             Ok((ran, Stopped::Unproven(format!("{what}; {error}"))))
         }
-        (Ok((ran, _)), Err(error)) => Ok((ran, Stopped::Unfinished(error))),
+        (Ok((ran, Stopped::Unfinished(what))), Err(error)) => {
+            Ok((ran, Stopped::Unfinished(format!("{what}; {error}"))))
+        }
+        (Ok((ran, Stopped::Clean)), Err(error)) => Ok((ran, Stopped::Unfinished(error))),
         (Err(refused), Err(error)) => Err(format!("{refused}; {error}")),
     }
 }
@@ -693,7 +696,7 @@ pub(crate) fn tenures<T>(
     if !inside(clock_us(), of.limit_us) {
         return Err("the limit passed ahead of the first tenure".to_owned());
     }
-    let (lock, env) = bound(of.state, of.binding).map_err(|refused| refused.code)?;
+    let (lock, env) = bound(of.state, of.binding, of.boot).map_err(|refused| refused.code)?;
     let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(joined(why, unbound(env)));
@@ -1013,7 +1016,7 @@ pub(crate) fn guarded(
     let lines = judge()?;
     match inside(clock(), limit_us) {
         true => Ok(lines),
-        false => Err("the judge ended past the limit".to_owned()),
+        false => Err(JUDGE_LATE.to_owned()),
     }
 }
 
@@ -1112,6 +1115,7 @@ fn owned(state: &Path, entry: &Path) -> bool {
         state::OWNER,
         "mappings",
         "bind.lock",
+        binding::HANDOFF,
     ];
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
@@ -1310,11 +1314,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
-            let same = tools.unchanged();
-            if same.is_err() {
-                let _ = state::remove(&inputs.state, MEASURES);
-            }
-            same.map(|()| lines)
+            tools.unchanged().map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)
     };
