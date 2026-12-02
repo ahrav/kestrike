@@ -121,9 +121,11 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 - Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
   the start checkout, the adapted file in a later tree) and the closure listing. Whoever starts a measured run
   records the tree's lock digest beside the executable's; the command's own `RECORD` holds the executable's.
-- Each `--no-run` build prints the path of the test executable. The measured run is that executable's ignored
-  case `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable's SHA-256 identifies the
-  build in a run's record.
+- Each `--no-run` build prints the path of its test executable. The `--release` test executable of each form
+  is the one a measured run starts, by its ignored case
+  `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable built with the lane's values
+  is the one whose plain cases run with the checks on. The executable's SHA-256 identifies the build in a
+  run's record.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   `measure::measure` alone. The test files of `cell/` name the binding file's own items, so the same text
   runs over either form.

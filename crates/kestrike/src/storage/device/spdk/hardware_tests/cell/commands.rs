@@ -14,7 +14,7 @@ use super::exercise::{
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, admit, bind, clock_us,
+    Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, Untenured, admit, bind, clock_us,
     custody_begun, custody_ended, marked, regular, release, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
@@ -443,11 +443,11 @@ pub(crate) fn entered(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(),
 }
 
 /// `taken` can return a took publication error after `custody_begun` succeeds.
-pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), String> {
+pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), Untenured> {
     custody_begun(dir, boot, early)?;
     let took = took_record(ordinal, boot);
     state::publish(dir, &record_name("took", ordinal), took.as_bytes())
-        .map_err(|error| format!("the took record: {:?}", error.kind()))
+        .map_err(|error| Untenured::Refused(format!("the took record: {:?}", error.kind())))
 }
 
 fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
@@ -492,20 +492,26 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     drop(lock);
     let (mut lock, env) = match bound(dir, &binding, &boot) {
         Ok(bound) => bound,
-        Err(refused) => {
-            noted(&refusal(&refused.code));
-            if let (false, Ok(lock)) = (refused.code == "lock", OwnerLock::acquire(dir)) {
+        Err(Untenured::Marked(why)) => {
+            eprintln!("cell: {why}");
+            noted(&refusal("custody"));
+            return false;
+        }
+        Err(Untenured::Refused(code)) => {
+            noted(&refusal(&code));
+            if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(dir)) {
                 handed(lock, false);
             }
             return false;
         }
     };
-    if let Err(why) = taken(dir, ordinal, &boot, no_iommu_allowed()) {
-        eprintln!("cell: {why}");
+    if let Err(refused) = taken(dir, ordinal, &boot, no_iommu_allowed()) {
+        eprintln!("cell: {}", refused.why());
         noted(&refusal("custody"));
-        match unbound(env) {
-            Ok(()) => handed(lock, false),
-            Err(unfinished) => eprintln!("cell: {unfinished}"),
+        match (unbound(env), refused) {
+            (Ok(()), Untenured::Refused(_)) => handed(lock, false),
+            (Ok(()), Untenured::Marked(_)) => drop(lock),
+            (Err(unfinished), _) => eprintln!("cell: {unfinished}"),
         }
         return false;
     }

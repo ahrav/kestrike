@@ -788,7 +788,11 @@ fn a_measures_mark_behind_a_failed_start_stays() {
     let dir = scratch.path();
     super::measure::mark(dir, BOOT).unwrap();
     started(dir, 1);
-    assert!(taken(dir, 1, BOOT, true).is_err());
+    let refused = taken(dir, 1, BOOT, true).unwrap_err();
+    assert!(
+        matches!(&refused, super::measure::Untenured::Marked(why) if why.contains("reboot the host")),
+        "{refused:?}"
+    );
     assert!(!dir.join(super::exercise::record_name("took", 1)).exists());
     assert!(!refused_cleared(dir, 1, Some(BOOT.to_owned())));
     assert!(custody_held(dir, BOOT));
