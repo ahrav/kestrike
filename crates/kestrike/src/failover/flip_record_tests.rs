@@ -5,16 +5,23 @@
 //! volume and owner are the spare's, with `E = 0`, no spare, no standby, no checkpoint, cut 0 and the empty
 //! ancestry, and the input's shard, `B`, `C_page` and namespace. The refusals follow: `NoSpare` without a
 //! spare and for a spare that is the active volume, `GenerationExhausted` at g = 2^32 - 2 and 2^32 - 1, a
-//! flip from 2^32 - 3 to 2^32 - 2, and `NoSpare` when both refusals apply. The store half writes the same
-//! populated record, flips it through `Client::flip` and reads that value back from the store. The last test
-//! flips the fixture's plain record, which has nothing to clear, and shows that the populated input differs
-//! from it in every field the flip clears.
+//! flip from 2^32 - 3 to 2^32 - 2, and `NoSpare` when both refusals apply. The record `at` builds at each of
+//! those generations is one the shard record's decode returns: the populated record with its checkpoint and its
+//! ancestry suffix in a session of its own generation, and at 2^32 - 1, where no session activates, the
+//! fixture's plain record. A record whose spare is the active volume, at any generation here, is not one decode
+//! returns: decode refuses such a spare, and `flipped` refuses it by its own comparison of the two volumes. The
+//! store half writes the populated record, flips it through `Client::flip` and reads that value back from the
+//! store; a flip of the flipped record, which names no spare, refuses with the stored record and its version
+//! unchanged and without a store request. The last test flips the fixture's plain record, which has nothing to
+//! clear, and shows that the populated input differs from it in every field the flip clears.
 
 use super::flip::{FlipRefusal, flipped};
-use super::records::{Ancestry, Host, NamedCheckpoint, Reach, ShardRecord, Suffix, VolumeId};
+use super::records::{
+    Ancestry, Host, NamedCheckpoint, Reach, Record, ShardRecord, Suffix, VolumeId,
+};
 use crate::net::ownership::ShardGeneration;
-use crate::storage::store::sim::Shared;
-use crate::storage::store::{Key, StoreError};
+use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::{Key, Store, StoreError, Unavailable};
 use crate::storage::store_tests::{OWNER, SPARE, client, record, shard, stored};
 
 /// A host that is neither the fixture's owner nor its spare's host.
@@ -24,17 +31,18 @@ fn generation(value: u64) -> ShardGeneration {
     ShardGeneration::new(value).unwrap()
 }
 
-/// The fixture record with a value in every field a flip clears: `E = 1`, a standby, a named checkpoint of the
-/// record's own generation, a nonzero cut and one ancestry suffix.
-fn populated() -> ShardRecord {
-    let base = record();
+/// The fixture record at generation `g` with a value in every field a flip clears: `E = 1`, a standby, a named
+/// checkpoint, a nonzero cut and one ancestry suffix. The checkpoint and the suffix carry the session of `g`'s
+/// first attempt, as the record's decode requires of a suffix.
+fn populated_at(g: u64) -> ShardRecord {
     let named = NamedCheckpoint {
         slot: 1,
-        session: (base.generation.get() << 32) | 2,
+        session: (g << 32) | 2,
         capture: 1,
         units: 4,
     };
     ShardRecord {
+        generation: generation(g),
         attempts: 1,
         checkpoint: Some(named),
         cut: 9,
@@ -46,8 +54,13 @@ fn populated() -> ShardRecord {
         }])
         .unwrap(),
         standby: Some(Host::new(STANDBY).unwrap()),
-        ..base
+        ..record()
     }
+}
+
+/// The populated record at the fixture's generation.
+fn populated() -> ShardRecord {
+    populated_at(record().generation.get())
 }
 
 /// The record expected of a flip of `read` to the spare `(volume, host)`, every field written out.
@@ -108,11 +121,26 @@ fn a_flip_of_a_populated_record_writes_the_next_generation_with_every_tenure_fie
 #[test]
 fn a_flip_refuses_no_spare_before_an_exhausted_generation() {
     let last = u64::from(u32::MAX);
-    let at = |g: u64| ShardRecord {
-        generation: generation(g),
-        ..populated()
+    // No session activates at generation 2^32 - 1, so the record there is the fixture's plain one, with `E = 0`
+    // and no checkpoint or ancestry.
+    let at = |g: u64| {
+        if g == last {
+            ShardRecord {
+                generation: generation(last),
+                ..record()
+            }
+        } else {
+            populated_at(g)
+        }
     };
     let spare = populated().spare.unwrap();
+    for g in [last - 2, last - 1, last] {
+        assert_eq!(
+            ShardRecord::decode(&at(g).encode()),
+            Ok(at(g)),
+            "premise: the record at g = {g} is one the shard record's decode returns"
+        );
+    }
 
     let none = ShardRecord {
         spare: None,
@@ -180,7 +208,7 @@ fn a_flip_through_the_client_leaves_the_flipped_record_in_the_store() {
     let read_value = populated();
     let spare = read_value.spare.unwrap();
     // Everything the store and its clients hold is read into values before the first assertion.
-    let (before, flip, after, refusal) = {
+    let (before, flip, after, refusal, settled, armed, pending) = {
         let store = Shared::new();
         let mut reconciler = client(&store);
         reconciler.create_shard(read_value).unwrap();
@@ -189,18 +217,24 @@ fn a_flip_through_the_client_leaves_the_flipped_record_in_the_store() {
         let flip = reconciler
             .flip(&read)
             .map(|flipped| (flipped.shard(), flipped.generation()));
-        let after = stored(&store).1;
-        // The flipped record names no spare, so a second flip of it refuses before any request.
+        let after = stored(&store);
+        // The flipped record names no spare, so a flip of it refuses before any request. `settled` is the store
+        // behind that refusal. The flip then runs again under a scheduled unavailable arm, which the next store
+        // request takes, so the read behind it returns `Unavailable` only when the flip issued none.
         let again = reconciler.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         let refusal = reconciler.flip(&again).err();
-        (before, flip, after, refusal)
+        let settled = stored(&store);
+        store.schedule(Arm::Unavailable);
+        let armed = reconciler.flip(&again).err();
+        let pending = store.clone().read(&Key::Shard(shard()));
+        (before, flip, after, refusal, settled, armed, pending)
     };
     assert_eq!(
         before, read_value,
         "premise: the store holds the populated record"
     );
     assert_eq!(
-        after,
+        after.1,
         expected(&read_value, spare),
         "Client::flip leaves flipped's record in the store"
     );
@@ -213,6 +247,20 @@ fn a_flip_through_the_client_leaves_the_flipped_record_in_the_store() {
         refusal,
         Some(StoreError::Flip(FlipRefusal::NoSpare)),
         "the flipped record names no spare"
+    );
+    assert_eq!(
+        settled, after,
+        "the refused flip leaves the stored record and its version as they were"
+    );
+    assert_eq!(
+        armed,
+        Some(StoreError::Flip(FlipRefusal::NoSpare)),
+        "the flipped record names no spare under a scheduled arm"
+    );
+    assert_eq!(
+        pending,
+        Err(Unavailable),
+        "the refused flip issued no request: the scheduled arm is still pending"
     );
 }
 

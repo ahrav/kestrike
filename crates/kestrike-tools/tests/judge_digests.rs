@@ -33,9 +33,10 @@ enum Form {
     Traversal,
     /// `read` gives `None` for each path of a declared module, or for an include's target.
     Absent,
+    Undecided,
 }
 
-const FORMS: [Form; 10] = [
+const FORMS: [Form; 11] = [
     Form::Unread,
     Form::Body,
     Form::Cfg,
@@ -46,6 +47,7 @@ const FORMS: [Form; 10] = [
     Form::Module,
     Form::Traversal,
     Form::Absent,
+    Form::Undecided,
 ];
 
 type Guards = Vec<(Range<usize>, Form)>;
@@ -84,6 +86,10 @@ impl fmt::Display for Refusal {
                  judge's directory and back into it"
             }
             Form::Absent => "no file stands at the declared module's paths or the include's target",
+            Form::Undecided => {
+                "an include or a `mod` stands beside a `#[cfg(test)]` or `#[test]` element whose end \
+                 the walk does not decide"
+            }
         };
         write!(f, "{}:{}: {reason}", self.file, self.line)
     }
@@ -257,7 +263,11 @@ impl<'a> Walk<'a> {
         group.get(at + 1).is_some_and(|&next| self.is(next, "!"))
     }
 
-    fn item_end(&self, group: &[usize], mut at: usize) -> usize {
+    /// `item_end` gives the end of the element whose outer attributes start at `at`, and whether that end
+    /// is decided: a `;` of `group`, the closing brace of the body of an item that an item keyword opens,
+    /// or the brace group of a macro invocation `name! { ... }` that starts the element where no token
+    /// that continues an expression follows that group.
+    fn item_end(&self, group: &[usize], mut at: usize) -> (usize, bool) {
         while at < group.len() {
             if self.outer(group, at) {
                 at += 2;
@@ -287,10 +297,44 @@ impl<'a> Walk<'a> {
             && group
                 .get(first + 1)
                 .is_none_or(|&next| self.bracket(next) != Some(Bracket::Brace));
+        let mut word = first;
+        while group.get(word).is_some_and(|&index| {
+            ["const", "async", "unsafe", "safe", "extern"]
+                .iter()
+                .any(|name| self.is(index, name))
+                || self.string(index).is_some()
+        }) {
+            word += 1;
+        }
+        let keyword = opens(
+            &[
+                "fn",
+                "impl",
+                "struct",
+                "enum",
+                "union",
+                "trait",
+                "mod",
+                "macro_rules",
+            ],
+            word,
+        ) || (group[first..word]
+            .iter()
+            .any(|&index| self.is(index, "extern"))
+            && group
+                .get(word)
+                .is_some_and(|&body| self.bracket(body) == Some(Bracket::Brace)));
+        let invoked = group
+            .get(at)
+            .is_some_and(|&name| matches!(self.kind(name), Kind::Ident { .. }))
+            && group.get(at + 1).is_some_and(|&bang| self.is(bang, "!"))
+            && group
+                .get(at + 2)
+                .is_some_and(|&body| self.bracket(body) == Some(Bracket::Brace));
         let (mut angles, mut bounded) = (0usize, false);
         for (place, &index) in group.iter().enumerate().skip(at) {
             if self.is(index, ";") {
-                return self.range(index).end;
+                return (self.range(index).end, true);
             }
             if assigned {
                 continue;
@@ -298,12 +342,15 @@ impl<'a> Walk<'a> {
             if self.bracket(index) == Some(Bracket::Brace)
                 && !opens(
                     &[
-                        "else", "=", "=>", "in", ".", "?", "as", "+", "/", "%", "^", ">",
+                        "else", "=", "=>", "in", ".", "?", "as", "+", "/", "%", "^", ">", ",",
                     ],
                     place + 1,
                 )
             {
-                return self.range(index).end;
+                return (
+                    self.range(index).end,
+                    (keyword && angles == 0) || (invoked && place == at + 2),
+                );
             }
             if self.is(index, "<")
                 && place.checked_sub(1).is_some_and(|before| {
@@ -320,23 +367,34 @@ impl<'a> Walk<'a> {
                         self.range(group[before]).end == self.range(index).start
                     })
                 {
-                    return self.range(index).start;
+                    return (self.range(index).start, false);
                 }
                 angles -= angles.min(1);
             }
             bounded |= self.is(index, "where");
             if angles == 0 && !bounded && self.is(index, ",") {
-                return self.range(index).end;
+                return (self.range(index).end, false);
             }
         }
-        group
+        let end = group
             .last()
-            .map_or(self.text.len(), |&last| self.range(last).end)
+            .map_or(self.text.len(), |&last| self.range(last).end);
+        (end, false)
     }
 
-    fn skipped(&self) -> (Vec<Range<usize>>, Guards) {
-        let (mut tests, mut guards) = (Vec::new(), Vec::new());
+    /// `skipped` gives the ranges of the `#[cfg(test)]` and `#[test]` elements, the open spans and the
+    /// ranges of the elements under another `cfg` or a `cfg_attr`. An open span runs from a test element's
+    /// start to the end of its group, for a test element whose end is undecided or that starts inside a
+    /// list.
+    fn skipped(&self) -> (Vec<Range<usize>>, Vec<Range<usize>>, Guards) {
+        let (mut tests, mut open, mut guards) = (Vec::new(), Vec::new(), Vec::new());
         for group in self.siblings.values() {
+            let holder = group
+                .first()
+                .and_then(|&index| self.tokens.entries()[index].group());
+            let holder_end = holder.map_or(self.text.len(), |holder| self.range(holder).end);
+            let statements =
+                holder.is_none_or(|holder| self.bracket(holder) == Some(Bracket::Brace));
             for at in 0..group.len() {
                 if !self.outer(group, at) {
                     continue;
@@ -352,8 +410,22 @@ impl<'a> Walk<'a> {
                         break;
                     }
                 }
-                let range = self.range(group[first]).start..self.item_end(group, at);
+                let starts = statements
+                    && (first == 0 || {
+                        let before = group[first - 1];
+                        self.is(before, ";")
+                            || self.bracket(before) == Some(Bracket::Brace)
+                            || (self.bracket(before) == Some(Bracket::Square)
+                                && first >= 3
+                                && self.is(group[first - 2], "!")
+                                && self.is(group[first - 3], "#"))
+                    });
+                let (end, decided) = self.item_end(group, at);
+                let range = self.range(group[first]).start..end;
                 if self.cfg_test(brackets) {
+                    if !(starts && decided) {
+                        open.push(range.start..holder_end);
+                    }
                     tests.push(range);
                 } else if self.cfg_not_test(brackets) {
                 } else if self.attribute(brackets) == Some("cfg") {
@@ -364,17 +436,31 @@ impl<'a> Walk<'a> {
             }
         }
         tests.sort_unstable_by_key(|range| range.start);
+        open.retain(|span| {
+            !tests
+                .iter()
+                .any(|test| test.start < span.start && span.start < test.end)
+        });
         guards.sort_unstable_by_key(|(range, _)| range.start);
-        (tests, guards)
+        (tests, open, guards)
     }
 
     fn targets(&self) -> Result<Vec<Target>, (usize, Form)> {
-        let (tests, guards) = self.skipped();
+        let (tests, open, guards) = self.skipped();
         let (mut test, mut test_end) = (0, 0);
         let (mut guard, mut guard_end) = (0, None::<(usize, Form)>);
         let mut targets = Vec::new();
         for index in 0..self.tokens.entries().len() {
             let start = self.range(index).start;
+            if (self.is(index, "mod")
+                || (["include_str", "include_bytes", "include"]
+                    .iter()
+                    .any(|name| self.named(index, name))
+                    && self.bang(index)))
+                && open.iter().any(|span| span.contains(&start))
+            {
+                return Err((self.line(index), Form::Undecided));
+            }
             while let Some(range) = tests.get(test).filter(|range| range.start <= start) {
                 test_end = test_end.max(range.end);
                 test += 1;
@@ -403,6 +489,9 @@ impl<'a> Walk<'a> {
                 .filter(|(end, _)| start < *end)
                 .map(|(_, form)| form);
             if self.is(index, "mod") {
+                // A module under an enclosing element's other `cfg` counts as production;
+                // `the_hashed_set_is_the_production_set` reports its file where the name rule or
+                // `TEST_ONLY` leaves that file unhashed.
                 targets.push(self.module(index)?);
             } else if self.named(index, "include_str") || self.named(index, "include_bytes") {
                 if !self.bang(index) {
@@ -683,7 +772,8 @@ fn faults(
         } else if test_only.contains(&path.as_str()) {
             "take it off TEST_ONLY"
         } else {
-            "touch the file that declares it and build again, so the build script runs and hashes it"
+            "update the time of the declaring file with `touch` and build again; on a gate host the \
+             build directory of the tools crate is cleaned"
         };
         faults.push(format!(
             "{path}: the declarations reach it and the build script leaves it out; {fix}"
@@ -804,8 +894,8 @@ fn each_fault_names_the_change_that_puts_it_right() {
             format!("src/j/.gen/table_tests.rs: {reached}; {hidden}"),
             format!("src/j/.hidden.json: {reached}; {hidden}"),
             format!(
-                "src/j/late.rs: {reached}; touch the file that declares it and build again, so the \
-                 build script runs and hashes it"
+                "src/j/late.rs: {reached}; update the time of the declaring file with `touch` and \
+                 build again; on a gate host the build directory of the tools crate is cleaned"
             ),
             format!("src/j/moved.rs: {reached}; take it off TEST_ONLY"),
             format!("src/j/recorded_rows.json: {reached}; put it on PRODUCTION"),
@@ -1015,26 +1105,45 @@ const ROWS: &[Row] = &[
         control: None,
     },
     Row {
-        name: "an if let under cfg(test) ends at its block",
+        name: "an if let under cfg(test) beside an include",
         files: &[
             ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    if let Some(h) = HOOK.take() { h(); }\n    let rows = include_str!(\"rows_recorded.json\");\n}\n"),
+            ("rows_recorded.json", b""),
+        ],
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same if let without cfg(test)"),
+    },
+    Row {
+        name: "the same if let without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() {\n    if let Some(h) = HOOK.take() { h(); }\n    let rows = include_str!(\"rows_recorded.json\");\n}\n"),
             ("rows_recorded.json", b""),
         ],
         outcome: Ok(&["mod.rs", "rows_recorded.json"]),
         control: None,
     },
     Row {
-        name: "an if under cfg(test) ends behind its else",
+        name: "an if and its else under cfg(test) beside an include",
         files: &[
             ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    if a {} else if b {} else { include_str!(\"t.json\"); }\n    include_str!(\"a.json\");\n}\n"),
             ("a.json", b""),
             ("t.json", b""),
         ],
-        outcome: Ok(&["mod.rs", "a.json"]),
+        outcome: Err(("mod.rs", 3, Form::Undecided)),
+        control: Some("the same if and its else without cfg(test)"),
+    },
+    Row {
+        name: "the same if and its else without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() {\n    if a {} else if b {} else { include_str!(\"t.json\"); }\n    include_str!(\"a.json\");\n}\n"),
+            ("a.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.json", "t.json"]),
         control: None,
     },
     Row {
-        name: "a field and a match arm under cfg(test) end at their comma",
+        name: "a field and a match arm under cfg(test) beside includes",
         files: &[
             ("mod.rs", b"fn f(k: K) -> usize {\n    let s = S {\n        #[cfg(test)]\n        t: include_bytes!(\"t.bin\"),\n        p: include_bytes!(\"p.bin\"),\n    };\n    match k {\n        #[cfg(test)]\n        K::A => include_str!(\"t.json\").len(),\n        K::B => include_str!(\"p.json\").len(),\n    }\n}\n"),
             ("p.bin", b""),
@@ -1042,7 +1151,19 @@ const ROWS: &[Row] = &[
             ("t.bin", b""),
             ("t.json", b""),
         ],
-        outcome: Ok(&["mod.rs", "p.bin", "p.json"]),
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same field and match arm without cfg(test)"),
+    },
+    Row {
+        name: "the same field and match arm without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f(k: K) -> usize {\n    let s = S {\n        t: include_bytes!(\"t.bin\"),\n        p: include_bytes!(\"p.bin\"),\n    };\n    match k {\n        K::A => include_str!(\"t.json\").len(),\n        K::B => include_str!(\"p.json\").len(),\n    }\n}\n"),
+            ("p.bin", b""),
+            ("p.json", b""),
+            ("t.bin", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p.bin", "p.json", "t.bin", "t.json"]),
         control: None,
     },
     Row {
@@ -1303,7 +1424,7 @@ const ROWS: &[Row] = &[
         control: None,
     },
     Row {
-        name: "struct patterns of an if let, a match arm and a for under cfg(test)",
+        name: "struct patterns of an if let, a match arm and a for under cfg(test) beside includes",
         files: &[
             ("mod.rs", b"fn f(k: K) {\n    #[cfg(test)]\n    if let S { a } = k { include_str!(\"t.json\"); }\n    #[cfg(test)]\n    for S { a } in k { include_str!(\"u.json\"); }\n    match k {\n        #[cfg(test)]\n        K::A { a } => include_str!(\"v.json\").len(),\n        K::B => include_str!(\"p_recorded.json\").len(),\n    };\n    include_str!(\"q_recorded.json\");\n}\n"),
             ("p_recorded.json", b""),
@@ -1312,15 +1433,191 @@ const ROWS: &[Row] = &[
             ("u.json", b""),
             ("v.json", b""),
         ],
-        outcome: Ok(&["mod.rs", "p_recorded.json", "q_recorded.json"]),
+        outcome: Err(("mod.rs", 3, Form::Undecided)),
+        control: Some("the same struct patterns without cfg(test)"),
+    },
+    Row {
+        name: "the same struct patterns without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f(k: K) {\n    if let S { a } = k { include_str!(\"t.json\"); }\n    for S { a } in k { include_str!(\"u.json\"); }\n    match k {\n        K::A { a } => include_str!(\"v.json\").len(),\n        K::B => include_str!(\"p_recorded.json\").len(),\n    };\n    include_str!(\"q_recorded.json\");\n}\n"),
+            ("p_recorded.json", b""),
+            ("q_recorded.json", b""),
+            ("t.json", b""),
+            ("u.json", b""),
+            ("v.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json", "q_recorded.json", "t.json", "u.json", "v.json"]),
         control: None,
     },
     Row {
-        name: "a comparison in a match arm under cfg(test) ends the arm at its comma",
+        name: "a spaced comparison in a match arm under cfg(test) beside includes",
         files: &[
             ("mod.rs", b"fn f(k: u8) -> usize {\n    match k {\n        #[cfg(test)]\n        0 if k < 2 => include_str!(\"t.json\").len(),\n        _ => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
             ("p_recorded.json", b""),
             ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same spaced comparison without cfg(test)"),
+    },
+    Row {
+        name: "the same spaced comparison without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f(k: u8) -> usize {\n    match k {\n        0 if k < 2 => include_str!(\"t.json\").len(),\n        _ => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "an unspaced comparison in a test-only match arm ahead of a production arm that holds an include",
+        files: &[
+            ("mod.rs", b"fn f(k: u8) -> usize {\n    match k {\n        #[cfg(test)]\n        0 if k<2 => 1,\n        _ => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Err(("mod.rs", 5, Form::Undecided)),
+        control: Some("the same unspaced comparison without cfg(test)"),
+    },
+    Row {
+        name: "the same unspaced comparison without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f(k: u8) -> usize {\n    match k {\n        0 if k<2 => 1,\n        _ => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a braced match pattern followed by an if guard in a test-only arm",
+        files: &[
+            ("mod.rs", b"fn f(k: K) -> usize {\n    match k {\n        #[cfg(test)]\n        K::A { a } if a => include_str!(\"t.json\").len(),\n        K::B => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same braced pattern and if guard without cfg(test)"),
+    },
+    Row {
+        name: "the same braced pattern and if guard without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f(k: K) -> usize {\n    match k {\n        K::A { a } if a => include_str!(\"t.json\").len(),\n        K::B => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "a closure's parameters with a comma in a test-only field",
+        files: &[
+            ("mod.rs", b"fn f() -> S {\n    S {\n        #[cfg(test)]\n        t: |a: usize, b: usize| include_str!(\"t.json\").len() + a + b,\n        p: include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same closure's parameters without cfg(test)"),
+    },
+    Row {
+        name: "the same closure's parameters without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() -> S {\n    S {\n        t: |a: usize, b: usize| include_str!(\"t.json\").len() + a + b,\n        p: include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "a closure's last parameter under cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() -> usize {\n    let g = |a: usize, #[cfg(test)] b: usize| include_str!(\"p_recorded.json\").len() + a;\n    g(1)\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Undecided)),
+        control: Some("the same closure's last parameter without cfg(test)"),
+    },
+    Row {
+        name: "the same closure's last parameter without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() -> usize {\n    let g = |a: usize, b: usize| include_str!(\"p_recorded.json\").len() + a;\n    g(1)\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a test-only match arm whose group holds no include or mod",
+        files: &[
+            ("mod.rs", b"fn f(k: u8) -> usize {\n    let n = match k {\n        #[cfg(test)]\n        0 if k<2 => 1,\n        _ => 2,\n    };\n    n + include_str!(\"p_recorded.json\").len()\n}\nmod a;\n"),
+            ("a.rs", b""),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs", "p_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a test-only match arm inside a test-only function",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn t(k: u8) -> usize {\n    match k {\n        #[cfg(test)]\n        0 => include_str!(\"t.json\").len(),\n        _ => 0,\n    }\n}\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a return and an expression statement under cfg(test) end at their semicolons",
+        files: &[
+            ("mod.rs", b"fn granted() -> bool {\n    #[cfg(test)]\n    return GRANTS.with(|grants| match grants.get() {\n        Some(0) => false,\n        _ => true,\n    });\n    #[cfg(not(test))]\n    include_str!(\"a_recorded.json\").is_empty()\n}\nimpl S {\n    fn read(&self) {\n        #[cfg(test)]\n        READS.lock().unwrap().push(include_str!(\"t.json\"));\n        include_str!(\"p_recorded.json\");\n    }\n}\n"),
+            ("a_recorded.json", b""),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json", "p_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a test-only thread_local! ahead of a mod line",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nthread_local! {\n    static GRANTS: u8 = 0;\n}\n#[cfg(test)]\n#[path = \"t_tests.rs\"]\nmod tests;\nmod a;\n"),
+            ("a.rs", b""),
+            ("t_tests.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a test-only macro invocation with a method call behind its brace group",
+        files: &[
+            ("mod.rs", b"fn f() -> usize {\n    #[cfg(test)]\n    m! { 1 }.len()\n        + include_str!(\"p_recorded.json\").len()\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same macro invocation and method call without cfg(test)"),
+    },
+    Row {
+        name: "the same macro invocation and method call without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() -> usize {\n    m! { 1 }.len()\n        + include_str!(\"p_recorded.json\").len()\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a test-only macro invocation named by a path",
+        files: &[
+            ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    std::thread_local! { static G: u8 = 0; }\n    include_str!(\"p_recorded.json\");\n}\n"),
+            ("p_recorded.json", b""),
+        ],
+        outcome: Err(("mod.rs", 4, Form::Undecided)),
+        control: Some("the same macro invocation named by a path without cfg(test)"),
+    },
+    Row {
+        name: "the same macro invocation named by a path without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() {\n    std::thread_local! { static G: u8 = 0; }\n    include_str!(\"p_recorded.json\");\n}\n"),
+            ("p_recorded.json", b""),
         ],
         outcome: Ok(&["mod.rs", "p_recorded.json"]),
         control: None,
@@ -1433,6 +1730,27 @@ const ROWS: &[Row] = &[
         control: None,
     },
     Row {
+        name: "plain spellings of an include, a path and cfg(test)",
+        files: &[
+            ("mod.rs", b"const A: &str = include_str!(\"a_recorded.json\");\n#[path = \"g.rs\"]\nmod x;\n#[cfg(test)]\nmod t;\n"),
+            ("a_recorded.json", b""),
+            ("g.rs", b""),
+            ("t.rs", b""),
+            ("x.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json", "g.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a module inside a function under a cfg that holds test among other predicates",
+        files: &[
+            ("mod.rs", b"#[cfg(all(test, unix))]\nfn f() {\n    #[path = \"h_tests.rs\"]\n    mod h;\n}\n"),
+            ("h_tests.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "h_tests.rs"]),
+        control: None,
+    },
+    Row {
         name: "a raw include!",
         files: &[("mod.rs", b"const A: &str = r#include!(\"a.rs\");\n"), ("a.rs", b"")],
         outcome: Err(("mod.rs", 1, Form::Include)),
@@ -1481,23 +1799,101 @@ const ROWS: &[Row] = &[
         control: Some("a module declared in a macro's body"),
     },
     Row {
-        name: "an inline const block under cfg(test) ends at its block",
+        name: "an inline const block under cfg(test) beside an include",
         files: &[
             ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    const { include_str!(\"t.json\") }\n    include_str!(\"a_recorded.json\");\n}\n"),
             ("a_recorded.json", b""),
             ("t.json", b""),
         ],
-        outcome: Ok(&["mod.rs", "a_recorded.json"]),
+        outcome: Err(("mod.rs", 3, Form::Undecided)),
+        control: Some("the same inline const block without cfg(test)"),
+    },
+    Row {
+        name: "the same inline const block without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f() {\n    const { include_str!(\"t.json\") }\n    include_str!(\"a_recorded.json\");\n}\n"),
+            ("a_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json", "t.json"]),
         control: None,
     },
     Row {
-        name: "a generic parameter under cfg(test) ends at the closing angle bracket",
+        name: "a generic parameter under cfg(test) beside an include",
         files: &[
             ("mod.rs", b"fn f<#[cfg(test)] T>() {\n    include_str!(\"a_recorded.json\");\n}\n"),
             ("a_recorded.json", b""),
         ],
+        outcome: Err(("mod.rs", 2, Form::Undecided)),
+        control: Some("the same generic parameter without cfg(test)"),
+    },
+    Row {
+        name: "the same generic parameter without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f<T>() {\n    include_str!(\"a_recorded.json\");\n}\n"),
+            ("a_recorded.json", b""),
+        ],
         outcome: Ok(&["mod.rs", "a_recorded.json"]),
         control: None,
+    },
+    Row {
+        name: "a generic parameter list with a space ahead of its closing angle bracket",
+        files: &[
+            ("mod.rs", b"fn f<#[cfg(test)] T >() {\n    include_str!(\"a_recorded.json\");\n}\n"),
+            ("a_recorded.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Undecided)),
+        control: Some("the same spaced generic parameter list without cfg(test)"),
+    },
+    Row {
+        name: "the same spaced generic parameter list without cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f<T >() {\n    include_str!(\"a_recorded.json\");\n}\n"),
+            ("a_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a braced const argument behind a spaced angle bracket of a test-only function",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn f() -> Pair <{1}, u8> { include_str!(\"t.json\"); loop {} }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Undecided)),
+        control: Some("a braced const argument of a test-only function"),
+    },
+    Row {
+        name: "a braced const argument of a test-only function",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn f() -> Pair<{1}, u8> { include_str!(\"t.json\"); loop {} }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a doc comment ahead of cfg(test) behind an item",
+        files: &[
+            ("mod.rs", b"mod b;\n/// t\n#[cfg(test)]\nfn t() { include_str!(\"t.json\"); }\nmod a;\n"),
+            ("a.rs", b""),
+            ("b.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs", "b.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a generic argument list with a space ahead of its opening angle bracket",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn t() -> HashMap <K, V> { include_str!(\"t.json\"); }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Undecided)),
+        control: Some("a comma inside angle brackets ends no item under cfg(test)"),
     },
     Row {
         name: "an inner allow heads a function body",
@@ -1639,4 +2035,29 @@ fn each_form_of_refusal_has_a_row_beside_a_control_that_walks() {
             (Ok(_), None) => {}
         }
     }
+}
+
+#[test]
+fn a_module_inside_a_gated_function_fails_the_case_by_its_name() {
+    let row = ROWS
+        .iter()
+        .find(|row| {
+            row.name
+                == "a module inside a function under a cfg that holds test among other predicates"
+        })
+        .expect("the row stands in ROWS");
+    let walked = production("j", &tree(row)).expect("the row walks");
+    let hashed: BTreeSet<String> = row
+        .files
+        .iter()
+        .map(|(file, _)| format!("src/j/{file}"))
+        .filter(|path| hashed_by_name(path))
+        .collect();
+    assert_eq!(
+        faults("j", &walked, &hashed, &[], &[]),
+        [
+            "src/j/h_tests.rs: the declarations reach it and the build script leaves it out; put it on \
+          PRODUCTION"
+        ]
+    );
 }

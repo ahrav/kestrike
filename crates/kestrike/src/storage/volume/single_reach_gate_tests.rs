@@ -11,7 +11,10 @@ use crate::storage::ServingAuthority;
 
 fn single_reach() -> (SimDisk, SimControl) {
     let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach(super::gate_fixture::own());
+    control.state_single_reach(
+        super::gate_fixture::own(),
+        crate::failover::records::Reach::Instance,
+    );
     (disk, control)
 }
 
@@ -78,7 +81,10 @@ fn a_single_reach_driver_over_root_slots_of_arbitrary_bytes_formats_as_over_zero
     let store = arbitrary_roots(ROOT_SEED);
     assert!(store.borrow()[..2 * 4096].iter().any(|&byte| byte != 0));
     let (disk, control) = over(&store);
-    control.state_single_reach(super::gate_fixture::own());
+    control.state_single_reach(
+        super::gate_fixture::own(),
+        crate::failover::records::Reach::Instance,
+    );
     passes_then_formats(disk, &control);
 }
 
@@ -393,7 +399,7 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         let _gated = gated();
         let (arena, storage) = (arena(), plain(2));
         let (disk, control) = device_with(7, BUFFER);
-        control.state_single_reach(stated);
+        control.state_single_reach(stated, crate::failover::records::Reach::Instance);
         let mut volume = attach_with(&storage, &arena, disk, authority);
         let stated = volume.table.single_reach().map(|reach| reach.own());
         let token = volume.serving_token().map(|token| (token.exhid, token.key));
@@ -736,7 +742,7 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
         let _gated = gated();
         let (arena, storage) = (arena(), plain(2));
         let (disk, control) = device_with(7, BUFFER);
-        control.state_single_reach(stated);
+        control.state_single_reach(stated, crate::failover::records::Reach::Instance);
         let mut volume = attach_with(&storage, &arena, disk, authority);
         if ends {
             control.set_gone();
@@ -822,7 +828,10 @@ fn a_single_reach_statement_is_judged_ahead_of_the_ungated_pass() {
     assert!(UNGATED.get(), "premise: the ungated pass holds");
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach(super::gate_fixture::foreign());
+    control.state_single_reach(
+        super::gate_fixture::foreign(),
+        crate::failover::records::Reach::Instance,
+    );
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture());
     ticks(&mut volume, &control, 8);
     assert_eq!(

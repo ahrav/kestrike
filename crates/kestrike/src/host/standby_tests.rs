@@ -1187,6 +1187,72 @@ fn a_named_standby_with_no_attach_entry_keeps_its_witness_until_it_enrolls() {
     assert!(stood.device == "unconnected" && commands(&registry).is_empty());
 }
 
+/// The named standby D has no attach entry in period 1, whose first call of the period signal returns before the
+/// period passed, so the wait takes that period's witness from the source and the period issues two role reads. The
+/// period-2 callback records D's attach before D enrolls its pair. In period 3 the role read shows the pair and D
+/// uses the witness its wait took in period 1, which the source no longer holds; its stale attempt count stops the
+/// takeover after the two step-1 reads. An arm that drops the taken witness at a role read with no enrolled pair
+/// issues the two role reads alone in period 3.
+#[test]
+fn a_named_standby_keeps_the_witness_its_wait_took_until_it_enrolls() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    designate(&store, Some(d_host()));
+    let target = Target::of(&shard_now(&store));
+    // Each call of the period signal that returns early advances the clock by its bound, so the witness never
+    // expires.
+    let stale = Revalidated {
+        target: Target {
+            attempts: target.attempts - 1,
+            ..target
+        },
+        until_us: u64::MAX,
+        ..witness_of(&store)
+    };
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let stood = stood(
+        &store,
+        &Standby {
+            slices: 1,
+            ..standby(d_host(), d_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            if period == 2 {
+                record_d(&store);
+            }
+            stop.store(period == 5, Ordering::Release);
+            (period == 1).then_some(stale)
+        },
+        &persist_d,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(
+        stood.period(1),
+        two_reads().repeat(2),
+        "the witness ends the first call, and no attach entry starts nothing"
+    );
+    assert_eq!(
+        stood.period(2),
+        [
+            two_reads().as_slice(),
+            &precondition(),
+            &[(true, Key::Volume(volume_id()))],
+            &precondition()[1..],
+        ]
+        .concat(),
+        "the enrollment and no takeover"
+    );
+    assert_eq!(
+        stood.period(3),
+        [two_reads(), step_one_reads()].concat(),
+        "the witness the wait took starts the takeover's step 1"
+    );
+    assert_eq!(stood.period(4), two_reads());
+    assert_eq!(stood.persists.len(), 1);
+    assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+}
+
 /// The named standby D holds an unenrolled live attach while the shard record names B owner, whose pair the volume
 /// record lacks, so `records_admit_standby` refuses and period 1 issues the two role reads and leaves its witness
 /// pending. The period-2 callback restores the owner and D enrolls its pair. In period 3 the role read shows the pair
@@ -2294,16 +2360,19 @@ fn a_single_reach_role_read_ends_the_arm_in_its_first_period_and_the_recovery_re
 
         let holder = holder_on(volume_id(), owner_host(), instance_of(owner_host()));
         let next = role(&mut client(&store), shard(), &holder).unwrap();
-        assert_eq!(next, Role::SingleReach, "{reach:?}");
+        assert_eq!(next, Role::Restart, "{reach:?}");
         let arena = arena_with(16, 9);
         let clock = Ticking::default();
         let pair = super::recover_tests::role_pair(next, &store);
         let disk = super::fencer_tests::host(&registry, pair, 1).0;
         let recovery = super::recover_tests::recovered(next, &store, disk, &arena, &clock);
         let (exit, device) = super::recover_tests::ended(recovery);
+        let stored = crate::failover::restart::tests::shard_now(&store);
         assert_eq!(
             exit,
-            Exit::Refused(super::Refusal::SingleReach),
+            Exit::Held {
+                recovery: crate::failover::retire::Target::of(&stored)
+            },
             "{reach:?}"
         );
         assert!(matches!(device, Release::Unconnected), "{reach:?}");
