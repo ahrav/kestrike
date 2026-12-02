@@ -106,11 +106,15 @@ fn rise_to_end(
         let label = shard_now(&world.store).1.label;
         label.is_some_and(|label| label.state == LabelState::Committed)
     };
-    let mut live_on_commit = false;
+    let mut sent_at_commit = None;
     for _ in 0..4_000 {
         let before = committed();
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
-        live_on_commit |= !before && committed() && rising == Rising::Live;
+        if !before && committed() {
+            sent_at_commit = Some(renewal.sent_at());
+        }
+        let live_on_commit =
+            rising == Rising::Live && sent_at_commit.is_some_and(|sent| renewal.sent_at() <= sent);
         if rising != Rising::Initializing {
             return Run {
                 rising,
@@ -378,7 +382,10 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
         );
         assert_eq!(shard_now(&world.store).1.label, None, "{case}");
         drop(unbrought);
-        assert!(renewal.enrolled().is_none(), "{case}: the read is not enrolled");
+        assert!(
+            renewal.enrolled().is_none(),
+            "{case}: the read is not enrolled"
+        );
     }
 }
 

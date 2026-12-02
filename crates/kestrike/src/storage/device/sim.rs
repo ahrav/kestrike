@@ -798,7 +798,7 @@ pub(crate) fn media(capacity: u64) -> Media {
 }
 
 /// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
-/// substitute from then on.
+/// substitute from then on. `with` must have `media`'s length.
 pub(crate) fn substitute(media: &Media, with: &Media) {
     if Rc::ptr_eq(media, with) {
         return;
