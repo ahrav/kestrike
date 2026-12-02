@@ -149,6 +149,9 @@ const OVERFLOW_LIMIT: u64 = 16;
 /// The kernel keeps at most 340 ranges for one namespace.
 const MAP_LINES: usize = 340;
 
+/// `admit` reads the base commit from the argument behind this option.
+const BASE_OPTION: &str = "--base";
+
 /// The kernel writes each line of [`MAP`] as 33 bytes: three numbers of ten columns, two spaces and a
 /// line feed.
 const MAP_LIMIT: u64 = 340 * 33;
@@ -335,7 +338,7 @@ fn checks_in(
         let based = base.filter(|_| *check == Check::Admit);
         let mut command = argv.join(" ");
         if let Some(base) = based {
-            command = format!("{command} --base {base}");
+            command = format!("{command} {BASE_OPTION} {base}");
         }
         let said = say(&format!("pre-push: {}: {command}", short(tip)));
         cancel::check().map_err(Ended::Cancelled)?;
@@ -359,7 +362,7 @@ fn checks_in(
         }
         started.args(args);
         if let Some(base) = based {
-            started.arg("--base").arg(argument(base));
+            started.arg(BASE_OPTION).arg(argument(base));
         }
         started.current_dir(tree).process_group(0);
         let unit = if row.tools_target {

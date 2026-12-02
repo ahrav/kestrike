@@ -939,10 +939,10 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 /// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
 /// file whose ignore spans are read in a batch, each line's batch read of the admission's script, and the
 /// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
-/// call finds one more Git command in the trace
-/// than the call before it, but for the call that follows the skipped-scan note, which finds the same
-/// count, and no Git command follows the last call. A Git read of this plan that the trace logs and no
-/// probe follows therefore fails the row, and the loop over the calls reaches each of those reads.
+/// call finds one more Git command in the trace than the call before it, but for the call that follows the
+/// skipped-scan note, which finds the same count, and no Git command follows the last call. A Git read of
+/// this plan that the trace logs and no probe follows therefore fails the row, and the loop over the calls
+/// reaches each of those reads.
 #[test]
 fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read() {
     use std::sync::atomic::Ordering;

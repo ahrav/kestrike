@@ -91,21 +91,35 @@ fn the_admission_names_the_merge_base_with_origin_main_where_it_stands() {
     let run = fx.push(&[(&tip, &merged)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), admitted(&ahead));
+    fx.clear();
+    let run = fx.push(&[(&merged, &head), (&merged, &first)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), admitted(&ahead));
+    fx.clear();
+    let run = fx.push(&[(&head, &first)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), admitted(&fx.base));
 }
 
 #[test]
 fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_takes_one() {
     let fx = Fixture::new();
     let untaught = fx.commit(&[("verification/obligations.json", "{}")]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    let single = fx.commit(&[(SCRIPT, &format!("{STUB}BASE = '--base'\n"))]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    let first = fx.commit(&[(SCRIPT, &taught())]);
     let run = fx.push(&[(&untaught, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), SELECTION);
-    fx.git(&["checkout", "-q", "--detach", &fx.base]);
-    let first = fx.commit(&[(SCRIPT, &taught())]);
     fx.clear();
     let run = fx.push(&[(&first, &untaught)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), admitted(&fx.base));
+    fx.clear();
+    let run = fx.push(&[(&single, &untaught)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), SELECTION);
     let root = fx.git(&["commit-tree", EMPTY_TREE, "-m", "an unrelated root"]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &root]);
     fx.clear();
@@ -152,6 +166,10 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
         let fx = Fixture::new();
         let t = fx.commit(&[(SCRIPT, &taught())]);
         let child = fx.commit(&[("notes.txt", "n\n")]);
+        let run = fx.push(&[(&t, &fx.base)]);
+        assert_eq!(run.code, Some(0), "{refused:?}: {}", run.stderr);
+        assert_eq!(fx.ran(), admitted(&fx.base), "{refused:?}");
+        fx.clear();
         if refused.is_empty() {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
             fx.git(&["update-ref", "refs/remotes/origin/main/child", &fx.base]);
@@ -174,4 +192,26 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
         assert_eq!(run.code, Some(0), "{refused:?}: {}", run.stderr);
         assert_eq!(fx.ran(), Vec::<String>::new(), "{refused:?}");
     }
+    let fx = Fixture::new();
+    let t = fx.commit(&[(SCRIPT, &taught())]);
+    let read = fx.logged(".batch");
+    fx.wrap_git_around(&format!(
+        "case \" $* \" in *' cat-file --batch '*) if [ -e '{}' ]; then {REFUSED}; fi; : > '{}';; esac",
+        read.display(),
+        read.display()
+    ));
+    let run = fx.push(&[(&t, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), admitted(&fx.base));
+    fx.clear();
+    std::fs::remove_file(&read).expect("the first batch read left its mark");
+    let run = fx.push(&[(&t, &fx.base), (&t, ZERO)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    let last = run.stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("pre-push: git cat-file --batch: fatal: refused by the stand-in"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
 }

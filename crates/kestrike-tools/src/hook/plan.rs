@@ -170,8 +170,8 @@ impl Plan {
 
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
-    /// line's later reads. A line whose checks hold `Check::Admit` reads the admission's base, in three Git
-    /// reads, before its pushed commits.
+    /// line's later reads. A line whose checks hold `Check::Admit` reads the admission's base, in up to
+    /// three Git reads, before its pushed commits.
     ///
     /// # Errors
     ///
@@ -200,7 +200,7 @@ impl Plan {
                 (checks, chaos_change(&paths))
             }
         };
-        let admitted = if checks.contains(&Check::Admit) {
+        let mut admitted = if checks.contains(&Check::Admit) {
             Some(admission_base(reads, &local)?)
         } else {
             None
@@ -229,13 +229,11 @@ impl Plan {
                     self.planned.last_mut().expect("a tip was just added")
                 }
             };
-        if let Some(base) = admitted
-            && !planned.contains(&Check::Admit)
-        {
-            *planned_base = base;
-        }
         for check in checks {
             if !planned.contains(&check) {
+                if check == Check::Admit {
+                    *planned_base = admitted.take().flatten();
+                }
                 planned.push(check);
             }
         }
