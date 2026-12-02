@@ -654,7 +654,7 @@ impl<K: Kernel> Binder<K> {
     /// driver before the bind's unbind write arrives gets no unbind, from
     /// the move or from the rollback, and the bind answers `Unrestored`. A
     /// move that completes while that write waits for the device's lock is
-    /// detached by it ([`Host::unbind_file`]); the bind then fails at its
+    /// detached by it (`Host::unbind_file`); the bind then fails at its
     /// `bind` step and restores the device. A record that
     /// outlives a refusal before any
     /// driver write blocks every later bind until `release` removes it, so

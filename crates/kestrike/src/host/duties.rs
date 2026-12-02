@@ -53,7 +53,7 @@
 //! The reclaim step follows each poll that read the volume record ([`Owner::owner_reclaim`]): on a `Continue`
 //! verdict the serving authority past its fencing boundary submits at most one ended-key preempt and returns the
 //! ended pairs to drop. The duties keep each pair of a host the same View's shard record names owner or standby, and
-//! every pair when that shard read failed ([`droppable`]). While no drop job is outstanding, the duties submit one
+//! every pair when that shard read failed (`droppable`). While no drop job is outstanding, the duties submit one
 //! [`Job::Drop`] of the pairs left, an exact-version replace of the viewed volume record, after the turn's other
 //! submissions. After a failed version
 //! condition, an unknown outcome or a refused submit, the next poll uses a fresh read to determine which pairs to
@@ -444,9 +444,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_at: u64,
     /// A suffix step holds the set on the lane.
     stepping: bool,
-    /// The signals of the last suffix step that sampled them, `None` until one did and after a step whose one try of
-    /// the capture mutex failed. A Publish that commits after that step clears the publication bit
-    /// ([`Duties::publication_settled`]).
+    /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
+    /// step that fails to acquire the capture mutex on its single try, whose storage or opened log belongs to a
+    /// different pair than the set, or whose read the set does not hold under `own`. A Publish that commits after
+    /// that step clears the publication bit ([`Duties::publication_settled`]).
     due: Option<SuffixDue>,
     /// The refusal of the last step adopted, `None` once a step committed.
     #[cfg(test)]
@@ -1460,7 +1461,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// The signals of the last suffix step, `None` until a step sampled them and for a step that sampled none. A
-    /// Publish that commits after that step clears the publication bit ([`Duties::publication_settled`]); the handoff
+    /// Publish that commits after that step clears the publication bit (`Duties::publication_settled`); the handoff
     /// bit stays as sampled.
     pub fn suffix_due(&self) -> Option<SuffixDue> {
         self.due

@@ -47,7 +47,7 @@ use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
 
 use super::IO_UNIT;
-use super::device::DeviceRange;
+use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::CaptureEntry;
@@ -406,6 +406,7 @@ pub struct StagedCheckpoint {
     checkpoint: Checkpoint,
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
+    write: BlockWrite,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -444,13 +445,13 @@ impl StagedCheckpoint {
     /// `Reserve` when no slot can be reserved, `Memory` when `budget` or the allocator cannot hold the units, `Encode`
     /// when an entry cannot be encoded.
     pub fn new(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         (checkpoint, entries): (Checkpoint, &[CaptureEntry]),
         budget: &EngineBudget,
     ) -> Result<Self, StageRefusal> {
         let counted = Counted::of(entries);
-        Self::stage(crc, possible, checkpoint, (entries, counted), budget)
+        Self::stage(seal, possible, checkpoint, (entries, counted), budget)
     }
 
     /// Builds the stage `reservation` holds a slot for from `cut`, the cut the reservation was taken over: checks
@@ -471,7 +472,7 @@ impl StagedCheckpoint {
     ///
     /// When `cut` holds another row count than the reservation was placed for.
     pub fn encode(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         reservation: Reservation,
         (cut, kept): (&Cut, &mut Units),
         budget: &EngineBudget,
@@ -487,10 +488,11 @@ impl StagedCheckpoint {
             slot_units,
             ..
         } = reservation;
-        match Self::encoded(crc, checkpoint, (cut, counted), (slot_units, budget), kept) {
+        match Self::encoded(seal, checkpoint, (cut, counted), (slot_units, budget), kept) {
             Ok((units, verified)) => Ok(Self {
                 checkpoint,
                 slot,
+                write: seal.1,
                 verified,
                 units,
                 exposed: false,
@@ -503,7 +505,7 @@ impl StagedCheckpoint {
     /// The units of `members` as checkpoint `checkpoint` in a slot of `slot_units` units, in the buffers of `kept`
     /// first, checked with the kept buffers against `budget`, and their unverified flags.
     fn encoded<M: Members + ?Sized>(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
         (slot_units, budget): (u32, &EngineBudget),
@@ -524,12 +526,11 @@ impl StagedCheckpoint {
                 return Err(StageRefusal::Memory);
             }
         }
-        let units = encode_counted(crc, checkpoint, (members, counted), slot_units, kept).map_err(
-            |refusal| match refusal {
+        let units = encode_counted(seal, checkpoint, (members, counted), slot_units, kept)
+            .map_err(|refusal| match refusal {
                 EncodeRefusal::Memory => StageRefusal::Memory,
                 refusal => StageRefusal::Encode(refusal),
-            },
-        )?;
+            })?;
         let mut verified = Vec::new();
         verified
             .try_reserve_exact(units.len())
@@ -539,7 +540,7 @@ impl StagedCheckpoint {
     }
 
     fn stage<M: Members + ?Sized>(
-        crc: Crc32c,
+        seal: (Crc32c, BlockWrite),
         possible: &mut PossiblyNamed,
         checkpoint: Checkpoint,
         (members, counted): (&M, Counted),
@@ -550,7 +551,7 @@ impl StagedCheckpoint {
             .placement(checkpoint, counted.rows)
             .map_err(StageRefusal::Reserve)?;
         let (units, verified) = Self::encoded(
-            crc,
+            seal,
             checkpoint,
             (members, counted),
             (slot_units, budget),
@@ -560,6 +561,7 @@ impl StagedCheckpoint {
         Ok(Self {
             checkpoint,
             slot,
+            write: seal.1,
             verified,
             units,
             exposed: false,
@@ -576,10 +578,26 @@ impl StagedCheckpoint {
         slot: u32,
         units: Vec<Box<[u8; UNIT_LEN]>>,
     ) -> Self {
+        let sealed = super::recovery::checkpoint::sectored_key(checkpoint.shard);
+        let atomic = key(checkpoint.shard);
+        let named = |unit: &[u8; UNIT_LEN]| match &unit[16..24] {
+            prefix if prefix == &sealed[..8] => Some(BlockWrite::Sealed),
+            prefix if prefix == &atomic[..8] => Some(BlockWrite::Atomic),
+            _ => None,
+        };
+        let first = units.first().and_then(|unit| named(unit));
+        for (at, unit) in units.iter().enumerate() {
+            assert_eq!(
+                named(unit),
+                first,
+                "unit {at} and unit 0 carry different key prefixes"
+            );
+        }
         possible.reserved = Some((slot, checkpoint));
         Self {
             checkpoint,
             slot,
+            write: first.unwrap_or(BlockWrite::Atomic),
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -589,6 +607,14 @@ impl StagedCheckpoint {
 
     pub fn slot(&self) -> u32 {
         self.slot
+    }
+
+    pub(crate) fn block_write(&self) -> BlockWrite {
+        self.write
+    }
+
+    pub(crate) fn tenure(&self) -> (Shard, u64) {
+        (self.checkpoint.shard, self.checkpoint.session)
     }
 
     /// The units, unit 0 first.
@@ -926,10 +952,15 @@ pub struct SuffixBounds {
 /// read and whether this call opened the log, false for a log already open or used: it stays closed while the record names no checkpoint, since restart and takeover
 /// refuse a suffix beside none, and while the floor is unsettled, the capture mutex is busy or `bounds.limits` are
 /// invalid, and a later call opens it over the same reservation.
+/// The log also stays closed, and the call returns the read with `false`, while `storage` returns `None` for its
+/// block-write verdict.
 ///
 /// # Errors
 ///
 /// The call returns the first [`WriteRefused`]; earlier writes remain committed and the log remains closed.
+///
+/// For a `read` that names a checkpoint and a `storage` that holds a verdict, the call returns `Tenure` when the
+/// set's shard and session differ from `storage.attached_pair()` or `possible` does not hold `read` under `own`.
 ///
 /// The store refuses the reservation with `Chain` while the record's chain is at its cap.
 /// `open_suffix` tries the capture mutex once to place the log.
@@ -943,8 +974,11 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
     bounds: SuffixBounds,
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
-    if read.value().checkpoint.is_none() {
+    if read.value().checkpoint.is_none() || storage.block_write().is_none() {
         return Ok((read, false));
+    }
+    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
+        return Err(WriteRefused::Tenure);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     let (shard, session) = possible.tenure;
@@ -998,9 +1032,12 @@ pub struct SuffixDue {
 /// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. A step whose one try of the capture mutex fails, on a held or poisoned
+/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
+/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
-/// signals. A log that never opened is sampled: the step writes nothing and returns `read` with the log's signals.
+/// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
+/// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
+/// another, the step writes nothing and returns `read` with `None` for the signals.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1008,12 +1045,20 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     storage: &super::Storage<P>,
     bounds: SuffixBounds,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
-    let floor = settled_floor(possible, read.value());
-    // A read outside the possible tenure preserves the log's inheritance flag.
-    let inherited = possible
-        .of_tenure(read.value())
-        .then(|| inherited(read.value(), possible.tenure.1));
+    let held = possible.holds(read.value(), own);
+    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
+    let floor = held
+        .then(|| settled_floor(possible, read.value()))
+        .flatten();
+    let inherited = held.then(|| inherited(read.value(), possible.tenure.1));
+    let tenure = possible.tenure;
     let state = storage.with_suffix(|log| {
+        // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
+        // step returns `read` with `None` for the signals.
+        let logged = log.tenure().is_none_or(|pair| pair == tenure);
+        if !logged || storage.attached_pair() != Some(tenure) {
+            return None;
+        }
         if let Some(inherited) = inherited {
             log.inherits(inherited);
         }
@@ -1026,19 +1071,19 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             handoff: log.handoff_due(bounds.margin),
             publication: log.publication_due(bounds.margin),
         };
-        (
+        Some((
             log.recorded(),
             extend.then_some(end),
             log.durable(),
             due,
             log.bound(),
-        )
+        ))
     });
-    let Ok((suffix, end, durable, due, bound)) = state else {
+    let Ok(Some((suffix, end, durable, due, bound))) = state else {
         return (Ok(read), None);
     };
     if suffix.session == 0 {
-        return (Ok(read), Some(due));
+        return (Ok(read), held.then_some(due));
     }
     let step = || -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
@@ -1074,7 +1119,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), Some(due))
+    (step(), held.then_some(due))
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling
@@ -1274,7 +1319,16 @@ impl SlotReader {
         limits: (LoadLimits, &EngineBudget),
         routing: (KeyHasher, usize),
     ) -> Result<Self, ReaderRefusal> {
-        Self::with_read_len(crc, layout, shard, named, reader, limits, routing, READ_LEN)
+        Self::with_read_len(
+            (crc, BlockWrite::Atomic),
+            layout,
+            shard,
+            named,
+            reader,
+            limits,
+            routing,
+            READ_LEN,
+        )
     }
 
     /// A reader of `named`'s slot under `layout` and of the suffixes of `ancestry` from `cut` for the reader session
@@ -1297,7 +1351,7 @@ impl SlotReader {
         reason = "the reader takes the record's manifest, the tenure's limits and the index routing it serves"
     )]
     pub fn with_read_len(
-        crc: Crc32c,
+        (crc, write): (Crc32c, BlockWrite),
         layout: &Layout,
         shard: Shard,
         (named, cut, ancestry): (NamedCheckpoint, u64, &[Suffix]),
@@ -1348,7 +1402,7 @@ impl SlotReader {
             capture: named.capture,
         };
         let decode = SlotDecode::new(
-            crc,
+            (crc, write),
             checkpoint,
             named.units,
             reader,

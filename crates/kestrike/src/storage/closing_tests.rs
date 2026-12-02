@@ -990,6 +990,9 @@ fn every_shared_accessor_refuses_while_finalizing() {
     let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
     ticks(&storage, &[Some(1)]);
     let id = publish(&storage, key(0x41), DEADLINE, &body(0x41));
+    let sealed = super::device::BlockWrite::Sealed;
+    storage.pool().journal_words().set_block_write(sealed);
+    assert_eq!(storage.block_write(), Some(sealed));
     storage.close();
     for _ in 0..6 {
         service_all(&storage);
@@ -1005,6 +1008,7 @@ fn every_shared_accessor_refuses_while_finalizing() {
     let calls = log.all().len();
 
     assert!(storage.root_descriptor().is_none());
+    assert!(storage.block_write().is_none());
     assert!(storage.pool_report().is_none());
     assert!(storage.root_placement().is_none());
     assert!(storage.slot_state(SlotIndex(0)).is_none());
@@ -1052,6 +1056,56 @@ fn every_shared_accessor_refuses_while_finalizing() {
     );
     assert_eq!(log.all().len(), calls);
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+}
+
+#[test]
+fn the_attached_pair_reads_and_sets_only_while_live() {
+    let shard = crate::net::ownership::Shard::new(7).unwrap();
+    let platform = TestPlatform::heap(PAGE);
+    let mut storage = storage_with(8, &index_config(&[8], (1, 1), 1), platform);
+    ticks(&storage, &[Some(1)]);
+    publish(&storage, key(0x41), DEADLINE, &body(0x41));
+    storage.set_attached_pair((shard, 9)).unwrap();
+    assert_eq!(storage.block_write(), None, "premise: no verdict stands");
+    assert_eq!(
+        storage.attached_pair(),
+        None,
+        "the pair reads behind the verdict"
+    );
+    storage
+        .set_block_write(super::device::BlockWrite::Sealed)
+        .unwrap();
+    assert_eq!(storage.attached_pair(), Some((shard, 9)));
+    storage.close();
+    for _ in 0..6 {
+        service_all(&storage);
+    }
+    let inspection = storage.registrations().len() + 1 + 1 + 8;
+    assert!(matches!(
+        storage.finalize(&mut WorkBudget::new(inspection + 1)),
+        Ok(Finalization::Closing(Progress { released: 1, .. }))
+    ));
+    assert_eq!(storage.phase(), Phase::Finalizing);
+    assert_eq!(storage.attached_pair(), None);
+    assert_eq!(
+        storage.set_attached_pair((shard, 11)),
+        Err(super::CaptureError::Closed)
+    );
+    let atomic = super::device::BlockWrite::Atomic;
+    assert_eq!(
+        storage.set_block_write(atomic),
+        Err(super::CaptureError::Closed)
+    );
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    assert_eq!(storage.attached_pair(), None);
+    assert_eq!(
+        storage.set_attached_pair((shard, 11)),
+        Err(super::CaptureError::Closed)
+    );
+    assert_eq!(
+        storage.set_block_write(atomic),
+        Err(super::CaptureError::Closed)
+    );
 }
 
 /// A busy shard gate during the index stage: the position is not decided,

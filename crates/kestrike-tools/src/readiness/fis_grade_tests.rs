@@ -6,6 +6,7 @@ use crate::hit_gate::Kind;
 use crate::json;
 use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
+use crate::readiness::documents_support::{self, text_of};
 use crate::readiness::inputs_support::{self, evidence};
 use crate::readiness::record_support::CONTEXT;
 
@@ -17,13 +18,6 @@ static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
     admitted(ROWS, CONTEXT, inputs_support::ROWS).unwrap_or_else(|why| panic!("{why}"))
 });
 
-fn text_of<'a>(head: &'a Object, key: &str) -> Option<&'a str> {
-    match head.get(key) {
-        Some(Value::String(found)) => found.to_str(),
-        _ => None,
-    }
-}
-
 fn head_of(document: &Object) -> Result<&Object, String> {
     match document.get("recorded") {
         Some(Value::Object(head)) => Ok(head),
@@ -34,35 +28,34 @@ fn head_of(document: &Object) -> Result<&Object, String> {
 }
 
 /// `admitted` returns the rows document when [`inputs_support::admitted`] admits it against
-/// `context`, and when `rows.recorded` names [`INPUTS_FILE`] with the SHA-256 of `inputs` and the
-/// commit `inputs.recorded` names, and its `commit`, `script` and `test` equal those of
-/// `inputs.recorded`.
+/// `context`, when `rows.recorded` names [`INPUTS_FILE`] with the SHA-256 of `inputs` and the
+/// commit `inputs.recorded` names, when its `commit`, `script` and `test` equal those of
+/// `inputs.recorded`, and when its `python`, `command` and `program` are UTF-8 texts.
 fn admitted(rows: &str, context: &str, inputs: &str) -> Result<Object, String> {
     let document = inputs_support::admitted(rows, context)?;
     let head = head_of(&document)?;
-    let inputs_document = match json::parse_unique(inputs) {
-        Ok(Value::Object(inputs_document)) => inputs_document,
-        other => {
-            return Err(format!(
-                "the inputs file's rows are an object, not {other:?}"
-            ));
-        }
-    };
+    let inputs_document = documents_support::object(inputs)?;
     let inputs_head = head_of(&inputs_document)?;
     let inputs_digest = python::hexdigest(inputs.as_bytes());
+    let inputs_text = |key: &str| text_of(inputs_head.get(key));
     for (key, expected) in [
         ("inputs", Some(INPUTS_FILE)),
         ("inputs_sha256", Some(inputs_digest.as_str())),
-        ("inputs_commit", text_of(inputs_head, "commit")),
-        ("commit", text_of(inputs_head, "commit")),
-        ("script", text_of(inputs_head, "script")),
-        ("test", text_of(inputs_head, "test")),
+        ("inputs_commit", inputs_text("commit")),
+        ("commit", inputs_text("commit")),
+        ("script", inputs_text("script")),
+        ("test", inputs_text("test")),
     ] {
-        if expected.is_none() || text_of(head, key) != expected {
+        if expected.is_none() || text_of(head.get(key)) != expected {
             return Err(format!(
                 "the rows file names another {key}: {:?}",
                 head.get(key)
             ));
+        }
+    }
+    for key in ["python", "command", "program"] {
+        if text_of(head.get(key)).is_none() {
+            return Err(format!("the rows file holds no {key} in UTF-8"));
         }
     }
     Ok(document)
@@ -137,8 +130,8 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
 /// raised; for a `KeyError` that names a text key, the fault's sentence names that key.
 fn assert_row(row: &Value) {
     let found = outcome(row);
-    let written = written(row);
-    let expected = members(&written);
+    let recorded = written(row);
+    let expected = members(&recorded);
     let named = name(row);
     match (expected.get("value"), expected.get("fault")) {
         (Some(value), None) => assert_eq!(
@@ -230,8 +223,6 @@ fn the_rows_name_their_recorded_inputs_and_interpreter() {
     assert!(refused.contains("context_sha256"), "{refused}");
 }
 
-/// When the test changes or removes a checked member of the rows' head, `admitted` returns an
-/// error naming that member.
 #[test]
 fn each_member_of_the_rows_head_is_checked() {
     let keys = [
@@ -249,18 +240,27 @@ fn each_member_of_the_rows_head_is_checked() {
         "program",
     ];
     for key in keys {
-        let other = if matches!(key, "python" | "command" | "program") {
-            String::new()
+        let texts = matches!(key, "python" | "command" | "program");
+        let other = if texts {
+            Text::new()
         } else {
-            "f".repeat(40)
+            Text::from("f".repeat(40).as_str())
         };
-        for removed in [false, true] {
+        let surrogate = Text::from_code_points([0xD800]).expect("a lone surrogate");
+        let changes = if texts {
+            vec![Some(other), None, Some(surrogate)]
+        } else {
+            vec![Some(other), None]
+        };
+        for change in changes {
             let mut document = DOCUMENT.clone();
             let mut head = head().clone();
-            if removed {
-                head.remove(key);
-            } else {
-                head.insert(key, Value::String(Text::from(other.as_str())));
+            let removed = change.is_none();
+            match change {
+                Some(found) => head.insert(key, Value::String(found)),
+                None => {
+                    head.remove(key);
+                }
             }
             document.insert("recorded", Value::Object(head));
             let rows = json::line(&Value::Object(document));
@@ -278,9 +278,9 @@ fn each_member_of_the_rows_head_is_checked() {
 #[test]
 fn the_rows_hold_each_function_s_recorded_count() {
     let counts = [
-        ("fis_grade", 206),
-        ("held_doubts", 82),
-        ("witnessed", 60),
+        ("fis_grade", 217),
+        ("held_doubts", 85),
+        ("witnessed", 66),
         ("lane_events", 52),
         ("failed_injection", 12),
     ];
@@ -354,9 +354,9 @@ fn the_passing_episode_verifies() {
     );
 }
 
-/// The case's 26 windows through the adapter: two witnessed windows verify and 24 withhold the
-/// grade, and for each window the library's `lane_events` gives, from the lane section the
-/// adapter read, the `observed` events of the evidence it graded.
+/// Of the case's 26 `fis_grade` rows, two grade `VERIFIED` and 24 `UNVERIFIED`. For each of its 26
+/// `lane_events` rows, `lane_events` returns the recorded events from the row's lane section, and
+/// they equal the `observed` events of the `fis_grade` row the row names under `graded`.
 #[test]
 fn a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses() {
     let case =
@@ -385,11 +385,10 @@ fn a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesse
     assert_eq!(events.len(), 26);
     for row in events {
         assert_row(row);
-        let graded = row_named(string(field(row, "graded")).to_str().expect("a row name"));
-        let ev = episode(field(graded, "ev"));
-        let extracted = lane_events(&section(field(row, "section"))).expect("a lane section");
+        let paired = row_named(string(field(row, "graded")).to_str().expect("a row name"));
+        let ev = episode(field(paired, "ev"));
         assert_eq!(
-            json::line(&Value::Array(extracted)),
+            json::line(value_of(row)),
             json::line(field(&ev, "observed")),
             "{}",
             name(row)
@@ -443,8 +442,8 @@ fn each_evidence_verdict_maps_to_its_grade_on_an_episode() {
     assert_eq!(found, expected);
 }
 
-/// A failed injection or an invalid episode grades `MISSING` through the judge with a lane
-/// receipt and without one, and through the adapter without one.
+/// The three cases' `fis_grade` rows, recorded from the judge's calls with a lane receipt and
+/// without one and from the adapter's call without one, each grade `MISSING`.
 #[test]
 fn a_failed_injection_grades_missing_with_and_without_a_lane() {
     for case in [
@@ -521,4 +520,146 @@ fn an_unassigned_code_point_in_a_reason_is_written_as_it_is() {
         json::line(field(control, "expected"))
     );
     assert_row(control);
+}
+
+fn parsed(text: &str) -> Value {
+    json::parse(text).unwrap_or_else(|why| panic!("{text}: {why:?}"))
+}
+
+fn set(value: &mut Value, key: &str, member: Value) {
+    let Value::Object(found) = value else {
+        panic!("{key} is set on an object");
+    };
+    found.insert(key, member);
+}
+
+fn doubts_over(observed: Value) -> Result<Vec<Text>, Refusal> {
+    let mut ev = episode(&Value::Array(Vec::new()));
+    set(&mut ev, "observed", observed);
+    held_doubts(field(&ev, "episode"), &ev)
+}
+
+#[test]
+fn the_faults_of_observed_and_of_a_section_name_what_they_read() {
+    let event = Text::from("an observed event is no object");
+    for observed in [r#""t""#, r#"{"k": 1}"#, r#"["t"]"#] {
+        let refusal = doubts_over(parsed(observed)).expect_err(observed);
+        assert_eq!(refusal.kind(), Kind::Fault, "{observed}");
+        assert_eq!(refusal.sentence(), &event, "{observed}");
+    }
+    let list = Text::from("the evidence's observed events are no list");
+    for observed in ["5", "true", "null"] {
+        let refusal = doubts_over(parsed(observed)).expect_err(observed);
+        assert_eq!(refusal.sentence(), &list, "{observed}");
+    }
+    let unwitnessed =
+        Text::from("names a fault window its lane receipt's observed events do not witness");
+    for observed in [r#""""#, "{}"] {
+        assert_eq!(
+            doubts_over(parsed(observed)).expect(observed),
+            std::slice::from_ref(&unwitnessed),
+            "{observed}"
+        );
+    }
+    let lane = lane_events(&Value::Null).expect_err("a lane section of null");
+    assert_eq!(
+        lane.sentence(),
+        &Text::from("the lane receipt's section is no object")
+    );
+    let section = Text::from("the episode's section is no object");
+    let ev = episode(&Value::Array(Vec::new()));
+    let mut no_section = ev.clone();
+    set(&mut no_section, "episode", Value::Null);
+    for refusal in [
+        failed_injection(&Value::Null).expect_err("failed_injection"),
+        witnessed(&Value::Null, &[]).expect_err("witnessed"),
+        held_doubts(&Value::Null, &ev).expect_err("held_doubts"),
+        fis_grade(Some(&no_section), &Text::from("c".repeat(40).as_str())).expect_err("fis_grade"),
+    ] {
+        assert_eq!(refusal.sentence(), &section);
+    }
+}
+
+fn nested(levels: usize, leaf: &str) -> Value {
+    parsed(&format!(
+        "{}{leaf}{}",
+        "[".repeat(levels),
+        "]".repeat(levels)
+    ))
+}
+
+/// The evidence takes one level and its section a second, so a section member of
+/// `MAX_DEPTH - 2` nested arrays stands at [`json::MAX_DEPTH`], the reader's bound.
+#[test]
+fn values_nested_at_the_reader_s_bound_are_compared_and_written() {
+    let outcome = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let levels = json::MAX_DEPTH - 2;
+            let mut ev = episode(&Value::Array(Vec::new()));
+            let held = |ev: &Value, inner: &str| {
+                let mut ev = ev.clone();
+                set(&mut ev, "profile_sha256", nested(levels, r#""a""#));
+                let Value::Object(found) = &mut ev else {
+                    panic!("the evidence is an object");
+                };
+                let section = found
+                    .get_mut("episode")
+                    .expect("the evidence holds episode");
+                set(section, "profile_sha256", nested(levels, inner));
+                ev
+            };
+            let equal = held(&ev, r#""a""#);
+            assert!(json::parse(&json::dump(&equal)).is_ok());
+            let mut past = equal.clone();
+            let Value::Object(found) = &mut past else {
+                panic!("the evidence is an object");
+            };
+            let section = found
+                .get_mut("episode")
+                .expect("the evidence holds episode");
+            set(section, "profile_sha256", nested(levels + 1, r#""a""#));
+            assert!(json::parse(&json::dump(&past)).is_err());
+            let other = held(&ev, r#""b""#);
+            let doubts = (
+                held_doubts(field(&equal, "episode"), &equal).expect("equal digests"),
+                held_doubts(field(&other, "episode"), &other).expect("other digests"),
+            );
+            let Value::Object(found) = &mut ev else {
+                panic!("the evidence is an object");
+            };
+            let section = found
+                .get_mut("episode")
+                .expect("the evidence holds episode");
+            set(section, "verdict", Value::String(Text::from("DISPROVEN")));
+            set(section, "first_failure", nested(levels, ""));
+            let grade = fis_grade(Some(&ev), &Text::from("c".repeat(40).as_str()))
+                .expect("a disproven episode");
+            (doubts, grade)
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the grade returns");
+    let ((equal, other), grade) = outcome;
+    assert_eq!(equal, Vec::<Text>::new());
+    assert_eq!(
+        other,
+        [Text::from(
+            "names no digest of the pinned fault-injection profile"
+        )]
+    );
+    let levels = json::MAX_DEPTH - 2;
+    let reason = format!(
+        "the episode reads DISPROVEN: {}{}",
+        "[".repeat(levels),
+        "]".repeat(levels)
+    );
+    assert_eq!(
+        grade.get("grade"),
+        Some(&Value::String(Text::from("FAILED")))
+    );
+    assert_eq!(
+        grade.get("reason"),
+        Some(&Value::String(Text::from(reason.as_str())))
+    );
 }

@@ -415,6 +415,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // The bootstrap replaces the membership, so a capture pass or proof from before the gate rose cannot publish.
         storage.pool().replaced();
         let words = storage.pool().journal_words();
+        let session = authority.session();
+        words.set_attached((session.shard(), session.get()));
+        words.set_block_write(area.block_write());
         // Every check `CommandTable::new` makes passed above, and `trial` shows the budget covers its charge.
         let report_commands = disk
             .reservation_limits()
@@ -775,7 +778,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let facts = disk.attach_facts().ok_or(AttachError::NoAttachFacts)?;
         let profile = PersistenceProfile::derive(facts).map_err(AttachError::Profile)?;
         let metadata_units = storage.pool().descriptor().geometry.metadata_units();
-        let area = Area::new(profile, metadata_units).map_err(AttachError::Metadata)?;
+        let area =
+            Area::new(profile, metadata_units, facts.block_write).map_err(AttachError::Metadata)?;
         let (commands, retries) = (storage.metadata_commands, storage.metadata_retries);
         if commands == 0 || retries == 0 {
             return Err(AttachError::ZeroMetadataField);

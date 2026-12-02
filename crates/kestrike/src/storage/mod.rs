@@ -1242,6 +1242,8 @@ pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::LSN_LIMIT;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, finish as finish_test_capture, mutate as capture_mutate,
     recorded as capture_recorded,
@@ -1277,7 +1279,9 @@ pub use recovery::{
     MetadataOutcome, Session, SessionRefusal, Slot, TileRefusal, guarded_load, load_guard,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::{next_session, restart_sessions, session_at, upcoming_session};
+pub(crate) use recovery::{
+    next_session, restart_sessions, session_at, session_on, upcoming_session,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use register::{EraReport, RegisterError, Registration, RegistrationIndex, RegistrationReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

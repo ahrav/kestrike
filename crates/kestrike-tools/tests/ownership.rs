@@ -33,7 +33,7 @@ impl Layout {
     /// reaches the shared entries the layout holds. A name that already exists is left as it is and the
     /// next name is tried.
     fn new(name: &str) -> Self {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let scratch = crate::scratch_support::scratch_root().to_path_buf();
         assert_eq!(
             fs::canonicalize(&scratch).ok().as_ref(),
             Some(&scratch),

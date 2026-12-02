@@ -23,6 +23,10 @@ use crate::storage::store_tests::{OWNER, client, record, shard, stored};
 /// The tenure session `g·2^32 + 2E` of the seeded record, `g = 3` and `E = 1`.
 pub(crate) const SESSION: u64 = (3 << 32) | 2;
 
+pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
+    possible.tenure
+}
+
 /// A reader whose decode jobs run inline as each read completes.
 pub(crate) trait Inline {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]);
@@ -333,7 +337,7 @@ fn a_read_copied_into_a_spare_buffer_decodes_the_same_slot() {
     );
     let reader = || {
         SlotReader::with_read_len(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &layout,
             shard(),
             (ck, 0, &[]),
@@ -1003,7 +1007,7 @@ fn evict_reuse_during_capture() {
             capture: 1,
         };
         let mut stage = StagedCheckpoint::new(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             possible,
             (checkpoint, captured),
             &EngineBudget::unlimited(),
@@ -1143,8 +1147,13 @@ pub(crate) fn published_over(
         capture: proof.counter(),
     };
     let budget = EngineBudget::unlimited();
-    let mut stage =
-        StagedCheckpoint::new(Crc32c::detect(), possible, (checkpoint, captured), &budget).unwrap();
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        possible,
+        (checkpoint, captured),
+        &budget,
+    )
+    .unwrap();
     let mut bytes = vec![0; layout.units as usize * IO_UNIT];
     land(&layout, &mut stage, &mut bytes);
     publish(
@@ -1251,7 +1260,7 @@ fn checkpoint_unit_inflight() {
         capture: 2,
     };
     let mut next = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -1831,7 +1840,7 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
     };
     let limits = load_limits(entries.len());
     let decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint,
         ck.units,
         SESSION,
@@ -2121,6 +2130,62 @@ fn a_publish_the_store_refuses_keeps_its_slot() {
     );
 }
 
+#[test]
+fn the_test_constructor_refuses_a_later_unit_of_another_encoding_and_leaves_the_set_unreserved() {
+    use crate::storage::device::BlockWrite;
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 2,
+    };
+    let members = entries(60);
+    let encoded = |write| {
+        let counted = Counted::of(&members);
+        let crc = (Crc32c::detect(), write);
+        encode_counted(crc, checkpoint, (&members[..], counted), 4, &mut Vec::new())
+            .expect("the entries encode")
+    };
+    let sealed = encoded(BlockWrite::Sealed);
+    let atomic = encoded(BlockWrite::Atomic);
+    let unkeyed: Units = vec![Box::new([0x5A; UNIT_LEN]); 3];
+    assert_eq!(
+        (sealed.len(), atomic.len()),
+        (3, 3),
+        "unit 0 and two data units"
+    );
+    for (units, write) in [
+        (&sealed, BlockWrite::Sealed),
+        (&atomic, BlockWrite::Atomic),
+        (&unkeyed, BlockWrite::Atomic),
+    ] {
+        let mut possible = set(None);
+        let stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, 1, units.clone());
+        assert_eq!(stage.block_write(), write, "units of one encoding");
+        assert!(possible.admits(&stage), "the stage holds the reservation");
+    }
+    for (first, later, case) in [
+        (&sealed, &atomic, "an atomic unit behind a sealed unit 0"),
+        (&atomic, &sealed, "a sealed unit behind an atomic unit 0"),
+        (&sealed, &unkeyed, "an unkeyed unit behind a sealed unit 0"),
+        (&unkeyed, &sealed, "a sealed unit behind an unkeyed unit 0"),
+    ] {
+        for at in 1..first.len() {
+            let mut units = first.clone();
+            units[at] = later[at].clone();
+            let mut possible = set(None);
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                StagedCheckpoint::reserved_at(&mut possible, checkpoint, 1, units).block_write()
+            }));
+            assert_eq!(
+                built.ok(),
+                None,
+                "{case}, at unit {at}: the constructor built a stage of this verdict"
+            );
+            assert_eq!(possible.reserved, None, "{case}, at unit {at}");
+        }
+    }
+}
+
 /// Unit 0 holds only counts, so a torn unit 0 loses no entry: every entry of the data units loads.
 #[test]
 fn a_torn_unit_zero_loses_no_entry_and_raises_the_stale_write_alarm() {
@@ -2294,7 +2359,7 @@ fn landed(
         capture,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -2445,7 +2510,7 @@ fn a_capture_with_no_free_slot_refuses_before_any_unit() {
     };
     assert_eq!(
         StagedCheckpoint::new(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &mut possible,
             (checkpoint, &entries),
             &EngineBudget::unlimited()
@@ -2930,7 +2995,7 @@ fn a_stage_the_engine_budget_cannot_hold_refuses_before_any_reservation() {
     let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
     assert_eq!(
         StagedCheckpoint::new(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &mut possible,
             (checkpoint, &entries),
             &EngineBudget::new(bytes - 1)
@@ -2940,7 +3005,7 @@ fn a_stage_the_engine_budget_cannot_hold_refuses_before_any_reservation() {
     );
     assert_eq!(possible.free_slot(), Some(0), "nothing is reserved");
     let stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::new(bytes),
@@ -2983,7 +3048,7 @@ fn a_stage_of_a_cut_the_slot_cannot_hold_or_encode_reserves_nothing() {
     ] {
         assert_eq!(
             StagedCheckpoint::new(
-                Crc32c::detect(),
+                (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
                 &mut possible,
                 (checkpoint, &cut),
                 &EngineBudget::unlimited()
@@ -2998,7 +3063,7 @@ fn a_stage_of_a_cut_the_slot_cannot_hold_or_encode_reserves_nothing() {
         );
     }
     let stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &[entry(0, 1, 0)]),
         &EngineBudget::unlimited(),
@@ -3114,7 +3179,7 @@ fn random_schedules_never_reserve_an_exposed_slot() {
                         capture,
                     };
                     let fresh = StagedCheckpoint::new(
-                        Crc32c::detect(),
+                        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
                         &mut possible,
                         (checkpoint, &entries),
                         &EngineBudget::unlimited(),
@@ -3736,6 +3801,9 @@ fn open_bounds() -> SuffixBounds {
 fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
     use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    s.set_attached_pair((shard(), (3 << 32) | 10)).unwrap();
+    s.set_block_write(atomic).unwrap();
     let (bound, _) = observed_completed(&s, key(1));
     bound.publish(TRIES, &mut budget()).unwrap();
     let four: Vec<_> = [(2u64, 0u64), (4, 10), (6, 20), (8, 30)]
@@ -3796,6 +3864,9 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     use crate::storage::LSN_LIMIT;
     use crate::storage::publish_tests::{index_config, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    s.set_attached_pair((shard(), SESSION)).unwrap();
+    s.set_block_write(atomic).unwrap();
     let store = Shared::new();
     let cut = LSN_LIMIT - 1;
     client(&store)
@@ -3822,6 +3893,64 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     let mine = suffix(SESSION, cut, cut, LSN_LIMIT + 1);
     assert_eq!(reserved.value().ancestry.as_slice(), &[mine]);
     assert_eq!(s.with_suffix(|log| log.recorded()), Ok(mine));
+}
+
+#[test]
+fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_record_and_the_log() {
+    use crate::storage::publish_tests::{index_config, storage};
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let predecessor = suffix(SESSION, 0, 0, 10);
+    let session = SESSION + 2;
+    for verdict in [None, Some(atomic)] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        s.set_attached_pair((shard(), session)).unwrap();
+        if let Some(write) = verdict {
+            s.set_block_write(write).unwrap();
+        }
+        assert_eq!(s.block_write(), verdict);
+        let (store, mut host, own) = tenure(2, &[predecessor]);
+        let layout = *suffix_set(2).layout();
+        let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+        let current = read(&mut host);
+        let before = (
+            *current.value(),
+            store.0.borrow().requests(&Key::Shard(shard())),
+        );
+        let (returned, opened) = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, own),
+            (&s, &[(predecessor.session, 4)]),
+            open_bounds(),
+        )
+        .expect("the open returns a read under either verdict");
+        let requests = store.0.borrow().requests(&Key::Shard(shard()));
+        let recorded = s.with_suffix(|log| log.recorded());
+        if verdict.is_none() {
+            assert!(!opened);
+            assert_eq!(*returned.value(), before.0);
+            assert_eq!(requests, before.1, "no certify and no reserve request");
+            assert_eq!(
+                *read(&mut host).value(),
+                before.0,
+                "the record is unchanged"
+            );
+            assert_eq!(recorded, Ok(suffix(0, 0, 0, 0)));
+        } else {
+            assert!(opened, "with a verdict stored the same call opens the log");
+            let mine = suffix(session, 10, 10, 14);
+            assert_eq!(
+                returned.value().ancestry.as_slice(),
+                &[suffix(SESSION, 0, 4, 10), mine],
+                "the call certifies the earlier attempt's suffix and reserves its own"
+            );
+            assert_ne!(
+                requests, before.1,
+                "the certify and the reserve reach the store"
+            );
+            assert_eq!(recorded, Ok(mine));
+        }
+    }
 }
 
 /// A reader holds at most `WINDOWS` windows from a read's issue until every destination applied the window: with
@@ -4875,7 +5004,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
     };
     let mut over = set(Some(named(0, 1)));
     let built = StagedCheckpoint::new(
-        crc,
+        (crc, crate::storage::device::BlockWrite::Atomic),
         &mut over,
         (checkpoint(2), &entries),
         &EngineBudget::unlimited(),
@@ -4890,7 +5019,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
         Some(ReserveRefusal::Busy)
     );
     let staged = StagedCheckpoint::encode(
-        crc,
+        (crc, crate::storage::device::BlockWrite::Atomic),
         reservation,
         (&cut, &mut Vec::new()),
         &EngineBudget::unlimited(),
@@ -4909,7 +5038,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
 
     let reservation = possible.reserve_stage(checkpoint(3), &cut).unwrap();
     let (refusal, reservation) = StagedCheckpoint::encode(
-        crc,
+        (crc, crate::storage::device::BlockWrite::Atomic),
         reservation,
         (&cut, &mut Vec::new()),
         &EngineBudget::new(UNIT_LEN),
@@ -4957,8 +5086,13 @@ fn staged_into(
     };
     let mut possible = set(Some(named(0, 1)));
     let reservation = possible.reserve_stage(checkpoint, cut).unwrap();
-    StagedCheckpoint::encode(Crc32c::detect(), reservation, (cut, kept), &budget)
-        .map_err(|(refusal, _)| refusal)
+    StagedCheckpoint::encode(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        reservation,
+        (cut, kept),
+        &budget,
+    )
+    .map_err(|(refusal, _)| refusal)
 }
 
 /// A stage takes its units from the kept unit buffers in order and keeps the rest, and the budget counts the kept
@@ -5009,4 +5143,410 @@ fn a_stage_takes_its_units_from_the_kept_buffers_under_the_budget_with_them() {
         staged_into(&cut, &mut kept, EngineBudget::new(needed * PER_UNIT - 1)).err(),
         Some(StageRefusal::Memory)
     );
+}
+
+/// `LATER` identifies the session for attempt 2 of generation 3.
+const LATER: u64 = (3 << 32) | 4;
+
+fn attached_as(
+    write: BlockWrite,
+    pair: Option<(Shard, u64)>,
+) -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
+    use crate::storage::publish_tests::{index_config, storage};
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    if let Some(pair) = pair {
+        s.set_attached_pair(pair).unwrap();
+    }
+    s.set_block_write(write).unwrap();
+    s
+}
+
+fn opened_record(shard: Shard) -> Shared {
+    let store = Shared::new();
+    let seeded = ShardRecord {
+        shard,
+        attempts: 1,
+        checkpoint: Some(prior()),
+        cut: 40,
+        ..record()
+    };
+    client(&store).create_shard(seeded).unwrap();
+    store
+}
+
+fn record_state(store: &Shared, shard: Shard) -> (Version, u64) {
+    let store = store.0.borrow();
+    let key = Key::Shard(shard);
+    (store.current(&key).unwrap().version, store.requests(&key))
+}
+
+fn log_state(
+    s: &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+) -> (bool, Suffix) {
+    s.with_suffix(|log| (log.is_open(), log.recorded()))
+        .unwrap()
+}
+
+#[test]
+fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures_storage() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let earlier = attached_as(write, Some((shard(), SESSION)));
+        let current = (read(&mut host), own());
+        let opened = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&earlier, &[]),
+            open_bounds(),
+        );
+        let (retained, opened) = opened.expect("premise: the earlier tenure opens its suffix");
+        assert!(opened, "premise: the earlier tenure's log opens");
+        let mine = suffix(SESSION, 40, 40, 44);
+        assert_eq!(retained.value().ancestry.as_slice(), &[mine], "premise");
+        let later = attached_as(write, Some((shard(), LATER)));
+        let before = record_state(&store, shard());
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), own()),
+            (&later, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), own()),
+            (&later, &[(SESSION, 42)]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
+        let generation = (4 << 32) | (SESSION & u64::from(u32::MAX));
+        let elsewhere = attached_as(write, Some((shard(), generation)));
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), own()),
+            (&elsewhere, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(
+            log_state(&elsewhere),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}"
+        );
+        later.set_attached_pair((shard(), SESSION)).unwrap();
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained, own()),
+            (&later, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+        assert_eq!(log_state(&later), (true, mine), "{write:?}");
+    }
+}
+
+#[test]
+fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_read_and_set() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let earlier = attached_as(write, Some((shard(), SESSION)));
+        let current = (read(&mut host), own());
+        let opened = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&earlier, &[]),
+            open_bounds(),
+        );
+        let (retained, _) = opened.expect("premise: the earlier tenure opens its suffix");
+        let later = attached_as(write, Some((shard(), SESSION)));
+        let before = record_state(&store, shard());
+        let reopened = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained, own()),
+            (&later, &[]),
+            open_bounds(),
+        );
+        let opened = reopened.expect("the earlier pair admits the open").1;
+        assert!(opened, "{write:?}: the earlier pair opens the log");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        let reopened = (true, suffix(SESSION, 40, 40, 44));
+        assert_eq!(
+            log_state(&later),
+            reopened,
+            "{write:?}: under the earlier session"
+        );
+    }
+}
+
+#[test]
+fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
+    let other = Shard::new(shard().get() + 1).unwrap();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(other);
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((other, SESSION), layout, Some(prior()));
+        let current = host.read::<ShardRecord>(Key::Shard(other)).unwrap();
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let before = record_state(&store, other);
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (current.clone(), own()),
+            (&attached, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, other), before, "{write:?}");
+        assert_eq!(
+            log_state(&attached),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}"
+        );
+        let matching = attached_as(write, Some((other, SESSION)));
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, own()),
+            (&matching, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+        assert_eq!(
+            log_state(&matching),
+            (true, suffix(SESSION, 40, 40, 44)),
+            "{write:?}"
+        );
+    }
+}
+
+#[test]
+fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refused_unplaced() {
+    let other = Shard::new(shard().get() + 1).unwrap();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(other);
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let foreign = host.read::<ShardRecord>(Key::Shard(other)).unwrap();
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let before = record_state(&store, other);
+        let set = format!("{possible:?}");
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (foreign, own()),
+            (&attached, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
+        assert_eq!(record_state(&store, other), before, "{write:?}");
+        assert_eq!(
+            log_state(&attached),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}: the log stays unplaced"
+        );
+    }
+}
+
+#[test]
+fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_target_is_refused_unchanged()
+ {
+    let other_owner = Target {
+        owner: Host::new(OWNER + 1).unwrap(),
+        ..own()
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let earlier = attached_as(write, Some((shard(), SESSION)));
+        let current = (read(&mut host), own());
+        let opened = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&earlier, &[]),
+            open_bounds(),
+        );
+        let (retained, _) = opened.expect("premise: the tenure reserves its suffix");
+        let mine = suffix(SESSION, 40, 40, 44);
+        assert_eq!(retained.value().ancestry.as_slice(), &[mine], "premise");
+        assert_ne!(Target::of(retained.value()), other_owner, "premise");
+        let unused = attached_as(write, Some((shard(), SESSION)));
+        let before = record_state(&store, shard());
+        let set = format!("{possible:?}");
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), other_owner),
+            (&unused, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(
+            log_state(&unused),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}: the log stays unplaced"
+        );
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained, own()),
+            (&unused, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(log_state(&unused), (true, mine), "{write:?}");
+    }
+}
+
+#[test]
+fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = read(&mut host);
+        let bare = attached_as(write, None);
+        assert_eq!(bare.attached_pair(), None, "premise: no pair is published");
+        let before = record_state(&store, shard());
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (current.clone(), own()),
+            (&bare, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(log_state(&bare), (false, suffix(0, 0, 0, 0)), "{write:?}");
+        bare.set_attached_pair((shard(), SESSION)).unwrap();
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, own()),
+            (&bare, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+    }
+}
+
+#[test]
+fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures_storage() {
+    let generation = (2 << 32) | (LATER & u64::from(u32::MAX));
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = Shared::new();
+        let seeded = ShardRecord {
+            attempts: 2,
+            checkpoint: Some(prior()),
+            cut: 40,
+            ..record()
+        };
+        client(&store).create_shard(seeded).unwrap();
+        let mut host = client(&store);
+        let second = Target {
+            attempts: 2,
+            ..own()
+        };
+        let layout = *suffix_set(2).layout();
+        let mut possible = PossiblyNamed::new((shard(), LATER), layout, Some(prior()));
+        let current = read(&mut host);
+        assert_eq!(
+            suffix_start(current.value()),
+            40,
+            "premise: a placed log reads 40"
+        );
+        let before = record_state(&store, shard());
+        for earlier in [SESSION, generation] {
+            assert!(earlier < LATER, "premise: the storage's session precedes");
+            let attached = attached_as(write, Some((shard(), earlier)));
+            let refused = open_suffix(
+                &mut host,
+                &mut possible,
+                (current.clone(), second),
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let refused = refused.map(|_| ());
+            assert_eq!(refused, Err(WriteRefused::Tenure), "{write:?} {earlier:#x}");
+            let after = record_state(&store, shard());
+            assert_eq!(after, before, "{write:?} {earlier:#x}");
+            let log = log_state(&attached);
+            assert_eq!(log, (false, suffix(0, 0, 0, 0)), "{write:?} {earlier:#x}");
+        }
+        let matching = attached_as(write, Some((shard(), LATER)));
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, second),
+            (&matching, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+        assert_eq!(
+            log_state(&matching),
+            (true, suffix(LATER, 40, 40, 44)),
+            "{write:?}"
+        );
+    }
+}
+
+#[test]
+fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let current = (read(&mut host), own());
+        let first = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&attached, &[]),
+            open_bounds(),
+        );
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        assert!(opened, "premise: the log opens");
+        let before = (record_state(&store, shard()), log_state(&attached));
+        assert_eq!(before.1, (true, suffix(SESSION, 40, 40, 44)), "premise");
+        let again = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained, own()),
+            (&attached, &[]),
+            open_bounds(),
+        );
+        let (_, opened) = again.expect("the open over the tenure's open log is unrefused");
+        assert!(!opened, "{write:?}: the call opens nothing");
+        let after = (record_state(&store, shard()), log_state(&attached));
+        assert_eq!(after, before, "{write:?}");
+    }
 }
