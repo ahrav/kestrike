@@ -1662,3 +1662,281 @@ fn an_admission_that_returns_another_entry_than_the_fencer_was_built_from_refuse
         "another kind of the same reach refuses with no bump and no connect"
     );
 }
+
+struct LostShardWrite {
+    store: Shared,
+    left: usize,
+    apply: bool,
+    after: Option<Box<dyn FnOnce()>>,
+}
+
+impl crate::storage::store::Store for LostShardWrite {
+    fn read(
+        &mut self,
+        key: &crate::storage::store::Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.store.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &crate::storage::store::Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        if *key == crate::storage::store::Key::Shard(shard()) {
+            self.left = self.left.saturating_sub(1);
+            if self.left == 0
+                && let Some(after) = self.after.take()
+            {
+                if self.apply {
+                    let _ = self.store.write(key, write);
+                }
+                after();
+                return crate::storage::store::Outcome::Unknown;
+            }
+        }
+        self.store.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.store.namespace()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withdraws {
+    Log,
+    Regression,
+    Namespace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unjudged {
+    Nothing,
+    Checkpoint,
+    Suffix,
+}
+
+type Parked = (
+    Shared,
+    crate::storage::store::sim::MemLog,
+    crate::storage::store::Client<LostShardWrite, crate::storage::store::sim::MemLog>,
+    crate::failover::single_reach::Refused,
+);
+
+fn stored_under_its_namespace(store: &Shared) -> ShardRecord {
+    let flipped = store.0.borrow().namespace;
+    store.0.borrow_mut().namespace = crate::storage::store::sim::NAMESPACE;
+    let record = shard_now(store);
+    store.0.borrow_mut().namespace = flipped;
+    record
+}
+
+fn other_namespace() -> crate::failover::records::Namespace {
+    crate::failover::records::Namespace::new(*b"another-store-01").expect("a nonzero namespace")
+}
+
+fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
+    use crate::failover::single_reach::tests::{Locals, Script, fresh_for};
+    use crate::storage::store::sim::{Arm, MemLog};
+    use crate::storage::store::{Client, Key};
+    let store = fresh_store(single(fresh_tests::shard_record(0), instance()));
+    let log = MemLog::default();
+    let (fail, stale, flipped) = (Rc::clone(&log.fail), store.clone(), store.clone());
+    let (apply, after): (bool, Box<dyn FnOnce()>) = match class {
+        Withdraws::Log => (true, Box::new(move || fail.set(true))),
+        Withdraws::Regression => (
+            false,
+            Box::new(move || stale.schedule(Arm::StaleCurrentRead)),
+        ),
+        Withdraws::Namespace => (
+            true,
+            Box::new(move || flipped.0.borrow_mut().namespace = other_namespace()),
+        ),
+    };
+    let writer = store.clone();
+    let mut script = Script::new(fresh_tests::own()).on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let held = *read.value();
+        let generation = held.generation.get() as u32;
+        let next = match raced {
+            Unjudged::Nothing => return,
+            Unjudged::Checkpoint => ShardRecord {
+                checkpoint: Some(crate::failover::records::NamedCheckpoint {
+                    slot: 1,
+                    session: crate::net::ownership::session_of(generation, 2),
+                    capture: 1,
+                    units: 2,
+                }),
+                cut: 5,
+                ..held
+            },
+            Unjudged::Suffix => ShardRecord {
+                ancestry: crate::failover::records::Ancestry::new(&[
+                    crate::failover::records::Suffix {
+                        session: crate::net::ownership::session_of(generation, 2),
+                        start: 0,
+                        certified: 3,
+                        end: 3,
+                    },
+                ])
+                .unwrap(),
+                ..held
+            },
+        };
+        other.replace(&read, next).unwrap();
+    });
+    let lost = LostShardWrite {
+        store: store.clone(),
+        left: 2,
+        apply,
+        after: Some(after),
+    };
+    let mut parked = Client::open(lost, log.clone()).unwrap();
+    let refused = fresh_for(instance())
+        .run(&mut parked, &mut Locals::default(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    (store, log, parked, refused)
+}
+
+#[test]
+fn a_reread_whose_raise_of_the_watermark_is_refused_ends_its_park_with_a_rerun_request_in_the_first_period()
+ {
+    parks_until_its_first_role_read(Withdraws::Log);
+}
+
+#[test]
+fn a_reread_that_reads_a_regression_ends_its_park_with_a_rerun_request_in_the_first_period() {
+    parks_until_its_first_role_read(Withdraws::Regression);
+}
+
+#[test]
+fn a_reread_that_reads_another_namespace_ends_its_park_with_a_rerun_request_in_the_first_period() {
+    parks_until_its_first_role_read(Withdraws::Namespace);
+}
+
+fn parks_until_its_first_role_read(class: Withdraws) {
+    use crate::storage::store::StoreError;
+    use std::sync::atomic::AtomicBool;
+    {
+        let (store, _log, mut parked, refused) = reread_that_withdraws(class, Unjudged::Nothing);
+        let withdrew = match (&refused.check, class) {
+            (SingleReachCheck::Reread(StoreError::Log), Withdraws::Log) => true,
+            (SingleReachCheck::Reread(StoreError::Regression(_)), Withdraws::Regression) => true,
+            (SingleReachCheck::Reread(StoreError::Namespace), Withdraws::Namespace) => true,
+            _ => false,
+        };
+        assert!(withdrew, "{class:?}: {:?}", refused.check);
+        assert_eq!(
+            super::recover::single_exit(&refused, Role::Fresh).0,
+            Exit::Refused(super::Refusal::SingleReach(refused.check.clone())),
+            "{class:?}: the incarnation parks"
+        );
+        assert_eq!(stored_under_its_namespace(&store).attempts, 1, "{class:?}");
+        let holder = fresh_tests::holder();
+        let stop = AtomicBool::new(false);
+        let mut periods = 0;
+        let waited = super::serve::wait(
+            &HostGate::qualified(),
+            Role::Restart,
+            (shard(), &holder),
+            &mut parked,
+            &stop,
+            || periods += 1,
+        );
+        assert_eq!(
+            (waited, periods),
+            (Exit::Rerun(Rerun::Records), 1),
+            "{class:?}: the first role read fails on the withdrawn client"
+        );
+    }
+}
+
+#[test]
+fn the_restart_behind_a_refused_raise_takes_the_unjudged_checkpoint_as_its_warm_source() {
+    restarts_over_the_unjudged_record(Unjudged::Checkpoint);
+}
+
+#[test]
+fn the_restart_behind_a_refused_raise_refuses_unjudged_ancestry_before_its_connect() {
+    restarts_over_the_unjudged_record(Unjudged::Suffix);
+}
+
+#[test]
+fn a_role_read_that_still_reads_a_regression_runs_no_sequence() {
+    reads_no_role(Withdraws::Regression);
+}
+
+#[test]
+fn a_role_read_that_still_reads_another_namespace_runs_no_sequence() {
+    reads_no_role(Withdraws::Namespace);
+}
+
+fn restarts_over_the_unjudged_record(raced: Unjudged) {
+    use crate::failover::single_reach::tests::{Locals, Script, restart_for};
+    use crate::storage::store::Client;
+    let holder = fresh_tests::holder();
+    let local = Locals {
+        record: Some(fresh_tests::local_record()),
+        ..Locals::default()
+    };
+    {
+        let (store, log, parked, _) = reread_that_withdraws(Withdraws::Log, raced);
+        drop(parked);
+        log.fail.set(false);
+        let mut next = Client::open(store.clone(), log.clone()).unwrap();
+        assert_eq!(
+            super::recover::role(&mut next, shard(), &holder),
+            Ok(Role::Restart),
+            "{raced:?}: the client opened from the durable watermark reads the restart role"
+        );
+        let mut script = Script::new(fresh_tests::own());
+        let run = restart_for(holder, instance()).run(&mut next, &local, &mut script);
+        match raced {
+            Unjudged::Checkpoint => {
+                let (restarted, _) = run.expect("the restart's predicate admits the checkpoint");
+                assert!(
+                    restarted.warm().is_some(),
+                    "the checkpoint the reread did not judge is the warm source"
+                );
+                assert_eq!(shard_now(&store).attempts, 2);
+            }
+            _ => {
+                let refused = run.map(drop).unwrap_err();
+                assert_eq!(refused.check, SingleReachCheck::SuffixOnly);
+                assert!(script.calls().is_empty(), "refused before the connect");
+                assert_eq!(shard_now(&store).attempts, 1, "no bump");
+            }
+        }
+    }
+}
+
+fn reads_no_role(class: Withdraws) {
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Client, StoreError};
+    let holder = fresh_tests::holder();
+    {
+        let (store, log, parked, _) = reread_that_withdraws(class, Unjudged::Nothing);
+        drop(parked);
+        let before = stored_under_its_namespace(&store);
+        let mut next = Client::open(store.clone(), log.clone()).unwrap();
+        if class == Withdraws::Regression {
+            store.schedule(Arm::Pass);
+            store.schedule(Arm::StaleCurrentRead);
+        }
+        let role = super::recover::role(&mut next, shard(), &holder);
+        let failed = match (&role, class) {
+            (Err(StoreError::Regression(_)), Withdraws::Regression) => true,
+            (Err(StoreError::Namespace), Withdraws::Namespace) => true,
+            _ => false,
+        };
+        assert!(failed, "{class:?}: {role:?}: with no role no sequence runs");
+        assert_eq!(
+            stored_under_its_namespace(&store),
+            before,
+            "{class:?}: the record stays"
+        );
+    }
+}
