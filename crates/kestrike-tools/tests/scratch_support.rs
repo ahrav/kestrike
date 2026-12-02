@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 
 use kestrike_tools::ownership::{SHARED, shared_directories};
 
-use crate::pre_push_checks::push::{finished, fresh, probe, spawn_with_input};
+use crate::pre_push_checks::push::{finished, fresh, probe, probe_to, spawn_with_input};
 use crate::restart::{expect_child, started_again, unclaimed};
 
 /// With these flags an open succeeds only where the last component itself is a directory.
@@ -320,6 +320,27 @@ fn the_guards_refuse_a_shared_root_until_narrow_clears_its_write_bits() {
     assert!(!shared.contains(&root), "{shared:?}");
     let passed = probe(&root);
     assert_eq!((passed.code, passed.stderr.as_str()), (Some(0), ""));
+}
+
+/// [`probe`] isolates the scratch-directory guard from the lookup of the Git executable. Naming
+/// `origin` makes the tool attempt `git remote`, and the lookup fails before Git starts.
+#[test]
+fn the_probe_starts_no_git_command() {
+    let own = Own::new();
+    let root = own.directory("root", 0o755);
+    let named = probe_to(&root, "origin");
+    assert_eq!(named.code, Some(1), "{}", named.stderr);
+    assert!(
+        named.stderr.starts_with("pre-push-checks: git: "),
+        "{}",
+        named.stderr
+    );
+    let unnamed = probe(&root);
+    assert_eq!(
+        (unnamed.code, unnamed.stderr.as_str()),
+        (Some(0), ""),
+        "the probed tool started a Git command"
+    );
 }
 
 /// A case file that read the variable itself could meet the root before a first call of

@@ -293,14 +293,23 @@ pub fn directory(path: &Path, mode: u32) {
     }
 }
 
-/// `probe` starts the built tool with a `TMPDIR` of its own below `root` and an empty list of ref
-/// lines, and returns the tool's run.
+/// `probe` is [`probe_to`] with an empty remote name. With that name and an empty list of ref lines the
+/// tool judges the scratch directory, reads standard input and exits before its first Git command, so
+/// the run is the same in a checkout and in a directory outside a repository.
 pub fn probe(root: &Path) -> Run {
+    probe_to(root, "")
+}
+
+/// `probe_to` starts the built tool for a push to `remote` with an empty list of ref lines and returns
+/// the tool's run. The tool's working directory, its `TMPDIR` and its whole `PATH` are one new, empty
+/// directory below `root`. If the tool starts `git`, the lookup searches that directory alone and fails.
+pub fn probe_to(root: &Path, remote: &str) -> Run {
     let probe = fresh(root, "scratch-root-");
     let mut tool = Command::new(BINARY);
     tool.arg(&probe)
-        .args(["pre-push-checks", "origin", "url"])
+        .args(["pre-push-checks", remote, "url"])
         .env("TMPDIR", &probe)
+        .env("PATH", &probe)
         .current_dir(&probe);
     let ran = finished(spawn_with_input(&mut tool, ""));
     fs::remove_dir_all(&probe).expect("the probe's directory is removed");

@@ -1865,7 +1865,12 @@ another user of a group that shares the holding directory can then create no
 entry in those two directories. Every directory above the two keeps its
 mode: where the group or other users can write one that is not sticky, the
 scratch check of this section and the cases' own guards still refuse a
-scratch directory below it, and the cases that make one there fail.
+scratch directory below it, and the cases that make one there fail. A target
+directory with further new directories above it needs those cleared once by
+hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
+on a host whose lanes run under a umask of 002, run
+`chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
