@@ -81,8 +81,8 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 /// # Panics
 ///
 /// Where the standard library starts the child by fork and exec, a failed exec under a SIGCHLD
-/// disposition with `SA_NOCLDWAIT` panics inside `Command::spawn`; the unwind removes the scratch
-/// directory.
+/// disposition with `SA_NOCLDWAIT` panics inside `Command::spawn`; the unwind attempts to remove the
+/// scratch directory and ignores a failed removal.
 pub fn rerun(
     command: &[OsString],
     target: &Path,
@@ -113,6 +113,7 @@ pub fn rerun(
         catalog,
         profiles,
         environ,
+        close: &close,
     };
     reran(&request, refuse_ignored_sigchld())
 }
@@ -127,9 +128,11 @@ pub fn rerun(
 /// - `None` gives `{missing, image_sha256: null}`.
 /// - The image contains the digest when `printed` consists of `sha256 `, 64 lower-case hexadecimal
 ///   digits and a line feed, and the code is neither 126 nor 127; otherwise it is null.
-/// - `ended` decodes `said` as UTF-8, writes each byte outside a well-formed sequence as `\x` and two
-///   lower-case hexadecimal digits, and drops one trailing line feed. A line starts at the start of
-///   that text and after each line feed. A carriage return and U+2028 stay inside their line.
+/// - At code 2, and where it gives `missing` with the code and the last line, `ended` decodes `said`
+///   as UTF-8, writes each byte outside a well-formed sequence as `\x` and two lower-case hexadecimal
+///   digits, and drops one trailing line feed. A line starts at the start of that text and after each
+///   line feed. A carriage return and U+2028 stay inside their line. `ended` leaves `said` undecoded
+///   where it admits a record and where the code contradicts the record's verdict.
 /// - At code 2 the refusal runs from the first line starting with `gameday-judge: ` to the end of the
 ///   text, or is the last line if no line starts with that prefix. `ended` strips the prefix and the
 ///   suffix `; no record written` when the refusal has both, and gives `missing` with the rest.
@@ -159,7 +162,8 @@ fn concluded(
     written: &Path,
     evidence: &Text,
 ) -> Value {
-    // A launcher's exit 126 or 127 reports that the tool did not run, so `printed` names no image.
+    // A launcher's exit 126 or 127 reports that the tool did not run, so `image` names no image of
+    // the tool and the result holds null.
     let image = match image {
         Some(digits) if code != 126 && code != 127 => Value::String(Text::from(digits)),
         _ => Value::Null,
@@ -271,6 +275,8 @@ struct Request<'a> {
     catalog: &'a Value,
     profiles: &'a Value,
     environ: &'a Environ,
+    /// The callback closes each scratch file and each output file once; [`rerun`] passes [`close`].
+    close: &'a dyn Fn(File) -> io::Result<()>,
 }
 
 /// `reran` takes one reading of SIGCHLD's disposition, made before any directory or child. Only the
@@ -374,8 +380,12 @@ fn inside(
     fs::create_dir(&build)
         .map_err(|error| failed("the directory ", &build, " cannot be made: ", &error))?;
     owner_only(&build)?;
-    let catalog = dumped(scratch.join("catalog.json"), request.catalog)?;
-    let profiles = dumped(scratch.join("profiles.json"), request.profiles)?;
+    let catalog = dumped(scratch.join("catalog.json"), request.catalog, request.close)?;
+    let profiles = dumped(
+        scratch.join("profiles.json"),
+        request.profiles,
+        request.close,
+    )?;
     let paths = Paths {
         build,
         catalog,
@@ -385,8 +395,8 @@ fn inside(
     let out = unnamed(scratch)?;
     let err = unnamed(scratch)?;
     let ran = started(request, program, words, &paths, &out, &err);
-    let out_closed = close(out);
-    let err_closed = close(err);
+    let out_closed = (request.close)(out);
+    let err_closed = (request.close)(err);
     let ran = ran?;
     out_closed.and(err_closed).map_err(|error| {
         Refusal::fault(text!(
@@ -568,7 +578,11 @@ fn owner_only(path: &Path) -> Result<(), Refusal> {
         .map_err(|error| failed("the directory ", path, " cannot take mode 0700: ", &error))
 }
 
-fn dumped(path: PathBuf, value: &Value) -> Result<PathBuf, Refusal> {
+fn dumped(
+    path: PathBuf,
+    value: &Value,
+    close: &dyn Fn(File) -> io::Result<()>,
+) -> Result<PathBuf, Refusal> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
