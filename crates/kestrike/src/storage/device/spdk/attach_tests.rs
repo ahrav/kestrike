@@ -3030,3 +3030,47 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
         "the entry's own lock stays free"
     );
 }
+
+#[test]
+fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_before_any_native_call()
+{
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::device::DeviceClaim;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let elsewhere = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    assert_ne!(
+        elsewhere
+            .host()
+            .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS)),
+        host.under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS)),
+        "premise: two lock directories"
+    );
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let claim = DeviceClaim::acquire(elsewhere.host(), &session).unwrap();
+    SCRIPT.take();
+    let refused = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, Some(claim)),
+    );
+    assert_eq!(
+        (refused.err(), calls(), attached().contains(bdf)),
+        (
+            Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+            vec![],
+            false
+        )
+    );
+}

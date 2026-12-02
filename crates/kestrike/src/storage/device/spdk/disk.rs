@@ -674,7 +674,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         let device = match claim {
             None => DeviceClaim::acquire(host, binding)?.lock,
-            Some(claim) if claim.bdf == binding.bdf => claim.lock,
+            Some(claim)
+                if claim.bdf == binding.bdf
+                    && claim.dir == host.under_root(Path::new(DEVICE_LOCKS)) =>
+            {
+                claim.lock
+            }
             Some(_) => return Err(SpdkAttachError::Authority(AdmissionError::Binding)),
         };
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
@@ -726,14 +731,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
 /// Callers acquire a `DeviceClaim` before work that requires the PCI address's lock.
 pub struct DeviceClaim {
+    dir: std::path::PathBuf,
     bdf: String,
     lock: DeviceLock,
 }
 
 impl DeviceClaim {
     pub fn acquire(host: &Host, nvme: &NvmeBinding) -> Result<Self, SpdkAttachError> {
-        DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &nvme.bdf)
+        let dir = host.under_root(Path::new(DEVICE_LOCKS));
+        DeviceLock::acquire(&dir, &nvme.bdf)
             .map(|lock| Self {
+                dir,
                 bdf: nvme.bdf.clone(),
                 lock,
             })
