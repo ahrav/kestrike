@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -56,11 +56,11 @@
   `status.json` (`state` `Protected`).
 - **Expected invariant:** the record leaves room for two attempt bumps: `E + 2` at most `ATTEMPTS_MAX`.
 - **Timeout:** none.
-- **Deviation:** no standby, or the target's entry reads ended or unenrolled: the owner would resume `standby`;
-  wait for enrollment and stop.
-  A shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach this read did
-  not show: stop here, before any later step of this guide, and escalate to `{escalation_owner}` with the shard
-  row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+- **Deviation:** a shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach
+  this read did not show: stop here, before any later step of this guide, and escalate to `{escalation_owner}` with
+  the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+  On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
+  `standby`; wait for enrollment and stop.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
