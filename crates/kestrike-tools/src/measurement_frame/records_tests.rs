@@ -955,6 +955,33 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
     }
 }
 
+/// A path that spells the root directory as `é` lies inside the repository, and the same path with
+/// the bytes of `é` written as surrogate escapes names the same file and lies outside it. Each
+/// sentence is the measurement script's for the same path under Python 3.9.25.
+#[test]
+fn repository_path_places_a_root_spelled_as_escapes_outside_the_repository() {
+    let scratch = Scratch::new("records-spelled");
+    let root = scratch.0.join("é");
+    fs::create_dir(&root).expect("the root is made");
+    fs::write(root.join("a.rs"), "a").expect("the file is written");
+    let dir = Text::from_os(scratch.0.as_os_str());
+    let escaped = Text::from_code_points([0xdcc3, 0xdca9]).expect("two surrogates");
+    assert_eq!(escaped.to_os().as_deref(), Some(std::ffi::OsStr::new("é")));
+    for (folder, inside) in [(Text::from("é"), true), (escaped, false)] {
+        for path in [
+            text!(&dir, "/", &folder, "/a.rs"),
+            text!("../", &folder, "/a.rs"),
+        ] {
+            let expected = if inside {
+                Ok(root.join("a.rs"))
+            } else {
+                Err(text!("path ", &path, " is outside the repository"))
+            };
+            assert_eq!(repository_path(&root, &path), expected, "{path:?}");
+        }
+    }
+}
+
 #[test]
 fn repository_path_follows_links_nested_to_the_depth_and_refuses_one_more() {
     on_main_thread_stack(|| {

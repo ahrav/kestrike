@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "a727e65c38a2515214cf8efd2cda05cad0f96e11",
+  "commit": "e184e2074e6675a88cd9816dad2e730c870807b2",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -5451,6 +5451,133 @@
      ]
     }
    ]
+  },
+  {
+   "name": "a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text",
+   "trees": [
+    {
+     "label": "spelled",
+     "tree": "tree",
+     "files": [
+      [
+       "crates/é/Cargo.toml",
+       "[package]\nname = \"p\"\n"
+      ],
+      [
+       "crates/é/src/lib.rs",
+       "pub mod store;\npub mod stér;\n"
+      ],
+      [
+       "crates/é/src/store.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "crates/é/src/stér.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "crates/é/src/tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "crates/é/src/held.rs/keep.txt",
+       ""
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/\udcc3\udca9/src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/\udcc3\udca9/src/store.rs: no file above crates/\udcc3\udca9/src/store.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/é/src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/é/src/st\udcc3\udca9r.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/é/src/st\udcc3\udca9r.rs: no `mod st\udcc3\udca9r;` line in crates/é/src/lib.rs declares crates/é/src/st\udcc3\udca9r.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/é/src/stér.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/\udcc3\udca9/src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/é/src/st\udcc3\udca9r.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/\udcc3\udca9/src/store.rs",
+        "symbol": "pub fn absent"
+       },
+       "problem": "crates/\udcc3\udca9/src/store.rs declares no 'pub fn absent' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/\udcc3\udca9/src/tool.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/\udcc3\udca9/src/held.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/\udcc3\udca9/src/held.rs PosixPath('<root>/crates/\\udcc3\\udca9/src/held.rs') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/é/src/held.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/é/src/held.rs PosixPath('<root>/crates/é/src/held.rs') is not a regular file"
+      }
+     ]
+    }
+   ]
   }
  ],
  "rows": {
@@ -5472,6 +5599,7 @@
   "8c83ef49a388e65c1ce0ac4d73a66d23c59ef6069c216939c5f4fc65a8c9ef97": "production\tmodule\tpub mod leaf\n",
   "8f2d2b0731f942956ef2b67c2d79408acf692cc6af4ba4be8f1b2863ca4e929f": "production\titem\tpub struct Report\nproduction\tfield\tpub held_units\n",
   "9a8afc3e9aa00ee9226e7cfa7aa3090aa386399c349a31e8c6c607b5a1b62ce7": "production\titem\tpub fn ghost\n",
+  "a32255ea1202ad0373ca5f3f208c741ce246a1f4ea3877866e3f495b102c786b": "production\tmodule\tpub mod store\nproduction\tmodule\tpub mod stér\n",
   "ac7f170ee6e4c7d2ac6d386575d98a5de89f3d1c774fe470acf0a288bc98ea8f": "production\titem\tmod b\nproduction\tpath\tmod b = ring_b.rs\n",
   "aced8909bf1f22b435153d6a6742cd45d7bb49c7a1d2649c125eff2c0b9315fd": "production\titem\tpub fn a\nproduction\titem\tpub(crate) fn b\nproduction\titem\tpub(super) fn c\nproduction\titem\tpub(in crate::x) fn d\nproduction\titem\tpub(self) fn e\nproduction\titem\tfn g\n",
   "b03364b81b1b72e64090fa9874a049021ad6fe17cdc7b134d9e4f6841dc3d7fd": "production\tmodule\tmod part\n",

@@ -5,10 +5,10 @@
 use std::path::{Component, Path};
 
 use super::declarations::python_declarations;
-use super::gates::parent_gates;
+use super::gates::spelled_gates;
 use super::lister::rust_declarations;
 use super::patterns::{DECLARATION, TICKET, VARIANT};
-use super::records::repository_path;
+use super::records::spelled_path;
 use super::repository::{Sources, test_code};
 use super::values::{text, texts};
 use super::vocabulary::{HANDOFF, LABELS, SOURCES};
@@ -20,20 +20,25 @@ use crate::text::{Text, text};
 /// an invalid anchor or `Ok(None)` where the path resolves to a Rust or a Python file below the root
 /// of `sources` that declares the symbol. With `producer` set, `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
-/// where `parent_gates` finds every line that declares its module gated out of a build without
-/// `test`. `resolve` uses the sentence of a read refusal unchanged as the problem, and prefixes a
-/// refusal of the lister, the Python child or `parent_gates` with `source <path>`. The root of
-/// `sources` is an absolute, resolved path, since `resolve` compares the target's components with it.
+/// where `spelled_gates` finds every line that declares its module gated out of a build without
+/// `test`. `resolve` prefixes a refusal of the lister, the Python child or `spelled_gates` with
+/// `source <path>`. The root of `sources` is an absolute, resolved path, since `resolve` compares the
+/// target's components with it.
 ///
-/// When the caller supplies `target`, `resolve` uses it as the anchor's resolved path. Supplied
-/// `content` holds the bytes the caller read from that file. With `content` set to `None`, `resolve`
-/// reads the file and requires a regular file within the blob limit of `sources`.
+/// Where the caller supplies no `target`, `resolve` resolves `path` with `spelled_path`, and the
+/// text that names the target keeps each component as `path` spells it. The walk of `spelled_gates`
+/// and the `PosixPath(...)` inside a refused read of the source take that text, so a folder or a
+/// file name that `path` spells as the surrogate escapes of its bytes matches no tracked name. When
+/// the caller supplies `target`, `resolve` uses it as the anchor's resolved path and takes the text
+/// its bytes decode to. Supplied `content` holds the bytes the caller read from that file. With
+/// `content` set to `None`, `resolve` reads the file and requires a regular file within the blob
+/// limit of `sources`.
 ///
-/// Judging an anchor can start the Python command, the build of the lister, the lister and Git's
-/// listing of the tracked files through the runner of `python_declarations`, each under the limit of
-/// `sources` and under the runner's conditions: the call is each child's only waiter until the child
-/// is reaped, SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
-/// SIGPIPE stays ignored until the call returns.
+/// Judging an anchor can start the Python command, the build of the lister and the lister through
+/// `output_within`, and Git's listing of the tracked files through `command_within`, each under the
+/// limit of `sources` and under the conditions `output_within` states: the call is each child's only
+/// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
 ///
 /// # Errors
 ///
@@ -41,7 +46,7 @@ use crate::text::{Text, text};
 /// the suffix pass, it returns a fault where `target` is the root, lies outside it or holds a
 /// component other than a name below it. A given `target` is an absolute, resolved path, as
 /// `repository_path` returns it, since the root check compares components. `resolve` also propagates
-/// faults of the read, the lister, the Python child and `parent_gates`.
+/// faults of the read, the lister, the Python child and `spelled_gates`.
 pub fn resolve(
     sources: &mut Sources,
     source: &Value,
@@ -70,10 +75,10 @@ pub fn resolve(
             " is no declaration or enum variant"
         )));
     }
-    let target = match target {
-        Some(target) => target.to_path_buf(),
-        None => match repository_path(sources.root(), path) {
-            Ok(target) => target,
+    let (target, spelled) = match target {
+        Some(target) => (target.to_path_buf(), Text::from_os(target.as_os_str())),
+        None => match spelled_path(sources.root(), path) {
+            Ok(found) => found,
             Err(problem) => return Ok(Some(problem)),
         },
     };
@@ -119,7 +124,11 @@ pub fn resolve(
                     &read
                 }
                 Err(refusal) if refusal.kind() == Kind::Refused => {
-                    return Ok(Some(refusal.sentence().clone()));
+                    let written = |text: &Text| text!(&named, " PosixPath(", text.repr(), ")");
+                    let decoded = written(&Text::from_os(target.as_os_str()));
+                    return Ok(Some(
+                        refusal.sentence().replace(&decoded, &written(&spelled)),
+                    ));
                 }
                 Err(fault) => return Err(fault),
             }
@@ -151,7 +160,7 @@ pub fn resolve(
                 && (*row.build() == "production" || !producer)
         });
         if producer {
-            match parent_gates(sources, &target) {
+            match spelled_gates(sources, &spelled) {
                 Ok(true) => return Ok(Some(tested())),
                 Ok(false) => {}
                 Err(refusal) => return wrapped(refusal),

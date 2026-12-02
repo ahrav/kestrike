@@ -50,6 +50,7 @@ pub(crate) mod samples_support;
 mod sources;
 #[cfg(test)]
 pub(crate) mod sources_support;
+mod spelled;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;

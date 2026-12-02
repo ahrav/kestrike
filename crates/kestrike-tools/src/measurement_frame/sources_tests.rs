@@ -133,13 +133,17 @@ impl Planted {
         }
     }
 
+    fn named(&self, problem: Option<Text>) -> Option<Text> {
+        let root = Text::from_os(self.root.as_os_str());
+        problem.map(|problem| problem.replace(&root, &Text::from("<root>")))
+    }
+
     fn shown(&self, problem: Option<Text>) -> Option<String> {
-        let root = self.root.to_str().expect("a scratch path is UTF-8");
-        problem.map(|problem| problem.to_string().replace(root, "<root>"))
+        self.named(problem).map(|problem| problem.to_string())
     }
 
     /// `asked` returns the library's problem for the recorded `ask`, with the root written `<root>`.
-    fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<String>, Refusal> {
+    fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<Text>, Refusal> {
         let source = ask.get("source").expect("an ask holds its source");
         let found = match ask.get("resolve") {
             None => source_problem(sources, source)?,
@@ -154,7 +158,7 @@ impl Planted {
                 resolve(sources, source, producer, Some(content), target.as_deref())?
             }
         };
-        Ok(self.shown(found))
+        Ok(self.named(found))
     }
 }
 
@@ -165,51 +169,58 @@ fn flag(value: &Value) -> bool {
     }
 }
 
-/// `cut` keeps `problem` through the first occurrence of `upto` to omit the system's or the
-/// interpreter's own text behind it.
-fn cut(problem: Option<String>, upto: Option<&str>) -> Option<String> {
+/// `cut` keeps the written form of `problem` through the first occurrence of `upto` to omit the
+/// system's or the interpreter's own text behind it, and keeps `problem` whole without an `upto`.
+fn cut(problem: Option<Text>, upto: Option<&str>) -> Option<Text> {
     match (problem, upto) {
         (Some(problem), Some(upto)) => {
+            let problem = problem.to_string();
             let end = problem
                 .find(upto)
                 .unwrap_or_else(|| panic!("{problem:?} holds {upto:?}"));
-            Some(problem[..end + upto.len()].to_owned())
+            Some(Text::from(&problem[..end + upto.len()]))
         }
         (problem, _) => problem,
     }
 }
 
-/// `answers` plants each tree of the recorded case `name` and asserts that each of its asks gives
-/// the script's recorded result on the same tree, comparing problem text only through the first
-/// `upto` when the ask specifies one.
+/// `answers` plants each tree of the recorded case `name` and asserts with [`answered`] that each
+/// of its asks gives the script's recorded result on the same tree.
 fn answers(name: &str) {
     for tree in case(name).iter().map(members) {
-        let label = word(tree.get("label"));
-        let planted = planted(tree);
-        let asks = items(tree.get("asks"));
-        let unrun = |ask: &Object| ask.get("unrun").is_some_and(flag);
-        let absent = planted.scratch.0.join("absent-cargo");
-        let shown = absent.to_str().expect("a scratch path is UTF-8").to_owned();
-        let mut sources = planted.sources(tree);
-        if asks.iter().map(members).any(unrun) {
-            sources = sources.with_cargo(absent.clone().into());
+        answered(tree, &planted(tree));
+    }
+}
+
+/// `answered` asserts that each ask of the recorded `tree` gives the script's recorded result on
+/// `planted`. It compares the problems code point by code point, and only through the first `upto`
+/// of their written form when the ask specifies one.
+fn answered(tree: &'static Object, planted: &Planted) {
+    let label = word(tree.get("label"));
+    let asks = items(tree.get("asks"));
+    let unrun = |ask: &Object| ask.get("unrun").is_some_and(flag);
+    let absent = planted.scratch.0.join("absent-cargo");
+    let shown = Text::from_os(absent.as_os_str());
+    let mut sources = planted.sources(tree);
+    if asks.iter().map(members).any(unrun) {
+        sources = sources.with_cargo(absent.clone().into());
+    }
+    for ask in asks.iter().map(members) {
+        let upto = ask.get("upto").map(|upto| word(Some(upto)));
+        let found = planted
+            .asked(&mut sources, ask)
+            .map(|found| found.map(|problem| problem.replace(&shown, &Text::from("cargo"))));
+        if unrun(ask) {
+            fs::hard_link(&planted.stand_ins.cargo, &absent)
+                .expect("the working cargo takes the path that named no file");
         }
-        for ask in asks.iter().map(members) {
-            let upto = ask.get("upto").map(|upto| word(Some(upto)));
-            let found = planted
-                .asked(&mut sources, ask)
-                .map(|found| found.map(|problem| problem.replace(&shown, "cargo")));
-            if unrun(ask) {
-                fs::hard_link(&planted.stand_ins.cargo, &absent)
-                    .expect("the working cargo takes the path that named no file");
-            }
-            let found = found.unwrap_or_else(|fault| panic!("{label}: {ask:?} faults: {fault:?}"));
-            let expected = match ask.get("problem") {
-                Some(Value::Null) => None,
-                problem => Some(word(problem).to_owned()),
-            };
-            assert_eq!(cut(found, upto), cut(expected, upto), "{label}: {ask:?}");
-        }
+        let found = found.unwrap_or_else(|fault| panic!("{label}: {ask:?} faults: {fault:?}"));
+        let expected = match ask.get("problem") {
+            Some(Value::Null) => None,
+            Some(Value::String(problem)) => Some(problem.clone()),
+            other => panic!("a recorded problem is null or a text, not {other:?}"),
+        };
+        assert_eq!(cut(found, upto), cut(expected, upto), "{label}: {ask:?}");
     }
 }
 
@@ -312,28 +323,72 @@ fn a_linked_or_untracked_source_resolves_by_its_target() {
 fn a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text() {
     let name = "a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text";
     for tree in case(name).iter().map(members) {
+        let planted = planted(tree);
+        let mut sources = [0, 0];
         for file in items(tree.get("files")) {
             let [path, text] = items(Some(file)) else {
                 panic!("a file is a path and its text, not {file:?}");
             };
-            let source = word(Some(path)).ends_with(".rs") || word(Some(path)).ends_with(".py");
+            let path = word(Some(path));
+            let kinds = [path.ends_with(".rs"), path.ends_with(".py")];
+            let written = fs::read(planted.root.join(path)).expect("the planted file is read");
+            assert_eq!(written, bytes(text), "{path} holds its recorded bytes");
             assert_eq!(
-                String::from_utf8(bytes(text)).is_err(),
-                source,
+                String::from_utf8(written).is_err(),
+                kinds.contains(&true),
                 "each source of the tree holds bytes that are no UTF-8: {path:?}"
             );
+            for (count, kind) in sources.iter_mut().zip(kinds) {
+                *count += usize::from(kind);
+            }
         }
+        assert_eq!(sources, [1, 1], "the tree holds a Rust and a Python source");
+        answered(tree, &planted);
     }
+}
+
+/// The case's tree tracks `crates/é/src/store.rs` and `crates/é/src/stér.rs`. Each producer whose
+/// path spells the bytes of `é` as surrogate escapes names one of those files and has a recorded
+/// problem that quotes the escaped path, and the producer of the same file and symbol in the
+/// decoded spelling resolves.
+#[test]
+fn a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text() {
+    let name = "a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text";
+    let member =
+        |ask: &'static Object, key: &str| match members(ask.get("source").expect("a source"))
+            .get(key)
+        {
+            Some(Value::String(text)) => text,
+            other => panic!("{key} is a text, not {other:?}"),
+        };
+    let rust = Text::from(".rs");
+    let mut refused = 0;
     for tree in case(name).iter().map(members) {
-        let planted = planted(tree);
-        for source in ["src/lib.rs", "tool.py"] {
-            let written = fs::read(planted.root.join(source)).expect("the planted source is read");
-            assert!(
-                String::from_utf8(written).is_err(),
-                "the planted {source} holds bytes that are no UTF-8"
-            );
+        let asks: Vec<&Object> = items(tree.get("asks")).iter().map(members).collect();
+        for ask in &asks {
+            let path = member(ask, "path");
+            let decoded = Text::from_os(&path.to_os().expect("a recorded path encodes"));
+            if decoded == *path || *member(ask, "kind") != "producer" || !path.ends_with(&rust) {
+                continue;
+            }
+            let twin = asks
+                .iter()
+                .find(|twin| {
+                    *member(twin, "path") == decoded
+                        && ["kind", "symbol"]
+                            .iter()
+                            .all(|key| member(twin, key) == member(ask, key))
+                })
+                .expect("the decoded spelling is asked beside the escaped one");
+            assert_eq!(twin.get("problem"), Some(&Value::Null), "{decoded:?}");
+            let Some(Value::String(problem)) = ask.get("problem") else {
+                panic!("the escaped spelling {path:?} has a recorded problem");
+            };
+            assert!(problem.contains(path), "{problem:?}");
+            refused += 1;
         }
     }
+    assert_eq!(refused, 2, "an escaped folder and an escaped file name");
     answers(name);
 }
 
