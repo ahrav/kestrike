@@ -166,12 +166,29 @@ fn relaunched<R>(
     source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
+    use super::super::super::recovery::Labeled;
+    relaunched_under(
+        storage,
+        (store, maintenance, gated),
+        Labeled::Shared,
+        source,
+        body,
+    )
+}
+
+fn relaunched_under<R>(
+    storage: Storage<TestPlatform>,
+    (store, maintenance, gated): (&Media, u32, bool),
+    label: super::super::super::recovery::Labeled,
+    source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
+) -> R {
     let buffers = if maintenance == 1 {
         arena_with(4, 9)
     } else {
         arena_maintaining(maintenance, 4096)
     };
-    let mut authority = crate::storage::ServingAuthority::fixture();
+    let mut authority = crate::storage::ServingAuthority::fixture().labeled(label);
     authority.warm = source(&authority.session).map(Box::new);
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
@@ -2411,6 +2428,131 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
             assert_eq!(writes(control), 0);
         },
     );
+}
+
+/// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach reads slot A at its
+/// recorded unit. If both nominal slots are invalid, the attach checks each longer layout's slot B candidate. When all
+/// candidates are blank, the attach returns `MetadataOutcome::BlankDevice` for `Labeled::Committed` and
+/// `MetadataOutcome::OtherDevice` for the other two. A whole 8192-byte root at either slot ends the attach with the
+/// cold attach's validation refusal, and a failed candidate read yields `MetadataOutcome::SlotUnreadable { slot:
+/// Slot::B }`. On refusal, the attach keeps its reads inside the root area and leaves the medium unwritten.
+#[test]
+fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank()
+ {
+    use super::super::super::device::sim::Fault;
+    use super::super::super::device::{BlockWrite, DeviceStatus};
+    use super::super::super::recovery::{Labeled, Slot};
+    use super::super::super::volume_fixture::OneBlock;
+    use super::super::sealed_sim_tests::{refusals, wide_root};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let nominal = vec![(0, 4096), (4096, 4096)];
+    let attach = |store: &Media, label: Labeled, fault: Option<u64>| {
+        relaunched_under(
+            sourced(),
+            (store, 1, true),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                let mut faulted = fault.is_none();
+                for _ in 0..128 {
+                    if !volume.readiness().initializing() {
+                        break;
+                    }
+                    if !faulted
+                        && let Some(&(token, _)) = submitted(control, Operation::Read)
+                            .iter()
+                            .find(|(_, start)| Some(*start) == fault)
+                    {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                    }
+                    super::tests::tick(volume, control);
+                }
+                assert!(faulted, "the planted fault met its read");
+                let refused = volume.metadata_outcome() != MetadataOutcome::Open;
+                if refused {
+                    assert!(
+                        prefix_reads(control).is_empty(),
+                        "{label:?}: no read past the root area"
+                    );
+                    assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+                }
+                assert_eq!(writes(control), 0, "{label:?}: no write");
+                (volume.metadata_outcome(), root_reads(control))
+            },
+        )
+    };
+    assert_eq!(
+        attach(&store, Labeled::Committed(own), None),
+        (MetadataOutcome::Open, nominal.clone())
+    );
+    let blank = |store: &Media| {
+        let blank = media(super::super::super::volume_fixture::MEDIA);
+        blank.borrow_mut().copy_from_slice(&store.borrow());
+        blank.borrow_mut()[..root_area() as usize].fill(0);
+        blank
+    };
+    let scanned: Vec<(u64, u32)> = [0, 4096, 8192, 12_288, 16_384].map(|at| (at, 4096)).into();
+    let labels = [
+        Labeled::Committed(own),
+        Labeled::Pending(own),
+        Labeled::Unlabeled,
+    ];
+    let zeroed = blank(&store);
+    for label in labels {
+        let ended = match label {
+            Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+            _ => MetadataOutcome::OtherDevice,
+        };
+        assert_eq!(
+            attach(&zeroed, label, None),
+            (ended, scanned.clone()),
+            "{label:?}: blank"
+        );
+        assert_eq!(
+            attach(&zeroed, label, Some(12_288)).0,
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            "{label:?}: a failed candidate read"
+        );
+    }
+    for other_version in [false, true] {
+        let at_a = blank(&store);
+        at_a.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, other_version, Slot::A));
+        let at_b = blank(&store);
+        at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, other_version, Slot::B));
+        let cases = [
+            (&at_a, Slot::A, [0, 4096, 8192].as_slice()),
+            (&at_b, Slot::B, [0, 4096, 8192, 12_288].as_slice()),
+        ];
+        for (medium, slot, reads) in cases {
+            let before = medium.borrow().clone();
+            let reads: Vec<(u64, u32)> = reads.iter().map(|&at| (at, 4096)).collect();
+            for label in labels {
+                assert_eq!(
+                    attach(medium, label, None),
+                    (refusals(other_version, slot), reads.clone()),
+                    "{label:?}: a whole root at slot {slot:?}, another version {other_version}"
+                );
+            }
+            assert!(*medium.borrow() == before, "the medium is unchanged");
+        }
+        assert_eq!(
+            attach(&at_b, Labeled::Shared, None),
+            (MetadataOutcome::Open, nominal.clone()),
+            "the shared label keeps its two nominal reads"
+        );
+    }
 }
 
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of

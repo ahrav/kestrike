@@ -697,10 +697,16 @@ The code tells a volume of another format from a damaged one by the root pair:
   `U` ends by byte 524,288: on a device whose usable capacity ends inside that span the attach ends
   `SlotUnreadable` where the first 4096 bytes at byte `U` end past the device's end, or hold the magic and that
   unit.
-- A warm attach on a sealed area reads each root slot once and judges it on those 4096 bytes: a whole root of a
-  longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the warm
-  attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach
+- A warm attach on a sealed area of a shard of shared reach reads each root slot once and judges it on those 4096
+  bytes: a whole root of a longer unit, of this version or another, fails the crc over them and reads as an invalid
+  root, so the warm attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold
+  attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
+  On a shard of single reach the warm attach reads slot A at its recorded unit as the cold attach does and, where
+  both slots read invalid, each slot B candidate of the cold attach's scan: a whole root of a longer unit ends the
+  attach with the code the cold attach reads for it, with no write and no read past the root area, and a failed
+  candidate read ends it `slot-unreadable` at slot B
+  (`volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank`).
   On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written.
 - A warm load over a volume whose root pair shows no other format admits each checkpoint unit and suffix block by
   its own identity. On a volume of the earlier layout whose roots were damaged, the named slot's units fail those
@@ -1029,7 +1035,9 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   build clears root slots). A warm open under a pending label whose roots carry its ID retains the roots. In each
   case escalate to `{escalation_owner}` with the entry and the record's label.
 - `entries.metadata` `blank-device` (`MetadataOutcome::BlankDevice`): the record holds a committed label and
-  both slots decode invalid (a slot of another version or layout reads its own validation code), so the device that held the shard's saved state is gone or was wiped. Under a
+  both slots decode invalid (a slot of another version or layout reads its own validation code; on a sealed area
+  the warm and the cold open read each longer layout's slot B first, and a whole root there reads its own
+  validation code), so the device that held the shard's saved state is gone or was wiped. Under a
   committed label `other-device` and `blank-device` are evidence for a new generation, which this build does not
   start: escalate to `{escalation_owner}` with the entry and the record's label, and retain the record.
 
