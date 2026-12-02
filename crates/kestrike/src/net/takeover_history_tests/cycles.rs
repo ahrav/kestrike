@@ -794,6 +794,7 @@ struct Run<'c> {
     uncovered: BTreeSet<u8>,
     /// The captured objects an acknowledged INVALIDATE covers.
     covered: BTreeSet<u8>,
+    /// The device units a flip or tear damaged.
     damaged: BTreeSet<u32>,
     /// The device units that hold the checkpoint's slot rows.
     rows: BTreeSet<u32>,

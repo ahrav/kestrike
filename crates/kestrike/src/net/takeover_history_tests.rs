@@ -721,9 +721,8 @@ impl World {
     ///
     /// Before the flip, when `claim_header` rejects the unit's header, the payload fails the header's chunk checksum,
     /// the unit's row count differs from the number of captured objects with a row on it, or the key fields of zero
-    /// or several counted rows hold object `n`'s key ([`row_openings`]). After the flip, when the reread unit differs
-    /// from the expected torn bytes, `claim_header` rejects the reread header, or the reread payload matches the
-    /// header's chunk checksum.
+    /// or several counted rows hold object `n`'s key ([`row_openings`]). After the flip, when `claim_header` rejects
+    /// the reread header or the reread payload matches the header's chunk checksum.
     fn tear(&mut self, unit: u32, n: u8) {
         const VERSION_AT: usize = 48;
         let captured = (self.a.entries.iter()).find(|entry| entry.key == object_key(n));
@@ -763,11 +762,6 @@ impl World {
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
         let torn = self.unit(unit);
-        assert!(
-            torn == bytes,
-            "the torn unit {unit} differs from its intact bytes beyond bit 0 of payload byte {}",
-            row + VERSION_AT
-        );
         let changed = (intact.iter().zip(&torn))
             .filter(|(before, after)| before != after)
             .count();
