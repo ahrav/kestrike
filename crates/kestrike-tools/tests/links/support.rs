@@ -9,7 +9,7 @@ use kestrike_tools::links::{Outcome, check};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
-pub(super) const REGISTRY: &str = "verification/models/links.json";
+pub(crate) const REGISTRY: &str = "verification/models/links.json";
 pub(super) const MODEL: &str = "tla/Lifecycle.tla";
 
 fn here() -> PathBuf {
@@ -39,20 +39,20 @@ fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
     }
 }
 
-pub(super) fn string(text: &str) -> Value {
+pub(crate) fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
-pub(super) const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
+pub(crate) const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
 
-pub(super) fn object(value: &mut Value) -> &mut Object {
+pub(crate) fn object(value: &mut Value) -> &mut Object {
     match value {
         Value::Object(object) => object,
         _ => panic!("an object"),
     }
 }
 
-pub(super) struct Scratch(pub(super) PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(super) fn new(label: &str) -> Self {
@@ -86,12 +86,12 @@ fn copied(from: &Path, to: &Path) {
     }
 }
 
-pub(super) struct Tree {
-    pub(super) scratch: Scratch,
-    pub(super) root: PathBuf,
+pub(crate) struct Tree {
+    pub(crate) scratch: Scratch,
+    pub(crate) root: PathBuf,
     load: String,
     exchanges: Vec<(String, String)>,
-    pub(super) env: Vec<(OsString, OsString)>,
+    pub(crate) env: Vec<(OsString, OsString)>,
 }
 
 fn line(number: usize, entry: &Value) -> String {
@@ -109,7 +109,7 @@ fn line(number: usize, entry: &Value) -> String {
 }
 
 impl Tree {
-    pub(super) fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let scratch = Scratch::new(label);
         let root = scratch.0.join("root");
         copied(&here().join("tree"), &root);
@@ -131,7 +131,7 @@ impl Tree {
         }
     }
 
-    pub(super) fn path(&self, relative: &str) -> PathBuf {
+    pub(crate) fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
     }
 
@@ -141,12 +141,12 @@ impl Tree {
         fs::write(self.path(relative), text.replacen(old, new, 1)).expect("the file is written");
     }
 
-    pub(super) fn registry(&self) -> Value {
+    pub(crate) fn registry(&self) -> Value {
         let text = fs::read_to_string(self.path(REGISTRY)).expect("the registry reads");
         json::parse_unique(&text).unwrap_or_else(|error| panic!("the registry: {error}"))
     }
 
-    pub(super) fn write_registry(&self, data: &Value) {
+    pub(crate) fn write_registry(&self, data: &Value) {
         fs::write(self.path(REGISTRY), json::line(data)).expect("the registry is written");
     }
 
@@ -157,7 +157,7 @@ impl Tree {
             .expect("the row stands")
     }
 
-    pub(super) fn change_row(&self, name: &str, change: impl FnOnce(&mut Vec<Value>, usize)) {
+    pub(crate) fn change_row(&self, name: &str, change: impl FnOnce(&mut Vec<Value>, usize)) {
         let mut data = self.registry();
         let rows = rows(&mut data);
         let at = rows
@@ -203,7 +203,7 @@ impl Tree {
         self.exchanges.push(answered);
     }
 
-    pub(super) fn models(&mut self, runner: &str, names: &[&str]) {
+    pub(crate) fn models(&mut self, runner: &str, names: &[&str]) {
         for name in names {
             self.model(name);
             self.cases(runner, &format!("{name}.tla"));
@@ -325,7 +325,7 @@ pub(super) fn ended(line: &str) -> Outcome {
 }
 
 impl Tree {
-    fn write_answers(&self) {
+    pub(crate) fn write_answers(&self) {
         let mut answers = format!("{}\n", self.load);
         for (_, answer) in &self.exchanges {
             answers.push_str(answer);
@@ -350,15 +350,15 @@ impl Tree {
         })
     }
 
-    pub(super) fn ended_at_input_end(&self) -> bool {
+    pub(crate) fn ended_at_input_end(&self) -> bool {
         self.scratch.0.join("eof").exists()
     }
 
-    pub(super) fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.scratch.0.join("pid").exists()
     }
 
-    pub(super) fn requests(&self) -> Vec<String> {
+    pub(crate) fn requests(&self) -> Vec<String> {
         match fs::read_to_string(self.scratch.0.join("requests")) {
             Ok(text) => text.lines().map(str::to_owned).collect(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -373,12 +373,12 @@ impl Tree {
             .collect()
     }
 
-    pub(super) fn asked(&self) {
+    pub(crate) fn asked(&self) {
         assert!(self.started(), "the child started");
         assert_eq!(self.requests(), self.expected());
     }
 
-    pub(super) fn unstarted(&self) {
+    pub(crate) fn unstarted(&self) {
         assert!(!self.started(), "a registry breach starts no child");
         assert!(self.requests().is_empty());
     }

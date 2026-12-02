@@ -4,6 +4,8 @@
 use std::fs;
 
 use super::push::{Fixture, STUB, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const RECONCILE: &str = "judge-verus.py reconcile";
@@ -100,61 +102,118 @@ fn a_new_branch_without_origin_main_runs_every_check() {
     assert_eq!(fx.ran(), strings(&EVERY));
 }
 
+#[cfg(target_os = "linux")]
 const REGISTRY: &str = "verification/models/links.json";
-const LINKS: [&str; 1] = ["model-links.py check"];
-const LINKS_BOTH: [&str; 2] = ["model-links.py check", "test-model-links.py"];
+#[cfg(target_os = "linux")]
+const LINKS: [&str; 1] = ["links child"];
+#[cfg(target_os = "linux")]
+const LINKS_RUN: &str =
+    "cargo test --package kestrike-tools --lib --test tools -- links:: model_links::";
+#[cfg(target_os = "linux")]
+const LINKS_FAILED: &str = "failed: bash scripts/tool.sh model-links check";
+#[cfg(target_os = "linux")]
+const LINKS_MODULE: &str = "crates/kestrike-tools/src/links/mod.rs";
+#[cfg(target_os = "linux")]
+const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
-/// `links` commits a links registry that enrolls `tla/M.tla` and cites `crates/cited.rs`, with the check
-/// and its self-test as stubs, and returns the commit.
+/// `links` writes the stand-in child's answers, then commits [`LINKS_REGISTRY`], its model, its cited
+/// file, the control model `tla/Other.tla`, and the runner and the second judge as stubs, and returns the
+/// commit.
+#[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
-    let registry = r#"{"models": [{"path": "tla/M.tla", "kinds": ["action"]}], "rows": [{"model": "tla/M.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}, {"model": "tla/M.tla", "kind": "action", "name": "B", "note": "n", "abstraction": "no code site"}]}"#;
+    fs::write(fx.logged(".answers"), LINKS_ANSWERS).expect("the answers are written");
     fx.commit(&[
-        (REGISTRY, registry),
-        ("tla/M.tla", "m\n"),
+        (REGISTRY, LINKS_REGISTRY),
+        ("tla/Lifecycle.tla", "Next == A\n"),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("scripts/model-links.py", STUB),
-        ("scripts/test-model-links.py", STUB),
+        ("tla/check.py", STUB),
+        ("scripts/judge-rc11.py", STUB),
     ])
 }
 
-/// A change to a file a registry row cites runs the links check, and its failure fails the push.
+/// A change to a file a registry row cites runs the links check. A registry the check refuses fails the
+/// push before the check starts its child, and the links check also blocks the push when the child's
+/// answers leave action `A` out of every completing case. The test keeps the passing tip checked out to
+/// show that the links check reads each pushed tip's tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     let fx = Fixture::new();
     let base = links(&fx);
     let head = fx.commit(&[("crates/cited.rs", "fn a() { 1; }\n")]);
-    let run = fx.push_with(&[(&head, &base)], &[("model_links", 2)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), LINKS);
+    fx.clear();
+    let refused = fx.commit(&[(REGISTRY, r#"{"models": [], "rows": []}"#)]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let run = fx.push(&[(&refused, &head)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(
-        run.stderr
-            .contains("failed: python3 scripts/model-links.py check"),
+        run.stderr.contains(
+            "model-links: verification/models/links.json: tla/Lifecycle.tla is not enrolled for \
+             action rows\n"
+        ),
         "{}",
         run.stderr
     );
+    assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
+    fx.clear();
+    fs::write(
+        fx.logged(".answers"),
+        LINKS_ANSWERS.replace("\"n\": 3, \"ok\": [[\"A\"]]", "\"n\": 3, \"ok\": [[]]"),
+    )
+    .expect("the answers are written");
+    let uncovered = fx.commit(&[("crates/cited.rs", "fn a() { 2; }\n")]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let run = fx.push(&[(&uncovered, &head)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), LINKS);
+    assert!(
+        run.stderr.contains(
+            "\nmodel-links: tla/Lifecycle.tla: action A of Next is in no completing case's \
+             coverage in tla/check.py\n"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
 }
 
-/// Each input of the links check runs it, a script it loads also its self-test, and a model or file the
-/// registry names nowhere runs neither.
+/// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
+/// change under the links module or the tool's root runs the check and the links cases, a change to
+/// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
+/// runs the links cases alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::new();
     let base = links(&fx);
-    let both_and_selection: Vec<String> = strings(&SELECTION)
+    let loaded: Vec<String> = strings(&SELECTION)
         .into_iter()
-        .chain(strings(&LINKS_BOTH))
+        .chain(strings(&LINKS))
         .collect();
-    let cases: [(&str, Vec<String>); 9] = [
+    let rules: Vec<String> = strings(&LINKS)
+        .into_iter()
+        .chain(strings(&[LINKS_RUN]))
+        .collect();
+    let cases: [(&str, Vec<String>); 11] = [
         (REGISTRY, strings(&LINKS)),
-        ("tla/M.tla", strings(&LINKS)),
+        ("tla/Lifecycle.tla", strings(&LINKS)),
         ("tla/Other.tla", vec![]),
         ("crates/plain.rs", vec![]),
-        ("scripts/model-links.py", strings(&LINKS_BOTH)),
-        ("scripts/test-model-links.py", strings(&LINKS_BOTH)),
-        ("tla/check.py", both_and_selection.clone()),
-        ("scripts/judge-verus.py", both_and_selection.clone()),
-        ("scripts/judge-rc11.py", both_and_selection),
+        ("tla/check.py", loaded.clone()),
+        ("scripts/judge-verus.py", loaded.clone()),
+        ("scripts/judge-rc11.py", loaded),
+        ("crates/kestrike-tools/src/links/check.rs", rules.clone()),
+        (
+            "crates/kestrike-tools/src/tools/model_links/command.rs",
+            rules,
+        ),
+        ("crates/kestrike-tools/src/classes.rs", strings(&LINKS)),
+        (LINKS_CASES, strings(&[LINKS_RUN])),
     ];
     for (path, expected) in cases {
         fx.clear();
@@ -167,55 +226,78 @@ fn each_links_input_runs_its_checks() {
     }
 }
 
-/// A registry that is not JSON, not an object, or whose model lacks its path runs the links check.
+/// A registry that is not JSON, not an object, or whose model lacks its path runs the links check, which
+/// refuses it with one line before its child starts.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_links_registry_runs_the_links_check() {
     let fx = Fixture::new();
     let base = links(&fx);
-    for content in ["not json", "[]", r#"{"models": [{}], "rows": []}"#] {
+    for (content, line) in [
+        (
+            "not json",
+            "unreadable verification/models/links.json: expected a value at byte 0",
+        ),
+        (
+            "[]",
+            "verification/models/links.json: the registry is not an object with ['models', \
+             'rows'] among ['models', 'rows']",
+        ),
+        (
+            r#"{"models": [{}], "rows": []}"#,
+            "verification/models/links.json: model 0 is not an object with ['kinds', 'path'] \
+             among ['kinds', 'path']",
+        ),
+    ] {
         fx.clear();
         fx.git(&["checkout", "-q", "--detach", &base]);
         let remote = fx.commit(&[(REGISTRY, content)]);
         let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
         let run = fx.push(&[(&head, &remote)]);
-        assert_eq!(run.code, Some(0), "{content}: {}", run.stderr);
-        assert_eq!(fx.ran(), LINKS, "{content}");
+        assert_eq!(run.code, Some(1), "{content}: {}", run.stderr);
+        assert!(fx.ran().is_empty(), "{content}: {:?}", fx.ran());
+        assert!(
+            run.stderr.contains(LINKS_FAILED),
+            "{content}: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(&format!("\nmodel-links: {line}\n")),
+            "{content}: {}",
+            run.stderr
+        );
     }
 }
 
-/// A change to the links check under a registry that is not JSON runs the check and its self-test.
+/// A change to the links module under a registry that is not JSON runs the check, which refuses the
+/// registry, and the links cases.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_script_change_under_an_unreadable_links_registry_runs_the_self_test() {
     let fx = Fixture::new();
     links(&fx);
     let base = fx.commit(&[(REGISTRY, "not json")]);
-    let head = fx.commit(&[("scripts/model-links.py", &format!("{STUB}\n"))]);
-    assert_eq!(fx.push(&[(&head, &base)]).code, Some(0));
-    assert_eq!(fx.ran(), LINKS_BOTH);
+    let head = fx.commit(&[(LINKS_MODULE, "\n")]);
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), [LINKS_RUN]);
+    assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
 }
 
-/// A push that deletes or renames the registry runs the links check of a tip that keeps the check, and one
-/// that removes the check with the registry runs nothing.
+/// A push that deletes or renames the registry runs the links check, which refuses the tip, also where
+/// the push removes the links module with the registry and so runs the links cases too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it() {
     let fx = Fixture::new();
-    let base = links(&fx);
+    links(&fx);
+    let base = fx.commit(&[(LINKS_MODULE, "")]);
     let removals: [(&[&str], Vec<String>); 3] = [
-        (&["rm", "-q", "--", REGISTRY], strings(&LINKS)),
+        (&["rm", "-q", "--", REGISTRY], vec![]),
+        (&["mv", REGISTRY, "verification/models/old.json"], vec![]),
         (
-            &["mv", REGISTRY, "verification/models/old.json"],
-            strings(&LINKS),
-        ),
-        (
-            &[
-                "rm",
-                "-q",
-                "--",
-                REGISTRY,
-                "scripts/model-links.py",
-                "scripts/test-model-links.py",
-            ],
-            vec![],
+            &["rm", "-q", "--", REGISTRY, LINKS_MODULE],
+            strings(&[LINKS_RUN]),
         ),
     ];
     for (removal, expected) in removals {
@@ -225,40 +307,102 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
         fx.git(&["commit", "-q", "-m", "remove"]);
         let head = fx.git(&["rev-parse", "HEAD"]);
         let run = fx.push(&[(&head, &base)]);
-        assert_eq!(run.code, Some(0), "{removal:?}: {}", run.stderr);
+        assert_eq!(run.code, Some(1), "{removal:?}: {}", run.stderr);
         assert_eq!(fx.ran(), expected, "{removal:?}");
+        assert!(
+            run.stderr
+                .contains("model-links: unreadable verification/models/links.json"),
+            "{removal:?}: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(LINKS_FAILED),
+            "{removal:?}: {}",
+            run.stderr
+        );
     }
 }
 
-/// Without `origin/main`, a tip that holds the registry runs every check and both links checks.
+/// Without `origin/main`, a tip that holds the registry and the tool's cases runs every check and both
+/// links rows.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_registry() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
-    let head = links(&fx);
-    assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
+    links(&fx);
+    let head = fx.commit(&[(LINKS_CASES, "")]);
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     let expected: Vec<String> = strings(&EVERY)
         .into_iter()
-        .chain(strings(&LINKS_BOTH))
+        .chain(strings(&LINKS))
+        .chain(strings(&[LINKS_RUN]))
         .collect();
     assert_eq!(fx.ran(), expected);
 }
 
-/// Without `origin/main`, a tip that keeps the links check without its registry runs both links checks.
+/// Without `origin/main`, a tip that holds the links tool and its cases without the registry runs both
+/// links rows, and the check refuses the tip.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_only_the_check() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     links(&fx);
+    fx.commit(&[
+        ("crates/kestrike-tools/src/tools/model_links/mod.rs", ""),
+        (LINKS_CASES, ""),
+    ]);
     fx.git(&["rm", "-q", "--", REGISTRY]);
     fx.git(&["commit", "-q", "-m", "remove"]);
     let head = fx.git(&["rev-parse", "HEAD"]);
-    assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
     let expected: Vec<String> = strings(&EVERY)
         .into_iter()
-        .chain(strings(&LINKS_BOTH))
+        .chain(strings(&[LINKS_RUN]))
         .collect();
     assert_eq!(fx.ran(), expected);
+}
+
+/// The links check's child stays in the process group the hook gives the row, so a SIGTERM to the hook
+/// while the child waits ends the whole group, and the hook exits 143.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_the_child() {
+    use super::push::{finished, group_ended, signal, waited};
+    use crate::process_support::{Pinned, Stat, records};
+    let mut fx = Fixture::new();
+    let base = links(&fx);
+    fx.set("STUB_LINKS_HOLD", "1");
+    let head = fx.commit(&[("crates/cited.rs", "fn a() { 2; }\n")]);
+    let tool = fx.start(&Fixture::input(&[(&head, &base)]));
+    assert!(
+        waited(|| fx.logged(".links").exists()),
+        "the child publishes its id"
+    );
+    let pid = fs::read_to_string(fx.logged(".links")).expect("the child's id reads");
+    let pid: libc::pid_t = pid.trim().parse().expect("a process id");
+    let child = Pinned::carrying(pid, "STUB_LOG", fx.log.as_os_str()).expect("the child is pinned");
+    let own = records(&fx.logged(".links-stat")).expect("the child's record reads");
+    let group = own[0].group;
+    assert_ne!(group, pid, "the child stays in the row's process group");
+    assert_eq!(own[0].parent, group, "the child's parent leads the group");
+    let leader = Stat::read(group)
+        .expect("the row's record reads")
+        .expect("the row stands");
+    assert_eq!(
+        u32::try_from(leader.parent).ok(),
+        Some(tool.id()),
+        "the row's parent is the hook"
+    );
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    assert_eq!(run.code, Some(143), "{}", run.stderr);
+    assert!(group_ended(group), "the row's group {group} ends");
+    assert!(waited(|| child.reaped()), "the child {pid} is gone");
 }
 
 /// The changed files are counted from the remote commit, so a change the remote already holds runs no check.

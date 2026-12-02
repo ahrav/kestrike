@@ -4069,9 +4069,12 @@ fn a_pause_advances_true_time_and_skips_the_owner() {
     }
 }
 
-/// The entry `serving`'s owner builds over the shard view the store holds now and an empty driver part.
+/// The entry `serving`'s owner builds over the shard view the store holds now and an empty driver part. The entry
+/// encodes and decodes to itself, or the call panics.
+#[track_caller]
 fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::report::VolumeEntry {
     use crate::failover::records::VolumeRecord;
+    use crate::failover::report::VolumeEntry;
     use crate::storage::store::Key;
     let mut reads = store_client(&world.records);
     let shard = reads.read::<ShardRecord>(Key::Shard(world.shard));
@@ -4081,7 +4084,14 @@ fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::rep
     let now = serving.time();
     (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
     let observed = crate::failover::report::Observed::UNAVAILABLE;
-    (serving.owner.report_entry(now, &observed)).expect("an entry once the view names the volume")
+    let entry = (serving.owner.report_entry(now, &observed))
+        .expect("an entry once the view names the volume");
+    assert_eq!(
+        entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(entry),
+        "the entry encodes and decodes to itself"
+    );
+    entry
 }
 
 /// The owner entry reads a warm load's result from the owner's own state. A load that commits reads metadata open,
