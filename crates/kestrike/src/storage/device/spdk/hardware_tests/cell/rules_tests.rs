@@ -1,4 +1,4 @@
-use crate::bind::fixture::Live;
+use super::binding::spawn_quiet;
 
 use super::ledger::{Book, Header, LEDGER, Ledger, Line};
 use super::ops::{Class, Op, Outcome, content};
@@ -751,7 +751,7 @@ fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
 
 #[test]
 fn the_ledger_is_read_strictly_and_drops_a_torn_last_line() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let header = Header::new("made-run-1", 4, SEED, 12);
@@ -826,7 +826,7 @@ fn the_ledger_is_read_strictly_and_drops_a_torn_last_line() {
 
 #[test]
 fn the_ledger_has_one_writer_and_refuses_what_its_reader_refuses() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let header = Header::new("made-run-1", 4, SEED, 12);
@@ -1208,7 +1208,7 @@ fn rule_3_demands_a_hit_of_each_key_whose_last_line_is_a_fill() {
 
 #[test]
 fn a_whole_unterminated_last_row_is_dropped_and_cut() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let header = Header::new("made-run-1", 4, SEED, KEYS);
     let row = |seq| {
         serde_json::to_string(&Line {

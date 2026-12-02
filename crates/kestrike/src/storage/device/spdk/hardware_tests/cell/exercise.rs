@@ -12,7 +12,6 @@ use super::owner::{
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{Answer, Case, Event, Opening, admitted, follows, unjudged};
 use super::state;
-use crate::bind::{Mappings, MappingsError, mappings_path};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
@@ -164,15 +163,10 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
 /// in `dir`, if present, names the same NVMe serial.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let serial = identity_serial(dir, base)?;
-    match Mappings::read_regular(&mappings_path(dir)) {
-        Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("the mappings record: {error:?}")),
-        Ok(mappings)
-            if mappings
-                .nvme
-                .as_ref()
-                .is_some_and(|nvme| nvme.serial == serial) => {}
-        Ok(_) => return Err("the mappings record names another device".to_owned()),
+    match super::binding::recorded_serial(dir)? {
+        None => {}
+        Some(recorded) if recorded == serial => {}
+        Some(_) => return Err("the mappings record names another device".to_owned()),
     }
     Ok(serial)
 }
