@@ -8,11 +8,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fmt;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 
 use crate::environ::{Environ, first_of_each, remove, set};
 use crate::text::{Text, strip_str};
@@ -367,6 +369,125 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
         let written = writer.and_then(|handle| handle.join().expect("the writer thread returns"));
         written.and(output)
     })
+}
+
+/// `drained` reads the standard output and the standard error of `child`, started with both piped,
+/// and returns the status that `look` or the last wait gives with each stream's bytes. The caller
+/// passes [`Child::try_wait`] as `look`.
+///
+/// Each turn calls `look` while no status is known; an `ECHILD` from `look` marks the status lost,
+/// and no later turn calls `look`. The turn then polls the pipes still open, with a timeout of 50
+/// milliseconds while the status is pending and of zero once the status is known or lost, and reads
+/// each ready pipe once, up to 65,536 bytes; a read of no bytes closes that pipe. Once the status is
+/// known or lost, the first turn that finds no pipe ready ends the read, whatever process still holds
+/// a pipe open. Where both pipes close while the status is pending, one [`Child::wait`] reads it, and
+/// an `ECHILD` from that wait marks it lost. The status is `None` where it is lost. The function takes
+/// both pipes from `child` and closes them on return.
+///
+/// # Errors
+///
+/// `child` holds no pipe for one of its two outputs, or `look`, the wait, `fcntl`, `poll` or a read
+/// fails otherwise. Behind an error the child can still run, and the caller ends and reaps it.
+pub(crate) fn drained(
+    child: &mut Child,
+    look: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+) -> io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        ));
+    };
+    let mut pipes = [
+        Some(File::from(OwnedFd::from(stdout))),
+        Some(File::from(OwnedFd::from(stderr))),
+    ];
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe.as_fd())?;
+    }
+    let mut held = [Vec::new(), Vec::new()];
+    let mut status = None;
+    let mut lost = false;
+    let mut chunk = vec![0; 1 << 16];
+    while pipes.iter().any(Option::is_some) {
+        if status.is_none() && !lost {
+            match look(child) {
+                Ok(found) => status = found,
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => lost = true,
+                Err(error) => return Err(error),
+            }
+        }
+        let settled = status.is_some() || lost;
+        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let found = polled(&mut fds, if settled { 0 } else { 50 })?;
+        for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
+            let Some(file) = pipe.as_mut().filter(|_| fd.revents != 0) else {
+                continue;
+            };
+            let count = loop {
+                match file.read(&mut chunk) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    read => break read?,
+                }
+            };
+            if count == 0 {
+                *pipe = None;
+            } else {
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+        }
+        if found == 0 && settled {
+            break;
+        }
+    }
+    if status.is_none() && !lost {
+        match child.wait() {
+            Ok(waited) => status = Some(waited),
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let [stdout, stderr] = held;
+    Ok((status, stdout, stderr))
+}
+
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd` and keeps its other status
+/// flags.
+fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: `fd` is open for the borrow's lifetime, and `F_GETFL` reads no third argument.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is open for the borrow's lifetime, and `F_SETFL` reads its third argument as an
+    // `int` of status flags.
+    let set = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if set == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `polled` calls `poll` on the two entries of `fds` with `timeout` in milliseconds and returns the
+/// count of entries whose `revents` it set. A call that a signal interrupts runs again with the same
+/// `timeout`; an entry whose descriptor is negative takes no part.
+fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<usize> {
+    loop {
+        // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for the
+        // call's duration.
+        let found = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+        if let Ok(found) = usize::try_from(found) {
+            return Ok(found);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// `batch_texts` reads the reply of [`blob_texts`] for `specs`: a blob's text, and an empty text for a missing
