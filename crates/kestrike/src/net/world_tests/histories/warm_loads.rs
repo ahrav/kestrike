@@ -2213,7 +2213,7 @@ pub(crate) mod tests {
     use crate::sim::trace::{Infrastructure, Loaded, Outcome, Terminal, load};
 
     use super::super::super::bundle::{admit, run_settled};
-    use super::super::super::replay::{Refused, Replayed, replay};
+    use super::super::super::replay::{Refused, Replayed, manifest_of, replay};
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
     use super::super::tests::{ends_as_declared_at, first_failure, manifest};
     use super::super::{Failure, History, named};
@@ -2286,28 +2286,41 @@ pub(crate) mod tests {
     fn fault(history: &History, root: u64) -> Option<String> {
         let (first, loaded, bytes) = ran(history.name, root);
         let replayed = || replay(&bytes).map(|replayed| replayed.0);
-        departure(history, first, &loaded, replayed)
+        departure((history, root), first, &loaded, replayed)
     }
 
     fn departure(
-        history: &History,
+        (history, root): (&History, u64),
         first: Option<Failure>,
         loaded: &Loaded,
         replayed: impl FnOnce() -> Result<Replayed, Refused>,
     ) -> Option<String> {
+        match manifest_of(loaded) {
+            Ok(recorded) if recorded.profile == history.name && recorded.root == root => {}
+            Ok(recorded) => {
+                let (profile, root) = (recorded.profile, recorded.root);
+                return Some(format!("recorded the profile {profile} under root {root}"));
+            }
+            Err(unread) => return Some(format!("recorded a manifest that reads as {unread:?}")),
+        }
+        let ended = |first: &Option<Failure>| match first {
+            Some(Failure::Violation(obligation, rule)) => {
+                format!("in a violation of {obligation:?} by the rule \"{rule}\"")
+            }
+            Some(Failure::Unsuccessful(witness)) => {
+                format!("unsuccessful under \"{witness}\"")
+            }
+            other => format!("with the first failure {other:?}"),
+        };
         if !matches!(loaded.terminal, Terminal::Complete { .. }) {
-            return Some(format!("recorded the terminal {:?}", loaded.terminal));
+            let terminal = format!("recorded the terminal {:?}", loaded.terminal);
+            return Some(match first {
+                None => terminal,
+                Some(_) => format!("{terminal} and ended {}", ended(&first)),
+            });
         }
         if first != history.expect.failure() {
-            let ended = match &first {
-                Some(Failure::Violation(obligation, rule)) => {
-                    format!("in a violation of {obligation:?} by the rule \"{rule}\"")
-                }
-                Some(Failure::Unsuccessful(witness)) => {
-                    format!("unsuccessful under \"{witness}\"")
-                }
-                other => format!("with the first failure {other:?}"),
-            };
+            let ended = ended(&first);
             return Some(format!("ended {ended}, declared {:?}", history.expect));
         }
         if let Err(ending) = history.ends_as_declared(loaded) {
@@ -2343,7 +2356,8 @@ pub(crate) mod tests {
         assert_eq!(first, None);
         let reproduced = || Ok(Replayed::Reproduced);
         let replayed = || replay(&bytes).map(|replayed| replayed.0);
-        assert_eq!(departure(&case, None, &loaded, replayed), None);
+        let case = (&case, ROOTS[0]);
+        assert_eq!(departure(case, None, &loaded, replayed), None);
         let Terminal::Complete {
             fired, required, ..
         } = loaded.terminal
@@ -2369,21 +2383,30 @@ pub(crate) mod tests {
             })
         };
         let refused = || Err(Refused::Input(String::from("no manifest")));
+        let ruled = Some(Failure::Violation(Obligation::History, UNNAMED));
+        let truncated_rule = format!(
+            "recorded the terminal Infrastructure(Truncated) and ended in a violation of History by \
+             the rule \"{UNNAMED}\""
+        );
         let reported = [
             (
-                departure(&case, None, &truncated, reproduced),
+                departure(case, None, &truncated, reproduced),
                 "recorded the terminal Infrastructure(Truncated)",
             ),
             (
-                departure(&case, None, &stalled, reproduced),
+                departure(case, ruled, &truncated, reproduced),
+                truncated_rule.as_str(),
+            ),
+            (
+                departure(case, None, &stalled, reproduced),
                 "recorded a bundle that ",
             ),
             (
-                departure(&case, None, &loaded, diverged),
+                departure(case, None, &loaded, diverged),
                 "replayed as Ok(Diverged",
             ),
             (
-                departure(&case, None, &loaded, refused),
+                departure(case, None, &loaded, refused),
                 "replayed as Err(Input",
             ),
         ];
@@ -2410,6 +2433,31 @@ pub(crate) mod tests {
             assert_eq!(pairs(reader, written, next), paired, "{reader:#x} {next}");
         }
         assert!(!pairs(2 << 32, 1 << 32, true), "a zero epoch");
+    }
+
+    #[test]
+    fn a_run_recorded_under_another_root_or_profile_is_reported() {
+        let case = listed(NEXT_GENERATION_LOADS[0]);
+        let (first, loaded, _) = ran(case.name, ROOTS[1]);
+        assert_eq!(first, None);
+        let reproduced = || Ok(Replayed::Reproduced);
+        let recorded = (&case, ROOTS[1]);
+        assert_eq!(departure(recorded, None, &loaded, reproduced), None);
+        let named = "recorded the profile wl6-next-generation-load-refused under root 2";
+        let rooted = departure((&case, ROOTS[0]), None, &loaded, reproduced);
+        assert_eq!(rooted.as_deref(), Some(named));
+        let sibling = listed(NEXT_GENERATION_LOADS[1]);
+        let profiled = departure((&sibling, ROOTS[1]), None, &loaded, reproduced);
+        assert_eq!(profiled.as_deref(), Some(named));
+        let unnamed = Loaded {
+            fields: Vec::new(),
+            ..loaded
+        };
+        let unread = departure(recorded, None, &unnamed, reproduced).expect("a departure");
+        assert!(
+            unread.starts_with("recorded a manifest that reads as "),
+            "{unread}"
+        );
     }
 
     #[test]
