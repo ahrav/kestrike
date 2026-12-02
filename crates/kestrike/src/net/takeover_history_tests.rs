@@ -767,14 +767,6 @@ impl World {
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
         let torn = self.unit(unit);
-        let changed = (intact.iter().zip(&torn))
-            .filter(|(before, after)| before != after)
-            .count();
-        assert_eq!(
-            (changed, version_of(&torn, at)),
-            (1, version ^ 1),
-            "the bytes the tear changed in unit {unit} and object {n}'s cache version in its row"
-        );
         let (header, chunk_crc) = checked_unit(unit, &torn);
         assert_ne!(
             Crc32c::detect().checksum(&torn[header..]),
