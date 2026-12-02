@@ -144,8 +144,9 @@ fn links(repository: &Repository) -> String {
 }
 
 /// A model, a cited file and the registry select `Links`, and a change to `tla/Other.tla` yields an
-/// empty plan. A change to `tla/check.py` selects `SelectTests`, `Admit` and `Links`, and a change under
-/// the links module selects `LinksSelfTest` alone.
+/// empty plan. A change to `tla/check.py` selects `SelectTests`, `Admit` and `Links`, a change under
+/// the links module selects `Links` and `LinksSelfTest`, and a change under the tool's cases selects
+/// `LinksSelfTest` alone.
 #[test]
 fn each_links_input_runs_its_checks() {
     if child().is_some() {
@@ -161,6 +162,7 @@ fn each_links_input_runs_its_checks() {
         "tla/check.py",
         "tla/Lifecycle.tla",
         "crates/kestrike-tools/src/links/check.rs",
+        "crates/kestrike-tools/tests/model_links/runs.rs",
     ] {
         repository.git(&["checkout", "-q", "--detach", &base]);
         let text = std::fs::read_to_string(repository.top.join(path)).unwrap_or_default();
@@ -181,7 +183,8 @@ fn each_links_input_runs_its_checks() {
             (&lines[1], &check),
             (&lines[3], &loaded),
             (&lines[4], &check),
-            (&lines[5], &[Check::LinksSelfTest]),
+            (&lines[5], &[Check::Links, Check::LinksSelfTest]),
+            (&lines[6], &[Check::LinksSelfTest]),
         ],
     );
 }

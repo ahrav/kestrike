@@ -432,9 +432,11 @@ fn a_verus_source_change_runs_reconciliation() {
 }
 
 /// A path the registry names and a script the check loads select the links check, and a registry that
-/// could not be read selects it on any change. A change at or under the links module, its tool root or
-/// their cases, or to the module's unit cases, selects only `Check::LinksSelfTest`; a path that shares
-/// only a textual prefix with one of them selects an empty list.
+/// could not be read selects it on any change. A change at or under the links module or its tool root
+/// selects `Check::Links` and `Check::LinksSelfTest`, because those directories hold the rules that
+/// judge the tip's registry. A change at or under their cases, or to the module's unit cases, selects
+/// only `Check::LinksSelfTest`; a path that shares only a textual prefix with one of them selects an
+/// empty list.
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
@@ -459,8 +461,17 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     for path in [
         "crates/kestrike-tools/src/links",
         "crates/kestrike-tools/src/links/check.rs",
-        "crates/kestrike-tools/src/links_tests.rs",
+        "crates/kestrike-tools/src/tools/model_links",
         "crates/kestrike-tools/src/tools/model_links/command.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&links)),
+            [Check::Links, Check::LinksSelfTest],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/links_tests.rs",
         "crates/kestrike-tools/tests/links/support.rs",
         "crates/kestrike-tools/tests/model_links/mod.rs",
         "crates/kestrike-tools/tests/process_support/mod.rs",

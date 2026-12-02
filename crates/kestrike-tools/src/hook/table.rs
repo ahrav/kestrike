@@ -247,6 +247,13 @@ const LINKS_OWN: [&str; 5] = [
 /// The file of the links module's unit cases, which the links cases' row runs with `--lib`.
 const LINKS_UNIT_CASES: &str = "crates/kestrike-tools/src/links_tests.rs";
 
+/// The directories of the links module and its tool root, which hold the rules the links check judges a
+/// registry by. A change at or under one runs the links check on the tip's tree beside the links cases.
+const LINKS_RULES: [&str; 2] = [
+    "crates/kestrike-tools/src/links/",
+    "crates/kestrike-tools/src/tools/model_links/",
+];
+
 /// The directories whose change, at or under them, selects the judges' test.
 const JUDGES_DIRS: [&str; 5] = [
     "chaos/harness/",
@@ -373,7 +380,8 @@ impl Default for Held {
 /// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
-/// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip.
+/// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
+/// path at or under a directory of [`LINKS_RULES`] selects `Check::Links` beside it.
 pub fn checks_for<S: AsRef<str>>(
     paths: &[S],
     sources: Option<&Members>,
@@ -398,7 +406,9 @@ pub fn checks_for<S: AsRef<str>>(
     {
         checks.push(Check::Reconcile);
     }
-    if (!paths.is_empty() && links.is_none()) || any(&|path| named(links, path)) {
+    if (!paths.is_empty() && links.is_none())
+        || any(&|path| named(links, path) || at_or_under(&LINKS_RULES, path))
+    {
         checks.push(Check::Links);
     }
     if any(&links_own) {
