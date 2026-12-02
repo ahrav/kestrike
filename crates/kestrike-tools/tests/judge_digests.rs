@@ -48,6 +48,8 @@ const FORMS: [Form; 10] = [
     Form::Absent,
 ];
 
+type Guards = Vec<(Range<usize>, Form)>;
+
 /// A line of 0 names the file as a whole.
 #[derive(Debug, PartialEq, Eq)]
 struct Refusal {
@@ -322,7 +324,7 @@ impl<'a> Walk<'a> {
             .map_or(self.text.len(), |&last| self.range(last).end)
     }
 
-    fn skipped(&self) -> (Vec<Range<usize>>, Vec<(Range<usize>, Form)>) {
+    fn skipped(&self) -> (Vec<Range<usize>>, Guards) {
         let (mut tests, mut guards) = (Vec::new(), Vec::new());
         for group in self.siblings.values() {
             for at in 0..group.len() {
