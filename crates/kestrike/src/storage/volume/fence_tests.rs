@@ -50,7 +50,7 @@ fn sole_registrant_checks_count_type_records_and_holder_in_order() {
         key: foreign().key,
         ..own()
     };
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
         (exclusive, None, vec![row(true, own())], Ok(())),
         (
             exclusive,
@@ -104,6 +104,12 @@ fn sole_registrant_checks_count_type_records_and_holder_in_order() {
             exclusive,
             None,
             vec![row(true, own()), row(false, foreign())],
+            Err(ForeignRegistrant),
+        ),
+        (
+            exclusive,
+            None,
+            vec![row(false, foreign()), row(true, own())],
             Err(ForeignRegistrant),
         ),
         (

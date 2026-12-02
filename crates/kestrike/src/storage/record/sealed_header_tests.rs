@@ -8,11 +8,12 @@
 //! and one that last held the sealed record of another object whose header is as long and whose table fills
 //! the entry this record leaves spare. In each buffer the returned crc equals the stored field and the crc32c
 //! of the header with bytes 12..16 read as zero, computed here by the production mechanism and by a bitwise
-//! reference, the spare table entry is zero, the header verifies, and every byte past the header is as the
-//! caller left it. The headers produced over the stale buffers equal, byte for byte, the header produced over
-//! zeros.
+//! reference, each table entry below the chunk count is that reference's crc32c of its payload chunk, the
+//! spare table entry is zero, the header verifies, and every byte past the header is as the caller left it.
+//! The headers produced over the stale buffers equal, byte for byte, the header produced over zeros.
 
 use super::super::layout::IO_UNIT;
+use super::crc32c_arms_tests::reference as reference_crc32c;
 use super::header::HEADER_CRC;
 use super::layout::{CHUNK_TABLE, CRC_BYTES};
 use super::{
@@ -180,23 +181,6 @@ fn produce(producer: Producer, layout: &RecordLayout, record: &mut [u8]) -> u32 
     }
 }
 
-/// The crc32c (Castagnoli, reflected, initial register and final xor of all ones) of `bytes`, one bit at
-/// a time: a reference that shares no code with the production mechanism.
-fn reference_crc32c(bytes: &[u8]) -> u32 {
-    let mut register = !0u32;
-    for &byte in bytes {
-        register ^= u32::from(byte);
-        for _ in 0..8 {
-            let low = register & 1;
-            register >>= 1;
-            if low == 1 {
-                register ^= 0x82F6_3B78;
-            }
-        }
-    }
-    !register
-}
-
 /// What the header at the start of `after` breaks, one line per clause, given `before`,
 /// the buffer as the caller left it, and `returned`, the crc the producer returned. Empty when the header
 /// keeps every clause.
@@ -326,9 +310,9 @@ fn broken_over(layout: &RecordLayout, before: &[u8], fresh: &(Vec<u8>, u32)) -> 
     broken
 }
 
-/// In a zeroed buffer both producers give one header, whose returned crc is the stored
-/// field and the crc32c of the header with that field read as zero, whose spare table entry is zero and
-/// which verifies, and no byte past the header changes.
+/// In a zeroed buffer both producers give one header, whose returned crc is the stored field and the crc32c
+/// of the header with that field read as zero, whose table entries below the chunk count are the crc32c of
+/// their chunks, whose spare table entry is zero and which verifies, and no byte past the header changes.
 #[test]
 fn a_header_sealed_into_a_zeroed_buffer_keeps_every_clause() {
     let layout = layout();
@@ -347,10 +331,8 @@ fn a_header_sealed_over_stale_bytes_is_the_header_sealed_over_zeros() {
     let before = buffer(&layout, stale_byte);
     for (at, &stale) in before.iter().enumerate().take(layout.header_bytes()) {
         assert_ne!(stale, 0, "premise: stale header byte {at} is not zero");
-        let entry = (at.max(CHUNK_TABLE) - CHUNK_TABLE) / CRC_BYTES;
-        let callers = at >= CHUNK_TABLE && entry < layout.chunk_count() as usize;
-        assert!(
-            callers || stale != fresh.0[at],
+        assert_ne!(
+            stale, fresh.0[at],
             "premise: stale header byte {at} differs from the header's own"
         );
     }
