@@ -103,8 +103,9 @@ impl Serving {
 
     /// `installed_on` acquires `ACTIVE`, clears `REQUESTED`, and installs the close handler
     /// before unblocking `signal` on the calling thread. A `signal` pending for the calling
-    /// thread, or pending for the process while every other thread blocks it, runs the handler
-    /// inside the unblock, so `REQUESTED` is set when `installed_on` returns.
+    /// thread, or pending for the process when unblocking makes the calling thread its sole
+    /// eligible recipient, runs the handler inside the unblock, so `REQUESTED` is set when
+    /// `installed_on` returns.
     ///
     /// # Errors
     ///

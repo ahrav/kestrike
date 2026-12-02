@@ -585,7 +585,10 @@ fn every_thread_blocks_sigterm() -> bool {
 
 /// `SigtermBlocked::new` blocks SIGTERM on the calling thread and saves its previous signal mask;
 /// the drop sets that mask again, also when the scope unwinds.
-struct SigtermBlocked(MaybeUninit<libc::sigset_t>);
+struct SigtermBlocked(
+    MaybeUninit<libc::sigset_t>,
+    std::marker::PhantomData<*const ()>,
+);
 
 impl SigtermBlocked {
     fn new() -> Self {
@@ -599,7 +602,7 @@ impl SigtermBlocked {
             )
         };
         assert_eq!(blocked, 0);
-        Self(kept)
+        Self(kept, std::marker::PhantomData)
     }
 }
 
