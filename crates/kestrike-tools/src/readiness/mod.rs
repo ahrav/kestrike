@@ -9,9 +9,13 @@ mod decode;
 pub(crate) mod documents_support;
 mod effect;
 mod gamedays;
+mod inputs;
+#[cfg(test)]
+pub(crate) mod inputs_support;
 mod items;
 mod judges;
 mod marks;
+mod pin;
 mod reads;
 mod record;
 #[cfg(test)]
@@ -36,11 +40,18 @@ pub use effect::{
     readings, routed, shown, stated_effect, unlived,
 };
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
+pub use inputs::{
+    CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
+    INPUT_KEYS, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES, REVIEW_KEYS,
+    VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs, dated_source, graded,
+    unusable, worst,
+};
 pub use items::{check_item, check_items, check_launch, item_source};
 pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
+pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
