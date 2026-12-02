@@ -16,25 +16,23 @@ use crate::text::{Text, text};
 
 /// A package's confirming function: from the evidence and its identity, an optional grade that
 /// refuses the run record and an optional doubt that keeps a `VERIFIED` grade from standing.
+/// [`gameday_grade`] returns a refusal ahead of reading the doubt, and reads an empty refusal or an
+/// empty doubt as none.
 pub type Confirm =
     fn(ev: &Value, identity: &Value) -> Result<(Option<Object>, Option<Text>), Refusal>;
 
 pub const CONFIRMS: &[(&str, Confirm)] = &[(PACKAGE, confirmation)];
 
-fn fault(sentence: Text) -> Refusal {
-    Refusal::fault(sentence)
-}
-
 fn member<'v>(object: &'v Object, key: &str, owner: &str) -> Result<&'v Value, Refusal> {
     object
         .get(key)
-        .ok_or_else(|| fault(text!(owner, " holds no ", key)))
+        .ok_or_else(|| Refusal::fault(text!(owner, " holds no ", key)))
 }
 
 fn object<'v>(value: &'v Value, what: &str) -> Result<&'v Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
-        _ => Err(fault(text!(what, " is no object"))),
+        _ => Err(Refusal::fault(text!(what, " is no object"))),
     }
 }
 
@@ -48,7 +46,7 @@ fn is(value: &Value, word: &str) -> bool {
 
 fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
     match value {
-        Value::Array(_) | Value::Object(_) => Err(fault(text!(
+        Value::Array(_) | Value::Object(_) => Err(Refusal::fault(text!(
             what,
             " is an array or an object, which no set or key holds"
         ))),
@@ -76,43 +74,81 @@ fn confirming(confirms: &[(&str, Confirm)], id: &Value) -> Result<Option<Confirm
     })
 }
 
-/// `blocked` is true, so an array holds a first member and a text a first code point.
-fn first(blocked: &Value) -> Result<Value, Refusal> {
+/// The reason a `blocked` gives: an array's first member or a text's first code point, none for a
+/// falsy `blocked`.
+fn blocked_reason(blocked: &Value) -> Result<Option<Value>, Refusal> {
     match blocked {
-        Value::Array(reasons) => Ok(reasons[0].clone()),
-        Value::String(reasons) => {
-            let code = reasons
-                .code_points()
-                .next()
-                .expect("a true text holds a code point");
-            Ok(Value::String(
-                Text::from_code_points([code]).expect("a code point of a text"),
-            ))
-        }
-        _ => Err(fault(Text::from(
+        Value::Array(reasons) => Ok(reasons.first().cloned()),
+        Value::String(reasons) => Ok(reasons.code_points().next().map(|code| {
+            Value::String(Text::from_code_points([code]).expect("a code point of a text"))
+        })),
+        blocked if !python::truthy(blocked) => Ok(None),
+        _ => Err(Refusal::fault(Text::from(
             "the package report entry's blocked holds no first member",
         ))),
     }
 }
 
+/// The verdict that grades `item` outside the causal mode, with the clause that names its objective
+/// when `verdict` is `MET` or `PARTIAL` and `objectives` is non-null. Causal mode returns
+/// `(verdict.clone(), None)`.
+fn summarized(
+    item: &Text,
+    causal: bool,
+    verdict: &Value,
+    objectives: &Value,
+) -> (Value, Option<Text>) {
+    let inconclusive = || Value::String(Text::from("INCONCLUSIVE"));
+    if causal {
+        return (verdict.clone(), None);
+    }
+    if (is(verdict, "MET") || is(verdict, "PARTIAL")) && *objectives != Value::Null {
+        let objective = match objectives {
+            Value::Object(objectives) => objectives
+                .get_text(item)
+                .cloned()
+                .unwrap_or_else(|| verdict.clone()),
+            _ => Value::Null,
+        };
+        let clause = text!(
+            " and its objective for ",
+            item,
+            " reads ",
+            str_of(&objective)
+        );
+        let decided = ["MET", "NOT_MET", "INVALID"]
+            .iter()
+            .any(|word| is(&objective, word));
+        return (
+            if decided { objective } else { inconclusive() },
+            Some(clause),
+        );
+    }
+    if is(verdict, "PARTIAL") {
+        return (inconclusive(), None);
+    }
+    (verdict.clone(), None)
+}
+
 /// `revision` is the revision under judgment, and `package` the check report's entry with `digest`
-/// and `blocked`. Rules 1 to 7 apply in order, and rule 8 can demote the grade of rule 7:
+/// and `blocked`. Rules 1 to 8 apply in order, and rule 9 can demote the grade of rule 8:
 ///
 /// 1. If [`unusable`] returns a grade for `ev`, return that grade.
 /// 2. `MISSING` for a record whose `mode` or `id` differs from the entry's.
 /// 3. `STALE` unless the inputs entry's `catalog_sha256` and the record's both equal `digest`.
-/// 4. Return the grade [`bound`] gives the record and `revision`, where it gives one.
+/// 4. Return the grade [`bound`] gives the record, `revision` and `ev.identity`, where it gives one.
 /// 5. `UNVERIFIED` for a record whose `package_sha256` differs from the inputs entry's.
-/// 6. `MISSING` for a `run_status` of `FAILED_TO_INJECT` or a verdict of `INVALID`.
-/// 7. The grade [`VERDICT_GRADES`] gives the entry's causal mode and the verdict, `UNVERIFIED` where
+/// 6. Return the grade from the [`Confirm`] paired with the entry's `id` if it gives one.
+/// 7. `MISSING` for a `run_status` of `FAILED_TO_INJECT` or a verdict of `INVALID`.
+/// 8. The grade [`VERDICT_GRADES`] gives the entry's causal mode and the verdict, `UNVERIFIED` where
 ///    it gives none. Outside the causal mode, an item's objective decides a `MET` or `PARTIAL`
-///    verdict where `objectives` is present and not null, and a `PARTIAL` verdict reads
-///    `INCONCLUSIVE` otherwise.
-/// 8. A `VERIFIED` grade with a doubt reads `UNVERIFIED`. The doubts are a `run_status` other than
+///    verdict when `objectives` is present and non-null, and a non-object `objectives` value
+///    supplies a null objective. If `objectives` is absent or null, `PARTIAL` yields `INCONCLUSIVE`.
+/// 9. A `VERIFIED` grade with a doubt reads `UNVERIFIED`. The doubts are a `run_status` other than
 ///    `COMPLETED`, the confirming function's doubt, a tabletop record that is not [`independent`],
 ///    and a truthy `blocked`, whose first array member or first code point of text is the reason.
 ///
-/// Rules 2, 3, 5, 6, 7 and 8 carry `ev.identity`.
+/// Rules 2, 3, 5, 7, 8 and 9 carry `ev.identity`.
 ///
 /// # Errors
 ///
@@ -121,7 +157,7 @@ fn first(blocked: &Value) -> Result<Value, Refusal> {
 /// The function propagates faults from [`unusable`], [`bound`] and the confirming function. It also
 /// returns a fault for array or text evidence, a non-object record or inputs entry, an inputs entry
 /// without `catalog_sha256` or `package_sha256`, an array or an object as either `catalog_sha256`,
-/// `digest`, the entry's `id` or the verdict of rule 7, and a truthy `blocked` value that is no array
+/// `digest`, the entry's `id` or the verdict of rule 8, and a truthy `blocked` value that is no array
 /// or text.
 pub fn gameday_grade(
     item: &Text,
@@ -136,7 +172,7 @@ pub fn gameday_grade(
         return Ok(stopped);
     }
     let Some(ev_value @ Value::Object(ev)) = ev else {
-        return Err(fault(Text::from("the evidence is no object")));
+        return Err(Refusal::fault(Text::from("the evidence is no object")));
     };
     let run_value = member(ev, "record", "the evidence")?;
     let identity = member(ev, "identity", "the evidence")?;
@@ -201,33 +237,10 @@ pub fn gameday_grade(
         return Ok(graded("MISSING", reason, identity.clone()));
     }
     let causal = is(mode, "causal");
-    let objectives = at(run, "objectives");
     let mut reason = text!(str_of(id), " reads ", str_of(verdict));
-    let mut verdict = verdict.clone();
-    if !causal && (is(&verdict, "MET") || is(&verdict, "PARTIAL")) && *objectives != Value::Null {
-        let objective = match objectives {
-            Value::Object(objectives) => objectives
-                .get_text(item)
-                .cloned()
-                .unwrap_or_else(|| verdict.clone()),
-            _ => Value::Null,
-        };
-        reason.push_text(&text!(
-            " and its objective for ",
-            item,
-            " reads ",
-            str_of(&objective)
-        ));
-        verdict = if ["MET", "NOT_MET", "INVALID"]
-            .iter()
-            .any(|word| is(&objective, word))
-        {
-            objective
-        } else {
-            Value::String(Text::from("INCONCLUSIVE"))
-        };
-    } else if !causal && is(&verdict, "PARTIAL") {
-        verdict = Value::String(Text::from("INCONCLUSIVE"));
+    let (verdict, clause) = summarized(item, causal, verdict, at(run, "objectives"));
+    if let Some(clause) = clause {
+        reason.push_text(&clause);
     }
     hashable(&verdict, "the run record's verdict")?;
     let grade = verdict_grade(causal, &verdict).unwrap_or("UNVERIFIED");
@@ -249,11 +262,8 @@ pub fn gameday_grade(
         ));
     }
     let blocked = member(package, "blocked", "the package report entry")?;
-    if python::truthy(blocked) {
-        doubts.push(text!(
-            "the committed package is blocked: ",
-            str_of(&first(blocked)?)
-        ));
+    if let Some(first) = blocked_reason(blocked)? {
+        doubts.push(text!("the committed package is blocked: ", str_of(&first)));
     }
     if !doubts.is_empty() && grade == "VERIFIED" {
         let reason = text!(reason, ", but ", Text::join("; ", &doubts));
@@ -309,7 +319,9 @@ pub fn confirmation(
         return match missing {
             Value::String(missing) => Ok((None, Some(missing.clone()))),
             missing if !python::truthy(missing) => Ok((None, None)),
-            _ => Err(fault(Text::from("the rerun's missing is true and no text"))),
+            _ => Err(Refusal::fault(Text::from(
+                "the rerun's missing is true and no text",
+            ))),
         };
     }
     let judged = object(
@@ -402,14 +414,18 @@ pub fn independent(run: &Value) -> Result<bool, Refusal> {
 /// The function returns a fault for an item without `source` or with a truthy `source` that is no
 /// text, a result without `grade`, and a result without `reason` where it demotes the grade.
 pub fn unjudged(
-    result: Object,
+    mut result: Object,
     item: &Object,
     confirms: &[(&str, Confirm)],
 ) -> Result<Object, Refusal> {
     let source = match member(item, "source", "the item")? {
         Value::String(source) => source.clone(),
         source if !python::truthy(source) => Text::new(),
-        _ => return Err(fault(Text::from("the item's source is true and no text"))),
+        _ => {
+            return Err(Refusal::fault(Text::from(
+                "the item's source is true and no text",
+            )));
+        }
     };
     let (head, name) = source.partition(b':');
     let grade = member(&result, "grade", "the result")?;
@@ -422,7 +438,6 @@ pub fn unjudged(
         name,
         "'s result from its run records, so the producer's verdict is not verified"
     );
-    let mut result = result;
     result.insert("grade", Value::String(Text::from("UNVERIFIED")));
     result.insert("unjudged", Value::Bool(true));
     result.insert("reason", Value::String(reason));

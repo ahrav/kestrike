@@ -8,11 +8,10 @@ use crate::gameday::test_support::{
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Value};
-use crate::measurement_frame::COMMIT;
 use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::inputs_support::{self, evidence, passing_context};
-use crate::readiness::record_support::{self, CONTEXT, CONTEXT_FILE};
+use crate::readiness::record_support::{self, CONTEXT};
 use crate::readiness::{Context, check_gamedays};
 
 const ROWS: &str = include_str!("gameday_grade_recorded.json");
@@ -32,47 +31,29 @@ fn recorded_member<'a>(document: &'a Object, key: &str) -> Option<&'a Value> {
     }
 }
 
-/// `admitted` returns the rows document when its `recorded` member names [`CONTEXT_FILE`] and the
-/// inputs file's rows by name and by the SHA-256 of `context` and `inputs`, names the commits both
-/// record, the inputs rows' commit, script blob and test blob as its own, and holds nonempty
-/// `python`, `command` and `program`. The first failed check names the document where it is no
-/// object, or the member that fails.
+/// `admitted` returns the rows document that `inputs_support::admitted` admits over `context` when
+/// its `recorded` member also names the inputs file's rows by name and by the SHA-256 of `inputs`,
+/// and names the inputs rows' commit, script blob and test blob as its own.
 fn admitted(rows: &str, context: &str, inputs: &str) -> Result<Object, String> {
-    let document = object_of(rows, "the rows file")?;
-    let Some(Value::Object(head)) = document.get("recorded") else {
-        return Err("the rows file holds no object recorded".to_owned());
-    };
-    let context_document = object_of(context, "the context")?;
+    let document = inputs_support::admitted(rows, context)?;
+    let head = members(
+        document
+            .get("recorded")
+            .expect("an admitted document holds recorded"),
+    );
     let inputs_document = object_of(inputs, "the inputs rows")?;
-    let context_digest = python::hexdigest(context.as_bytes());
     let inputs_digest = python::hexdigest(inputs.as_bytes());
     let named = |key: &str, expected: Option<&Value>| match (head.get(key), expected) {
         (Some(found @ Value::String(_)), Some(expected)) if found == expected => Ok(()),
         (found, _) => Err(format!("the rows file names another {key}: {found:?}")),
     };
     let texts = |text: &str| Value::String(Text::from(text));
-    named("context", Some(&texts(CONTEXT_FILE)))?;
-    named("context_sha256", Some(&texts(&context_digest)))?;
-    named(
-        "context_commit",
-        recorded_member(&context_document, "commit"),
-    )?;
     named("inputs", Some(&texts(INPUTS_FILE)))?;
     named("inputs_sha256", Some(&texts(&inputs_digest)))?;
     named("inputs_commit", recorded_member(&inputs_document, "commit"))?;
     named("commit", recorded_member(&inputs_document, "commit"))?;
     named("script", recorded_member(&inputs_document, "script"))?;
     named("test", recorded_member(&inputs_document, "test"))?;
-    for key in ["commit", "script", "test", "context_commit"] {
-        if !matches!(head.get(key), Some(Value::String(found)) if COMMIT.fullmatch(found)) {
-            return Err(format!("the rows file names no {key}"));
-        }
-    }
-    for key in ["python", "command", "program"] {
-        if !matches!(head.get(key), Some(Value::String(found)) if !found.is_empty()) {
-            return Err(format!("the rows file holds no {key}"));
-        }
-    }
     Ok(document)
 }
 
@@ -155,6 +136,10 @@ fn refusing(_: &Value, _: &Value) -> Confirmed {
     Ok((Some(refusal), None))
 }
 
+fn refusing_nothing(_: &Value, _: &Value) -> Confirmed {
+    Ok((Some(Object::new()), None))
+}
+
 /// The table of confirming functions that `row` names: each stand-in's recorded doubt or refusal is
 /// the one its function here gives.
 fn table(row: &'static Value) -> Vec<(&'static str, Confirm)> {
@@ -172,6 +157,7 @@ fn table(row: &'static Value) -> Vec<(&'static str, Confirm)> {
                         assert_eq!(Some(string(doubt).clone()), given(doubting).1);
                         doubting
                     }
+                    (None, Some(refusal)) if members(refusal).is_empty() => refusing_nothing,
                     (None, Some(refusal)) => {
                         assert_eq!(Some(members(refusal).clone()), given(refusing).0);
                         refusing
@@ -246,6 +232,55 @@ fn shown(outcome: &Result<Value, Refusal>) -> String {
     }
 }
 
+/// For a `KeyError`, the library's fault sentence ends with ` holds no {key}` for a text key or
+/// ` holds no first member` for any other key. For an `unhashable` `TypeError` it ends with the
+/// suffix `which no set or key holds`, and for other `TypeError` and `AttributeError` details with
+/// one of the five suffixes `kinds` lists. When `expected` omits both `key` and `detail`, `fault`
+/// must match the entire refusal sentence.
+fn fault_holds(row: &'static Value, expected: &Object, refusal: &Refusal) {
+    assert_eq!(refusal.kind(), Kind::Fault, "{}", name(row));
+    let sentence = refusal.sentence().to_string();
+    let class = string(expected.get("fault").expect("a fault row names its class")).to_string();
+    let unhashable = "which no set or key holds";
+    match (class.as_str(), expected.get("key"), expected.get("detail")) {
+        ("KeyError", Some(Value::String(key)), _) => {
+            assert!(
+                sentence.ends_with(&format!(" holds no {key}")),
+                "{}: {sentence}",
+                name(row)
+            );
+        }
+        ("KeyError", Some(_), _) => {
+            assert!(
+                sentence.ends_with(" holds no first member"),
+                "{}: {sentence}",
+                name(row)
+            );
+        }
+        ("TypeError", _, Some(Value::String(detail)))
+            if detail.starts_with(&Text::from("unhashable")) =>
+        {
+            assert!(sentence.ends_with(unhashable), "{}: {sentence}", name(row));
+        }
+        ("TypeError" | "AttributeError", _, Some(_)) => {
+            let kinds = [
+                " is no object",
+                " is true and no text",
+                " holds no first member",
+                " is read by the key missing",
+                " holds no members",
+            ];
+            assert!(
+                kinds.iter().any(|kind| sentence.ends_with(kind)),
+                "{}: {sentence}",
+                name(row)
+            );
+        }
+        (_, None, None) => assert_eq!(sentence, class, "{}", name(row)),
+        other => panic!("{}: a fault row of {other:?}", name(row)),
+    }
+}
+
 fn holds(row: &'static Value) {
     let expected = expected(row);
     let found = outcome(row);
@@ -253,9 +288,7 @@ fn holds(row: &'static Value) {
         (Some(value), None, Ok(found)) => {
             assert_eq!(json::text(found), json::text(value), "{}", name(row));
         }
-        (None, Some(_), Err(refusal)) => {
-            assert_eq!(refusal.kind(), Kind::Fault, "{}", name(row));
-        }
+        (None, Some(_), Err(refusal)) => fault_holds(row, expected, refusal),
         _ => panic!("{}: {} against {expected:?}", name(row), shown(&found)),
     }
 }
@@ -294,18 +327,6 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
 }
 
 #[test]
-fn the_rows_name_the_inputs_rows_script_and_commit() {
-    let head = members(DOCUMENT.get("recorded").expect("the rows hold recorded"));
-    for key in ["commit", "script", "test"] {
-        assert_eq!(head.get(key), inputs_support::head().get(key), "{key}");
-    }
-    assert_eq!(
-        head.get("inputs_commit"),
-        inputs_support::head().get("commit")
-    );
-}
-
-#[test]
 fn each_row_of_gameday_grade_returns_the_recorded_grade() {
     of_function("gameday_grade").into_iter().for_each(holds);
 }
@@ -325,13 +346,17 @@ fn each_row_of_independent_returns_the_recorded_truth() {
     of_function("independent").into_iter().for_each(holds);
 }
 
-/// A row's control differs from it in one argument, so the row's outcome stands for the step that
-/// argument reaches.
+/// Each row that carries no case of the self-test names a control, and the two give other outcomes,
+/// so each row's outcome rests on the arguments in which the two differ.
 #[test]
 fn each_row_gives_another_outcome_than_its_control() {
-    let mut controlled = 0;
     for row in rows() {
         let Some(control) = members(row).get("control") else {
+            assert!(
+                members(row).get("case").is_some(),
+                "{} names a control",
+                name(row)
+            );
             continue;
         };
         let control = (rows().iter())
@@ -343,9 +368,26 @@ fn each_row_gives_another_outcome_than_its_control() {
             "{}",
             name(row)
         );
-        controlled += 1;
     }
-    assert!(controlled > 200, "{controlled} rows name a control");
+}
+
+#[test]
+fn only_the_stated_differences_hold_a_library_outcome() {
+    let differing: Vec<String> = (rows().iter())
+        .filter(|row| members(row).get("library").is_some())
+        .map(name)
+        .collect();
+    let stated = [
+        "a rerun whose missing is a number on a failed run",
+        "confirmation: a rerun's missing zero",
+        "confirmation: a rerun's missing false",
+        "confirmation: a rerun's missing an empty list",
+        "confirmation: a rerun's missing an empty object",
+        "confirmation: a rerun's missing a number",
+        "confirmation: a rerun's missing a list",
+        "confirmation: a rerun's missing true",
+    ];
+    assert_eq!(differing, stated);
 }
 
 #[test]
@@ -364,45 +406,66 @@ fn the_committed_table_confirms_the_rerun_s_package_alone() {
     assert_eq!(listed[0].0, PACKAGE);
 }
 
-fn carried(case: &str) {
-    of_case(case).into_iter().for_each(holds);
+fn carried(case: &str, count: usize) {
+    let rows = of_case(case);
+    assert_eq!(rows.len(), count, "{case}");
+    rows.into_iter().for_each(holds);
 }
 
 #[test]
 fn a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified() {
-    carried("a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified");
+    carried(
+        "a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified",
+        61,
+    );
 }
 
 #[test]
 fn a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged() {
     carried(
         "a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged",
+        2,
     );
 }
 
 #[test]
 fn a_game_day_record_reads_verified_only_through_its_packages_confirming_call() {
-    carried("a_game_day_record_reads_verified_only_through_its_packages_confirming_call");
+    carried(
+        "a_game_day_record_reads_verified_only_through_its_packages_confirming_call",
+        6,
+    );
 }
 
 #[test]
 fn a_record_of_another_catalog_entry_or_revision_grades_stale() {
-    carried("a_record_of_another_catalog_entry_or_revision_grades_stale");
+    carried(
+        "a_record_of_another_catalog_entry_or_revision_grades_stale",
+        4,
+    );
 }
 
 #[test]
 fn a_partial_rehearsal_grades_each_objective_on_its_own_result() {
-    carried("a_partial_rehearsal_grades_each_objective_on_its_own_result");
+    carried(
+        "a_partial_rehearsal_grades_each_objective_on_its_own_result",
+        4,
+    );
 }
 
 #[test]
 fn a_tabletop_record_offered_under_a_causal_package_is_refused() {
-    carried("a_tabletop_record_offered_under_a_causal_package_is_refused");
+    carried(
+        "a_tabletop_record_offered_under_a_causal_package_is_refused",
+        2,
+    );
 }
 
 #[test]
 fn a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing() {
-    carried("a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing");
+    carried(
+        "a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing",
+        8,
+    );
 }
 
 /// The case covers 42 distinct `row` values for `gameday_grade`; a row of the table graded twice
@@ -415,6 +478,7 @@ fn each_evidence_verdict_maps_to_its_grade() {
         .map(|row| json::text(field_of(row, "row")))
         .collect();
     assert_eq!(graded.len(), 42);
+    assert_eq!(case.len(), 126);
     case.into_iter().for_each(holds);
 }
 
@@ -426,6 +490,7 @@ fn the_lines_of_cases_carried_whole_elsewhere_hold() {
     let cases: std::collections::BTreeSet<_> =
         lined.iter().map(|row| word_of(row, "case")).collect();
     assert_eq!(cases.len(), 8, "{cases:?}");
+    assert_eq!(lined.len(), 25);
     lined.into_iter().for_each(holds);
 }
 
@@ -535,10 +600,15 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
         );
     }
     let (simulated, simulated_package) = rerun(catalog, &[&simulation]);
-    assert_eq!(
-        grade_words(&grades(catalog, &simulated, &simulated_package, None)),
-        ["MISSING".to_owned()].into()
-    );
+    for (item, grade) in grades(catalog, &simulated, &simulated_package, None) {
+        let reason = string(grade.get("reason").expect("a reason")).to_string();
+        assert_eq!(
+            *string(grade.get("grade").expect("a grade")),
+            "MISSING",
+            "{item}"
+        );
+        assert!(reason.ends_with("is refused"), "{item}: {reason}");
+    }
     let receipt: Plant<'_> = &|fixture: &mut Fixture| {
         let row = crate::gameday::test_support::value(
             r#"{"time": 200, "shard": "s2", "principal": "reconciler"}"#,
@@ -605,8 +675,10 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
 }
 
 /// Under the committed catalog with GD-2's two budgets null, the held record reads `UNVERIFIED` for
-/// the blocked package, and its four changed records read `MISSING`, `FAILED`, `MISSING` and
-/// `STALE` against the held revision.
+/// the blocked package. The simulation record reads `MISSING` as refused, the record of a receipt
+/// in its window `FAILED`, the record of a removed standby `MISSING`, the record of another
+/// revision `UNVERIFIED` at its own revision and `STALE` at the held one, and the held record
+/// against another filled package `UNVERIFIED`.
 #[test]
 fn the_readiness_grader_reads_the_held_record_by_the_package_state_and_refuses_a_simulation_one() {
     reads_the_held_record_by_the_package_state(&blocked_catalog(), true);
