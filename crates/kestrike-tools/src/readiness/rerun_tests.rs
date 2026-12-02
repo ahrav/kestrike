@@ -4,10 +4,10 @@
 //! private steps by value.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -163,9 +163,21 @@ fn put(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|error| panic!("{} is written: {error}", path.display()));
 }
 
-fn lexists(path: &Path) -> bool {
+fn stands(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
+
+/// `folder` makes a directory of mode 0700 under any umask.
+fn folder(path: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .and_then(|()| fs::set_permissions(path, fs::Permissions::from_mode(0o700)))
+        .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
+}
+
+/// The first line of a stand-in that marks its start in the file [`Bench::marker`] names.
+const STARTING: &str = ": > \"$0.started\"\n";
 
 fn environ() -> Environ {
     vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))]
@@ -187,7 +199,7 @@ impl Bench {
     fn new() -> Self {
         let scratch = Scratch::new("readiness-rerun");
         let evidence = scratch.0.join("evidence");
-        fs::create_dir(&evidence).expect("the evidence directory is made");
+        folder(&evidence);
         let target = scratch.0.join("target");
         Self {
             scratch,
@@ -205,6 +217,14 @@ impl Bench {
         let path = self.scratch.0.join("stand-in.sh");
         put(&path, body.as_bytes());
         vec![OsString::from(shell), path.into_os_string()]
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.scratch.0.join("stand-in.sh.started")
+    }
+
+    fn made(&self) -> PathBuf {
+        self.scratch.0.join("stand-in.sh.made")
     }
 
     fn rerun(&self, command: &[OsString], environ: &Environ) -> Result<Value, Refusal> {
@@ -320,6 +340,7 @@ fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
 #[test]
 fn the_rerun_reads_the_tools_exit_its_last_line_and_its_image_line() {
     holds_its_rows("the_rerun_reads_the_tools_exit_its_last_line_and_its_image_line");
+    through_rerun(named("a signal"));
 }
 
 #[test]
@@ -354,6 +375,11 @@ fn a_wait_that_finds_no_child_gives_no_record_and_no_digest() {
         waited(Ok(ExitStatus::from_raw(libc::SIGKILL))),
         Waited::Code(-9)
     ));
+    let stopped = (libc::SIGTRAP << 8) | 0x7f;
+    assert!(matches!(
+        waited(Ok(ExitStatus::from_raw(stopped))),
+        Waited::Stopped(libc::SIGTRAP)
+    ));
 }
 
 #[test]
@@ -376,12 +402,12 @@ fn a_record_off_each_condition_of_judged_record_is_no_record() {
 
 /// Each row of the first three steps runs [`rerun`] over the row's tree in a scratch directory, or
 /// `reran` with the reading `SIGCHLD_IGNORED`; a row that ends ahead of the child leaves `target`
-/// unmade.
+/// unmade and the stand-in's marker unwritten.
 #[test]
 fn each_state_of_the_first_three_steps_reads_as_the_script_gives() {
     for row in of_case("each_state_of_the_first_three_steps_reads_as_the_script_gives") {
         let bench = Bench::new();
-        let command = bench.launcher(&stand_in(row));
+        let command = bench.launcher(&format!("{STARTING}{}", stand_in(row)));
         let given = row_evidence(row).map(|relative| {
             let mut at = text_of(&bench.scratch.0);
             at.push_str("/");
@@ -391,13 +417,13 @@ fn each_state_of_the_first_three_steps_reads_as_the_script_gives() {
         if let Some(at) = given.as_ref().and_then(Text::to_os) {
             let at = PathBuf::from(at);
             match plain(member(row, "tree")) {
-                "directory" if at != bench.evidence => fs::create_dir(&at).expect("made"),
+                "directory" if at != bench.evidence => folder(&at),
                 "dangling" => symlink("nowhere", &at).expect("linked"),
                 _ => {}
             }
         }
-        let (unnamed, environ) = (Text::new(), environ());
-        let evidence = given.as_ref().unwrap_or(&unnamed);
+        let (no_evidence, environ) = (Text::new(), environ());
+        let evidence = given.as_ref().unwrap_or(&no_evidence);
         let request = request(&bench.target, &command, evidence, &environ);
         let got = match plain(member(row, "reading")) {
             "ignored" => reran(&request, Err(SIGCHLD_IGNORED.to_owned())),
@@ -417,7 +443,8 @@ fn each_state_of_the_first_three_steps_reads_as_the_script_gives() {
         };
         assert_eq!(got, wanted, "the row {}", name_of(row));
         let started = members(expected(row)).get("image_sha256").is_some();
-        assert_eq!(lexists(&bench.target), started, "the row {}", name_of(row));
+        assert_eq!(stands(&bench.target), started, "the row {}", name_of(row));
+        assert_eq!(stands(&bench.marker()), started, "the row {}", name_of(row));
         if started {
             bench.emptied();
         }
@@ -433,14 +460,18 @@ fn every_row_of_an_ended_child_gives_its_object_through_rerun_over_its_stand_in(
         if plain(member(row, "shape")) != "ended" || flag(row, "lost") {
             continue;
         }
-        let bench = Bench::new();
-        let command = bench.launcher(&stand_in(row));
-        let got = bench.rerun(&command, &environ()).expect("the rerun ends");
-        let relative = row_evidence(row).expect("a row of an ended child names its evidence");
-        let wanted = moved(expected(row), relative, &text_of(&bench.evidence));
-        assert_eq!(got, wanted, "the row {}", name_of(row));
-        bench.emptied();
+        through_rerun(row);
     }
+}
+
+fn through_rerun(row: &Object) {
+    let bench = Bench::new();
+    let command = bench.launcher(&stand_in(row));
+    let got = bench.rerun(&command, &environ()).expect("the rerun ends");
+    let relative = row_evidence(row).expect("a row of an ended child names its evidence");
+    let wanted = moved(expected(row), relative, &text_of(&bench.evidence));
+    assert_eq!(got, wanted, "the row {}", name_of(row));
+    bench.emptied();
 }
 
 fn request<'a>(
@@ -453,6 +484,7 @@ fn request<'a>(
         command,
         target,
         evidence,
+        path: evidence.to_os().unwrap_or_default(),
         catalog: &Value::Null,
         profiles: &Value::Null,
         environ,
@@ -471,15 +503,15 @@ fn exit_zero(evidence: &Text) -> Value {
 #[test]
 fn an_ignored_sigchld_ends_the_rerun_before_the_tool_starts() {
     let bench = Bench::new();
-    let marker = bench.scratch.0.join("started");
-    let command = bench.launcher(&format!(": > '{}'\nexit 0\n", marker.display()));
+    let marker = bench.marker();
+    let command = bench.launcher(&format!("{STARTING}exit 0\n"));
     let (evidence, environ) = (text_of(&bench.evidence), environ());
     let request = request(&bench.target, &command, &evidence, &environ);
     let ignored = reran(&request, Err(SIGCHLD_IGNORED.to_owned())).expect("the rerun ends");
     assert_eq!(ignored, missing(Text::from(IGNORED)));
-    assert_eq!((lexists(&marker), lexists(&bench.target)), (false, false));
+    assert_eq!((stands(&marker), stands(&bench.target)), (false, false));
     let control = reran(&request, Ok(())).expect("the rerun ends");
-    assert!(lexists(&marker), "the control starts the stand-in");
+    assert!(stands(&marker), "the control starts the stand-in");
     assert_eq!(control, exit_zero(&evidence));
     bench.emptied();
 }
@@ -493,14 +525,14 @@ fn a_reading_of_sigchld_other_than_ignored_lets_the_rerun_start_its_child() {
     ];
     for reading in readings {
         let bench = Bench::new();
-        let marker = bench.scratch.0.join("started");
-        let command = bench.launcher(&format!(": > '{}'\nexit 0\n", marker.display()));
+        let marker = bench.marker();
+        let command = bench.launcher(&format!("{STARTING}exit 0\n"));
         let (evidence, environ) = (text_of(&bench.evidence), environ());
         let request = request(&bench.target, &command, &evidence, &environ);
         let got = reran(&request, reading.clone()).expect("ends");
         assert_eq!(got, exit_zero(&evidence), "the reading {reading:?}");
         assert!(
-            lexists(&marker),
+            stands(&marker),
             "the reading {reading:?} starts the stand-in"
         );
         bench.emptied();
@@ -529,9 +561,9 @@ fn the_rerun_reads_its_own_record_past_the_read_limit() {
 fn judged_record_reads_a_regular_file_of_utf_8_json_alone() {
     let scratch = Scratch::new("readiness-rerun");
     let record = record_text("a seal");
-    let folder = scratch.0.join("folder");
-    fs::create_dir(&folder).expect("made");
-    assert_eq!(judged_record(&folder), None);
+    let folded = scratch.0.join("folder");
+    folder(&folded);
+    assert_eq!(judged_record(&folded), None);
     assert_eq!(judged_record(&scratch.0.join("absent")), None);
     let wide = scratch.0.join("wide.json");
     let mut utf16 = vec![0xff, 0xfe];
@@ -542,6 +574,28 @@ fn judged_record_reads_a_regular_file_of_utf_8_json_alone() {
     put(&marked, &[b"\xef\xbb\xbf", record.as_bytes()].concat());
     let parsed = json::parse_unique(&record).expect("the record is JSON");
     assert_eq!(judged_record(&marked), Some(parsed));
+    let surrogate = scratch.0.join("surrogate.json");
+    let bytes = record_text("a seal S").into_bytes();
+    let at = bytes.iter().position(|&byte| byte == b'S').expect("marked");
+    put(
+        &surrogate,
+        &[&bytes[..at], b"\xed\xa0\x80", &bytes[at + 1..]].concat(),
+    );
+    assert_eq!(judged_record(&surrogate), None);
+    let escaped = scratch.0.join("escaped.json");
+    put(&escaped, record_text("a seal \\ud800").as_bytes());
+    assert!(judged_record(&escaped).is_some(), "the escape is admitted");
+    for (levels, admitted) in [(json::MAX_DEPTH, true), (json::MAX_DEPTH + 1, false)] {
+        let nested = scratch.0.join(format!("nested-{levels}.json"));
+        let (open, shut) = ("[".repeat(levels - 1), "]".repeat(levels - 1));
+        let record = record.replacen('{', &format!("{{\"deep\": {open}{shut}, "), 1);
+        put(&nested, record.as_bytes());
+        assert_eq!(
+            judged_record(&nested).is_some(),
+            admitted,
+            "{levels} levels"
+        );
+    }
 }
 
 #[test]
@@ -555,8 +609,8 @@ fn a_child_that_cannot_start_and_a_target_that_is_a_file_leave_no_scratch_direct
     let sentence = "the game-day judge cannot start: No such file or directory";
     assert_eq!(refused.sentence(), &Text::from(sentence));
     bench.emptied();
-    let made = bench.scratch.0.join("made");
-    let command = bench.launcher(&locking(&made, false));
+    let made = bench.made();
+    let command = bench.launcher(&locking(false));
     let control = bench
         .rerun(&command, &environ())
         .expect("the launcher starts");
@@ -578,6 +632,118 @@ fn a_child_that_cannot_start_and_a_target_that_is_a_file_leave_no_scratch_direct
     assert_eq!(refused.sentence(), &sentence);
     assert_eq!(fs::read(&filed.target).expect("reads"), b"a file\n");
     assert_eq!(names_in(&filed.scratch.0), ["evidence", "target"]);
+    let unnamed = rerun(
+        &command,
+        Path::new(""),
+        Some(&text_of(&bench.evidence)),
+        &Value::Null,
+        &Value::Null,
+        &environ(),
+    )
+    .expect_err("an empty target has no absolute path");
+    assert_eq!(unnamed.kind(), Kind::Fault);
+    let sentence = "the directory '' has no absolute path: cannot make an empty path absolute";
+    assert_eq!(unnamed.sentence(), &Text::from(sentence));
+}
+
+#[test]
+fn a_target_that_takes_no_entry_is_a_fault_that_names_the_scratch_directory() {
+    let bench = Bench::new();
+    if fs::metadata(&bench.scratch.0)
+        .map(|status| status.uid())
+        .ok()
+        == Some(0)
+    {
+        return;
+    }
+    folder(&bench.target);
+    fs::set_permissions(&bench.target, fs::Permissions::from_mode(0o500)).expect("mode set");
+    let command = bench.launcher(&format!("{STARTING}exit 0\n"));
+    let refused = bench
+        .rerun(&command, &environ())
+        .expect_err("the scratch directory cannot be made");
+    fs::set_permissions(&bench.target, fs::Permissions::from_mode(0o700)).expect("mode set");
+    assert_eq!(refused.kind(), Kind::Fault);
+    let sentence = refused.sentence().to_str().expect("plain").to_owned();
+    let quoted = text_of(&bench.target).repr();
+    let unclosed = quoted.strip_suffix('\'').expect("the path is quoted");
+    let opening = format!("the directory {unclosed}/readiness-rerun-");
+    assert!(sentence.starts_with(&opening), "{sentence}");
+    assert!(
+        sentence.ends_with("' cannot be made: Permission denied"),
+        "{sentence}"
+    );
+    assert!(!stands(&bench.marker()), "the child started");
+    bench.emptied();
+    let control = bench.rerun(&command, &environ()).expect("the rerun ends");
+    assert_eq!(control, exit_zero(&text_of(&bench.evidence)));
+    assert!(stands(&bench.marker()), "the control starts the stand-in");
+    bench.emptied();
+}
+
+#[test]
+fn a_scratch_file_is_created_exclusively() {
+    let scratch = Scratch::new("readiness-rerun");
+    let path = scratch.0.join("catalog.json");
+    let first = Value::String(Text::from("the first"));
+    assert_eq!(dumped(path.clone(), &first).expect("written"), path);
+    let refused = dumped(path.clone(), &Value::Null).expect_err("the name is taken");
+    assert_eq!(refused.kind(), Kind::Fault);
+    let sentence = text!(
+        "the file ",
+        text_of(&path).repr(),
+        " cannot be written: File exists"
+    );
+    assert_eq!(refused.sentence(), &sentence);
+    assert_eq!(fs::read(&path).expect("reads"), b"\"the first\"");
+}
+
+#[test]
+fn a_null_catalog_and_null_profiles_are_written_as_null_with_no_line_feed() {
+    let bench = Bench::new();
+    let body = "for arg do\n  case $arg in\n    --catalog=*) catalog=${arg#--catalog=} ;;\n    \
+                --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n\
+                /usr/bin/cat \"$catalog\" \"$profiles\" >&2\nexit 3\n";
+    let command = bench.launcher(body);
+    let got = bench.rerun(&command, &environ()).expect("the rerun ends");
+    let sentence = text!(
+        "the game-day judge fails on the evidence directory ",
+        text_of(&bench.evidence).repr(),
+        ": exit 3: nullnull"
+    );
+    assert_eq!(got, with_image(sentence, Value::Null));
+    bench.emptied();
+}
+
+#[test]
+fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
+    let bench = Bench::new();
+    let body = "for arg do\n  case $arg in --record=*) d=${arg#--record=}; d=${d%/*} ;; esac\ndone\n\
+                /usr/bin/mv \"$d\" \"$0.moved\"\n/usr/bin/ln -s \"$0.moved\" \"$d\"\n\
+                printf '%s' \"$d\" > \"$0.made\"\nexit 0\n";
+    let command = bench.launcher(body);
+    let refused = bench
+        .rerun(&command, &environ())
+        .expect_err("a link stands at the scratch directory's name");
+    let scratch =
+        PathBuf::from(fs::read_to_string(bench.made()).expect("the stand-in names its directory"));
+    assert_eq!(refused.kind(), Kind::Fault);
+    let sentence = text!(
+        "the directory ",
+        text_of(&scratch).repr(),
+        " cannot be removed: a symbolic link stands at its name"
+    );
+    assert_eq!(refused.sentence(), &sentence);
+    let moved = bench.scratch.0.join("stand-in.sh.moved");
+    assert_eq!(fs::read_link(&scratch).expect("the link stays"), moved);
+    assert_eq!(names_in(&moved), ["build", "catalog.json", "profiles.json"]);
+    fs::remove_file(&scratch).expect("the link is removed");
+    bench.emptied();
+    let control = Bench::new();
+    let command = control.launcher(&locking(false));
+    let ended = control.rerun(&command, &environ()).expect("the rerun ends");
+    assert_eq!(ended, exit_zero(&text_of(&control.evidence)));
+    control.emptied();
 }
 
 #[test]
@@ -589,7 +755,13 @@ fn an_empty_launcher_is_a_fault_ahead_of_the_target_and_the_child() {
     assert_eq!(refused.kind(), Kind::Fault);
     let sentence = "the launcher's words are empty, so the game-day judge cannot start";
     assert_eq!(refused.sentence(), &Text::from(sentence));
-    assert!(!lexists(&bench.target), "the target is made for no child");
+    assert!(!stands(&bench.target), "the target is made for no child");
+    let wordless = bench
+        .rerun(&[OsString::new()], &environ())
+        .expect_err("the launcher's first word is empty");
+    assert_eq!(wordless.kind(), Kind::Fault);
+    assert_eq!(wordless.sentence(), &Text::from(sentence));
+    assert!(!stands(&bench.target), "the target is made for no child");
     let command = bench.launcher("exit 0\n");
     let control = bench.rerun(&command, &environ()).expect("the rerun ends");
     assert_eq!(control, exit_zero(&text_of(&bench.evidence)));
@@ -599,26 +771,34 @@ fn an_empty_launcher_is_a_fault_ahead_of_the_target_and_the_child() {
 #[test]
 fn a_variable_name_with_an_equals_sign_is_a_fault_ahead_of_the_child() {
     let bench = Bench::new();
-    let marker = bench.scratch.0.join("started");
-    let command = bench.launcher(&format!(": > '{}'\nexit 0\n", marker.display()));
-    for name in ["=A", "A=B"] {
-        let mut given = environ();
-        given.push((OsString::from(name), OsString::from("a value")));
-        let refused = bench
-            .rerun(&command, &given)
-            .expect_err("the name is refused");
-        assert_eq!(refused.kind(), Kind::Fault);
-        let sentence = "the game-day judge cannot start: illegal environment variable name";
-        assert_eq!(refused.sentence(), &Text::from(sentence));
-        assert!(!lexists(&marker), "the child of {name} started");
-        bench.emptied();
-    }
-    let control = bench.rerun(&command, &environ()).expect("the rerun ends");
+    let marker = bench.marker();
+    let seen = bench.scratch.0.join("stand-in.sh.environ");
+    let body =
+        format!("{STARTING}/usr/bin/tr '\\0' '\\n' < /proc/$$/environ > \"$0.environ\"\nexit 0\n");
+    let command = bench.launcher(&body);
+    let mut given = environ();
+    given.push((OsString::from("A=B"), OsString::from("a value")));
+    let refused = bench
+        .rerun(&command, &given)
+        .expect_err("the name is refused");
+    assert_eq!(refused.kind(), Kind::Fault);
+    let sentence = "the game-day judge cannot start: illegal environment variable name";
+    assert_eq!(refused.sentence(), &Text::from(sentence));
+    assert!(!stands(&marker), "the child of A=B started");
+    bench.emptied();
+    let mut given = environ();
+    given.push((OsString::from("=A"), OsString::from("a value")));
+    let control = bench.rerun(&command, &given).expect("the rerun ends");
     assert_eq!(control, exit_zero(&text_of(&bench.evidence)));
-    assert!(lexists(&marker), "the control starts the stand-in");
+    assert!(stands(&marker), "the control starts the stand-in");
+    let entries = fs::read_to_string(&seen).expect("the stand-in wrote its variables");
+    assert!(
+        entries.lines().any(|entry| entry == "=A=a value"),
+        "{entries}"
+    );
 }
 
-fn locking(made: &Path, lock: bool) -> String {
+fn locking(lock: bool) -> String {
     let chmod = if lock {
         "chmod 000 \"$d/locked\"\n"
     } else {
@@ -626,8 +806,7 @@ fn locking(made: &Path, lock: bool) -> String {
     };
     format!(
         "for arg do\n  case $arg in --record=*) d=${{arg#--record=}}; d=${{d%/*}} ;; esac\ndone\n\
-         mkdir -m 700 \"$d/locked\"\n: > \"$d/locked/entry\"\n{chmod}printf '%s' \"$d\" > '{}'\nexit 0\n",
-        made.display()
+         mkdir -m 700 \"$d/locked\"\n: > \"$d/locked/entry\"\n{chmod}printf '%s' \"$d\" > \"$0.made\"\nexit 0\n"
     )
 }
 
@@ -641,8 +820,8 @@ fn a_scratch_directory_that_cannot_be_removed_is_a_fault_in_the_place_of_the_res
     {
         return;
     }
-    let made = bench.scratch.0.join("made");
-    let command = bench.launcher(&locking(&made, true));
+    let made = bench.made();
+    let command = bench.launcher(&locking(true));
     let refused = bench
         .rerun(&command, &environ())
         .expect_err("the removal fails");
@@ -659,8 +838,7 @@ fn a_scratch_directory_that_cannot_be_removed_is_a_fault_in_the_place_of_the_res
     );
     assert_eq!(refused.sentence(), &sentence);
     let control = Bench::new();
-    let made = control.scratch.0.join("made");
-    let command = control.launcher(&locking(&made, false));
+    let command = control.launcher(&locking(false));
     let ended = control.rerun(&command, &environ()).expect("the rerun ends");
     assert_eq!(ended, exit_zero(&text_of(&control.evidence)));
     control.emptied();
@@ -680,7 +858,7 @@ fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
     let sentence = "the wait for the game-day judge failed: Invalid argument";
     assert_eq!(fault.sentence(), &Text::from(sentence));
     let record = PathBuf::from(format!("/proc/{}", child.id()));
-    assert!(!lexists(&record), "the killed child is reaped");
+    assert!(!stands(&record), "the killed child is reaped");
     let status = child.try_wait().expect("the status is held");
     assert_eq!(
         status.and_then(|status| status.signal()),
@@ -697,15 +875,10 @@ fn with_variable(name: &str, value: &Path) -> Environ {
 #[test]
 fn a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child() {
     let bench = Bench::new();
-    let (startup, mark) = (
-        bench.scratch.0.join("startup.sh"),
-        bench.scratch.0.join("mark"),
-    );
+    let startup = bench.scratch.0.join("startup.sh");
+    let mark = bench.scratch.0.join("startup.sh.mark");
     let image = "12".repeat(32);
-    let body = format!(
-        ": > '{}'\nprintf 'sha256 {image}\\n'\nexit 2\n",
-        mark.display()
-    );
+    let body = format!(": > \"${{BASH_SOURCE[0]}}.mark\"\nprintf 'sha256 {image}\\n'\nexit 2\n");
     put(&startup, body.as_bytes());
     let command = bench.launcher_of(BASH, "echo 'the stand-in ran' >&2\nexit 3\n");
     let whole = with_variable("BASH_ENV", &startup);
@@ -716,7 +889,7 @@ fn a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child() {
         ": exit 3: the stand-in ran"
     );
     assert_eq!(again, with_image(sentence, Value::Null));
-    assert!(!lexists(&mark), "the startup file ran in the rerun's child");
+    assert!(!stands(&mark), "the startup file ran in the rerun's child");
     let control = git::command(&whole, &command[0])
         .args(&command[1..])
         .stdin(Stdio::null())
@@ -724,14 +897,14 @@ fn a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child() {
         .expect("the control starts");
     assert_eq!(control.status.code(), Some(2));
     assert_eq!(control.stdout, format!("sha256 {image}\n").into_bytes());
-    assert!(lexists(&mark), "the control runs the startup file");
+    assert!(stands(&mark), "the control runs the startup file");
 }
 
 #[test]
 fn a_trace_of_the_launchers_shell_does_not_reach_the_refusal() {
     let mut bench = Bench::new();
     bench.evidence = bench.scratch.0.join("evidence\ngameday-judge: traced");
-    fs::create_dir(&bench.evidence).expect("the evidence directory is made");
+    folder(&bench.evidence);
     let body = ": \"$@\"\necho 'gameday-judge: the tool refuses; no record written' >&2\nexit 2\n";
     let command = bench.launcher_of(BASH, body);
     let whole = with_variable("SHELLOPTS", Path::new("xtrace"));
@@ -793,24 +966,25 @@ fn files_environ() -> Environ {
 
 fn files_input(top: &Path) {
     for name in ["evidence", "seen"] {
-        fs::create_dir(top.join(name)).expect("made");
+        folder(&top.join(name));
     }
 }
 
-fn files_body(seen: &Path) -> String {
-    let seen = seen.display();
-    format!(
-        "for arg do\n  case $arg in\n    --record=*) record=${{arg#--record=}} ;;\n\
-         --catalog=*) catalog=${{arg#--catalog=}} ;;\n    --profiles=*) profiles=${{arg#--profiles=}} ;;\n\
-         esac\ndone\n\
-         {{ printf '%s\\n' \"$@\"; if test -d \"${{record%/*}}\"; then echo stands; fi; }} > '{seen}/arguments'\n\
-         {{ stat -c %a \"${{record%/*}}\" \"$2\"; ls -A \"$2\"; ls -A \"${{record%/*}}\"; }} > '{seen}/modes'\n\
-         readlink /proc/self/fd/0 > '{seen}/input'\n\
-         /usr/bin/tr '\\0' '\\n' < /proc/$$/environ | /usr/bin/sort > '{seen}/environ'\n\
-         pwd -P > '{seen}/cwd'\n\
-         stat -L -c %a /proc/$$/fd/1 /proc/$$/fd/2 > '{seen}/streams'\n\
-         cp \"$catalog\" '{seen}/catalog.json'\ncp \"$profiles\" '{seen}/profiles.json'\nexit 2\n"
-    )
+fn files_body() -> String {
+    "seen=${0%/*}/seen\nfor arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n\
+     --catalog=*) catalog=${arg#--catalog=} ;;\n    --profiles=*) profiles=${arg#--profiles=} ;;\n\
+     esac\ndone\n\
+     { printf '%s\\n' \"$@\"; if test -d \"${record%/*}\"; then echo stands; fi; } > \"$seen/arguments\"\n\
+     { stat -c %a \"${record%/*}\" \"$2\"; ls -A \"$2\"; ls -A \"${record%/*}\"; } > \"$seen/modes\"\n\
+     readlink /proc/self/fd/0 > \"$seen/input\"\n\
+     /usr/bin/tr '\\0' '\\n' < /proc/$$/environ | /usr/bin/sort > \"$seen/environ\"\n\
+     pwd -P > \"$seen/cwd\"\n\
+     stat -L -c %a /proc/$$/fd/1 /proc/$$/fd/2 > \"$seen/streams\"\n\
+     /usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 > \"$seen/outputs\"\n\
+     for n in 1 2; do\n  if /usr/bin/ln -L /proc/$$/fd/$n \"$seen/linked-$n\" 2>/dev/null\n  \
+     then echo linked >> \"$seen/links\"; else echo refused >> \"$seen/links\"; fi\ndone\n\
+     cp \"$catalog\" \"$seen/catalog.json\"\ncp \"$profiles\" \"$seen/profiles.json\"\nexit 2\n"
+        .to_owned()
 }
 
 #[test]
@@ -820,13 +994,12 @@ fn files_role() {
     }
     let top = role_top(FILES_ROLE);
     let script = top.join("stand-in.sh");
-    put(&script, files_body(&top.join("seen")).as_bytes());
+    put(&script, files_body().as_bytes());
     let command = [OsString::from(SH), script.into_os_string()];
     let evidence = text_of(&top.join("evidence"));
-    let target = top.join("target");
     let result = rerun(
         &command,
-        &target,
+        Path::new("../target"),
         Some(&evidence),
         &catalog(),
         &json::parse_unique(PROFILES_TEXT).expect("the profiles are JSON"),
@@ -837,12 +1010,8 @@ fn files_role() {
     let here = std::env::current_dir().expect("the working directory");
     let here = here.canonicalize().expect("the working directory resolves");
     put(&top.join("own-cwd"), here.as_os_str().as_encoded_bytes());
-    let own = Command::new("/usr/bin/readlink")
-        .arg("/proc/self/fd/0")
-        .stdin(Stdio::inherit())
-        .output()
-        .expect("readlink runs");
-    put(&top.join("own-input"), &own.stdout);
+    let own = fs::read_link("/proc/self/fd/0").expect("the role reads its own input's link");
+    put(&top.join("own-input"), own.as_os_str().as_encoded_bytes());
 }
 
 fn role_ran(mut role: Command, started: &str) -> String {
@@ -853,6 +1022,25 @@ fn role_ran(mut role: Command, started: &str) -> String {
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
     start.expect_taken();
     printed
+}
+
+/// `role_reported` starts the test executable's case `case` behind the words of `prefix`, with the
+/// directory `top` in the variable `variable`, and returns the JSON value the role reports.
+fn role_reported(prefix: &[&str], case: &str, variable: &str, started: &str, top: &Path) -> Value {
+    let (program, words) = prefix.split_first().expect("the prefix names a program");
+    let mut role = Command::new(program);
+    role.args(words)
+        .arg(std::env::current_exe().expect("the test executable"))
+        .args(["--exact", &case_id(case), "--test-threads=1"])
+        .args(["--nocapture", "-q"])
+        .env(variable, top)
+        .stdin(Stdio::null());
+    let printed = role_ran(role, started);
+    let line = printed
+        .lines()
+        .find_map(|line| line.strip_prefix(REPORTED))
+        .unwrap_or_else(|| panic!("the role reports its rerun: {printed}"));
+    json::parse_unique(line).expect("the report is JSON")
 }
 
 #[test]
@@ -868,17 +1056,39 @@ fn the_rerun_names_its_files_in_a_directory_it_makes_and_removes() {
     let (seen, target) = (scratch.0.join("seen"), scratch.0.join("target"));
     let read = |name: &str| fs::read_to_string(seen.join(name)).expect("the stand-in wrote it");
     let arguments = read("arguments");
-    let lines: Vec<&str> = arguments.lines().collect();
+    let lines: Vec<&str> = arguments.split_terminator('\n').collect();
     let record = lines
         .get(4)
         .and_then(|line| line.strip_prefix("--record="))
         .expect("the fifth argument names the record");
+    assert!(record.starts_with('/'), "{record}");
     let made = Path::new(record)
         .parent()
         .expect("the record has a directory");
-    assert_eq!(made.parent(), Some(target.as_path()));
+    assert_eq!(made.parent(), Some(seen.join("../target").as_path()));
     let name = made.file_name().expect("named").to_string_lossy();
-    assert!(name.starts_with(SCRATCH_PREFIX), "{name}");
+    assert!(name.starts_with("readiness-rerun-"), "{name}");
+    let outputs = format!("{}/#", target.join(&*name).display());
+    for output in read("outputs").lines() {
+        assert!(output.starts_with(&outputs), "{output}");
+    }
+    assert_eq!(read("outputs").lines().count(), 2);
+    assert_eq!(read("links"), "refused\nrefused\n");
+    let plain = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(&seen)
+        .expect("the control's file is opened");
+    let linked = Command::new("/usr/bin/ln")
+        .args(["-L", "/proc/self/fd/0"])
+        .arg(seen.join("linked-control"))
+        .stdin(plain)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("ln starts");
+    assert!(linked.success() && stands(&seen.join("linked-control")));
     let made = made.display();
     let evidence = scratch.0.join("evidence");
     let wanted = [
@@ -911,7 +1121,7 @@ fn the_rerun_names_its_files_in_a_directory_it_makes_and_removes() {
     assert_eq!(read("cwd"), format!("{own}\n"));
     assert_eq!(Path::new(&own), seen.as_path());
     assert_eq!(read("streams"), "600\n600\n");
-    assert!(!lexists(Path::new(record).parent().expect("named")));
+    assert!(!stands(Path::new(record).parent().expect("named")));
     assert_eq!(names_in(&target), Vec::<String>::new());
     let result = fs::read_to_string(scratch.0.join("result.json")).expect("the role wrote it");
     let sentence = text!(
@@ -935,7 +1145,7 @@ fn umask_role() {
     }
     let top = role_top(UMASK_ROLE);
     let control = make_temp_dir("control-", &top).expect("the control is made");
-    let stands = fs::remove_dir_all(&control).is_err();
+    assert!(stands(&control));
     let script = "/usr/bin/stat -c %a \"$2/..\" \"$2\" | /usr/bin/tr '\\n' ' ' >&2; exit 2";
     let command = [SH, "-c", script, "sh"].map(OsString::from);
     let target = top.join("target");
@@ -954,7 +1164,7 @@ fn umask_role() {
         .collect();
     let mask = crate::plants::umask().expect("the umask reads");
     let mask = Value::Integer(json::Integer::from(u64::from(mask)));
-    let report = Value::Array(vec![result, Value::Bool(stands), Value::Array(left), mask]);
+    let report = Value::Array(vec![result, Value::Array(left), mask]);
     put(&top.join("ended"), b"");
     println!("{REPORTED}{}", json::line(&report));
 }
@@ -963,19 +1173,8 @@ fn umask_role() {
 fn a_umask_that_denies_the_owner_leaves_no_scratch_directory() {
     let scratch = Scratch::new("readiness-rerun");
     umask_input(&scratch.0);
-    let mut role = Command::new(SH);
-    role.args(["-c", "umask 0777; exec \"$@\"", "sh"])
-        .arg(std::env::current_exe().expect("the test executable"))
-        .args(["--exact", &case_id("umask_role"), "--test-threads=1"])
-        .args(["--nocapture", "-q"])
-        .env(UMASK_ROLE, &scratch.0)
-        .stdin(Stdio::null());
-    let printed = role_ran(role, UMASK_STARTED);
-    let line = printed
-        .lines()
-        .find_map(|line| line.strip_prefix(REPORTED))
-        .unwrap_or_else(|| panic!("the role reports its rerun: {printed}"));
-    let reported = json::parse_unique(line).expect("the report is JSON");
+    let prefix = [SH, "-c", "umask 0777; exec \"$@\"", "sh"];
+    let reported = role_reported(&prefix, "umask_role", UMASK_ROLE, UMASK_STARTED, &scratch.0);
     let sentence = text!(
         "the game-day judge refuses the evidence directory ",
         text_of(&scratch.0).repr(),
@@ -983,7 +1182,6 @@ fn a_umask_that_denies_the_owner_leaves_no_scratch_directory() {
     );
     let wanted = Value::Array(vec![
         with_image(sentence, Value::Null),
-        Value::Bool(true),
         Value::Array(Vec::new()),
         Value::Integer(json::Integer::from(0o777_u64)),
     ]);
@@ -1011,7 +1209,7 @@ const LOST_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_LOST_STARTED";
 const LOST_ROW: &str = "a lost status";
 
 fn lost_input(top: &Path) {
-    fs::create_dir(top.join("evidence")).expect("made");
+    folder(&top.join("evidence"));
 }
 
 #[test]
@@ -1021,54 +1219,72 @@ fn lost_role() {
     }
     let top = role_top(LOST_ROLE);
     let script = top.join("stand-in.sh");
-    put(&script, stand_in(named(LOST_ROW)).as_bytes());
+    let body = format!("{STARTING}{}", stand_in(named(LOST_ROW)));
+    put(&script, body.as_bytes());
+    let marker = top.join("stand-in.sh.started");
     let command = [OsString::from(SH), script.into_os_string()];
     let (evidence, environ) = (text_of(&top.join("evidence")), environ());
     let target = top.join("target");
+    let ignored = refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED);
+    let public = rerun(
+        &command,
+        &target,
+        Some(&evidence),
+        &Value::Null,
+        &Value::Null,
+        &environ,
+    )
+    .expect("the public rerun ends");
+    let (made, started) = (stands(&target), stands(&marker));
     let request = request(&target, &command, &evidence, &environ);
     let result = reran(&request, Ok(())).expect("the rerun ends");
     let left = names_in(&target)
         .into_iter()
         .map(|name| Value::String(Text::from(name)))
         .collect();
-    let report = Value::Array(vec![result, Value::Array(left)]);
+    let report = Value::Array(vec![
+        Value::Bool(ignored),
+        public,
+        Value::Bool(made),
+        Value::Bool(started),
+        result,
+        Value::Array(left),
+    ]);
     println!("{REPORTED}{}", json::line(&report));
 }
 
-fn lost_ran(prelude: &str) -> Value {
+fn lost_ran(disposition: &str) -> Vec<Value> {
     let scratch = Scratch::new("readiness-rerun");
     lost_input(&scratch.0);
-    let mut role = Command::new(SH);
-    role.args(["-c", &format!("{prelude}exec \"$@\""), "sh"])
-        .arg(std::env::current_exe().expect("the test executable"))
-        .args(["--exact", &case_id("lost_role"), "--test-threads=1"])
-        .args(["--nocapture", "-q"])
-        .env(LOST_ROLE, &scratch.0)
-        .stdin(Stdio::null());
-    let printed = role_ran(role, LOST_STARTED);
-    let line = printed
-        .lines()
-        .find_map(|line| line.strip_prefix(REPORTED))
-        .unwrap_or_else(|| panic!("the role reports its rerun: {printed}"));
-    json::parse_unique(line).expect("the report is JSON")
+    let prefix = ["/usr/bin/env", disposition];
+    let reported = role_reported(&prefix, "lost_role", LOST_ROLE, LOST_STARTED, &scratch.0);
+    items(&reported).to_vec()
 }
 
 #[test]
 fn a_status_lost_under_an_ignored_sigchld_gives_no_record_and_no_digest_through_the_rerun() {
     let row = named(LOST_ROW);
     let empty = Value::Array(Vec::new());
-    let lost = lost_ran("trap '' CHLD; ");
-    assert_eq!(
-        lost,
-        Value::Array(vec![expected(row).clone(), empty.clone()])
-    );
-    let control = lost_ran("");
-    let reported = items(&control);
-    assert_eq!(reported[1], empty);
-    let held = members(&reported[0]);
-    assert!(held.get("record").is_some(), "the control reads the record");
+    let lost = lost_ran("--ignore-signal=CHLD");
+    let wanted = [
+        Value::Bool(true),
+        expected(named("an ignored SIGCHLD")).clone(),
+        Value::Bool(false),
+        Value::Bool(false),
+        expected(row).clone(),
+        empty.clone(),
+    ];
+    assert_eq!(lost, wanted);
+    let control = lost_ran("--default-signal=CHLD");
+    let flags = [Value::Bool(false), Value::Bool(true), Value::Bool(true)];
+    assert_eq!([&control[0], &control[2], &control[3]], flags.each_ref());
+    assert_eq!(control[5], empty);
     let image = Value::String(Text::from("ef".repeat(32)));
-    assert_eq!(held.get("image_sha256"), Some(&image));
+    for result in [&control[1], &control[4]] {
+        let held = members(result);
+        assert!(held.get("record").is_some(), "the control reads the record");
+        assert_eq!(held.get("image_sha256"), Some(&image));
+    }
 }
 
 #[test]
