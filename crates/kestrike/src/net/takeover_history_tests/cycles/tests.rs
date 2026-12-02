@@ -636,6 +636,72 @@ fn control_a_mended_tear_fails_safety_by_the_exposure_rule_at_the_second_recover
         [None, chunk, None],
         "each recovery's first damage around the torn unit, the one failed row unit of cycle 1"
     );
+    assert_eq!(
+        one_tear(&report),
+        Err(format!(
+            "seed 27: the recoveries counted [0, 1, 0] failed units around a tear of object {}'s row unit {} before \
+             cycle 1",
+            torn.object, torn.unit
+        ))
+    );
+}
+
+#[test]
+fn a_mend_lands_the_plants_own_tear_alone_and_a_tape_tear_stays_failed_at_every_later_recovery() {
+    let report = run(&Config {
+        torn: true,
+        plant: Some((Plant::MendedTear, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert!(!report.planted, "{}", report.summary());
+    let torn = one_tear(&report).expect("the tape's tear alone, failed at every later recovery");
+    assert_eq!((torn.before, report.composed.torn), (1, 1));
+}
+
+#[test]
+fn a_mended_tear_stays_unapplied_without_an_intact_second_row_unit_or_a_later_cycle() {
+    let loss = |report: &Report| {
+        (report.cycles.iter())
+            .map(|cycle| cycle.failed_units)
+            .collect::<Vec<_>>()
+    };
+    let behind_a_flip = run(&Config {
+        plant: Some((Plant::MendedTear, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert_eq!(
+        loss(&behind_a_flip),
+        [0, 1, 1, 1, 1, 1],
+        "seed 1 flips a row unit before cycle 1, and every later load opens"
+    );
+    let one_row = run(&Config {
+        objects: 30,
+        plant: Some((Plant::MendedTear, 1)),
+        ..Config::discovery(CONTROL_SEED, 3)
+    });
+    assert_eq!(loss(&one_row), [0, 0, 0]);
+    let last = run(&Config {
+        plant: Some((Plant::MendedTear, 1)),
+        ..Config::discovery(CONTROL_SEED, 2)
+    });
+    assert_eq!(loss(&last), [0, 0]);
+    for report in [&behind_a_flip, &one_row, &last] {
+        assert!(!report.planted, "{}", report.summary());
+        assert!(report.torn.is_empty(), "{:?}", report.torn);
+        assert!(report.progress.passed(), "{}", report.summary());
+    }
+}
+
+#[test]
+fn a_tear_beside_a_tape_tear_adds_no_tear_and_no_planted_credit() {
+    let report = run(&Config {
+        torn: true,
+        plant: Some((Plant::TearBesideFlip, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert!(!report.planted, "{}", report.summary());
+    let torn = one_tear(&report).expect("the tape's tear alone");
+    assert_eq!((torn.before, report.composed.torn), (1, 1));
 }
 
 #[test]
@@ -769,6 +835,19 @@ fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
             [1; TORN_CYCLES as usize]
         ))
     );
+    let mut later = report.clone();
+    later.cycles[before as usize + 1].failed_units = 0;
+    assert_eq!(admitted(&later), Ok(()));
+    let refused = one_tear(&later).expect_err("a later recovery that counts no failed unit");
+    assert_eq!(
+        refused,
+        format!(
+            "seed 1: the recoveries counted {:?} failed units around a tear of object {object}'s row unit {unit} \
+             before cycle {before}",
+            [0, 1, 0, 1, 1, 1]
+        )
+    );
+    assert_eq!(torn_lines(&later), Err(refused));
     let lines = torn_lines(&report).expect("seed 1 passes its verdicts");
     assert_eq!(lines[0], report.summary());
     let mut failed = report.clone();

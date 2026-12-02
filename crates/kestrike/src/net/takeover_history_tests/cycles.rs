@@ -179,7 +179,8 @@ pub(crate) const UNSCORED: [&str; 10] = [
     "an INVALIDATE or a flip of a FILL the cycles published",
 ];
 
-/// A defect a control plants at one cycle, or in every cycle for the leak.
+/// A control plants its defect at the selected cycle. [`Plant::MendedTear`] lands the torn unit's writes again at the
+/// next cycle, and [`Plant::Leak`] acts in every cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     /// The recovered tenure drops every restored entry from RAM with no record, so every GET misses.
@@ -825,6 +826,8 @@ struct Run<'c> {
     planted: bool,
     /// The row units the run tore or recorded torn, in order.
     torn: Vec<Torn>,
+    /// The row unit [`Plant::MendedTear`] tore, which the next rest lands again.
+    pending_mend: Option<u32>,
     safety: Failure,
     containment: Failure,
     retention: Failure,
@@ -878,6 +881,7 @@ impl<'c> Run<'c> {
             composed: Composed::default(),
             planted: false,
             torn: Vec::new(),
+            pending_mend: None,
             safety: None,
             containment: None,
             retention: None,
@@ -1207,11 +1211,10 @@ impl Run<'_> {
             cover(&world.records, object_key(100 + cycle as u8));
             self.planted = true;
         }
-        let mended = (self.config.plant)
-            .is_some_and(|(plant, at)| plant == Plant::MendedTear && at + 1 == cycle);
-        if let (true, Some(torn)) = (mended, self.torn.first()) {
-            let landed = world.land_again(torn.unit);
+        if let Some(unit) = self.pending_mend.take() {
+            let landed = world.land_again(unit);
             assert!(landed > 0, "the capturing tenure wrote the unit");
+            self.planted = true;
             return;
         }
         let captured = |n: &u8| *n <= self.config.objects;
@@ -1250,12 +1253,16 @@ impl Run<'_> {
             let beside: Vec<u32> = (self.rows.iter().copied())
                 .filter(|unit| *unit != row)
                 .collect();
-            if let Some(&other) = beside.iter().find(|unit| !self.damaged.contains(unit)) {
+            let fresh = (beside.iter().copied()).find(|unit| !self.damaged.contains(unit));
+            let standing_flip = beside.iter().any(|unit| {
+                self.damaged.contains(unit) && self.torn.iter().all(|torn| torn.unit != *unit)
+            });
+            if let Some(other) = fresh {
                 world.corrupt(other);
                 self.injected.push(other);
                 self.damaged.insert(other);
             }
-            if !beside.is_empty() {
+            if fresh.is_some() || standing_flip {
                 self.tore(world, row, object);
                 self.planted = true;
             }
@@ -1269,11 +1276,15 @@ impl Run<'_> {
             return;
         }
         if self.planted(Plant::MendedTear) {
-            world.tear(row, object);
-            self.tore(world, row, object);
-            self.injected.push(row);
-            self.damaged.insert(row);
-            self.planted = true;
+            let intact =
+                (self.rows.iter()).any(|other| *other != row && !self.damaged.contains(other));
+            if intact && cycle + 1 < self.config.cycles {
+                world.tear(row, object);
+                self.tore(world, row, object);
+                self.injected.push(row);
+                self.damaged.insert(row);
+                self.pending_mend = Some(row);
+            }
             return;
         }
         if self.planted(Plant::TotalEviction) {
