@@ -223,6 +223,12 @@ fn the_rows_file_names_another_context_as_refused() {
     assert_ne!(dropped, ROWS);
     let refused = admitted(&dropped, CONTEXT).expect_err("no context commit");
     assert!(refused.contains("context_commit"), "{refused}");
+    let blob = string(head().get("test").expect("the head names its test blob"));
+    let held = format!("\"test\": \"{}\"", blob.to_str().expect("a blob name"));
+    let other = ROWS.replacen(&held, "\"test\": \"not a blob\"", 1);
+    assert_ne!(other, ROWS);
+    let refused = admitted(&other, CONTEXT).expect_err("a test blob of another form");
+    assert!(refused.contains("no test"), "{refused}");
 }
 
 #[test]

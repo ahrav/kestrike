@@ -27,10 +27,10 @@ fn hexadecimal(value: Option<&Value>) -> bool {
 
 /// `admitted` returns the rows document when its `recorded` member names [`CONTEXT_FILE`] with the
 /// SHA-256 of `context`'s bytes and, under `context_commit`, the commit that `context` records; a
-/// commit and a script blob of 40 lowercase hexadecimal digits; and nonempty strings under `test`,
-/// `python`, `command` and `program`. If `rows` or `context` fails to parse as an object, the error
-/// reports its parse result. Member validation stops at the first failing member and names it in
-/// the error. The digest and commit comparisons establish consistency between the supplied
+/// commit, a script blob and a test blob of 40 lowercase hexadecimal digits; and nonempty strings
+/// under `python`, `command` and `program`. If `rows` or `context` fails to parse as an object, the
+/// error reports its parse result. Member validation stops at the first failing member and names
+/// it in the error. The digest and commit comparisons establish consistency between the supplied
 /// documents.
 pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
     let document = match json::parse_unique(rows) {
@@ -52,7 +52,7 @@ pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
             ));
         }
     }
-    for key in ["commit", "script"] {
+    for key in ["commit", "script", "test"] {
         if !hexadecimal(head.get(key)) {
             return Err(format!("the rows file names no {key}: {:?}", head.get(key)));
         }
@@ -71,7 +71,7 @@ pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
             head.get("context_commit")
         ));
     }
-    for key in ["test", "python", "command", "program"] {
+    for key in ["python", "command", "program"] {
         if !matches!(head.get(key), Some(Value::String(found)) if !found.is_empty()) {
             return Err(format!("the rows file holds no {key}"));
         }
