@@ -357,6 +357,23 @@ fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&key)
 }
 
+fn the_next_incarnation_opens_cold(world: (&Shared, &Control, &Media), row: &str) -> ShardRecord {
+    incarnation(world, |brought, read, cold| {
+        let read = read.expect("a restart returns its committed read");
+        let Ok(owner) = brought else {
+            panic!("{row}: the cold incarnation ended short of Live");
+        };
+        assert_eq!(
+            (owner.readiness(), owner.volume_metadata_outcome()),
+            (Readiness::Live, MetadataOutcome::Open),
+            "{row}"
+        );
+        assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
+        assert_eq!(crate::storage::owner_fixture::residents(cold), 0, "{row}");
+        *read.value()
+    })
+}
+
 fn no_version_behind_the_first_clear_names_a_checkpoint(store: &Shared, row: &str) {
     use crate::failover::records::Record;
     let key = Key::Shard(crate::storage::store_tests::shard());
@@ -510,6 +527,30 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
         );
     });
+    let world = (&store, &registry, &media);
+    let (moved, at) = (shard_now(&store), commits(&store));
+    let fallen = incarnation(world, |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let read = read.expect("a restart returns its committed read");
+        assert_eq!(read.value().checkpoint, moved.checkpoint);
+        fall_back(&gate, unbrought, &mut client(&store))
+    });
+    assert!(
+        matches!(fallen, Fallback::Dropped(_)),
+        "the next incarnation drops: {fallen:?}"
+    );
+    assert_eq!(commits(&store), at + 2, "its bump and its one drop");
+    let cold = the_next_incarnation_opens_cold(world, "behind the moved record");
+    let opened = ShardRecord {
+        attempts: moved.attempts + 2,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..moved
+    };
+    assert_eq!(cold, opened);
 }
 
 #[test]
@@ -1163,33 +1204,142 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
         ..before
     };
     assert_eq!(shard_now(&store), unread, "an unread device holds");
+    let reason = "LoadRefusal::OtherEncoding cause=Limit";
+    a_takeover_and_the_drop_on_one_read_version_commit_one(other_encoding_volume(), reason, false);
+}
 
-    let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+fn a_takeover_and_the_drop_on_one_read_version_commit_one(
+    (store, media): (Shared, Media),
+    reason: &str,
+    drop_first: bool,
+) {
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let successor = before.standby.expect("the named standby");
+    let world = (&store, &registry, &media);
+    let key = Key::Shard(before.shard);
+    let lost = StoreError::Refused(Refusal::Condition);
+    incarnation(world, |brought, read, _| {
         let Err(unbrought) = brought else {
-            panic!("the load reached Live");
+            panic!("{reason}: the load reached Live");
         };
+        let (_, owner) = held(unbrought);
+        assert_eq!(owner.open_reason().to_string(), reason);
         let read = read.expect("a restart returns its committed read");
         let target = crate::failover::retire::Target::of(read.value());
-        let successor = read.value().standby.expect("the named standby");
         let mut standby = client(&store);
-        let current = standby
-            .read::<ShardRecord>(Key::Shard(read.value().shard))
-            .expect("the record");
-        standby
-            .take_over(&current, target, successor)
-            .expect("the standby's takeover commits");
-        fall_back(&gate, unbrought, &mut client(&store))
+        let current = standby.read::<ShardRecord>(key).expect("the record");
+        assert_eq!(
+            current.version(),
+            read.version(),
+            "{reason}: the takeover and the drop hold one read version"
+        );
+        let at = commits(&store);
+        let mut take_over = || standby.take_over(&current, target, successor).map(drop);
+        let (taken, fallen) = if drop_first {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store));
+            (take_over(), fallen)
+        } else {
+            (
+                take_over(),
+                fall_back(&gate, unbrought, &mut client(&store)),
+            )
+        };
+        assert_eq!(commits(&store), at + 1, "{reason}: one of the two commits");
+        if drop_first {
+            assert!(
+                matches!(fallen, Fallback::Dropped(_)),
+                "{reason}: {fallen:?}"
+            );
+            assert_eq!(taken, Err(lost), "{reason}: the stale takeover");
+        } else {
+            assert_eq!(taken, Ok(()), "{reason}");
+            assert_eq!(fallen, Fallback::Refused(lost), "{reason}");
+        }
     });
-    assert_eq!(
-        fallen,
-        Fallback::Refused(StoreError::Refused(Refusal::Condition))
-    );
     let after = shard_now(&store);
-    assert_eq!(
-        (after.checkpoint, after.attempts),
-        (before.checkpoint, before.attempts + 3),
-        "a superseded tenure clears nothing"
-    );
+    if !drop_first {
+        let taken = ShardRecord {
+            owner: successor,
+            standby: None,
+            attempts: before.attempts + 2,
+            ..before
+        };
+        assert_eq!(after, taken, "{reason}: a superseded tenure clears nothing");
+        return;
+    }
+    let cleared = ShardRecord {
+        attempts: before.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..before
+    };
+    assert_eq!(after, cleared, "{reason}: the drop committed");
+    let mut standby = client(&store);
+    let current = standby
+        .read::<ShardRecord>(key)
+        .expect("the cleared record");
+    let target = crate::failover::retire::Target::of(current.value());
+    let taken = standby.take_over(&current, target, successor);
+    assert!(taken.is_ok(), "{reason}: a takeover on the cleared version");
+    let taken = ShardRecord {
+        owner: successor,
+        standby: None,
+        attempts: cleared.attempts + 1,
+        ..cleared
+    };
+    assert_eq!(shard_now(&store), taken, "{reason}");
+    let run = Run {
+        identity: Identity::standby(),
+        ..Run::owner()
+    };
+    incarnation_through(world, &mut client(&store), run, |brought, read, cold, _| {
+        let read = read.expect("a restart returns its committed read");
+        let bumped = ShardRecord {
+            attempts: taken.attempts + 1,
+            ..taken
+        };
+        assert_eq!(*read.value(), bumped, "{reason}");
+        let Ok(owner) = brought else {
+            panic!("{reason}: the successor ended short of Live");
+        };
+        assert_eq!(
+            (owner.readiness(), owner.volume_metadata_outcome()),
+            (Readiness::Live, MetadataOutcome::Open),
+            "{reason}"
+        );
+        assert_eq!(owner.recovery_report().warm.installed, 0, "{reason}");
+        assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
+    });
+}
+
+#[test]
+fn of_a_takeover_and_the_drop_of_each_limit_class_one_commits_and_a_takeover_behind_the_drop_opens_cold()
+ {
+    let rows: [(&str, Volume, &[bool]); 3] = [
+        (
+            "LoadRefusal::StaleWrite cause=Limit",
+            || limit_volume(false),
+            &[false, true],
+        ),
+        (
+            "LoadRefusal::Unrestorable cause=Limit",
+            || limit_volume(true),
+            &[false, true],
+        ),
+        (
+            "LoadRefusal::OtherEncoding cause=Limit",
+            other_encoding_volume,
+            &[true],
+        ),
+    ];
+    for (reason, volume, orders) in rows {
+        for drop_first in orders {
+            a_takeover_and_the_drop_on_one_read_version_commit_one(volume(), reason, *drop_first);
+        }
+    }
 }
 
 fn clock_and_limit_volume(clock_first: bool) -> (Shared, Media) {
