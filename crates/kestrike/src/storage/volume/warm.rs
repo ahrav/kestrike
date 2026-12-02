@@ -1294,7 +1294,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let gate = super::fence::Fenced::assumed();
         match &self.metadata.phase {
             Phase::Gate { .. } => self.authority.pending_fence = Some(gate),
-            Phase::ProbeA if self.metadata.commands.iter().all(Option::is_none) => {
+            Phase::ProbeA
+                if self.metadata.commands.iter().all(Option::is_none)
+                    && self.metadata.wider.is_none() =>
+            {
                 self.metadata.fenced = Some(gate);
             }
             _ => return Err(()),

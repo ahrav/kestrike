@@ -1510,3 +1510,38 @@ fn an_empty_patch_keeps_every_entry() {
     assert!(patch.is_empty());
     assert_eq!(patch.fate_of(&owner(0, &[(3, 2)])), Fate::Kept);
 }
+
+#[test]
+fn a_block_whose_header_verifies_and_whose_chunk_crc_fails_is_the_tail_above_the_certified_end() {
+    let (a, b) = (wide(0, 0, 1), wide(1, 8, 1));
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+    medium.write(1, packed(1, &[Record::Insert(b)]));
+    medium.damage(1);
+    let unit = &medium.units[&1];
+    assert_eq!(
+        decode(Crc32c::detect(), block(1), SESSION, &unit[..], Vec::new()),
+        Err(BlockHole::Chunk),
+        "the header verifies and the chunk crc fails"
+    );
+    let load = medium.replay(&[], 0, &[suffix(0, 1, 2)]);
+    assert_eq!(load.entries, vec![a.clone()]);
+    assert!(load.report.damage.is_empty() && load.installable());
+    assert_eq!(
+        load.report.tails,
+        vec![Hole {
+            lsn: 1,
+            cause: BlockHole::Chunk
+        }]
+    );
+    let load = medium.replay(&[], 0, &[suffix(0, 2, 2)]);
+    assert_eq!(load.entries, vec![a]);
+    assert!(load.report.tails.is_empty() && !load.installable());
+    assert_eq!(
+        load.report.damage,
+        vec![Hole {
+            lsn: 1,
+            cause: BlockHole::Chunk
+        }]
+    );
+}

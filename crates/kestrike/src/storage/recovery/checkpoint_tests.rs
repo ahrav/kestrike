@@ -198,18 +198,27 @@ impl Fed {
     }
 
     pub(crate) fn under(units: usize, limits: super::LoadLimits, destinations: usize) -> Self {
-        Self::reading(units, limits, destinations, SESSION)
+        Self::reading(units, limits, destinations, (SESSION, 5))
     }
 
     /// A decode of capture 5 over four destinations for a reader of session `reader`.
     pub(crate) fn read_by(units: usize, reader: u64) -> Self {
-        Self::reading(units, limits(), 4, reader)
+        Self::reading(units, limits(), 4, (reader, 5))
     }
 
-    fn reading(units: usize, limits: super::LoadLimits, destinations: usize, reader: u64) -> Self {
+    pub(crate) fn of_capture(units: usize, capture: u32) -> Self {
+        Self::reading(units, limits(), 4, (SESSION, capture))
+    }
+
+    fn reading(
+        units: usize,
+        limits: super::LoadLimits,
+        destinations: usize,
+        (reader, capture): (u64, u32),
+    ) -> Self {
         let decode = SlotDecode::new(
             Crc32c::detect(),
-            checkpoint(5),
+            checkpoint(capture),
             units as u32,
             reader,
             limits,
