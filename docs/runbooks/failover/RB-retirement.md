@@ -478,11 +478,9 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
 - **Precondition:** step 3 chose exit B; `{approver}` checked steps 1 and 2.
-  Single reach: this exit B step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this exit B step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
+  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** a shard-record read issued now holds the request's `(g, owner, E)`, or `E + 1` for a
   recovering request, with the request's volume active (`Retirement::admit` in `failover/retire.rs`), and names a
   spare whose control-plane attachment listing holds its standby host's instance alone (LISTED-SPARE, the caller's

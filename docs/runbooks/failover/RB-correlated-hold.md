@@ -191,11 +191,9 @@ pending receipt step 2 admits, does not wait for it.
 
 - **Effect:** READ-ONLY
 - **Precondition:** step 4 committed.
-  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`); for a shard whose record
+  states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard row.
 - **Action:** read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, `Created`).
 - **Expected invariant:** the loop starts no new replacement while `replacements_inflight_max` (default 1) are in
@@ -290,11 +288,9 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
 
 - **Effect:** READ-ONLY
 - **Precondition:** a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`.
-  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this replacement step is for a shard of shared reach (`Reach::Shared`); for a shard whose record
+  states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record, and the
   command that decodes a record reads `TBD - BLOCKS EXECUTION`
   ([reading a store record](README.md#reading-a-store-record)); a `Replacing` row's `volume` names the

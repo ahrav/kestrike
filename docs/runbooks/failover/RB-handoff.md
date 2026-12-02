@@ -71,11 +71,9 @@
 - **Precondition:** step 1 on a fresh read. `{directory_lock}` is held from step 1's read of `{directory_file}`
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
-  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, the zone loop plans no replacement step for it, and its device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
+  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
 - **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
   `Command::Handoff { id, shard, generation, attempts }` through `ZoneLoop::command`

@@ -1047,6 +1047,13 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   committed label `other-device` and `blank-device` are evidence for a new generation, which this build does not
   start: escalate to `{escalation_owner}` with the entry and the record's label, and retain the record.
 
+A replacement, handoff, fresh-host, wait-for-enrollment or exit B step of a failover runbook is for a shard of
+shared reach and stops on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`): such a
+shard has no standby, spare or replacement, the zone loop plans no replacement step for it, and its device is bound
+by the record's label. Escalate to `{escalation_owner}` with the shard row and the shard record's reach and label,
+read from the shard record (the command that decodes a record reads `TBD - BLOCKS EXECUTION`,
+[reading a store record](README.md#reading-a-store-record)).
+
 A pending label write that the store refused or left unanswered ends the bring-up held before any device write,
 and the entry reads `entries.metadata` `unformatted`. A commit that the store refused or left unanswered ends it
 held behind both persisted RESET roots, with no further device write, replay or fill, and the entry reads
