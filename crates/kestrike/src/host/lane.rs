@@ -169,9 +169,9 @@ pub enum Done {
     /// The set and [`checkpoint::open_suffix`]'s result: the last committed read, or the supplied read when the call
     /// wrote nothing, and whether this call opened the suffix log. `false` follows a record that names no checkpoint,
     /// an unsettled floor, a busy or poisoned capture mutex, closed storage, invalid bounds, or a log already open or
-    /// used. An Open over the returned read and set with no `ends` reuses a committed reservation with no store
-    /// request. After a first call that committed no reservation, the returned read holds no suffix of the tenure's
-    /// session, and that Open sends the reservation's write. An error can follow writes that committed. `false` also follows a storage that returns `None` for its
+    /// used. Where the returned read holds a suffix of the tenure's session, an Open over that read and set with no
+    /// `ends` reuses it with no store request; where the read holds none, that Open sends the reservation's write.
+    /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
     Open {
         possible: PossiblyNamed,
