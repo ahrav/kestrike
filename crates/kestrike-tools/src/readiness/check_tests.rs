@@ -29,10 +29,10 @@ const STAND_INS: [&str; 3] = ["cargo", "lister", "python"];
 
 /// The library's own sentence for each row whose recorded outcome is a fault of the script: the
 /// sentence names the member read and the step reading it, which a fault's kind leaves open.
-const FAULTS: [(&str, &str); 50] = [
+const FAULTS: [(&str, &str); 51] = [
     (
         "a prefixed platform row a list",
-        "platform row aarch64-r8gb-4xlarge-ebs are of type list, which reads no member by name",
+        "platform row aarch64-r8gb-4xlarge-ebs of type list reads no member by name",
     ),
     (
         "an end case a list",
@@ -49,6 +49,10 @@ const FAULTS: [(&str, &str); 50] = [
     (
         "check_gates: a deferred gate outside the gates",
         "the gate map holds no gate other-gate",
+    ),
+    (
+        "check_gates: budgets of a number beside authority lifted over a text",
+        "the reasons of gate budgets hold a value of type int, which joins into no sentence",
     ),
     (
         "check_gates: gate budgets lifted over reasons of a list holding a number",
@@ -124,11 +128,11 @@ const FAULTS: [(&str, &str); 50] = [
     ),
     (
         "contradictions: the pins a list",
-        "the readiness record's pins is of type list, which holds no member gamedays_sha256",
+        "the readiness record's member pins is of type list, which holds no member gamedays_sha256",
     ),
     (
         "contradictions: the pins without the alarm pin",
-        "the readiness record's pins holds no member alarms_sha256",
+        "the readiness record's member pins holds no member alarms_sha256",
     ),
     (
         "contradictions: the record without pins",
@@ -180,7 +184,7 @@ const FAULTS: [(&str, &str); 50] = [
     ),
     (
         "the platforms a list",
-        "the hardware manifest's platforms are of type list, which reads no member by name",
+        "the hardware manifest's platforms of type list reads no member by name",
     ),
     (
         "the preservation without qualified",
@@ -192,7 +196,7 @@ const FAULTS: [(&str, &str); 50] = [
     ),
     (
         "the profile's platforms a list, over one supported row",
-        "the qualification's profile platforms are of type list, which reads no member by name",
+        "the qualification's profile platforms of type list reads no member by name",
     ),
     (
         "the profiles a list read at a text, over one supported row",
@@ -224,7 +228,7 @@ const FAULTS: [(&str, &str); 50] = [
     ),
     (
         "the qualification's profile an object, over one supported row",
-        "the hardware manifest's profiles of type dict holds no member {}",
+        "the hardware manifest's profiles of type dict holds no member of type dict",
     ),
     (
         "the unqualified preservation without an obligation",
@@ -246,12 +250,8 @@ fn admitted(values: &str) -> Result<Object, String> {
     let Some(Value::Object(named)) = values.get("recorded") else {
         return Err("a values file holds an object recorded".to_owned());
     };
-    let context = documents_support::object(record_support::CONTEXT)?;
-    let commit = match context.get("recorded") {
-        Some(Value::Object(head)) => text_of(head.get("commit")),
-        _ => None,
-    }
-    .ok_or("the recorded context names a commit")?;
+    let commit = text_of(record_support::recorded().get("commit"))
+        .ok_or("the recorded context names a commit")?;
     let context_digest = python::hexdigest(record_support::CONTEXT.as_bytes());
     let rows_digest = python::hexdigest(RUNBOOK_ROWS.as_bytes());
     for (key, expected) in [
@@ -297,9 +297,9 @@ struct Row {
     control: Option<&'static str>,
 }
 
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 15] = [
     "name", "use", "case", "record", "files", "context", "judged", "deferred", "owners",
-    "runbooks", "docs", "members", "control", "result",
+    "runbooks", "docs", "members", "control", "result", "differs",
 ];
 
 fn rows() -> Vec<Row> {
@@ -456,9 +456,21 @@ fn lay(planted: &Planted, row: &Row, runbook_rows: &[runbooks::Row]) {
         return;
     };
     for (path, content) in object(Some(docs), "the documents").iter() {
-        let at = planted
-            .root
-            .join(path.to_os().expect("a document path has an encoding"));
+        let relative = path.to_os().expect("a document path has an encoding");
+        let content = word(Some(content), "a document");
+        assert!(
+            Path::new(&relative)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                && (path.starts_with(&Text::from("docs/")) || *path == "elsewhere.json")
+                && !path.ends_with(&Text::from(".rs"))
+                && !path.ends_with(&Text::from(".py"))
+                && content.is_ascii()
+                && !content.starts_with('<'),
+            "{}: the document {path:?}",
+            row.name
+        );
+        let at = planted.root.join(relative);
         fs::create_dir_all(at.parent().expect("a document has a directory"))
             .expect("the document's directory is made");
         let mut file = fs::OpenOptions::new()
@@ -466,12 +478,6 @@ fn lay(planted: &Planted, row: &Row, runbook_rows: &[runbooks::Row]) {
             .create_new(true)
             .open(&at)
             .expect("the document is created");
-        let content = word(Some(content), "a document");
-        assert!(
-            content.is_ascii() && !content.starts_with('<'),
-            "{}",
-            row.name
-        );
         std::io::Write::write_all(&mut file, content.as_bytes()).expect("the document is written");
     }
 }
@@ -499,7 +505,6 @@ fn ran(
     planted: Option<&Planted>,
     runbook_rows: &[runbooks::Row],
 ) -> Result<Value, Refusal> {
-    let deferred = table(row.value.get("deferred"), &DEFERRED);
     if row.used == "check" {
         let planted = planted.expect("a row of the whole check runs over a tree");
         lay(planted, row, runbook_rows);
@@ -508,6 +513,7 @@ fn ran(
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         return whole(row, &planted.root, &mut sources);
     }
+    let deferred = table(row.value.get("deferred"), &DEFERRED);
     let (record, ctx) = world(row, Path::new(NO_ROOT));
     let record = object(Some(&record), row.name);
     let judged = object(row.value.get("judged"), row.name);
@@ -528,8 +534,13 @@ fn whole(row: &Row, root: &Path, sources: &mut Sources) -> Result<Value, Refusal
     rooted(got, root)
 }
 
+/// `outcome` reads the row's `differs` where it holds one: the library's own outcome on an input
+/// where it differs from the script's recorded `result`.
 fn outcome(row: &Row) -> (&'static str, &'static Value) {
-    let result = object(row.value.get("result"), row.name);
+    let result = object(
+        row.value.get("differs").or_else(|| row.value.get("result")),
+        row.name,
+    );
     let mut members = result.iter();
     let (Some((key, value)), None) = (members.next(), members.next()) else {
         panic!("{}: an outcome holds one member", row.name);
@@ -543,8 +554,8 @@ fn outcome(row: &Row) -> (&'static str, &'static Value) {
     (key, value)
 }
 
-/// `holds` asserts the recorded outcome: the value, the refusal with its sentence, or a fault whose
-/// sentence names the recorded key where the `raised` value starts with `KeyError `.
+/// `holds` asserts the recorded outcome: the value, the refusal with its sentence, or a fault with
+/// the library's sentence of [`FAULTS`], which ends in the key a recorded `KeyError` names.
 fn holds(row: &Row, got: &Result<Value, Refusal>) {
     let (key, value) = outcome(row);
     match (key, got) {
@@ -566,6 +577,14 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
                 .map(|(_, sentence)| *sentence)
                 .unwrap_or_else(|| panic!("{}: the fault's sentence is listed", row.name));
             assert_eq!(refusal.sentence(), &Text::from(sentence), "{}", row.name);
+            if let Some(key) = word(Some(value), row.name).strip_prefix("KeyError ") {
+                assert!(
+                    sentence.ends_with(&format!(" {key}"))
+                        || sentence.ends_with(&format!(" '{key}'")),
+                    "{}: {sentence} names the key {key}",
+                    row.name
+                );
+            }
         }
         (key, got) => panic!("{}: {got:?} where the outcome is {key} {value:?}", row.name),
     }
@@ -675,7 +694,7 @@ fn a_blocked_control_of_the_end_obligation_contradicts_the_end_contract_lift() {
 fn a_null_max_age_prints_policy_undefined_under_evidence_age() {
     case_rows(
         "a_null_max_age_prints_policy_undefined_under_evidence_age",
-        3,
+        4,
     );
 }
 
@@ -855,6 +874,52 @@ fn a_paging_runbook_rehearsed_at_the_tabletop_alone_never_reads_ready() {
     );
 }
 
+/// The library's outcome differs from the script's on the rows that record it in `differs`: an
+/// obligation containing a code point that Unicode 13.0 leaves unassigned retains the code point,
+/// which the script's `repr` escapes.
+#[test]
+fn the_differing_rows_hold_another_outcome_than_the_script_s() {
+    let rows = rows();
+    let differing: Vec<&Row> = rows
+        .iter()
+        .filter(|row| row.value.get("differs").is_some())
+        .collect();
+    assert_eq!(differing.len(), 2);
+    for row in &differing {
+        assert_ne!(
+            row.value.get("differs"),
+            row.value.get("result"),
+            "{}",
+            row.name
+        );
+    }
+    checked(&differing);
+}
+
+/// A pinned file held twice is a fault under a null pin, where the same files holding it once give
+/// the null pin's reason.
+#[test]
+fn a_pinned_file_held_twice_is_a_fault_beside_one_held_once() {
+    let rows = rows();
+    let row = rows
+        .iter()
+        .find(|row| row.name == "contradictions: the alarm pin null over no file")
+        .expect("the null pin's row");
+    holds(row, &ran(row, None, &[]));
+    let (record, mut ctx) = world(row, Path::new(NO_ROOT));
+    ctx.context
+        .files
+        .push(("alarms_sha256", Some(b"{\"rows\": []}".to_vec())));
+    let judged = object(row.value.get("judged"), row.name);
+    let refusal = contradictions(object(Some(&record), row.name), &ctx, judged, &[])
+        .expect_err("a file held twice");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from("the pinned files hold the member alarms_sha256 twice")
+    );
+}
+
 #[test]
 fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
     let head = object(VALUES.get("recorded"), "the head");
@@ -883,7 +948,7 @@ fn the_recorded_deferred_gates_and_owning_judges_are_the_library_s() {
 fn each_row_of_no_carried_case_gives_the_script_s_result() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 155);
+    assert_eq!(held.len(), 168);
     checked(&held);
 }
 

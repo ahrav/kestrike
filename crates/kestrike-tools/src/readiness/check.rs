@@ -5,6 +5,11 @@
 //! A refusal is [`Refusal::refused`] with a sentence from [`need`] under the subject
 //! `readiness record`. A read of a member from a value of another shape, or from a value that lacks
 //! it, is [`Refusal::fault`].
+//!
+//! The three functions need every value they read to nest within `json::MAX_DEPTH` levels, the JSON
+//! reader's limit, and compare and write such a value as far as the thread's stack holds.
+
+use std::collections::BTreeSet;
 
 use super::{
     Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PARENT_KEYS, PINS,
@@ -52,12 +57,16 @@ fn subscript<'v>(value: &'v Value, key: &Value, what: &str) -> Result<&'v Value,
         _ => None,
     };
     found.ok_or_else(|| {
+        let shown = match key {
+            Value::Array(_) | Value::Object(_) => text!("of type ", python::type_name(key)),
+            _ => Text::from(python::repr(key)),
+        };
         fault(text!(
             what,
             " of type ",
             python::type_name(value),
             " holds no member ",
-            python::repr(key)
+            shown
         ))
     })
 }
@@ -106,24 +115,39 @@ fn extend(
     name: &Text,
     whys: impl IntoIterator<Item = Value>,
 ) -> Result<(), Refusal> {
+    if let Some(key) = name.to_str() {
+        return match found.get_mut(key) {
+            Some(Value::Array(reasons)) => {
+                reasons.extend(whys);
+                Ok(())
+            }
+            Some(other) => Err(unextended(name, other)),
+            None => {
+                found.insert(name.clone(), Value::Array(whys.into_iter().collect()));
+                Ok(())
+            }
+        };
+    }
     match found.get_text(name) {
         Some(Value::Array(reasons)) => {
             let mut reasons = reasons.clone();
             reasons.extend(whys);
             found.insert(name.clone(), Value::Array(reasons));
         }
-        Some(other) => {
-            return Err(fault(text!(
-                "the reasons of gate ",
-                name,
-                " are of type ",
-                python::type_name(other),
-                ", which takes no further reason"
-            )));
-        }
+        Some(other) => return Err(unextended(name, other)),
         None => found.insert(name.clone(), Value::Array(whys.into_iter().collect())),
     }
     Ok(())
+}
+
+fn unextended(name: &Text, value: &Value) -> Refusal {
+    fault(text!(
+        "the reasons of gate ",
+        name,
+        " are of type ",
+        python::type_name(value),
+        ", which takes no further reason"
+    ))
 }
 
 fn file<'f>(
@@ -164,6 +188,9 @@ fn store_column() -> Result<&'static str, Refusal> {
 /// null `judged` holds the gate with an array. Each gate of [`OWNER_INPUTS`] takes the value `judged`
 /// holds for it.
 ///
+/// `deferred` pairs a gate id with the reason its lift stays deferred; a pair whose gate stands
+/// outside [`GATES`] stays in the result, and [`check_gates`] faults on it.
+///
 /// # Errors
 ///
 /// `contradictions` returns a fault when `judged` lacks a required gate, when its value under a null
@@ -177,9 +204,17 @@ pub fn contradictions(
 ) -> Result<Object, Refusal> {
     let mut found = Object::new();
     let (open_gates, document) = (&ctx.acceptance_gates, &ctx.document);
+    let blocked_keys: Option<BTreeSet<&Text>> = match &ctx.quint_blocked {
+        Value::Object(blocked) => Some(blocked.iter().map(|(key, _)| key).collect()),
+        _ => None,
+    };
     let mut on_end = 0_usize;
     for case in &ctx.end_cases {
-        if holds(&ctx.quint_blocked, case, "the Quint manifest's blocked")? {
+        let blocked = match (&blocked_keys, case) {
+            (Some(keys), Value::String(case)) => keys.contains(case),
+            _ => holds(&ctx.quint_blocked, case, "the Quint manifest's blocked")?,
+        };
+        if blocked {
             on_end += 1;
         }
     }
@@ -289,7 +324,7 @@ fn platform_rows(
         other => return Err(itemless(text!("the hardware manifest's platforms"), other)),
     };
     let (prefix, machine) = (Text::from(PLATFORM), Value::String(Text::from("aarch64")));
-    let mut rows = Vec::new();
+    let mut rows = BTreeSet::new();
     for (name, row) in platforms.iter() {
         if !name.starts_with(&prefix) {
             continue;
@@ -302,7 +337,7 @@ fn platform_rows(
             .is_some_and(|value| python::equal(value, &machine))
             && matches!(row.get("supported"), Some(Value::Bool(true)))
         {
-            rows.push(name);
+            rows.insert(name);
         }
     }
     if rows.is_empty() {
@@ -336,11 +371,10 @@ fn platform_rows(
         }
     };
     let runs = Value::String(Text::from("runs"));
-    if !rows.iter().any(|name| {
-        dispositions
-            .get_text(name)
-            .is_some_and(|value| python::equal(value, &runs))
-    }) {
+    if !dispositions
+        .iter()
+        .any(|(name, value)| rows.contains(name) && python::equal(value, &runs))
+    {
         add(
             found,
             "real-path",
@@ -359,9 +393,9 @@ fn platform_rows(
 fn itemless(what: Text, value: &Value) -> Refusal {
     fault(text!(
         what,
-        " are of type ",
+        " of type ",
         python::type_name(value),
-        ", which reads no member by name"
+        " reads no member by name"
     ))
 }
 
@@ -374,16 +408,14 @@ fn pinned_gates(
     ctx: &Committed,
     judged: &Object,
 ) -> Result<(), Refusal> {
-    let pins = record
-        .get("pins")
-        .ok_or_else(|| fault(text!("the readiness record holds no member pins")))?;
+    let pins = field(record, "pins")?;
     for &(key, path, opens) in &PINS {
         let Some(opens) = opens else {
             continue;
         };
         let unjudged = || fault(text!("the judged reasons hold no gate ", opens));
         if matches!(
-            member(pins, key, "the readiness record's pins")?,
+            member(pins, key, "the readiness record's member pins")?,
             Value::Null
         ) {
             let exists = match file(&ctx.context.files, key)? {
@@ -472,9 +504,9 @@ fn extend_members(found: &mut Object, name: &Text, whys: &Value) -> Result<(), R
     extend(found, name, members.iter().cloned())
 }
 
-/// `joined` uses `; ` to separate the texts from `whys`: an array's members, an object's keys or a
-/// text's code points, each a text.
-fn joined(name: &Text, whys: &Value) -> Result<Text, Refusal> {
+/// `reason_texts` returns the texts a join of `whys` reads: an array's members, an object's keys or
+/// a text's code points. A number, a boolean, null, or a member that is no text is a fault.
+fn reason_texts(name: &Text, whys: &Value) -> Result<Vec<Text>, Refusal> {
     let unjoined = |kind: &str| {
         fault(text!(
             "the reasons of gate ",
@@ -485,14 +517,13 @@ fn joined(name: &Text, whys: &Value) -> Result<Text, Refusal> {
         ))
     };
     let members = python::iterated(whys).ok_or_else(|| unjoined(python::type_name(whys)))?;
-    let texts = members
+    members
         .iter()
         .map(|why| match why {
-            Value::String(why) => Ok(why),
+            Value::String(why) => Ok(why.clone()),
             other => Err(unjoined(python::type_name(other))),
         })
-        .collect::<Result<Vec<&Text>, Refusal>>()?;
-    Ok(Text::join("; ", texts))
+        .collect()
 }
 
 /// `check_gates` requires `gates` to be an object whose keys match [`GATES`] in order. Each gate
@@ -552,21 +583,21 @@ pub fn check_gates(
             .get_text(name)
             .ok_or_else(|| fault(text!("the gate map holds no gate ", name)))?;
         let lifted = lifted(gate);
-        let sentence = joined(name, whys)?;
+        let texts = reason_texts(name, whys)?;
         need(
             !lifted,
-            || text!("gate ", name, " is lifted while ", sentence),
+            || text!("gate ", name, " is lifted while ", Text::join("; ", &texts)),
             SUBJECT,
         )?;
     }
     Ok(ordered(found))
 }
 
-fn ordered(found: Object) -> Object {
+fn ordered(mut found: Object) -> Object {
     let mut kept = Object::new();
     for gate in GATES {
-        if let Some(why) = found.get(gate) {
-            kept.insert(gate, why.clone());
+        if let Some(why) = found.remove(gate) {
+            kept.insert(gate, why);
         }
     }
     kept
@@ -644,7 +675,12 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
 ///
 /// The caller builds `sources` and `ctx.context.root` over one absolute, resolved root;
 /// [`check_runbooks`] asserts in a debug build that `sources.root()` is that root, and panics where
-/// it differs.
+/// it differs. Through [`check_runbooks`], `sources` can start Git, Cargo, the lister and the Python
+/// command.
+///
+/// `deferred` pairs a gate id with the reason its lift stays deferred, and `owners` pairs a package
+/// id with its owning judge's key; a caller usually passes [`super::DEFERRED`] and
+/// [`super::GAMEDAY_JUDGES`].
 pub fn check(
     record: &Value,
     ctx: &Committed,
@@ -675,12 +711,12 @@ pub fn check(
         check_runbooks(record, &ctx.context, alarms.as_ref(), sources)?;
     check_fis(&ctx.context)?;
     let ids = statuses.iter().map(|(id, _)| id.clone()).collect();
-    let mut committed = ctx.clone();
-    committed.context.packages = check_gameday_catalog(&ctx.context, &ids, owners)?;
-    let context = &committed.context;
-    let classes = check_classes(record, context)?;
-    let (items, item_reasons) = check_items(record, context, &ids)?;
-    let (gamedays, staged) = check_gamedays(record, context)?;
+    let packages = check_gameday_catalog(&ctx.context, &ids, owners)?;
+    let mut context = ctx.context.clone();
+    context.packages = packages;
+    let classes = check_classes(record, &context)?;
+    let (items, item_reasons) = check_items(record, &context, &ids)?;
+    let (gamedays, staged) = check_gamedays(record, &context)?;
     let mut judged = Object::new();
     judged.insert("monitors", texts(monitors(alarms.as_ref())?));
     let launch = check_launch(record)?;
@@ -689,7 +725,7 @@ pub fn check(
             extend_members(&mut judged, name, whys)?;
         }
     }
-    let mut found = check_gates(record, &committed, &judged, deferred)?;
+    let mut found = check_gates(record, ctx, &judged, deferred)?;
     let gates = field(record, "gates")?;
     let pins = field(record, "pins")?;
     for (name, reason) in STANDING {
@@ -700,15 +736,11 @@ pub fn check(
             .ok_or_else(|| fault(text!("the standing pins hold no gate ", name)))?;
         if !lifted(member(gates, name, "the gate map")?)
             && !matches!(
-                member(pins, key, "the readiness record's pins")?,
+                member(pins, key, "the readiness record's member pins")?,
                 Value::Null
             )
         {
-            extend(
-                &mut found,
-                &Text::from(name),
-                [Value::String(Text::from(reason))],
-            )?;
+            add(&mut found, name, Text::from(reason))?;
         }
     }
     let unlifted = match gates {
