@@ -2365,7 +2365,6 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
         });
         let expected = if admitted { Opened::Cold } else { Opened::Warm };
         assert_eq!(opened.open, expected);
-        let class = &classes()[0];
         let lengths = lengths.borrow();
         assert_eq!(
             lengths.get(&keys[0]),
@@ -2374,7 +2373,7 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
         );
         assert_eq!(
             lengths.get(&keys[1]),
-            Some(&Some(class.metadata + class.body)),
+            Some(&Some(0)),
             "a read short of its class"
         );
         assert_eq!(
@@ -2588,4 +2587,44 @@ fn a_reply_under_another_session_than_the_open_record_s_ends_check_and_fill_ahea
         "{filled:?}"
     );
     assert!(cycle.ledger().0.lines.is_empty());
+}
+
+#[test]
+fn a_record_of_another_split_and_the_same_total_keeps_no_bytes_and_is_no_intact_hit() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let key = misclassed()[0];
+    let own = classes()[0];
+    let split = super::ops::Class {
+        metadata: own.metadata * 2,
+        body: own.body - own.metadata,
+    };
+    assert_eq!(split.staged(), own.staged());
+    let classes = [split, classes()[1]];
+    let (dir, shape) = (cycle.dir(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.keep_hits = true;
+    let (outcome, _) = read(&mut ops, key, 0);
+    assert_eq!(outcome, Outcome::Error);
+    let kept = ops.verified.take().unwrap();
+    assert_eq!(kept.version, pattern.issued(key));
+    assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
+    let mut desk = Desk::new(&cycle.base.run, cycle.base.cycle, 9);
+    let line = desk.ended(outcome, Some(kept), None);
+    let Replied::Hit { version, bytes, .. } = parse_reply(line.trim_end(), 0).unwrap().replied
+    else {
+        panic!("the desk answers a completed read under its key as a hit: {line}");
+    };
+    let answer = super::rules::Answer::hit(&pattern, key, version, &bytes, None);
+    assert!(
+        matches!(&answer, super::rules::Answer::Hit(hit) if !hit.intact()),
+        "{answer:?}"
+    );
+    drop(ops);
+    clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }

@@ -669,7 +669,7 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         let outcome = match self.reply(wire) {
             Ok(reply) => match reply.replied {
                 Replied::Acked if !read => Outcome::Acked,
-                Replied::Hit { .. } if read => Outcome::Hit,
+                Replied::Hit { bytes, .. } if read && !bytes.is_empty() => Outcome::Hit,
                 Replied::Miss if read => Outcome::Miss,
                 Replied::Refused => Outcome::Refused,
                 _ => Outcome::Error,

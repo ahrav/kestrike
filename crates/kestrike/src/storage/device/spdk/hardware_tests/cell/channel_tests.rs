@@ -1133,6 +1133,24 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 }
 
 #[test]
+fn a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit() {
+    let scratch = Scratch::new();
+    let hit = |bytes: &str| {
+        let line = told(0, 9, "hit").replace('}', "");
+        format!("{line},\"version\":1,\"bytes\":\"{bytes}\"}}\n").into_bytes()
+    };
+    let peer = peer(scratch.path(), vec![hit(""), hit("0a")]);
+    let mut ended = Vec::new();
+    for _ in 0..2 {
+        let mut read = remote(scratch.path());
+        assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
+        read.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Error), (0, Outcome::Hit)]);
+    peer.join().unwrap();
+}
+
+#[test]
 fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call() {
     let scratch = Scratch::new();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
