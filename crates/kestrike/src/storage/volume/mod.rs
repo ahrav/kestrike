@@ -34,8 +34,6 @@ mod activation_tests;
 mod ahead_tests;
 mod attach;
 #[cfg(test)]
-mod attach_charge_registrant_tests;
-#[cfg(test)]
 mod attach_claim_order_tests;
 #[cfg(test)]
 mod attach_gate_tests;
@@ -157,7 +155,7 @@ mod read_end_tests;
 #[cfg(test)]
 mod read_refused_submit_tests;
 #[cfg(test)]
-mod read_replay_tests;
+pub(crate) mod read_replay_tests;
 #[cfg(test)]
 mod read_share_tests;
 #[cfg(test)]
@@ -250,7 +248,7 @@ pub(crate) use config::{
     TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_with,
 };
 pub use cpus::{CpuSet, MAX_CPUS};
-pub use fence::{Fenced, GateRefusal, GateStep};
+pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]
 pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;

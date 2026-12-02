@@ -396,3 +396,55 @@ fn a_served_get_counts_beside_its_holders_takeover_load_only_while_the_load_is_i
         "a GET the shard did not serve"
     );
 }
+
+/// A member that serves holds nothing, whichever sequence brought its tenure up (`Fleet::risen`): a takeover's
+/// tenure that serves ends its member's hold and its device hold, as a restart's and a fresh activation's do. On
+/// the stall layout with no episode scripted, s0's standby H3 holds s0 as a takeover that kept a command, which is
+/// a device hold, and a witness then starts its takeover of s0. Once that takeover's tenure serves, s0 holds no
+/// entry and no device hold of H3.
+#[test]
+fn a_takeover_s_tenure_that_serves_ends_its_member_s_hold_and_device_hold() {
+    let (at, member) = (0, 3);
+    let config = Config::stall(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let holds = |fleet: &Fleet<'_>| {
+            let cell = &fleet.cells[at];
+            let held = cell.held.iter().any(|(of, _)| *of == member);
+            (held, cell.device_holds.contains(&member))
+        };
+        fleet.held(at, member, volumes::Held::of_takeover(None));
+        assert_eq!(holds(fleet), (true, true), "the standby's hold");
+        let before = fleet.record_now(at);
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: u64::MAX,
+        };
+        fleet.take_over(live, slots, member, (before.active, witness, 0))?;
+        while !fleet.rises.is_empty() {
+            fleet.turn(live);
+            fleet.step_rises(live)?;
+        }
+        let host = fleet.topology.members[member].host;
+        assert_eq!(fleet.record_now(at).owner, host, "the takeover's record");
+        let serving = live[at].as_ref().expect("the takeover's tenure");
+        assert_eq!(serving.client.state(), SessionState::Active);
+        assert_eq!(
+            fleet.cells[at].recoveries.last().map(|r| r.host),
+            Some(host)
+        );
+        assert_eq!(holds(fleet), (false, false), "the serving member's holds");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}

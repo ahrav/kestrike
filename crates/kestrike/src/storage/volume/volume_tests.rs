@@ -490,6 +490,18 @@ pub(super) fn submits(control: &SimControl) -> usize {
     control.accepted(Operation::Read) + control.accepted(Operation::Write)
 }
 
+/// The bytes of every command the device executed so far; a test takes the difference around a read.
+pub(super) fn moved(control: &SimControl) -> u64 {
+    control
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Executed { len, .. } => Some(*len as u64),
+            _ => None,
+        })
+        .sum()
+}
+
 pub(super) fn queue_full() -> SubmitRefusal {
     SubmitRefusal {
         reason: RefusalReason::QueueFull,
@@ -583,16 +595,6 @@ fn a_read_ends_at_its_record_s_last_sector_and_a_short_tail_mismatches_its_lengt
     let storage = storage(2);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let moved = |control: &SimControl| -> u64 {
-        control
-            .events()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Executed { len, .. } => Some(*len as u64),
-                _ => None,
-            })
-            .sum()
-    };
     let whole = record(3, 100, 2 * CHUNK + 2_000, SESSION, 1);
     let record_len = whole.layout.record_len();
     let last_unit = (whole.layout.record_units() - 1) * IO_UNIT as u64;
@@ -1473,7 +1475,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             depth: 2
         })
     );
-    let far = storage_reading_ahead_by(2, MAX_READ_AHEAD + 1);
+    let far = storage_changed(2, |volume| volume.read_ahead = MAX_READ_AHEAD + 1).expect("valid");
     assert_eq!(
         refuse(&far, DEPTH, TICK),
         Some(AttachError::ReadAheadOutOfRange {
