@@ -100,7 +100,6 @@ struct Scene<'s> {
 impl Scene<'_> {
     fn judged(&self, answers: &[Answer]) -> Result<Option<&'static str>, String> {
         Case {
-            refilled: 0,
             pattern: self.pattern,
             ledger: self.ledger,
             open: self.open,
@@ -474,7 +473,6 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
     let case = |scene: &Scene<'_>| {
         let answers = misses();
         Case {
-            refilled: 0,
             pattern: scene.pattern,
             ledger: scene.ledger,
             open: scene.open,
@@ -1232,7 +1230,6 @@ fn a_whole_unterminated_last_row_is_dropped_and_cut() {
 
 fn six(scene: &Scene<'_>, answers: &[Answer]) -> Result<(), Six> {
     Case {
-        refilled: 0,
         pattern: scene.pattern,
         ledger: scene.ledger,
         open: scene.open,
@@ -1496,7 +1493,6 @@ fn rule_6_holds_the_successors_versions_above_the_formers_and_rule_1_credits_a_f
     };
     assert_eq!(again.verdict(&misses()), Some("6"));
     let case = Case {
-        refilled: 0,
         pattern: again.pattern,
         ledger: again.ledger,
         open: again.open,
@@ -1562,7 +1558,6 @@ fn a_former_acknowledgment_behind_the_mark_fails_rule_6_and_one_ahead_of_it_pass
     let warm = opening(Opened::Warm, session(3, 6));
     let answers = misses();
     let marked = |last_seq| Case {
-        refilled: 0,
         pattern: &based,
         ledger: &own,
         open: &warm,
@@ -1616,7 +1611,6 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
     let refused = marked.judged(&stale).unwrap_err();
     assert!(refused.contains("the takeover boundary"), "{refused}");
     let case = Case {
-        refilled: 0,
         pattern: marked.pattern,
         ledger: marked.ledger,
         open: marked.open,
@@ -1682,7 +1676,6 @@ fn a_former_ledger_whose_sessions_fall_as_its_sequence_rises_is_refused_ahead_of
     let judged = |sessions: &[u64]| {
         let former = ledger_of(lines(&pattern.acts()[..2], sessions));
         let case = Case {
-            refilled: 0,
             pattern: &based,
             ledger: &own,
             open: &warm,
@@ -1733,7 +1726,6 @@ fn a_hit_is_judged_only_in_its_own_slot_under_the_cases_seed_and_class_length() 
         "two intact hits transposed"
     );
     let records = Case {
-        refilled: 0,
         pattern: &pattern,
         ledger: &first,
         open: &warm,
@@ -1822,7 +1814,6 @@ fn a_hand_built_record_with_a_contradicting_generation_or_seq_is_refused() {
     ) -> Result<Option<&'static str>, String> {
         let answers = misses();
         let case = Case {
-            refilled: 0,
             pattern,
             ledger,
             open,
@@ -1939,7 +1930,7 @@ fn a_reply_of_another_length_or_a_flipped_last_byte_fails_rule_1() {
 }
 
 #[test]
-fn a_cut_reads_the_generation_from_refills_an_earlier_check_made_under_the_open() {
+fn a_cut_under_a_raised_generation_fails_rule_7_at_each_check_of_the_open() {
     let pattern = pattern();
     let acts = pattern.acts();
     let mut rows = lines(&acts[..KEYS as usize], &[session(3, 4); KEYS as usize]);
@@ -1953,14 +1944,14 @@ fn a_cut_reads_the_generation_from_refills_an_earlier_check_made_under_the_open(
         });
     }
     let refilled = ledger_of(rows);
-    let cold = opening(Opened::Cold, session(4, 2));
+    let raised = opening(Opened::Cold, session(4, 2));
+    let later = opening(Opened::Cold, session(4, 4));
     let answers = misses();
-    let judged = |event, refilled_now| {
+    let judged = |open, event| {
         Case {
-            refilled: refilled_now,
             pattern: &pattern,
             ledger: &refilled,
-            open: &cold,
+            open,
             clean: false,
             answers: &answers,
             event,
@@ -1969,24 +1960,36 @@ fn a_cut_reads_the_generation_from_refills_an_earlier_check_made_under_the_open(
         }
         .verdict()
     };
+    let unrefilled = ledger_of(refilled.lines[..KEYS as usize].to_vec());
+    let first = Case {
+        pattern: &pattern,
+        ledger: &unrefilled,
+        open: &raised,
+        clean: false,
+        answers: &answers,
+        event: Event::Cut,
+        peer: None,
+        boundary: None,
+    };
     assert_eq!(
-        judged(Event::Cut, 0),
-        Ok(None),
-        "refills of an earlier check"
-    );
-    assert_eq!(
-        judged(Event::Cut, 2),
+        first.verdict(),
         Ok(Some("7")),
-        "refills of this check"
+        "the first check, ahead of its refills"
     );
     assert_eq!(
-        judged(Event::Replace, 0),
+        judged(&raised, Event::Cut),
+        Ok(Some("7")),
+        "a check of the same open over the ledger with the first check's refills"
+    );
+    assert_eq!(
+        judged(&later, Event::Cut),
+        Ok(None),
+        "refills acknowledged ahead of the cut, under an earlier session of the generation"
+    );
+    assert_eq!(
+        judged(&raised, Event::Replace),
         Ok(None),
         "the open's own refills"
-    );
-    assert!(
-        judged(Event::Cut, 3).is_err(),
-        "refills that reach into the pattern"
     );
 }
 
