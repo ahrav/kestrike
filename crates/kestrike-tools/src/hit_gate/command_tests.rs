@@ -1,12 +1,15 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, command, lane, usage, verdict_exit};
+use super::{
+    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Standard, command, lane, usage, verdict_exit,
+};
 use crate::hardware_lane::ENVELOPE;
 use crate::hit_gate::run_support::{
     Arranged as Campaign, EPISODE, as_object as members, counts, integer_value as integer, text,
@@ -1296,4 +1299,40 @@ fn an_output_of_the_end_marker_prints_the_receipt() {
         );
         assert_eq!(found.out.is_empty(), file.is_some(), "{name}");
     }
+}
+
+#[test]
+fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
+    let read_only = fs::File::open("/dev/null").expect("the null device opens for reading");
+    let writable = OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens for writing");
+    let help = [OsString::from("-h")];
+    let mut err = Vec::new();
+    let exit = command(&top(), &help, &mut Standard(read_only.as_fd()), &mut err);
+    assert_eq!(
+        (exit, String::from_utf8(err).expect("UTF-8")),
+        (
+            120,
+            "hit-gate: standard output: Bad file descriptor (os error 9)\n".to_owned()
+        )
+    );
+    let mut err = Vec::new();
+    assert_eq!(
+        command(&top(), &help, &mut Standard(writable.as_fd()), &mut err),
+        0
+    );
+    assert!(err.is_empty());
+    let unknown = [OsString::from("report")];
+    let mut out = Vec::new();
+    assert_eq!(
+        command(&top(), &unknown, &mut out, &mut Standard(read_only.as_fd())),
+        120
+    );
+    assert_eq!(
+        command(&top(), &unknown, &mut out, &mut Standard(writable.as_fd())),
+        2
+    );
+    assert!(out.is_empty());
 }
