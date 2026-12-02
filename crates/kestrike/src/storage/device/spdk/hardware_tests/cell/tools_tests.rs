@@ -6,7 +6,8 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::process::ExitStatus;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use super::inputs::Workload;
@@ -17,9 +18,10 @@ use super::phases_tests::TAPE;
 use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
-    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
-    imaged, limits_as_errors, memory_file, parsed, piped, read_apart, readable, relayed, sha256_of,
-    sha256_through, sha256_within, taped, tool, turn, watched,
+    Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
+    children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
+    read_apart, readable, relayed, sha256_of, sha256_through, sha256_within, taped, threaded, tool,
+    turn, until, watched,
 };
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
@@ -463,10 +465,11 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
     }
 }
 
-/// `Scripted` answers each `try_wait` from `waits` and records every call. `refused` is the error number of its kill and `lost` that of its blocking wait; `None` lets the call succeed.
+/// `Scripted` answers each `try_wait` from `waits` and records every call, with the bound of each pause in `pauses`. `refused` is the error number of its kill and `lost` that of its blocking wait; `None` lets the call succeed.
 struct Scripted {
     waits: std::collections::VecDeque<io::Result<Option<ExitStatus>>>,
     calls: Vec<&'static str>,
+    pauses: Vec<Duration>,
     refused: Option<i32>,
     lost: Option<i32>,
 }
@@ -476,10 +479,17 @@ impl Scripted {
         Self {
             waits: waits.into_iter().collect(),
             calls: Vec::new(),
+            pauses: Vec::new(),
             refused: None,
             lost: None,
         }
     }
+}
+
+const AMPLE: Duration = Duration::from_secs(1);
+
+fn left(timely: bool) -> Duration {
+    if timely { AMPLE } else { Duration::ZERO }
 }
 
 impl Watched for Scripted {
@@ -488,8 +498,9 @@ impl Watched for Scripted {
         self.waits.pop_front().expect("a reading for each turn")
     }
 
-    fn pause(&mut self) {
+    fn pause(&mut self, most: Duration) {
         self.calls.push("pause");
+        self.pauses.push(most);
     }
 
     fn kill(&mut self) -> io::Result<()> {
@@ -522,13 +533,13 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     for output in outputs {
         for timely in [true, false] {
             let mut child = Scripted::new([Err(lost())]);
-            let ended = watched(named, &mut child, output, || timely);
+            let ended = watched(named, &mut child, |_| output(), (AMPLE, || left(timely)));
             assert_eq!(ended, unwaited, "{:?} {timely}", output());
             assert_eq!(child.calls, ["try_wait"], "{:?} {timely}", output());
         }
     }
     let mut child = Scripted::new([running(), running(), Err(lost())]);
-    let ended = watched(named, &mut child, || Ok(Output::Quiet), || true);
+    let ended = watched(named, &mut child, |_| Ok(Output::Quiet), (AMPLE, || AMPLE));
     assert_eq!(ended, unwaited);
     assert_eq!(child.calls, ["try_wait"; 3]);
 
@@ -539,14 +550,15 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     ];
     for (output, timely, text) in ends {
         let mut child = Scripted::new([running()]);
-        let ended = watched(named, &mut child, output, || timely);
+        let ended = watched(named, &mut child, |_| output(), (AMPLE, || left(timely)));
         assert_eq!(ended, Err(format!("cell-out: {text}")));
         assert_eq!(child.calls, ["try_wait", "kill", "wait"], "{text}");
     }
-    let mut child = Scripted::new([running(), Ok(Some(ExitStatus::from_raw(3 << 8)))]);
-    let ended = watched(named, &mut child, || Ok(Output::Ended), || true);
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
+    let mut child = Scripted::new([running(), running(), exited()]);
+    let ended = watched(named, &mut child, |_| Ok(Output::Ended), (AMPLE, || AMPLE));
     assert_eq!(ended, Ok(3));
-    assert_eq!(child.calls, ["try_wait", "pause", "try_wait"]);
+    assert_eq!(child.calls, ["try_wait", "try_wait", "pause", "try_wait"]);
 }
 
 /// A kill that is refused leaves the child running for all the capture knows, so the capture makes no wait that can sleep behind it: it reads the child once more and returns the capture's own error with the refusal and that reading. A wait that fails behind an accepted kill is named as well. A child whose last reading was its exit receives no kill.
@@ -566,7 +578,12 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     for (reading, left) in readings {
         let mut child = Scripted::new([running(), reading]);
         child.refused = Some(libc::EPERM);
-        let ended = watched(named, &mut child, || Ok(Output::Quiet), || false);
+        let ended = watched(
+            named,
+            &mut child,
+            |_| Ok(Output::Quiet),
+            (AMPLE, || Duration::ZERO),
+        );
         let late = format!("cell-out: unfinished at the limit; {unreached}: {left}");
         assert_eq!(ended, Err(late));
         assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{left}");
@@ -582,7 +599,7 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     for (output, text) in ends {
         let mut child = Scripted::new([running(), running()]);
         child.refused = Some(libc::EPERM);
-        let ended = watched(named, &mut child, output, || true);
+        let ended = watched(named, &mut child, |_| output(), (AMPLE, || AMPLE));
         let named = format!("cell-out: {text}; {unreached}: it still runs");
         assert_eq!(ended, Err(named));
         assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{text}");
@@ -590,7 +607,12 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
 
     let mut child = Scripted::new([running()]);
     child.lost = Some(libc::ECHILD);
-    let ended = watched(named, &mut child, || Ok(Output::Quiet), || false);
+    let ended = watched(
+        named,
+        &mut child,
+        |_| Ok(Output::Quiet),
+        (AMPLE, || Duration::ZERO),
+    );
     let behind = format!("its wait behind the kill: {:?}", lost().kind());
     let late = format!("cell-out: unfinished at the limit; {behind}");
     assert_eq!(ended, Err(late));
@@ -598,7 +620,7 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
 
     let mut child = Scripted::new([exited()]);
     child.refused = Some(libc::EPERM);
-    let ended = watched(named, &mut child, || Ok(Output::Over), || true);
+    let ended = watched(named, &mut child, |_| Ok(Output::Over), (AMPLE, || AMPLE));
     assert_eq!(ended, Err("cell-out: printed more than 9 bytes".to_owned()));
     assert_eq!(child.calls, ["try_wait"]);
 }
@@ -613,8 +635,9 @@ fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
     let mut left = 9;
     let mut child = Scripted::new([Ok(Some(ExitStatus::from_raw(0)))]);
-    let output = || drained(&mut pipe, &mut stage, &mut left);
-    let ended = watched(("cell-out", 9), &mut child, output, || false);
+    let output = |_| drained(&mut pipe, &mut stage, &mut left);
+    let late = (AMPLE, || Duration::ZERO);
+    let ended = watched(("cell-out", 9), &mut child, output, late);
     let unread = "cell-out: exited with the end of its output unread at or past the limit";
     assert_eq!(ended, Err(unread.to_owned()));
     assert_eq!((child.calls, left), (vec!["try_wait"], 5));
@@ -623,7 +646,6 @@ fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {
 /// The test releases the read after `read_apart` returns. A `true` report distinguishes release from the 60-second timeout and establishes that the asserted limit error, kill, and wait preceded read completion. The second receive detects the drop of `woke`, which the read owns.
 #[test]
 fn a_read_that_sleeps_holds_neither_the_clock_nor_the_kill_of_its_capture() {
-    use std::sync::mpsc::channel;
     let (release, held) = channel::<()>();
     let (woke, read_end) = channel();
     let mut asleep = true;
@@ -635,19 +657,25 @@ fn a_read_that_sleeps_holds_neither_the_clock_nor_the_kill_of_its_capture() {
         Ok(Output::Quiet)
     };
     let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
-    let mut child = Scripted::new([running(), running(), running()]);
-    let mut readings = 0;
-    let timely = || {
-        readings += 1;
-        readings < 3
+    let trace = std::cell::RefCell::new(Vec::new());
+    let child = || {
+        Ok(Traced(
+            Scripted::new([running(), running(), running()]),
+            &trace,
+        ))
     };
-    let ended = read_apart(("cell-out", 9), &mut child, read, timely);
+    let mut readings = 0;
+    let time = || {
+        readings += 1;
+        left(readings < 3)
+    };
+    let ended = read_apart(("cell-out", 9), read, threaded, child, (AMPLE, time));
     let _ = release.send(());
     let released = read_end.recv();
     assert_eq!(released, Ok(true), "the capture waited for its read");
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert_eq!(
-        child.calls,
+        trace.take(),
         ["try_wait", "try_wait", "try_wait", "kill", "wait"]
     );
     assert!(read_end.recv().is_err());
@@ -662,7 +690,7 @@ impl Watched for Traced<'_> {
         self.0.try_wait()
     }
 
-    fn pause(&mut self) {
+    fn pause(&mut self, _: Duration) {
         self.1.borrow_mut().push("pause");
     }
 
@@ -677,7 +705,7 @@ impl Watched for Traced<'_> {
     }
 }
 
-/// A turn reads the child, the output and the clock in that order with no pause among them, so a child read as exited at its pipe's end is held against a clock reading taken at once. The capture's one pause stands behind the clock reading of a turn that read the pipe's end and the child as running, ahead of the next reading of the child.
+/// A turn checks the child, takes one output, then reads the clock. When the first `Ended` output follows a running check, the turn checks the child again before the clock, so an exit during the output wait ends the capture at that turn's clock reading. A turn that still finds the child running at the pipe's end pauses after its clock reading; later turns at the pipe's end check the child once.
 #[test]
 fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_of_it() {
     let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
@@ -685,17 +713,17 @@ fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_
     let run = |waits: Vec<io::Result<Option<ExitStatus>>>, outputs: Vec<Output>, limit: u32| {
         let mut child = Traced(Scripted::new(waits), &trace);
         let mut outputs = outputs.into_iter();
-        let output = || {
+        let output = |_| {
             trace.borrow_mut().push("output");
             Ok(outputs.next().expect("an output for each turn"))
         };
         let mut readings = 0;
-        let timely = || {
+        let time = || {
             trace.borrow_mut().push("clock");
             readings += 1;
-            readings < limit
+            left(readings < limit)
         };
-        let ended = watched(("cell-out", 9), &mut child, output, timely);
+        let ended = watched(("cell-out", 9), &mut child, output, (AMPLE, time));
         (ended, trace.take())
     };
     let turn = ["try_wait", "output", "clock"];
@@ -703,14 +731,26 @@ fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_
         run(vec![exited()], vec![Output::Ended], 2),
         (Ok(3), turn.to_vec())
     );
-    let paused = [&turn[..], &["pause"], &turn[..]].concat();
-    let at_the_end = vec![Output::Ended, Output::Ended];
+    let reread = ["try_wait", "output", "try_wait", "clock"];
     assert_eq!(
-        run(vec![Ok(None), exited()], at_the_end.clone(), 3),
-        (Ok(3), paused.clone())
+        run(vec![Ok(None), exited()], vec![Output::Ended], 2),
+        (Ok(3), reread.to_vec())
     );
+    let paused = [&reread[..], &["pause"], &turn[..]].concat();
+    let at_the_end = vec![Output::Ended, Output::Ended];
+    let still = || vec![Ok(None), Ok(None), exited()];
+    assert_eq!(run(still(), at_the_end.clone(), 3), (Ok(3), paused.clone()));
     let late = Err("cell-out: ended at or past the limit".to_owned());
-    assert_eq!(run(vec![Ok(None), exited()], at_the_end, 2), (late, paused));
+    assert_eq!(run(still(), at_the_end, 2), (late, paused.clone()));
+    let twice = [&paused[..], &["pause"], &turn[..]].concat();
+    assert_eq!(
+        run(
+            vec![Ok(None), Ok(None), Ok(None), exited()],
+            vec![Output::Ended; 3],
+            4
+        ),
+        (Ok(3), twice)
+    );
     let unpaused = [&turn[..], &turn[..], &turn[..]].concat();
     let moving = vec![Output::Quiet, Output::Staged, Output::Ended];
     assert_eq!(
@@ -723,10 +763,166 @@ fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_
     let scratch = Scratch::new();
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
     let mut child = Traced(Scripted::new((0..12_000).map(|_| exited())), &trace);
-    let output = || drained(&mut pipe, &mut stage, &mut 9);
-    let ended = watched(("cell-out", 9), &mut child, output, || true);
+    let output = |_| drained(&mut pipe, &mut stage, &mut 9);
+    let ended = watched(("cell-out", 9), &mut child, output, (AMPLE, || AMPLE));
     assert_eq!(ended, Ok(3));
     assert!(trace.take().iter().all(|call| *call == "try_wait"));
+}
+
+/// When the reader fails to start, `read_apart` returns the output error and skips `child`. When `child` fails, channel disconnection confirms that the reader released `read`, which owns the sender.
+#[test]
+fn the_reading_thread_starts_ahead_of_the_child_and_ends_behind_a_child_that_does_not_start() {
+    let named = ("cell-out", 9);
+    let mut started = false;
+    let child = || {
+        started = true;
+        Ok(Scripted::new([]))
+    };
+    let refused = |_: Reading| Err(io::Error::from(io::ErrorKind::WouldBlock));
+    let read = || Ok(Output::Quiet);
+    let ended = read_apart(named, read, refused, child, (AMPLE, || AMPLE));
+    assert_eq!(ended, Err("cell-out: its output: WouldBlock".to_owned()));
+    assert!(!started, "a child started behind a refused reading thread");
+
+    let (owned, dropped) = channel::<()>();
+    let read = move || {
+        let _ = &owned;
+        Ok(Output::Quiet)
+    };
+    let child = || Err::<Scripted, _>("cell-tools: NotFound".to_owned());
+    let ended = read_apart(named, read, threaded, child, (AMPLE, || AMPLE));
+    assert_eq!(ended, Err("cell-tools: NotFound".to_owned()));
+    let gone = dropped.recv_timeout(Duration::from_secs(60));
+    assert_eq!(gone, Err(RecvTimeoutError::Disconnected));
+}
+
+/// `watched` gives each output wait and each pause the smaller of `POLL` and the time left at the last clock reading, which is `first` on the first turn.
+#[test]
+fn a_wait_of_the_capture_lasts_at_most_the_time_left_to_the_limit() {
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
+    let short = Duration::from_micros(700);
+    type Waits = Vec<io::Result<Option<ExitStatus>>>;
+    let run = |(first, lefts): (Duration, Vec<Duration>), outputs: Vec<Output>, waits: Waits| {
+        let mut child = Scripted::new(waits);
+        let (mut bounds, mut outputs) = (Vec::new(), outputs.into_iter());
+        let output = |most| {
+            bounds.push(most);
+            Ok(outputs.next().expect("an output for each turn"))
+        };
+        let mut lefts = lefts.into_iter();
+        let time = || lefts.next().expect("a clock reading for each turn");
+        let ended = watched(("cell-out", 9), &mut child, output, (first, time));
+        (ended, bounds, child.pauses)
+    };
+    let unfinished = Err("cell-out: unfinished at the limit".to_owned());
+    assert_eq!(
+        run(
+            (AMPLE, vec![AMPLE, short, Duration::ZERO]),
+            vec![Output::Quiet; 3],
+            vec![running(), running(), running()]
+        ),
+        (unfinished.clone(), vec![POLL, POLL, short], vec![])
+    );
+    assert_eq!(
+        run(
+            (short, vec![Duration::ZERO]),
+            vec![Output::Quiet],
+            vec![running()]
+        ),
+        (unfinished, vec![short], vec![])
+    );
+    let at_the_end = || vec![running(), running(), exited()];
+    assert_eq!(
+        run(
+            (AMPLE, vec![short, AMPLE]),
+            vec![Output::Ended; 2],
+            at_the_end()
+        ),
+        (Ok(3), vec![POLL, short], vec![short])
+    );
+    assert_eq!(
+        run(
+            (AMPLE, vec![AMPLE, AMPLE]),
+            vec![Output::Ended; 2],
+            at_the_end()
+        ),
+        (Ok(3), vec![POLL, POLL], vec![POLL])
+    );
+    assert_eq!(until(Some(3), 703), short);
+    assert_eq!(until(Some(703), 703), Duration::ZERO);
+    assert_eq!(until(Some(u64::MAX), 703), Duration::ZERO);
+    assert_eq!(until(None, 703), Duration::ZERO);
+}
+
+/// `heard` waits its whole bound for a reader that sends nothing, and a child's `pause` sleeps its whole bound. Each bound here is twelve times `POLL`, so a wait of `POLL` under any bound returns early and fails the case.
+#[test]
+fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
+    let bound = POLL * 12;
+    let (turns, results) = sync_channel::<io::Result<Output>>(0);
+    let began = Instant::now();
+    assert_eq!(heard(&results, bound).ok(), Some(Output::Quiet));
+    assert!(began.elapsed() >= bound, "{:?}", began.elapsed());
+    drop(turns);
+    let closed = heard(&results, bound).map_err(|error| error.kind());
+    assert_eq!(closed, Err(io::ErrorKind::BrokenPipe));
+
+    let quiet = super::binding::spawn_quiet();
+    let spawned = Command::new("/bin/sh")
+        .args(["-c", ":"])
+        .stdin(Stdio::null())
+        .spawn();
+    drop(quiet);
+    let mut child = spawned.unwrap();
+    let began = Instant::now();
+    Watched::pause(&mut child, bound);
+    assert!(began.elapsed() >= bound, "{:?}", began.elapsed());
+    let _ = child.wait();
+}
+
+/// The stage grows while the calling thread is inside a clock reading, which shows that another thread stages the tool's output. While part of the output is staged, each clock reading waits up to 200 ms for the stage to grow.
+#[test]
+fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
+    const BYTES: u64 = 1 << 20;
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let go = scratch.path().join("go");
+    let body = format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; head -c {BYTES} /dev/zero",
+        go.display()
+    );
+    stand_in(&inputs, &body);
+    let (mut turns, mut kept, mut grew) = (0, None, false);
+    let mut clock = || {
+        turns += 1;
+        if kept.is_none() {
+            kept = unnamed_stage(&scratch);
+            if kept.is_some() {
+                std::fs::write(&go, "").unwrap();
+            }
+        }
+        let staged = || {
+            kept.as_ref()
+                .map_or(0, |stage| stage.metadata().unwrap().len())
+        };
+        let (at_entry, began) = (staged(), Instant::now());
+        let partial = 0 < at_entry && at_entry < BYTES;
+        while partial && !grew && began.elapsed() < Duration::from_millis(200) {
+            std::thread::sleep(Duration::from_micros(100));
+            grew = staged() > at_entry;
+        }
+        Some(turns)
+    };
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &sh()),
+        &words,
+        ("cell-out", BYTES),
+        (&mut clock, u64::MAX),
+    );
+    let printed = ended.map(|(code, text)| (code, text.len() as u64));
+    assert_eq!(printed, Ok((0, BYTES)));
+    assert!(grew, "no byte was staged inside a clock reading");
 }
 
 /// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a capture that reaches the limit behind the child's exit with the pipe's end unread is named and yields no output.
@@ -746,17 +942,17 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
         Output::Ended,
     ]
     .into_iter();
-    let output = || Ok(turns.next().expect("an output for each turn"));
-    let ended = watched(named, &mut child, output, || true);
+    let output = |_| Ok(turns.next().expect("an output for each turn"));
+    let ended = watched(named, &mut child, output, (AMPLE, || AMPLE));
     assert_eq!(ended, Ok(3));
     assert_eq!(child.calls, ["try_wait"; 5]);
     let mut child = Scripted::new([exited(), exited(), exited()]);
     let mut readings = 0;
-    let timely = || {
+    let time = || {
         readings += 1;
-        readings < 3
+        left(readings < 3)
     };
-    let ended = watched(named, &mut child, || Ok(Output::Quiet), timely);
+    let ended = watched(named, &mut child, |_| Ok(Output::Quiet), (AMPLE, time));
     let open = "cell-out: exited with the end of its output unread at or past the limit".to_owned();
     assert_eq!(ended, Err(open.clone()));
     assert_eq!(child.calls, ["try_wait"; 3]);

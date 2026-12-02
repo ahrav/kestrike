@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -18,7 +18,7 @@ use super::tape::Tape;
 
 pub(crate) const TAPE: &str = "cell-tape";
 pub(crate) const MEASURES: &str = "cell-measures";
-const POLL: Duration = Duration::from_millis(5);
+pub(crate) const POLL: Duration = Duration::from_millis(5);
 const BLOCK: usize = 1 << 16;
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 
@@ -320,6 +320,16 @@ fn over(name: &str, budget: u64) -> String {
     format!("{name}: printed more than {budget} bytes")
 }
 
+fn unread(name: &str, error: &io::Error) -> String {
+    format!("{name}: its output: {:?}", error.kind())
+}
+
+pub(crate) fn until(now: Option<u64>, limit_us: u64) -> Duration {
+    now.map_or(Duration::ZERO, |now| {
+        Duration::from_micros(limit_us.saturating_sub(now))
+    })
+}
+
 /// `turn` rules on one turn of the capture, in this order. A wait error is returned first, an `Over` output's budget error second and an output error third; each of the three is returned whether or not the turn is `timely`. A `timely` turn that read the pipe's end and the child's exit ends the capture: it returns the exit code, or an error for a child that a signal ended. Every other `timely` turn requests another one. That includes a `Quiet` or `Staged` turn behind the child's exit, since a process that inherited the pipe may still write, and a turn at the pipe's end that read the child as running. A turn that is not `timely` names what it read at the limit: a child still running, a child that exited while the turn read no end of its output, or a child that exited with its output at its end.
 pub(crate) fn turn(
     (name, budget): (&str, u64),
@@ -330,7 +340,7 @@ pub(crate) fn turn(
     match (output, waited) {
         (_, Err(error)) => Err(format!("{name}: its wait: {:?}", error.kind())),
         (Ok(Output::Over), _) => Err(over(name, budget)),
-        (Err(error), _) => Err(format!("{name}: its output: {:?}", error.kind())),
+        (Err(error), _) => Err(unread(name, &error)),
         (Ok(Output::Ended), Ok(Some(status))) if timely => {
             (status.code().map(Some)).ok_or_else(|| format!("{name}: ended by a signal"))
         }
@@ -343,11 +353,11 @@ pub(crate) fn turn(
     }
 }
 
-/// The capture uses `Watched` to check the tool child's status and send a kill request. After the child's output reaches EOF, `pause` waits `POLL` between status checks.
+/// After the child's output ends, the capture uses `pause(most)` between exit checks.
 pub(crate) trait Watched {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
 
-    fn pause(&mut self);
+    fn pause(&mut self, most: Duration);
 
     fn kill(&mut self) -> io::Result<()>;
 
@@ -359,8 +369,8 @@ impl Watched for Child {
         Child::try_wait(self)
     }
 
-    fn pause(&mut self) {
-        std::thread::sleep(POLL);
+    fn pause(&mut self, most: Duration) {
+        std::thread::sleep(most);
     }
 
     fn kill(&mut self) -> io::Result<()> {
@@ -372,23 +382,30 @@ impl Watched for Child {
     }
 }
 
-/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, and adds no pause of its own among the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it. A capture that ends in an error with the child last read as running ends that child through `stopped`. A child whose last reading was its exit or a failed wait receives no kill and no further wait.
+/// `watched` bounds each output wait by `POLL` and the remaining time (`first` initially, then the latest `left()` result). When `output` first reports `Output::Ended`, `watched` rechecks a child last seen running because the child may have exited during the output wait. After output ends, `pause` spaces exit checks using the updated bound. On a capture error, `watched` calls `stopped` only if the last `try_wait` returned `Ok(None)`.
 pub(crate) fn watched(
     named: (&str, u64),
     child: &mut dyn Watched,
-    mut output: impl FnMut() -> io::Result<Output>,
-    mut timely: impl FnMut() -> bool,
+    mut output: impl FnMut(Duration) -> io::Result<Output>,
+    (first, mut left): (Duration, impl FnMut() -> Duration),
 ) -> Result<i32, String> {
+    let (mut most, mut at_end) = (POLL.min(first), false);
     let (seen, running) = loop {
-        let waited = child.try_wait();
-        let running = matches!(waited, Ok(None));
-        let output = output();
+        let mut waited = child.try_wait();
+        let output = output(most);
         let ended = matches!(output, Ok(Output::Ended));
-        if let Some(seen) = turn(named, output, waited, timely()).transpose() {
+        if ended && !at_end && matches!(waited, Ok(None)) {
+            waited = child.try_wait();
+        }
+        at_end |= ended;
+        let running = matches!(waited, Ok(None));
+        let now = left();
+        most = POLL.min(now);
+        if let Some(seen) = turn(named, output, waited, !now.is_zero()).transpose() {
             break (seen, running);
         }
         if ended {
-            child.pause();
+            child.pause(most);
         }
     };
     match seen {
@@ -397,14 +414,29 @@ pub(crate) fn watched(
     }
 }
 
-/// `read_apart` runs `read` on a separate thread. The reading thread waits for the caller to receive each result before calling `read` again. A `POLL` timeout yields `Output::Quiet`, so the caller can check the deadline, kill `child`, and return while `read` remains blocked. The reading thread exits after a result of `Ended`, `Over` or an error, or when its send finds that the caller has returned.
-pub(crate) fn read_apart(
-    named: (&str, u64),
-    child: &mut dyn Watched,
+pub(crate) type Reading = Box<dyn FnOnce() + Send>;
+
+pub(crate) fn threaded(reading: Reading) -> io::Result<()> {
+    std::thread::Builder::new().spawn(reading).map(drop)
+}
+
+pub(crate) fn heard(results: &Receiver<io::Result<Output>>, most: Duration) -> io::Result<Output> {
+    match results.recv_timeout(most) {
+        Ok(output) => output,
+        Err(RecvTimeoutError::Timeout) => Ok(Output::Quiet),
+        Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
+    }
+}
+
+/// `read_apart` calls `child` only after `start` returns `Ok(())`. The reader waits for the caller to receive each result before calling `read` again. A receive timeout yields `Output::Quiet`, so `watched` can check the deadline even while `read` is blocked. The reader exits after sending `Ended`, `Over`, or an error, or when a send finds the receiver dropped.
+pub(crate) fn read_apart<C: Watched>(
+    (name, budget): (&str, u64),
     mut read: impl FnMut() -> io::Result<Output> + Send + 'static,
-    timely: impl FnMut() -> bool,
+    start: impl FnOnce(Reading) -> io::Result<()>,
+    child: impl FnOnce() -> Result<C, String>,
+    time: (Duration, impl FnMut() -> Duration),
 ) -> Result<i32, String> {
-    let (turns, heard) = mpsc::sync_channel(0);
+    let (turns, results) = mpsc::sync_channel(0);
     let reading = move || {
         loop {
             let output = read();
@@ -414,23 +446,18 @@ pub(crate) fn read_apart(
             }
         }
     };
-    let mut started = std::thread::Builder::new().spawn(reading).map(drop);
+    start(Box::new(reading)).map_err(|error| unread(name, &error))?;
+    let mut child = child()?;
     let mut ended = false;
-    let output = || {
-        std::mem::replace(&mut started, Ok(()))?;
+    let output = |most| {
         if ended {
             return Ok(Output::Ended);
         }
-        match heard.recv_timeout(POLL) {
-            Ok(output) => {
-                ended = matches!(output, Ok(Output::Ended));
-                output
-            }
-            Err(RecvTimeoutError::Timeout) => Ok(Output::Quiet),
-            Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
-        }
+        let output = heard(&results, most);
+        ended = matches!(output, Ok(Output::Ended));
+        output
     };
-    watched(named, child, output, timely)
+    watched((name, budget), &mut child, output, time)
 }
 
 /// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child, and names a wait that failed. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
@@ -469,7 +496,7 @@ pub(crate) fn tool(
     Ok((code, text))
 }
 
-/// The reading thread owns the pipe reader and a cloned descriptor for the unlinked staging file. It stages at most `budget` bytes. On success, `captured` returns the child's exit code and the file positioned at the start of standard output. Success requires `Output::Ended`, so staging finishes before the caller receives the file.
+/// The reading thread owns the pipe reader and a cloned descriptor for the unlinked staging file. It stages at most `budget` bytes. `captured` attempts to start the child only after the reading thread starts successfully. If child startup fails, the pipe writer closes, so the reader sees EOF and exits. On success, `captured` returns the child's exit code and the staging file positioned at offset zero.
 fn captured(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
@@ -496,23 +523,21 @@ fn captured(
     fs::remove_file(&staged).map_err(failed)?;
     let mut staging = stage.try_clone().map_err(failed)?;
     let ended = piped().map_err(failed).and_then(|(mut pipe, out)| {
-        let quiet = super::binding::spawn_quiet();
-        let spawned = Command::new(tools.path())
-            .arg(&inputs.top)
-            .args(words)
-            .stdin(Stdio::null())
-            .stdout(out)
-            .spawn();
-        drop(quiet);
-        let mut child =
-            spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         let mut left = budget;
-        read_apart(
-            (name, budget),
-            &mut child,
-            move || drained(&mut pipe, &mut staging, &mut left),
-            || clock().is_some_and(|now| now < limit_us),
-        )
+        let read = move || drained(&mut pipe, &mut staging, &mut left);
+        let child = || {
+            let quiet = super::binding::spawn_quiet();
+            let spawned = Command::new(tools.path())
+                .arg(&inputs.top)
+                .args(words)
+                .stdin(Stdio::null())
+                .stdout(out)
+                .spawn();
+            drop(quiet);
+            spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))
+        };
+        let time = (until(first, limit_us), || until(clock(), limit_us));
+        read_apart((name, budget), read, threaded, child, time)
     });
     ended.and_then(|code| {
         stage.seek(SeekFrom::Start(0)).map_err(failed)?;
