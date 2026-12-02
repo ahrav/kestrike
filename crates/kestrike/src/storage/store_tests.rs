@@ -479,9 +479,11 @@ fn watermark_regression_refuses() {
         ..*retained.value()
     };
     store.schedule(Arm::LostWrite);
-    owner.replace(&retained, publish(5, 1)).unwrap();
+    owner.replace(&retained, publish((3 << 32) | 5, 1)).unwrap();
     assert_eq!(
-        owner.replace(&retained, publish(4, 9)).map(|_| ()),
+        owner
+            .replace(&retained, publish((3 << 32) | 4, 9))
+            .map(|_| ()),
         Err(StoreError::Regression(Regression::Value(key)))
     );
     withdrawn(&mut owner);
@@ -502,7 +504,7 @@ fn watermark_regression_refuses() {
     // its session, or the same capture with another slot or unit count.
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 5,
         capture,
         units: 1,
     };
@@ -1202,7 +1204,7 @@ fn client_guards_refuse_before_any_request() {
     let mut owner = client(&store);
     let named = NamedCheckpoint {
         slot: 0,
-        session: 1,
+        session: (3 << 32) | 1,
         capture: 1,
         units: 1,
     };
@@ -1382,7 +1384,7 @@ fn log_failure_withdraws_and_adopts_nothing() {
         ("publish", |owner, read| {
             let named = NamedCheckpoint {
                 slot: 0,
-                session: 1,
+                session: (3 << 32) | 1,
                 capture: 1,
                 units: 1,
             };

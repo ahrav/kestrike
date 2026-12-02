@@ -744,3 +744,52 @@ fn a_read_at_the_marked_version_records_the_presence_a_reopened_client_then_comp
         );
     }
 }
+
+#[test]
+fn a_plain_replace_over_a_flipped_record_names_no_checkpoint_of_the_generation_before() {
+    use crate::failover::records::SuccessorRule;
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let dropped = owner.drop_checkpoint(&committed, target, NAMED).unwrap();
+    owner.flip(&dropped).unwrap();
+    let flipped = owner.read::<ShardRecord>(key()).unwrap();
+    let fresh = *flipped.value();
+    assert_eq!(
+        (fresh.generation.get(), fresh.attempts, fresh.checkpoint),
+        (dropped.value().generation.get() + 1, 0, None)
+    );
+    let naming = |checkpoint| ShardRecord {
+        checkpoint: Some(checkpoint),
+        ..fresh
+    };
+    let later_capture = NamedCheckpoint {
+        capture: NAMED.capture + 1,
+        ..NAMED
+    };
+    let mut other = client(&store);
+    let reread = other.read::<ShardRecord>(key()).unwrap();
+    let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
+    let requests = store.0.borrow().requests(&key());
+    for named in [NAMED, later_capture] {
+        for (writer, read) in [(&mut owner, &flipped), (&mut other, &reread)] {
+            assert_eq!(writer.replace(read, naming(named)).map(drop), refused);
+            let all = writer.replace_all([(read, naming(named))]);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all.into_iter().next().unwrap().map(drop), refused);
+        }
+    }
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        requests,
+        "each refusal comes before any request"
+    );
+    assert_eq!(stored(&store), fresh);
+    let own = NamedCheckpoint {
+        session: (fresh.generation.get() << 32) | 2,
+        ..NAMED
+    };
+    let published = owner.replace(&flipped, naming(own)).unwrap();
+    assert_eq!(published.value().checkpoint, Some(own));
+    assert_eq!(stored(&store), naming(own));
+}
