@@ -697,7 +697,10 @@ fn wait(
         let error = (waited < 0).then(io::Error::last_os_error);
         #[cfg(test)]
         if through.is_some()
-            && error.as_ref().and_then(io::Error::raw_os_error) != Some(libc::EINVAL)
+            && !matches!(
+                error.as_ref().and_then(io::Error::raw_os_error),
+                Some(libc::EINVAL | libc::EINTR)
+            )
         {
             record(|acts| acts.descriptor_waits = acts.descriptor_waits.saturating_add(1));
         }
