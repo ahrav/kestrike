@@ -86,8 +86,9 @@ The fio output is the file that fio writes under --output in
 where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the path of the file that
 holds the fio-job text. That path stands with ./ ahead of it, or as an absolute path without the
 ./, so that fio reads no option and no standard input in it. The quotes
-are a shell's single quotes: fio receives each quoted word byte for byte, a backslash of DEVICE
-included, and a word that holds a single quote takes another quoting of the shell's. JSON from
+are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio receives each quoted
+word byte for byte, a backslash of DEVICE included. In such a shell a single quote inside a word is
+written as '\\'' (the quote closed, an escaped quote, the quote opened again). JSON from
 fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. Where a
 size of the split is no multiple of its least size, the four split sections of the job file hold
 bs_unaligned=1, and fio writes the line 'fio: bs_unaligned may not work with raw io' into that file
@@ -100,9 +101,10 @@ with the workload file its job file was printed from. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
-byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes the word into its
-JSON byte for byte, and measure-judge fio refuses an output that is not UTF-8. measure-judge fio
-refuses an output whose file name breaks these rules of form.
+byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the
+word into its JSON as it is, with one backslash added ahead of a backslash and a double quote, and
+measure-judge fio refuses an output that is not UTF-8. measure-judge fio refuses an output whose
+file name breaks these rules of form.
 It checks that one name alone and no identity of the device behind it. DEVICE is a block device or
 an existing regular file: the job file makes no file at an absent path, and the prefill extends a
 regular file that is shorter than the span. DEVICE and every directory of its path exist before fio

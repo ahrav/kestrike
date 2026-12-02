@@ -804,14 +804,16 @@ fn a_usage_fault_exits_2_with_no_output() {
          2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
          the path of the file that holds the fio-job text. That path stands with ./ ahead of \
          it, or as an absolute path without the ./, so that fio reads no option and no standard \
-         input in it. The quotes are a shell's single quotes: fio receives each quoted word \
-         byte for byte, a backslash of DEVICE included, and a word that holds a single quote \
-         takes another quoting of the shell's. DEVICE is the word fio takes as its file name, \
+         input in it. The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), \
+         in which fio receives each quoted word byte for byte, a backslash of DEVICE included. \
+         In such a shell a single quote inside a word is written as '\\'' (the quote closed, \
+         an escaped quote, the quote opened again). DEVICE is the word fio takes as its file name, \
          and it names one path: each colon of the path takes one added backslash right before \
          it, also where the path already holds a backslash there, and fio takes out the added \
          one alone. The word holds no colon without that backslash, no ';', '#' or \
          control byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio \
-         writes the word into its JSON byte for byte, and measure-judge fio refuses an output \
+         writes each byte of the word into its JSON as it is, with one backslash added ahead \
+         of a backslash and a double quote, and measure-judge fio refuses an output \
          that is not UTF-8. measure-judge fio refuses an output whose file name breaks these \
          rules of form. It checks that one \
          name alone and no identity of the device behind it. DEVICE is a block device or an \

@@ -1,4 +1,5 @@
 use super::{Refusal, byte_rate, fit, job_file, jobs, judge, rounded, split};
+use crate::measure::reader::FaultKind;
 use crate::measure::workload::Workload;
 
 const WORKLOAD: &str = include_str!("../../tests/measure/workload.json");
@@ -600,6 +601,23 @@ fn a_filename_that_names_no_one_device_is_refused() {
     assert_eq!(refused(&absent), Refusal::Device);
     let escaped = OUTPUT.replacen(device, "\"filename\" : \"/dev/a\\\\:b\"", 1);
     assert!(judge(&made(), escaped.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_file_name_with_a_byte_that_is_no_utf_8_is_refused_as_unreadable() {
+    let device = "\"filename\" : \"/dev/made";
+    let at = OUTPUT
+        .find(device)
+        .expect("the golden output names /dev/made")
+        + device.len();
+    let mut output = OUTPUT.as_bytes().to_vec();
+    output.insert(at, 0xFF);
+    let judged = judge(&made(), &output);
+    assert!(
+        matches!(&judged, Err(Refusal::Unreadable(fault))
+            if fault.kind() == &FaultKind::NotUtf8 && fault.at() == at),
+        "{judged:?}"
+    );
 }
 
 #[test]

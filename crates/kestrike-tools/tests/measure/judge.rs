@@ -527,13 +527,15 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              of the path takes one added backslash right before it, also where the path already \
              holds a backslash there, and fio takes out the added one alone. The word \
              holds no colon without that backslash, no ';', '#' or control byte, no white space \
-             at either end, and is not '-'. DEVICE is UTF-8: fio writes the word into its JSON \
-             byte for byte, and measure-judge fio refuses an output that is not UTF-8. \
+             at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the word \
+             into its JSON as it is, with one backslash added ahead of a backslash and a double \
+             quote, and measure-judge fio refuses an output that is not UTF-8. \
              measure-judge fio refuses an output whose file name breaks these rules of form. It \
              checks that one name alone and no identity of the device behind it.",
-            "The quotes are a shell's single quotes: fio receives each quoted word byte for byte, \
-             a backslash of DEVICE included, and a word that holds a single quote takes another \
-             quoting of the shell's.",
+            "The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which \
+             fio receives each quoted word byte for byte, a backslash of DEVICE included. In such \
+             a shell a single quote inside a word is written as '\\'' (the quote closed, an \
+             escaped quote, the quote opened again).",
             "no identity of the device behind it",
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",

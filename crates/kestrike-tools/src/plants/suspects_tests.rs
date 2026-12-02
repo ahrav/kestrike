@@ -518,7 +518,7 @@ impl<'a> Source<'a> {
                         [head, comma, inner, held]
                             if self.words(&[*comma, *inner]) == [",", "Some"]
                                 && self.word(*held).starts_with('(')
-                                && self.words(&self.inside(Some(*held))) == spelled(payload) =>
+                                && self.words(&self.listed(*held)) == spelled(payload) =>
                         {
                             self.literal(&[*head])
                         }
@@ -652,7 +652,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
     let held = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
     let lookalike = format!("\n{ELSEWHERE}\nfn compared(");
     let lookalike = ("\nfn compared(", lookalike.as_str());
-    let passing: [&[(&str, &str)]; 6] = [
+    let passing: [&[(&str, &str)]; 7] = [
         &[(
             PANICKED,
             "Some(/* a run */ Run::Panicked(_ /* its text */))",
@@ -671,6 +671,10 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Some(replayed) => Some((r#\"replay differs\"#, Some(replayed),),),",
         )],
         &[(NONE_HEAD, "r\"replay differs\",\n")],
+        &[(
+            SOME_ARM,
+            "Some(replayed) => Some((\"replay differs\", Some(replayed,))),",
+        )],
         &[lookalike],
     ];
     for plants in passing {
