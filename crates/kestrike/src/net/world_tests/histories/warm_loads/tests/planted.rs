@@ -795,8 +795,11 @@ fn probe_opened_as_next(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         let (Some((_, cut, session)), Some(probe)) = (next, probe) else {
             return false;
         };
+        if probe.resident != [1, 2] {
+            return false;
+        }
         (probe.session, probe.cut) = (session.get(), cut);
-        probe.resident == [1, 2]
+        true
     });
     ran
 }
