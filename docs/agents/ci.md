@@ -2622,8 +2622,8 @@ In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
 `python3 scripts/verify-receipts.py admit --base origin/main` yourself.
 The script reads its `--base` argument as Git reads any revision, a tag or a
-local branch of that name first, so in a clone that holds a branch or a tag
-named `origin/main`, pass the id that
+local branch of that name first, so in a clone where another ref answers to
+`origin/main`, a tag or a branch of that name among them, pass the id that
 `git show-ref --verify --hash refs/remotes/origin/main` prints: that command
 reads the ref of the exact name alone, and where none stands it prints
 nothing and `admit` ends with a crash that names the empty base.
