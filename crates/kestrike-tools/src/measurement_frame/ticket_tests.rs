@@ -85,15 +85,19 @@ fn each_recorded_receipt_and_head_gives_the_scripts_block_or_sentence() {
             other => panic!("{case} records a block or a refusal, not {other:?}"),
         }
     }
-    assert_eq!(counts, (12, 46));
+    assert_eq!(counts, (13, 46));
 }
 
 #[test]
 fn the_merge_line_reads_the_verdict_and_not_the_merges_member() {
     let yes = "Merges as a performance change: yes";
     let no = "Merges as a performance change: no";
-    let passing = renders("a pass with merges false");
-    assert!(passing.splitlines().contains(&Text::from(yes)), "{passing}");
+    let control = renders(CONTROL);
+    assert!(control.splitlines().contains(&Text::from(no)), "{control}");
+    for case in ["a pass of the control", "a pass with merges false"] {
+        let passing = renders(case);
+        assert!(passing.splitlines().contains(&Text::from(yes)), "{passing}");
+    }
     let flagged = renders("merges set true under a regression");
     assert!(flagged.splitlines().contains(&Text::from(no)), "{flagged}");
 }
@@ -329,6 +333,26 @@ fn a_receipt_outside_the_shape_the_report_writes_is_a_fault() {
         (
             "a target campaign digest that is no text",
             "the target's campaign_sha256 None is no text".to_owned(),
+        ),
+        (
+            "a ticket without a target and a comparison without bounds",
+            "the ticket holds no target".to_owned(),
+        ),
+        (
+            "a comparison without bounds and a ticket without members",
+            "the comparison holds no bounds".to_owned(),
+        ),
+        (
+            "a low side and a tolerance that are texts",
+            format!("the bound value 'x' of {rto} is no double"),
+        ),
+        (
+            "a member verdict that is no text and a high side that is a text",
+            format!("the bound value 'x' of {rto} is no double"),
+        ),
+        (
+            "a requalification and frozen rules that are null",
+            "the requalification None is no list".to_owned(),
         ),
     ];
     let shapes = rows("shapes");

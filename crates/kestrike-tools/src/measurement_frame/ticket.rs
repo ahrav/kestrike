@@ -26,9 +26,7 @@ pub fn bound_text(value: Option<f64>, absent: &str) -> String {
 }
 
 /// `ticket` renders a block whose `Retained receipt SHA-256:` line holds `receipt_sha256` and
-/// whose `Gate head:` line holds `head`; the text ends with a line feed. The fault of [`index`],
-/// [`row`], [`printed`] or [`listed`] for a missing member or a value of another type returns as
-/// it is.
+/// whose `Gate head:` line holds `head`; the text ends with a line feed.
 pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Text, Refusal> {
     let refused = |sentence: &str| Err(Refusal::refused(Text::from(sentence)));
     let section = match receipt {
@@ -167,12 +165,11 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
 }
 
 fn revision(value: Option<&Value>) -> Option<[&Text; 2]> {
-    let value = value.filter(|value| is_revision(value))?;
-    match (
-        index(value, "revision", "commit"),
-        index(value, "revision", "patch_sha256"),
-    ) {
-        (Ok(Value::String(commit)), Ok(Value::String(patch))) => Some([commit, patch]),
+    match value.filter(|value| is_revision(value))? {
+        Value::Object(fields) => match (fields.get("commit"), fields.get("patch_sha256")) {
+            (Some(Value::String(commit)), Some(Value::String(patch))) => Some([commit, patch]),
+            _ => None,
+        },
         _ => None,
     }
 }
