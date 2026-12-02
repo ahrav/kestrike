@@ -892,9 +892,6 @@ fn a_scratch_directory_that_cannot_be_removed_is_a_fault_in_the_place_of_the_res
         .rerun(&command, &environ())
         .expect_err("the removal fails");
     let scratch = path_in(&made);
-    let locked = scratch.join("locked");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlocked");
-    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
     assert_eq!(refused.kind(), Kind::Fault);
     let sentence = text!(
         "the directory ",
@@ -902,6 +899,10 @@ fn a_scratch_directory_that_cannot_be_removed_is_a_fault_in_the_place_of_the_res
         " cannot be removed: Permission denied"
     );
     assert_eq!(refused.sentence(), &sentence);
+    assert_eq!(scratch.parent(), Some(bench.target.as_path()));
+    let locked = scratch.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlocked");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
 
 fn path_in(file: &Path) -> PathBuf {
@@ -1785,9 +1786,9 @@ fn an_unwind_past_the_guard_removes_the_scratch_directory_and_a_plain_drop_leave
     let bench = Bench::new();
     let command = bench.launcher("exit 0\n");
     let got = std::cell::RefCell::new(None);
+    let inner = made("inner");
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _during = During(|| {
-            let inner = made("inner");
             let returned = guarded(&inner, || 7);
             let rerun = bench.rerun(&command, &environ());
             *got.borrow_mut() = Some((returned, stands(&inner.join("entry")), rerun));

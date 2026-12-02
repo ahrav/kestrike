@@ -569,12 +569,12 @@ fn owner_only(path: &Path) -> Result<(), Refusal> {
 }
 
 fn dumped(path: PathBuf, value: &Value) -> Result<PathBuf, Refusal> {
-    let line = json::line(value);
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .and_then(|mut file| {
+            let line = json::line(value);
             // `fits` returns `EFBIG` for a line past the soft `RLIMIT_FSIZE`, whose write would
             // raise SIGXFSZ.
             let written = fits(line.len()).and_then(|()| file.write_all(line.as_bytes()));
