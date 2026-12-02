@@ -4,7 +4,7 @@
 //! context holds under their pins. Each check applies its rules in a fixed order and returns the
 //! first refusal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{
@@ -31,7 +31,7 @@ const ABSENT_RUNBOOKS: &str = "the alarm catalog is absent, so no runbook slug i
 
 const NO_ROW: &str = "the alarm catalog holds no row";
 
-fn pinned<'c>(ctx: &'c Context, key: &str) -> Result<Option<&'c [u8]>, Refusal> {
+fn pinned_bytes<'c>(ctx: &'c Context, key: &str) -> Result<Option<&'c [u8]>, Refusal> {
     let mut held = ctx.files.iter().filter(|(name, _)| *name == key);
     match (held.next(), held.next()) {
         (Some((_, data)), None) => Ok(data.as_deref()),
@@ -95,7 +95,7 @@ fn labelled(row: &Value) -> bool {
 /// is absent, null or an object of [`filled`] labels. It returns [`Refusal::fault`] where `ctx.files`
 /// holds the pin's key zero times or more than once.
 pub fn check_alarms(ctx: &Context) -> Result<Option<Object>, Refusal> {
-    let Some(data) = pinned(ctx, "alarms_sha256")? else {
+    let Some(data) = pinned_bytes(ctx, "alarms_sha256")? else {
         return Ok(None);
     };
     let rows = match recovery_packages::parse(data, &Text::from(CATALOG))? {
@@ -234,9 +234,9 @@ fn row_member<'r>(alarm: &Text, row: &'r Value, key: &str) -> Result<&'r Value, 
     }
 }
 
-/// `linked` maps each runbook the rows of `alarms` name to the sorted ids of those rows. A runbook
-/// that is a number, a boolean or null keys its rows under a text that starts with NUL, which no
-/// slug does, so those rows link no entry and their ids still count among the catalog's alarms.
+/// `linked` maps each runbook the rows of `alarms` name to the sorted ids of those rows. The rows whose
+/// runbook is a number, a boolean or null share the key NUL, which no slug equals, so those rows link
+/// no entry and their ids still count among the catalog's alarms.
 fn linked(alarms: &Object) -> Result<BTreeMap<Text, Vec<Text>>, Refusal> {
     let mut linked: BTreeMap<Text, Vec<Text>> = BTreeMap::new();
     for (alarm, row) in alarms.iter() {
@@ -249,7 +249,7 @@ fn linked(alarms: &Object) -> Result<BTreeMap<Text, Vec<Text>>, Refusal> {
                     " names its runbook by a list or an object"
                 )));
             }
-            other => text!("\0", python::repr(other)),
+            _ => Text::from("\0"),
         };
         linked.entry(key).or_default().push(alarm.clone());
     }
@@ -296,8 +296,12 @@ fn kept<T: Clone>(
 /// runbook has no entry, their sentences joined by `; `. It returns [`Refusal::fault`] where
 /// `ctx.files` holds the pin's key zero times or more than once, where `record` holds no `pins`
 /// object with the member `alarms_sha256` while `alarms` is `Some`, and where an alarm row is no
-/// object, holds no `runbook`, names its runbook by a list or an object, or, where its runbook has no
-/// entry, holds no `severity`.
+/// object, holds no `runbook`, names its runbook by a list or an object, or holds no `severity`.
+///
+/// # Panics
+///
+/// With debug assertions on, `check_runbooks` panics where the root of `sources` differs from
+/// `ctx.root` as a path.
 pub fn check_runbooks(
     record: &Object,
     ctx: &Context,
@@ -322,8 +326,12 @@ fn runbooks_with(
     mut read_readme: impl FnMut() -> Result<Option<String>, Refusal>,
     mut check: impl FnMut(&Value, Option<&str>, &mut Seen, &mut Sources) -> Result<Sections, Refusal>,
 ) -> Result<(Object, Text, Object), Refusal> {
-    debug_assert_eq!(sources.root(), ctx.root.as_path());
-    let (entries, sections) = read_index(pinned(ctx, "runbooks_sha256")?)?;
+    debug_assert_eq!(
+        sources.root(),
+        ctx.root.as_path(),
+        "sources is built over ctx.root"
+    );
+    let (entries, sections) = read_index(pinned_bytes(ctx, "runbooks_sha256")?)?;
     let linked = alarms.map(linked).transpose()?;
     let listing = !entries.is_empty() || !sections.is_empty();
     let sections = Value::Array(sections);
@@ -480,11 +488,12 @@ fn crossed(
     if alarms.is_empty() {
         reasons.push(Text::from(NO_ROW));
     }
+    let ids: BTreeSet<&Text> = statuses.iter().map(|(id, _)| id).collect();
     let mut missing = Vec::new();
     for (alarm, row) in alarms.iter() {
         let runbook = row_member(alarm, row, "runbook")?;
         let entered = match runbook {
-            Value::String(runbook) => statuses.get_text(runbook).is_some(),
+            Value::String(runbook) => ids.contains(runbook),
             _ => false,
         };
         if !entered {
@@ -536,8 +545,13 @@ fn crossed(
 /// `entry_digest` propagates the refusals and faults of [`runbook_file`], [`cited_anchors`],
 /// [`readme_text`], [`optional_file`], [`read_index`], [`check_sections`] and [`rested_digest`]. It
 /// returns [`Refusal::refused`] naming the missing anchors where a cited README anchor is missing.
+///
+/// # Panics
+///
+/// With debug assertions on, `entry_digest` panics where the root of `sources` differs from `root`
+/// as a path.
 pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
-    debug_assert_eq!(sources.root(), root);
+    debug_assert_eq!(sources.root(), root, "sources is built over root");
     let (data, content) = runbook_file(path, path, root, INPUT_LIMIT)?;
     let cited = cited_anchors(&content)?;
     if cited.is_empty() {

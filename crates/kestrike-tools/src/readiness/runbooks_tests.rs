@@ -20,7 +20,7 @@ use crate::readiness::{
     Cited, Context, INPUT_LIMIT, Seen, check_pins, check_sections, cited_anchors, readme_text,
     record_support,
 };
-use crate::text::Text;
+use crate::text::{Text, text};
 
 const RECORDED: &str = include_str!("runbooks_recorded.json");
 
@@ -144,8 +144,6 @@ fn written(root: &Path, path: &Text, content: &Value) {
         )
         .open(&at)
         .expect("the unreadable file is made");
-        fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o000))
-            .expect("the file's mode is set");
     } else if let Some(target) = content
         .strip_prefix("<link:")
         .and_then(|rest| rest.strip_suffix('>'))
@@ -167,6 +165,10 @@ fn padded(content: &str) -> Vec<u8> {
     };
     let (size, rest) = rest.split_once('>').expect("a padded file names its size");
     let size: usize = size.parse().expect("a padded size is a count");
+    assert!(
+        u64::try_from(size).is_ok_and(|size| size <= INPUT_LIMIT + 1),
+        "a padded size of {size} bytes passes the input limit by more than one byte"
+    );
     let mut data = latin(&unbodied(rest));
     data.resize(size, b'\n');
     data
@@ -231,6 +233,20 @@ pub(crate) fn laid(planted: &Planted, row: &Row) {
     }
     removed(&root.join("docs"));
     removed(&root.join(EXTRA_DOC));
+    let links: Vec<Text> = documents
+        .iter()
+        .filter(|(_, content)| {
+            text_of(Some(content)).is_some_and(|text| text.starts_with("<link:"))
+        })
+        .map(|(path, _)| text!(path, "/"))
+        .collect();
+    for path in documents.keys() {
+        assert!(
+            !links.iter().any(|link| path.starts_with(link)),
+            "{}: the document {path:?} stands below a recorded link",
+            row.name
+        );
+    }
     let sources = object(tree().get("sources"), "the sources");
     for (path, content) in documents {
         assert!(
@@ -336,14 +352,13 @@ pub(crate) fn checked_index(
 /// `check_alarms` uses this sentinel root when it reads its inputs from `ctx.files`.
 const NO_ROOT: &str = "/nonexistent/runbooks-root";
 
-/// When `root` and the refusal sentence are valid UTF-8, `rooted` replaces each occurrence of `root`
-/// with `<root>`, the form the rows record a scratch path in.
+/// `rooted` replaces each occurrence of `root` in a refusal's sentence with `<root>`, the form the rows
+/// record a scratch path in.
 fn rooted(got: Result<Value, Refusal>, root: &Path) -> Result<Value, Refusal> {
     got.map_err(|refusal| {
-        let (Some(sentence), Some(shown)) = (refusal.sentence().to_str(), root.to_str()) else {
-            return refusal;
-        };
-        let sentence = Text::from(sentence.replace(shown, "<root>"));
+        let sentence = refusal
+            .sentence()
+            .replace(&Text::from_os(root.as_os_str()), &Text::from("<root>"));
         match refusal.kind() {
             Kind::Refused => Refusal::refused(sentence),
             Kind::Fault => Refusal::fault(sentence),
@@ -430,10 +445,9 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
         ("raised", Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal:?}", row.name);
             let raised = word(Some(value), row.name);
-            let named = raised
-                .strip_prefix("KeyError ")
-                .or_else(|| raised.strip_prefix("fault "));
-            if let Some(key) = named {
+            if let Some(sentence) = raised.strip_prefix("fault ") {
+                assert_eq!(refusal.sentence(), &Text::from(sentence), "{}", row.name);
+            } else if let Some(key) = raised.strip_prefix("KeyError ") {
                 assert!(
                     refusal.sentence().contains(&Text::from(key)),
                     "{}: {refusal:?} names {key}",
@@ -445,13 +459,45 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
     }
 }
 
+/// `opened` probes each `<unreadable>` document of `row` under the scratch tree: it returns `true` where
+/// one opens for reading, as under credentials that pass file modes, and panics on an error other than
+/// a denied permission.
+fn opened(row: &Row, planted: Option<&Planted>) -> bool {
+    let unreadable = row
+        .files
+        .into_iter()
+        .flat_map(Object::iter)
+        .filter(|(_, content)| text_of(Some(content)) == Some("<unreadable>"));
+    let mut opened = false;
+    for (path, _) in unreadable {
+        let planted = planted.expect("a row of an unreadable file runs over a tree");
+        let at = planted
+            .root
+            .join(path.to_os().expect("a recorded path has an encoding"));
+        match fs::File::open(&at) {
+            Ok(_) => opened = true,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(error) => panic!("{}: {}: {error}", row.name, at.display()),
+        }
+    }
+    opened
+}
+
 fn checked(rows: &[&Row]) {
     let planted = rows
         .iter()
         .any(|row| matches!(row.used, "check" | "entry_digest"))
         .then(planted);
     for row in rows {
-        holds(row, &ran(row, planted.as_ref()));
+        let got = ran(row, planted.as_ref());
+        if opened(row, planted.as_ref()) {
+            eprintln!(
+                "{}: skipped, since this process opens a file of mode 0",
+                row.name
+            );
+            continue;
+        }
+        holds(row, &got);
     }
 }
 
@@ -700,10 +746,17 @@ fn a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung() {
 
 #[test]
 fn a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry() {
-    case_rows(
-        "a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry",
-        16,
-    );
+    let case = "a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry";
+    case_rows(case, 17);
+    let verified = Value::String(Text::from("VERIFIED"));
+    let reads_verified = rows().iter().any(|row| {
+        row.case == Some(case)
+            && row.used == "check"
+            && matches!(outcome(row.result, row.name), ("value", Value::Object(got))
+                if matches!(got.get("statuses"), Some(Value::Object(statuses))
+                    if statuses.iter().any(|(_, status)| *status == verified)))
+    });
+    assert!(reads_verified, "a check row of {case} reads VERIFIED");
 }
 
 #[test]
@@ -791,7 +844,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 465);
+    assert_eq!(rows.len(), 488);
     let stated: BTreeSet<(&str, &str, &str)> = rows
         .iter()
         .filter_map(|row| {
@@ -808,7 +861,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
 
 /// For each row where the outcomes differ, `STATED` lists the row name, the script's outcome kind,
 /// and the library's outcome kind, in that order.
-const STATED: [(&str, &str, &str); 5] = [
+const STATED: [(&str, &str, &str); 9] = [
     ("bytes that are no JSON are refused", "refused", "refused"),
     (
         "a catalog in UTF-16 is read by the script",
@@ -830,20 +883,42 @@ const STATED: [(&str, &str, &str); 5] = [
         "refused",
         "refused",
     ),
+    (
+        "a severity list of an unassigned code point is written as the script writes it, but for the escape",
+        "value",
+        "value",
+    ),
+    (
+        "a severity nested past the script's recursion limit is written by the library",
+        "raised",
+        "value",
+    ),
+    (
+        "an index nested past the script's recursion limit is refused by the script",
+        "refused",
+        "refused",
+    ),
+    (
+        "an index at its path nested past the script's recursion limit is refused by the script",
+        "refused",
+        "refused",
+    ),
 ];
 
 const RUNBOOK: &str = "docs/runbooks/failover/hold-device.md";
+const PAIRS: usize = 144;
+const INDEX_PATH: &str = "docs/runbooks/failover/index.json";
 
 #[test]
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 180);
+    assert_eq!(held.len(), 202);
     checked(&held);
 }
 
-/// Each control's recorded outcome differs from its row's, so a row whose rule the library skips
-/// reads its control's outcome and fails.
+/// Each paired row differs from its control in the script's recorded outcome or in the library's
+/// expected outcome.
 #[test]
 fn each_row_holds_another_outcome_than_its_control() {
     let rows = rows();
@@ -852,10 +927,15 @@ fn each_row_holds_another_outcome_than_its_control() {
         let Some(pair) = row.pair else {
             continue;
         };
-        assert_ne!(row.result, named(&rows, pair).result, "{}", row.name);
+        let control = named(&rows, pair);
+        assert!(
+            row.result != control.result || expected(row) != expected(control),
+            "{}",
+            row.name
+        );
         pairs += 1;
     }
-    assert_eq!(pairs, 129);
+    assert_eq!(pairs, PAIRS);
 }
 
 const SITES: [(&str, &str); 7] = [
@@ -919,7 +999,7 @@ fn each_rule_site_fires_alone_in_a_row_beside_its_control() {
     }
 }
 
-const FAULTS: [&str; 17] = [
+const FAULTS: [&str; 18] = [
     "files without the catalog's key are a fault",
     "files without the index's key are a fault",
     "files without the catalog's key are a fault in the catalog's check",
@@ -937,17 +1017,28 @@ const FAULTS: [&str; 17] = [
     "a row that is no object is a fault",
     "a decimal reference of 4,301 digits is a fault the check passes on",
     "a decimal reference of 4,301 digits is a fault the digest passes on",
+    "an alarm row handed in that is no object is a fault ahead of the entries",
+];
+
+const DECODED: [&str; 2] = [
+    "a decimal reference of 4,301 digits is a fault the check passes on",
+    "a decimal reference of 4,301 digits is a fault the digest passes on",
 ];
 
 #[test]
 fn each_fault_fires_beside_its_control() {
     let rows = rows();
     let planted = planted();
+    assert!(DECODED.iter().all(|name| FAULTS.contains(name)));
     for name in FAULTS {
         let row = named(&rows, name);
         let got = ran(row, Some(&planted));
         holds(row, &got);
-        if let Some(runbook) = row.files.and_then(|files| text_of(files.get(RUNBOOK))) {
+        if DECODED.contains(&name) {
+            let runbook = row
+                .files
+                .and_then(|files| text_of(files.get(RUNBOOK)))
+                .unwrap_or_else(|| panic!("{name}: the row writes the runbook"));
             let content = String::from_utf8(padded(runbook)).expect("the runbook is UTF-8");
             let decoded = cited_anchors(&content).expect_err("the decoding faults");
             assert_eq!(got.as_ref().err(), Some(&decoded), "{name}");
@@ -1116,6 +1207,14 @@ fn one_check_reads_the_readme_once_and_checks_the_sections_list_once() {
             (0, 0),
         ),
         ("an entry is checked ahead of the README's read", (0, 0)),
+        (
+            "a verified entry whose linked anchor the README lacks reads the README once",
+            (1, 1),
+        ),
+        (
+            "a verified entry whose linked anchor stands beside an absent README reads the README once",
+            (1, 1),
+        ),
     ] {
         let row = named(&rows, name);
         let (got, reads, checks) = counted(row, &planted);
@@ -1126,4 +1225,203 @@ fn one_check_reads_the_readme_once_and_checks_the_sections_list_once() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn the_absent_index_case_s_pin_is_refused_by_the_pins_check_beside_a_null_pin() {
+    let rows = rows();
+    let case = "an_absent_index_reads_empty_and_a_pin_of_an_absent_index_is_refused";
+    let (unpinned, pinned) = (
+        named(&rows, &format!("{case} 1")),
+        named(&rows, &format!("{case} 2")),
+    );
+    let mut ctx = record_support::context(PathBuf::from(NO_ROOT));
+    for (key, data) in &mut ctx.files {
+        if *key == "runbooks_sha256" {
+            *data = None;
+        }
+    }
+    let mut record = record_support::record();
+    for (row, refused) in [(unpinned, false), (pinned, true)] {
+        let Some(Value::Object(pins)) = record.get_mut("pins") else {
+            panic!("the recorded record holds pins");
+        };
+        pins.insert("runbooks_sha256", pin_of(row, "runbooks_sha256").clone());
+        let got = check_pins(&record, &ctx);
+        if refused {
+            let refusal = got.expect_err("a pin of an absent index");
+            assert_eq!(refusal.kind(), Kind::Refused);
+            assert_eq!(
+                refusal.sentence(),
+                &Text::from(
+                    "malformed readiness record: pin runbooks_sha256 names docs/runbooks/failover/index.json, which is absent"
+                )
+            );
+        } else {
+            assert_eq!(got, Ok(()), "{}", row.name);
+        }
+    }
+}
+
+#[test]
+fn the_sections_check_resolves_an_entry_s_source_through_the_entries_seen() {
+    let rows = rows();
+    let pythons = |log: &[String]| log.iter().filter(|start| *start == "python").count();
+    for name in [
+        "a DRAFT entry's action and a listed section anchor one source",
+        "a rehearsed entry's action and the section it links anchor one source",
+    ] {
+        let row = named(&rows, name);
+        let together = planted();
+        holds(row, &ran(row, Some(&together)));
+        let shared = pythons(&starts(&together.tools.log));
+        let apart = planted();
+        laid(&apart, row);
+        let ctx = context(row, &apart.root);
+        let mut sources = built(&apart.root, &apart.tools);
+        let got = check_alarms(&ctx).and_then(|alarms| {
+            runbooks_with(
+                object(row.args.get("record"), row.name),
+                &ctx,
+                alarms.as_ref(),
+                &mut sources,
+                || readme_text(&ctx.root, INPUT_LIMIT),
+                |listed: &Value, text: Option<&str>, _: &mut Seen, sources: &mut Sources| {
+                    check_sections(listed, text, &mut Seen::default(), sources)
+                },
+            )
+        });
+        assert!(got.is_ok(), "{name}: {got:?}");
+        assert_eq!(pythons(&starts(&apart.tools.log)), shared + 1, "{name}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "sources is built over ctx.root")]
+fn a_check_over_sources_of_another_root_panics_in_debug_builds() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a DRAFT entry reads its reason and the absent catalog's",
+    );
+    let (one, other) = (planted(), planted());
+    holds(row, &ran(row, Some(&one)));
+    let mut sources = built(&other.root, &other.tools);
+    let _ = checked_index(row, &one.root, &mut sources);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "sources is built over root")]
+fn a_digest_over_sources_of_another_root_panics_in_debug_builds() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a runbook that cites no anchor gives the digest of its bytes",
+    );
+    let (one, other) = (planted(), planted());
+    holds(row, &ran(row, Some(&one)));
+    let mut sources = built(&other.root, &other.tools);
+    let _ = entry_digest(&Text::from(RUNBOOK), &one.root, &mut sources);
+}
+
+/// `anchors` pushes onto `found` the path and symbol of each action and section source in the index
+/// text `index`, where [`crate::readiness::read_index`] admits it.
+fn anchors(index: &str, found: &mut Vec<(Text, Text)>) {
+    let Ok((entries, sections)) = crate::readiness::read_index(Some(&padded(index))) else {
+        return;
+    };
+    let listed = |holder: &Value, key: &str| match holder {
+        Value::Object(holder) => match holder.get(key) {
+            Some(Value::Array(items)) => items.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let held = entries
+        .iter()
+        .flat_map(|entry| listed(entry, "actions"))
+        .chain(
+            sections
+                .iter()
+                .flat_map(|section| listed(section, "sources")),
+        );
+    for anchor in held {
+        if let Value::Object(anchor) = anchor
+            && let (Some(Value::String(path)), Some(Value::String(symbol))) =
+                (anchor.get("path"), anchor.get("symbol"))
+        {
+            found.push((path.clone(), symbol.clone()));
+        }
+    }
+}
+
+/// The Python stand-in prints the recorded declarations for any source, so this case holds each row's
+/// anchor of a recorded declaration in a `.py` source to that source's own text.
+#[test]
+fn each_python_anchor_of_a_row_names_a_declaration_of_its_own_source() {
+    let sources = object(tree().get("sources"), "the sources");
+    let Some(Value::Array(declared)) = tree().get("declared") else {
+        panic!("the tree declares a list");
+    };
+    let declared: Vec<&str> = declared
+        .iter()
+        .map(|line| word(Some(line), "a declaration"))
+        .collect();
+    let mut found = Vec::new();
+    for row in rows() {
+        let pinned = row
+            .args
+            .get("files")
+            .and_then(|files| text_of(object(Some(files), row.name).get("runbooks_sha256")));
+        let laid = row.files.into_iter().flat_map(|files| {
+            [INDEX_PATH, EXTRA_DOC]
+                .into_iter()
+                .filter_map(|path| text_of(files.get(path)))
+        });
+        for index in pinned.into_iter().chain(laid) {
+            anchors(index, &mut found);
+        }
+    }
+    let held = |path: &Text, symbol: &str| {
+        sources.get_text(path).is_some_and(|source| {
+            let source = String::from_utf8(padded(word(Some(source), "a source")))
+                .expect("a source is UTF-8");
+            source.contains(&format!("{symbol}("))
+        })
+    };
+    let mut checked = 0;
+    for (path, symbol) in &found {
+        let Some(symbol) = symbol.to_str() else {
+            continue;
+        };
+        if path.ends_with(&Text::from(".py")) && declared.contains(&symbol) {
+            assert!(held(path, symbol), "{path:?} declares {symbol}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the rows anchor a recorded declaration");
+    assert!(!held(&Text::from("scripts/readiness.py"), "def read_open"));
+}
+
+#[test]
+fn an_action_source_over_the_input_limit_is_refused_before_its_read() {
+    let rows = rows();
+    let at = named(
+        &rows,
+        "an action source of the input limit reads its entry's status",
+    );
+    let past = named(&rows, "an action source past the input limit is refused");
+    let planted = planted();
+    assert!(ran(at, Some(&planted)).is_ok(), "{}", at.name);
+    holds(at, &ran(at, Some(&planted)));
+    let refusal = ran(past, Some(&planted)).expect_err("a source past the limit");
+    holds(past, &Err(refusal.clone()));
+    assert!(
+        refusal
+            .sentence()
+            .contains(&Text::from(format!("{INPUT_LIMIT}").as_str())),
+        "{refusal:?}"
+    );
 }

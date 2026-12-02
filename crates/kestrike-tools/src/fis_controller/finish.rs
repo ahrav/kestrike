@@ -1,7 +1,7 @@
 //! [`Episode::finish`] ends the case and judges the lane receipt. [`Episode::complete`] runs the
 //! watch and then [`Episode::finish`].
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::time::Duration;
@@ -14,8 +14,9 @@ use super::marks::Marks;
 use super::run::remove_mark;
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float};
-use super::section::Verdict;
+use super::section::{Verdict, read_closed};
 use super::whole::pure;
+use crate::fixtures::close;
 use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -79,6 +80,18 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         abandon_first: bool,
     ) -> Result<(), Failure> {
+        self.finish_closing(seam, files, record, abandon_first, close)
+    }
+
+    /// [`Episode::finish`] with `close` as the close of the case's log and of the lane receipt.
+    fn finish_closing<S: Seam<Case = C>>(
+        &mut self,
+        seam: &mut S,
+        files: &impl Files,
+        record: &mut Record<'_>,
+        abandon_first: bool,
+        close: impl Fn(File) -> io::Result<()>,
+    ) -> Result<(), Failure> {
         let Some(code) = self.end_case(files, record, abandon_first)? else {
             return Ok(());
         };
@@ -95,12 +108,15 @@ impl<C: Case> Episode<'_, C> {
         if !self.section.contains("custody_unknown") {
             remove_mark(self.marks.abandoned())?;
         }
-        let receipt = self.case_log.as_deref().and_then(receipt_line);
+        let receipt = self
+            .case_log
+            .as_deref()
+            .and_then(|log| receipt_line(log, &close));
         self.insert(
             "lane_receipt",
             receipt.clone().map_or(Value::Null, Value::String),
         );
-        let reading = read_receipt(receipt.as_ref());
+        let reading = read_receipt(receipt.as_ref(), &close);
         match self.credit(seam, record, code, reading)? {
             Proof::Withheld => Ok(()),
             Proof::Due => self.witness(seam, record),
@@ -312,9 +328,14 @@ fn past(_: super::error::Error) -> Failure {
     Failure::Refused(Text::from("a wait's seconds pass the largest float"))
 }
 
-fn receipt_line(log: &Path) -> Option<Text> {
+/// The text behind the last receipt line of the log at `log`. `close` takes the log's file once the
+/// scan has ended; a failed open, scan or close gives none.
+fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Option<Text> {
+    let mut log = BufReader::new(File::open(log).ok()?);
     let mut line = Vec::new();
-    last_receipt(BufReader::new(File::open(log).ok()?), &mut line).ok()?
+    let scanned = last_receipt(&mut log, &mut line);
+    close(log.into_inner()).ok()?;
+    scanned.ok()?
 }
 
 /// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time.
@@ -343,9 +364,14 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
     }
 }
 
-fn read_receipt(receipt: Option<&Text>) -> Option<Reading> {
+/// The reading of the lane receipt that `receipt` names. `close` takes the receipt's file once its
+/// bytes are read; a failed open, read or close gives none, as bytes that hold no reading do.
+fn read_receipt(
+    receipt: Option<&Text>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Option<Reading> {
     let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
-    let data = fs::read(pure(Path::new(&named))).ok()?;
+    let data = read_closed(&pure(Path::new(&named)), close).ok()?;
     let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
         return None;
     };

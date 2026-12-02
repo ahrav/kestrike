@@ -688,7 +688,9 @@ fn the_scan_passes_over_the_test_only_files_alone() {
         let root =
             fs::read_to_string(package().join("src/gameday/mod.rs")).expect("the source reads");
         assert!(
-            root.contains(&format!("#[cfg(test)]\nmod {module};\n")),
+            ["", "pub(crate) "]
+                .iter()
+                .any(|seen| root.contains(&format!("#[cfg(test)]\n{seen}mod {module};\n"))),
             "{rel} is declared under cfg(test)"
         );
     }
