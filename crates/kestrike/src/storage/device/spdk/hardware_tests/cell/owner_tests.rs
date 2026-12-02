@@ -5349,6 +5349,95 @@ fn a_keep_cut_at_either_sync_leaves_a_store_the_next_recovery_puts_back() {
     }
 }
 
+/// What a reader of the state directory finds: the watermark at the live, the staging and the kept name, and whether the keep marker stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stores {
+    live: Option<Vec<u8>>,
+    staged: Option<Vec<u8>>,
+    kept: Option<Vec<u8>>,
+    marker: bool,
+}
+
+fn stores(dir: &std::path::Path) -> Stores {
+    let mark = |name: &str| std::fs::read(dir.join(name).join("watermark")).ok();
+    Stores {
+        live: mark(crate::soak::STORE_DIR),
+        staged: mark("soak-store.removed"),
+        kept: mark(owner::KEPT),
+        marker: dir.join(owner::KEEPING).exists(),
+    }
+}
+
+/// One record step that `act` reached, with the outcome scripted for it and what stood in the state directory as it was reached.
+type Reached = (RecordStep, Option<Scripted>, Stores);
+
+/// Runs `act` with the first directory sync it reaches behind `passed` of them failing, where `passed` is given. It returns `act`'s result with every step it reached.
+fn store_cut_behind(
+    dir: &std::path::Path,
+    passed: Option<usize>,
+    act: impl FnOnce() -> Result<(), Cut>,
+) -> (Result<(), Cut>, Vec<Reached>) {
+    let sync = RecordStep::DirectorySync;
+    let mut script = vec![(sync, Scripted::Pass); passed.unwrap_or(0)];
+    script.extend(passed.map(|_| (sync, Scripted::Errno(libc::EIO))));
+    let views = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, root) = (views.clone(), dir.to_path_buf());
+    let observe = move |_| seen.borrow_mut().push(stores(&root));
+    let (done, reached) = scripted(script, Box::new(observe), act);
+    let reached = reached.into_iter().zip(views.take());
+    (
+        done,
+        reached
+            .map(|((step, outcome), view)| (step, outcome, view))
+            .collect(),
+    )
+}
+
+/// The step of `reached` that failed, where one did.
+fn cut_step(reached: &[Reached]) -> Option<&Reached> {
+    let failed = |(_, outcome, _): &&Reached| matches!(outcome, Some(Scripted::Errno(_)));
+    reached.iter().find(failed)
+}
+
+/// A recovery that runs behind one whose directory sync behind the install failed finds the keep marker with no entry at the kept name. It syncs the state directory while the replaced store's records still stand at the staging name, then unlinks them and removes both markers, so its `Ok` leaves the installed store alone. Where its own first sync fails it returns the failure and every entry stands.
+#[test]
+fn a_recovery_retried_behind_a_failed_install_sync_syncs_and_then_empties_the_replaced_store() {
+    let (live, kept) = (b"the live store".to_vec(), b"the kept store".to_vec());
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, &kept);
+    store_at(&dir.join(crate::soak::STORE_DIR), &live);
+    let recover = || owner::recover_store(dir);
+    let replaced = Stores {
+        live: Some(kept.clone()),
+        staged: Some(live.clone()),
+        kept: None,
+        marker: true,
+    };
+    let (recovered, reached) = store_cut_behind(dir, Some(2), recover);
+    assert!(recovered.is_err() && cut_step(&reached).is_some());
+    assert_eq!(stores(dir), replaced);
+    let before = standing(dir);
+
+    let (retried, reached) = store_cut_behind(dir, Some(0), recover);
+    assert!(retried.is_err() && cut_step(&reached).is_some());
+    assert_eq!(standing(dir), before);
+
+    let (retried, reached) = store_cut_behind(dir, None, recover);
+    assert_eq!(retried, Ok(()));
+    let sync = |step: &&Reached| step.0 == RecordStep::DirectorySync;
+    let first = reached.iter().find(sync).expect("the retry syncs");
+    assert_eq!(first.2, replaced);
+    let installed = Stores {
+        live: Some(kept.clone()),
+        staged: None,
+        kept: None,
+        marker: false,
+    };
+    assert_eq!(stores(dir), installed);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+}
+
 /// The first directory sync a recovery reaches behind `passed` of them fails. The case returns the recovery's result with whether the failure was reached.
 fn recovery_cut_behind(dir: &std::path::Path, passed: usize) -> (Result<(), Cut>, bool) {
     let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));

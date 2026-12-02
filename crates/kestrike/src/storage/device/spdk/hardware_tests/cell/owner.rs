@@ -1495,7 +1495,7 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
             .map_err(failed)
     };
     match (replacement, live) {
-        (None, _) => {}
+        (None, _) => resumed(dir, staged, marker)?,
         (Some(_), Some(((line, names), root))) => {
             resumed(dir, staged, marker)?;
             set_aside(dir, crate::soak::STORE_DIR, &line)?;
