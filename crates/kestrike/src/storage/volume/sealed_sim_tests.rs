@@ -89,8 +89,8 @@ impl Seen {
     fn count(&mut self, bytes: &[u8], old: &[u8], new: &[u8], whole: bool) -> Result<(), String> {
         match (whole, bytes == new, bytes == old) {
             (true, true, _) => self.new += 1,
-            (true, false, true) => self.old += 1,
-            (false, false, _) => self.row += 1,
+            (_, false, true) => self.old += 1,
+            (false, false, false) => self.row += 1,
             other => return Err(format!("a decode that matches no image: {other:?}")),
         }
         Ok(())
@@ -284,6 +284,9 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();
     let old = block_at(&store, start);
+    if old.iter().any(|&byte| byte != 0) {
+        return Err("the delta block's unit holds bytes ahead of its first write".into());
+    }
     dev.control.hold(token);
     let new = land(&dev.control, token, seed);
     for _ in 0..4 {
@@ -351,7 +354,12 @@ fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_re
     for (seen, kind) in [(&roots, "root"), (&units, "unit"), (&blocks, "block")] {
         assert!(seen.row > 0, "{kind}: some landing is torn: {seen:?}");
         assert!(seen.new > 0, "{kind}: some landing is whole: {seen:?}");
+        assert!(
+            seen.old > 0,
+            "{kind}: some landing leaves the old image: {seen:?}"
+        );
     }
+    println!("landings: roots {roots:?}, units {units:?}, blocks {blocks:?}");
 }
 
 #[test]
