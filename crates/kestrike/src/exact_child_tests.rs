@@ -2,6 +2,7 @@
 //! and reaps every child it starts, whichever way the child ends.
 
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,8 @@ const CONTROL: &str = "exact_child_tests::a_control_child";
 const SCENARIO: &str = "KESTRIKE_EXACT_CHILD_SCENARIO";
 const LOCKS: &str = "KESTRIKE_EXACT_CHILD_LOCKS";
 const DEADLINE: Duration = Duration::from_secs(60);
+/// Gives a control child 30 seconds beyond the `DEADLINE` of its own wait.
+const OUTER: Duration = Duration::from_secs(90);
 /// `STRAY` bounds a stalled control child's lifetime if its parent is killed.
 const STRAY: Duration = Duration::from_secs(600);
 
@@ -51,6 +54,7 @@ fn a_control_child() {
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
             exact_child::report(&format!("lock descriptors {held} refused {refused}"));
         }
+        Ok("released") => signals_behind_a_failed_wait(),
         other => panic!("unknown scenario {other:?}"),
     }
 }
@@ -63,6 +67,50 @@ fn control(scenario: &str) -> ExactChild {
 /// its exit status.
 fn reaped(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default()
+}
+
+/// The control child runs only this case. With `SIGCHLD` ignored the kernel
+/// reaps a supervised child that exits and releases its process ID, so
+/// `finish`'s poll fails. The supervisor attempts zero `SIGKILL` sends after
+/// that failure, its drop during the unwind included.
+fn signals_behind_a_failed_wait() {
+    // SAFETY: `signal` with valid constants changes only this process's
+    // disposition of `SIGCHLD`. The control child runs only this case.
+    let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    assert_ne!(previous, libc::SIG_ERR, "ignore SIGCHLD");
+    let child = control("pass");
+    let spawned = Instant::now();
+    let pid = child.id();
+    while !reaped(pid) {
+        assert!(
+            spawned.elapsed() < DEADLINE,
+            "the kernel kept child {pid} past {DEADLINE:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let before = exact_child::signals_sent();
+    let failed = panic::catch_unwind(AssertUnwindSafe(|| child.finish(spawned + DEADLINE)));
+    let sent = exact_child::signals_sent().saturating_sub(before);
+    // SAFETY: `previous` is the valid disposition the first `signal` call
+    // returned, and the control child runs only this case.
+    let restored = unsafe { libc::signal(libc::SIGCHLD, previous) };
+    assert_ne!(restored, libc::SIG_ERR, "restore SIGCHLD");
+    let failed = failed.expect_err("the poll of a released child fails");
+    let echild = std::io::Error::from_raw_os_error(libc::ECHILD);
+    assert_eq!(
+        panic_text(&*failed),
+        format!("wait for child {pid}: {echild}")
+    );
+    exact_child::report(&format!("signals behind the failed wait {sent}"));
+    assert_eq!(sent, 0, "the supervisor signalled released child {pid}");
 }
 
 #[test]
@@ -112,15 +160,11 @@ fn a_selector_matching_no_test_fails_though_the_child_exits_zero() {
 
 #[test]
 fn a_test_that_declares_another_id_panics_before_it_spawns() {
-    let declared = std::panic::catch_unwind(|| {
+    let declared = panic::catch_unwind(|| {
         exact_child::run(CONTROL, DEADLINE, || {});
     })
     .unwrap_err();
-    let message = declared
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| declared.downcast_ref::<&str>().copied())
-        .unwrap_or_default();
+    let message = panic_text(&*declared);
     assert!(message.contains("declares another ID"), "{message}");
 }
 
@@ -245,5 +289,20 @@ fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
         reports.last().map(String::as_str),
         Some("lock descriptors 0 refused true"),
         "the parent's lock stays held by the parent alone"
+    );
+}
+
+#[test]
+fn a_failed_wait_for_a_released_child_sends_it_no_signal() {
+    let child = control("released");
+    let spawned = Instant::now();
+    let outcome = child.finish(spawned + OUTER);
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        reports.last().map(String::as_str),
+        Some("signals behind the failed wait 0"),
+        "{outcome:?}"
     );
 }
