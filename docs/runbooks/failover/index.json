@@ -1943,6 +1943,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "pub(super) fn stage_refused",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
@@ -2004,6 +2009,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn zone_host_hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/directory.rs",
+     "symbol": "pub fn largest_partition",
      "sha256": null
     },
     {

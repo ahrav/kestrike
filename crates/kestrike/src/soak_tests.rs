@@ -1093,6 +1093,11 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
         .remedy()
         .expect("a format mismatch names its remedy");
     assert!(remedy.contains("root slots"), "{remedy}");
+    let root_area = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
+    assert!(
+        remedy.contains(&format!("the volume's first {root_area} bytes")),
+        "the wipe spans the root area, which holds both root slots of every layout: {remedy}"
+    );
     assert!(remedy.contains("discards its recovery state"), "{remedy}");
     assert!(remedy.contains("kestrike-bind --release"), "{remedy}");
     assert!(remedy.contains("store that last attached"), "{remedy}");

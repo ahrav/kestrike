@@ -492,6 +492,14 @@ fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_
     let tagged = packed_sectored(9, &records)[0].to_vec();
     assert_eq!(crossed(SEALED, &plain), [9]);
     assert_eq!(crossed(BlockWrite::Atomic, &tagged), [9]);
+    for (write, other) in [(SEALED, &plain), (BlockWrite::Atomic, &tagged)] {
+        let report = replay_report(write, other).1;
+        assert!(report.unread.is_empty() && report.damage.is_empty());
+        assert!(
+            !report.installable(),
+            "a report that names a block of the other encoding does not install"
+        );
+    }
     let none = Vec::<u64>::new();
     let (_, _, torn) = delta_images();
     assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");

@@ -1628,8 +1628,9 @@ fn an_impaired_run_confirms_no_loss_at_the_first_lost_reading() {
 
 /// WATERMARK beside ANSWERED-STORE: shard 2's record holds a version whose bytes do not decode between two that
 /// do. The loop reads the newest and holds its mark. When the store then returns the undecodable version, a read
-/// at or below the mark, shard 2 reads the regression in place of a `Codec` error, the client withdraws, and on
-/// every later tick each shard reads withdrawn and the store reads unanswered.
+/// at or below the mark, shard 2 reads the regression in place of a `Codec` error and the client withdraws. The
+/// census read of that tick succeeded, so the regression alone leaves the store unanswered and the tick's store
+/// flag clear. On every later tick each shard reads withdrawn and the store reads unanswered.
 #[test]
 fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the_client() {
     let mut fixture = roomy_fixture(6, 2);
@@ -1658,6 +1659,11 @@ fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the
     let survey = surveyed(&mut fixture, START + 10 * S);
     let regressed = StoreError::Regression(crate::storage::store::Regression::Value(key));
     assert_eq!(unobserved(&survey, 2), Some(regressed));
+    assert!(
+        !survey.observation.answered,
+        "a regression leaves the store read unanswered"
+    );
+    assert!(!survey.observation.complete.store);
     for step in 2..5 {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
         assert!(!survey.observation.answered, "step {step}");

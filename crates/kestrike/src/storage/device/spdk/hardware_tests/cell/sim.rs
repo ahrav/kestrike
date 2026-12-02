@@ -1,0 +1,231 @@
+//! Every driver from [`Sim`] attaches to the same medium.
+
+use std::rc::Rc;
+
+use super::cap::Capped;
+use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
+use crate::storage::device::sim::{
+    Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
+};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::session_at;
+use crate::storage::volume_fixture::{DEPTH, TICK, config_for, facts_for, step};
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::{
+    BufferArena, EngineBudget, IO_UNIT, ReadEvent, ServingAuthority, Storage, Volume,
+};
+
+pub(crate) const SERIAL: &str = "vol0simulated";
+
+pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
+
+pub(crate) struct Sim<'a> {
+    pub(crate) media: Media,
+    arena: &'a BufferArena<TestPlatform>,
+    control: Option<SimControl>,
+    pub(crate) bytes: u64,
+    pub(crate) cap: Option<u64>,
+    attempts: u32,
+    pub(crate) serial: String,
+    pub(crate) store_refuses: bool,
+    pub(crate) halted: bool,
+    pub(crate) quiesce: Option<QuiesceMode>,
+    pub(crate) contained: u32,
+    pub(crate) driver_refused: Option<Refused>,
+    pub(crate) facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>,
+    pub(crate) fault: Option<crate::storage::device::sim::Fault>,
+    pub(crate) budget: usize,
+    /// `stop_driver` and `close` each add one.
+    pub(crate) stops: u32,
+    /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
+    pub(crate) stop_refuses: bool,
+    pub(crate) stop_refused_at: Option<u32>,
+    /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
+    pub(crate) watch: Option<Watch>,
+}
+
+impl<'a> Sim<'a> {
+    pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
+        Self {
+            media: media(bytes + IO_UNIT as u64),
+            arena,
+            control: None,
+            bytes,
+            cap: None,
+            attempts: 1,
+            serial: SERIAL.to_owned(),
+            store_refuses: false,
+            halted: false,
+            quiesce: None,
+            contained: 0,
+            driver_refused: None,
+            facts: None,
+            fault: None,
+            budget: 1 << 28,
+            stops: 0,
+            stop_refuses: false,
+            stop_refused_at: None,
+            watch: None,
+        }
+    }
+
+    pub(crate) fn sessions(&self) -> u32 {
+        self.attempts
+    }
+
+    pub(crate) fn control(&self) -> Option<&SimControl> {
+        self.control.as_ref()
+    }
+
+    /// `attached` returns true after `device` succeeds and becomes false when `close` or `stop_driver` clears `control`, even if `stop_driver` returns a cut.
+    pub(crate) fn attached(&self) -> bool {
+        self.control.is_some()
+    }
+
+    fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
+        let capacity = self.media.borrow().len() as u64;
+        let config = SimConfig {
+            capacity,
+            max_transfer: BUFFER_BYTES,
+            ..config_for(7)
+        };
+        let facts = match self.facts {
+            Some(facts_of) => facts_of(capacity),
+            None => Some(facts_for(capacity, BUFFER_BYTES)),
+        };
+        let (disk, control) = match facts {
+            Some(facts) => sim_attached(config, Rc::clone(&self.media), facts),
+            None => crate::storage::device::sim::sim_over(config, Rc::clone(&self.media)),
+        };
+        control.set_halted(self.halted);
+        if let Some(mode) = self.quiesce {
+            control.set_quiesce(mode);
+        }
+        let capped =
+            Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
+        self.watched(Some(&control));
+        self.control = Some(control);
+        Ok(capped)
+    }
+
+    fn watched(&mut self, control: Option<&SimControl>) {
+        if let Some(watch) = &mut self.watch {
+            watch(control);
+        }
+    }
+}
+
+impl<'a> Rig<'a> for Sim<'a> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: Patience = Patience::Polls(1 << 20);
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.try_attach(storage, authority).expect("attach")
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        step(
+            volume,
+            self.control.as_ref().expect("an attached disk"),
+            out,
+        );
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
+        self.close(volume);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.watched(None);
+        drop(volume);
+        self.control = None;
+        self.stops += 1;
+    }
+}
+
+impl<'a> CellRig<'a> for Sim<'a> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.arena
+    }
+
+    fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    fn cap(&self) -> u64 {
+        self.cap.unwrap_or(self.bytes)
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        if self.store_refuses {
+            return Err(Refused::new("store"));
+        }
+        self.attempts += 1;
+        Ok(ServingAuthority::fixture_under(session_at(
+            3,
+            self.attempts,
+        )))
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let disk = self.device()?;
+        let attached = Volume::attach(
+            storage,
+            self.arena,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            authority,
+            DEPTH,
+            TICK,
+            &mut EngineBudget::new(self.budget),
+        );
+        attached.map_err(|(error, disk)| {
+            let stopped = self.stop_driver(disk);
+            Refused::new(variant(&error)).behind(stopped)
+        })
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        if let Some(refused) = self.driver_refused.clone() {
+            return Err(refused);
+        }
+        self.device()
+    }
+
+    fn service(&mut self) {
+        if let Some(control) = &self.control {
+            if let Some(fault) = self.fault {
+                let stage = crate::storage::device::sim::Stage::Execute;
+                for token in control.ready(stage) {
+                    control.fault(token, fault);
+                }
+            }
+            control.tick(64);
+        }
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.contained += 1;
+        std::mem::forget(held);
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.watched(None);
+        drop(disk);
+        self.control = None;
+        self.stops += 1;
+        if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
+            return Err(Cut::new("stop-driver"));
+        }
+        Ok(())
+    }
+}

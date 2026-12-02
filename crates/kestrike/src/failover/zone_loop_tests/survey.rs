@@ -6224,22 +6224,25 @@ fn plans_reserve(plan: &Plan, number: u32) -> bool {
     reserves(plan).iter().any(|&(at, _)| at == number)
 }
 
-/// Whether the plan withholds shard `number`'s re-reservation: its release in place of its reservation, its state
-/// an unreserved standby enrollment refused `CensusFull`, and no attach start for it.
-fn withholds(plan: &Plan, number: u32) -> bool {
-    let refused = matches!(
-        state_of(plan, number),
-        (
-            ShardState::Enrolling {
-                need: Need::Standby,
-                phase: EnrollPhase::Unreserved,
-                ..
-            },
-            Some(Blocker::CensusFull)
-        )
+/// Whether the plan leaves shard `number`'s re-reservation out: its release in place of its reservation, its state
+/// an unreserved standby enrollment, and no attach start for it.
+fn leaves_out(plan: &Plan, number: u32) -> bool {
+    let unreserved = matches!(
+        state_of(plan, number).0,
+        ShardState::Enrolling {
+            need: Need::Standby,
+            phase: EnrollPhase::Unreserved,
+            ..
+        }
     );
     let started = plan.starts.iter().any(|&(at, ..)| at == shard(number));
-    refused && plans_release(plan, number) && !plans_reserve(plan, number) && !started
+    unreserved && plans_release(plan, number) && !plans_reserve(plan, number) && !started
+}
+
+/// Whether the plan withholds shard `number`'s re-reservation: it leaves the re-reservation out and the shard reads
+/// `CensusFull`.
+fn withholds(plan: &Plan, number: u32) -> bool {
+    leaves_out(plan, number) && state_of(plan, number).1 == Some(Blocker::CensusFull)
 }
 
 /// FRESH-FIRST's count and choice on the plan. A refused fresh need withholds the re-reservation of a shard whose
@@ -6390,7 +6393,7 @@ fn a_refused_fresh_need_keeps_a_gone_incumbents_re_reservation() {
 /// FRESH-FIRST and ONE-STATE: a standby start that a counted fresh need's in-flight unit or start credit leaves
 /// unadmitted, and whose entry the tick releases for that need, reads `CensusFull` as a withheld re-reservation does.
 /// With one in-flight unit, or one start in the window, the fresh need of shard 2 takes it, and shard 1's
-/// re-reservation on host 12 is left out and its entry released; shard 1 reads an unreserved standby enrollment
+/// re-reservation is left out and its entry released; shard 1 reads an unreserved standby enrollment
 /// refused `CensusFull`.
 #[test]
 fn a_standby_start_a_charged_fresh_need_leaves_out_reads_census_full() {
@@ -6443,6 +6446,106 @@ fn a_standby_start_the_window_alone_leaves_out_carries_no_blocker() {
     let plan = plan_under(2);
     assert!(withholds(&plan, 1), "{:?}", plan.steps);
     assert_eq!(state_of(&plan, 2), refused);
+}
+
+/// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by a hold that would stop it
+/// with a unit free. Host 12 holds a live attach of shard 2's volume, so no hold stops shard 2's fresh need and its
+/// charge takes the tick's one in-flight unit. Shard 1's candidate needs a new attach, which the operator hold and
+/// the zone host hold each withhold: shard 1's entry is released, the plan's steps are those of the same scene with
+/// a unit free, and shard 1 reads the blocker it has there, none, or `RestartHeld` once its owner's report matches a
+/// held restart. Control: with host 12 attached to shard 1's volume too, neither hold stops shard 1's start, the
+/// charged unit alone leaves it out, and shard 1 reads `CensusFull` ahead of `RestartHeld`.
+#[test]
+fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
+    let attach = |scene: &mut Scene, at: usize| {
+        let live = (scene.shards[at].active).push(EventKind::Attach, host(12), ERA);
+        live.unwrap();
+        bind(&mut scene.shards[at].active, 12);
+    };
+    let units = |units| {
+        bounds_with(|config| {
+            config.population_cap = 1;
+            config.enroll_inflight_max = units;
+        })
+    };
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    for operator in [true, false] {
+        let mut scene = fresh_scene();
+        attach(&mut scene, 1);
+        if operator {
+            scene.listing.zone_hold = true;
+        } else {
+            for n in [14, 15, 17, 19, 20] {
+                scene.verdicts.insert(n, HostEvidence::Unknown);
+            }
+        }
+        let plan = scene.plan_under(&units(1));
+        let holds = plan.holds;
+        assert!(
+            holds.operator == operator && holds.zone_host != operator,
+            "{holds:?}"
+        );
+        assert_eq!(state_of(&plan, 2), refused, "operator {operator}");
+        assert!(
+            leaves_out(&plan, 1),
+            "operator {operator}: {:?}",
+            plan.steps
+        );
+        assert_eq!(state_of(&plan, 1).1, None, "operator {operator}");
+        let free = scene.plan_under(&units(2));
+        assert_eq!(plan.steps, free.steps, "operator {operator}");
+        scene.shards[0].held = true;
+        let plan = scene.plan_under(&units(1));
+        let held = Some(Blocker::RestartHeld);
+        assert_eq!(state_of(&plan, 1).1, held, "operator {operator}");
+        assert_eq!(plan.steps, free.steps, "operator {operator}");
+        attach(&mut scene, 0);
+        let plan = scene.plan_under(&units(1));
+        assert!(
+            withholds(&plan, 1),
+            "operator {operator}: {:?}",
+            state_of(&plan, 1)
+        );
+    }
+}
+
+/// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by the start window that
+/// would stop it with a unit free. The window already holds the start of the attach shard 2's fresh need opens, on
+/// host 12, so its charge takes the tick's one in-flight unit and no credit. With that start filling the window,
+/// shard 1's start, which needs a new attach, waits for the window: its entry is released, it carries no blocker,
+/// and the plan's steps are those of the same scene with a unit free. Controls: with one start left in the window,
+/// or with the full window already holding shard 1's own start, on host 16 beside shard 2's charge, the charged unit
+/// alone leaves shard 1's start out and it reads `CensusFull`; with no start in the window, shard 2's charge takes
+/// the window's one credit and shard 1 reads `CensusFull` for that credit.
+#[test]
+fn a_standby_start_the_window_alone_stops_at_the_in_flight_limit_reads_no_census_full() {
+    let scene = fresh_scene();
+    let start_of = |number: u32, on: u64| ((shard(number), host(on), volume(number)), START);
+    let (fresh, own) = (start_of(2, 12), start_of(1, 16));
+    let plan_under = |starts: &[((Shard, Host, VolumeId), u64)], starts_per_window, units| {
+        let bounds = bounds_with(|config| {
+            config.population_cap = 1;
+            config.attach_starts_per_window = starts_per_window;
+            config.enroll_inflight_max = units;
+        });
+        let starts = starts.iter().copied().collect();
+        plan_at(&scene.observation(), &bounds, START, &starts, false)
+    };
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    let plan = plan_under(&[fresh], 1, 1);
+    assert_eq!(state_of(&plan, 2), refused);
+    assert!(leaves_out(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(state_of(&plan, 1).1, None);
+    assert_eq!(plan.steps, plan_under(&[fresh], 1, 2).steps);
+    for (what, starts, starts_per_window) in [
+        ("one start left", &[fresh][..], 2),
+        ("its own start known", &[fresh, own][..], 2),
+        ("the credit taken", &[][..], 1),
+    ] {
+        let plan = plan_under(starts, starts_per_window, 1);
+        assert!(withholds(&plan, 1), "{what}: {:?}", state_of(&plan, 1));
+        assert_eq!(state_of(&plan, 2), refused, "{what}");
+    }
 }
 
 /// FRESH-FIRST: one charged fresh start marks one left-out standby start, though it took both a start credit and an

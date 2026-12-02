@@ -34,8 +34,6 @@ mod activation_tests;
 mod ahead_tests;
 mod attach;
 #[cfg(test)]
-mod attach_charge_registrant_tests;
-#[cfg(test)]
 mod attach_claim_order_tests;
 #[cfg(test)]
 mod attach_gate_tests;
@@ -187,6 +185,8 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod sealed_bounds_tests;
 #[cfg(test)]
 mod sealed_older_root_tests;
 #[cfg(test)]
