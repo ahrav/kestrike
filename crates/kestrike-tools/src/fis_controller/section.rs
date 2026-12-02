@@ -291,8 +291,8 @@ fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
-/// The whole file at `path`. `close` takes the file once the read has ended, and the read's error
-/// stands ahead of the close's.
+/// The whole file at `path`. `close` takes the file once the read has ended, and a failed close's
+/// error stands in place of the read's.
 pub(super) fn read_closed(
     path: &Path,
     close: impl FnOnce(fs::File) -> io::Result<()>,
@@ -300,8 +300,7 @@ pub(super) fn read_closed(
     let mut file = fs::File::open(path)?;
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
-    let closed = close(file);
+    close(file)?;
     read?;
-    closed?;
     Ok(bytes)
 }

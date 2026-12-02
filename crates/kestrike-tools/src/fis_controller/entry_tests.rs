@@ -160,7 +160,8 @@ fn a_document_is_refused_for_its_nesting_ahead_of_a_later_error_alone() {
     assert!(parsed(&taken).is_ok());
 }
 
-/// The directory opens and its read fails, so its rows show the read's error ahead of the close's.
+/// The directory opens but reading it fails. `input` returns the read error if `close` succeeds
+/// and the close error if `close` fails.
 #[test]
 fn an_input_is_read_only_where_its_read_and_its_close_both_succeed() {
     let failing = |file: fs::File| {
@@ -183,5 +184,6 @@ fn an_input_is_read_only_where_its_read_and_its_close_both_succeed() {
     }
     let unread = refused("IsADirectoryError", "[Errno 21] Is a directory", &scratch.0);
     assert_eq!(input(&scratch.0, close), unread);
-    assert_eq!(input(&scratch.0, failing), unread);
+    let unclosed = refused("OSError", "[Errno 5] Input/output error", &scratch.0);
+    assert_eq!(input(&scratch.0, failing), unclosed);
 }
