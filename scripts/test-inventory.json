@@ -334,6 +334,8 @@
             "bind::tool_tests::a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid",
             "bind::tool_tests::a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no_wait",
             "bind::tool_tests::a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_wait",
+            "bind::tool_tests::a_descriptor_signal_refused_with_eperm_leaves_stop_and_the_drop_the_tools_own_exit",
+            "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
             "bind::uptime_tests::ib_uptime_arithmetic_matches_the_widened_floor_at_every_edge",

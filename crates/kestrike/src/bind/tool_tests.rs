@@ -92,7 +92,15 @@ fn a_released_tool_fails_its_run_with_echild_and_its_drop_neither_signals_nor_wa
             let error = running.run().expect_err("the run of a released tool");
             assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
             let ran = tool::acts();
-            assert_eq!((ran.pid_signals, ran.descriptor_signals), (0, 0), "{ran:?}");
+            assert_eq!(
+                ran,
+                Acts {
+                    pid_signals: 0,
+                    descriptor_signals: 0,
+                    waits: 2,
+                    descriptor_waits: 1,
+                }
+            );
             drop(running);
             assert_eq!(tool::acts(), ran, "the drop acted on a released tool");
         },
@@ -137,6 +145,7 @@ fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() 
                     pid_signals: 0,
                     descriptor_signals: 0,
                     waits: 1,
+                    descriptor_waits: 0,
                 }
             );
             drop(running);
@@ -164,6 +173,7 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
                 pid_signals: 0,
                 descriptor_signals: 1,
                 waits: 1,
+                descriptor_waits: 0,
             };
             assert_eq!(tool::acts(), one_signal, "the drop");
 
@@ -200,6 +210,7 @@ fn since(before: Acts) -> Acts {
         pid_signals: less(now.pid_signals, before.pid_signals),
         descriptor_signals: less(now.descriptor_signals, before.descriptor_signals),
         waits: less(now.waits, before.waits),
+        descriptor_waits: less(now.descriptor_waits, before.descriptor_waits),
     }
 }
 
@@ -215,7 +226,7 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
             let held = spawn_sh("read line");
             let quiet = spawn_sh("exec <&- >&- 2>&-; exec sleep 60");
             let (past_pid, held_pid, quiet_pid) = (past.id(), held.id(), quiet.id());
-            refuse_pidfd_open();
+            refuse(libc::SYS_pidfd_open, libc::ENOSYS);
             let mut stopping = Running::new(past);
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
@@ -246,6 +257,7 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                 pid_signals: 1,
                 descriptor_signals: 0,
                 waits: 3,
+                descriptor_waits: 0,
             };
             assert_eq!(stopped, one_kill, "the stop");
             assert_eq!(after_stop, stopped, "the drop acted on a stopped tool");
@@ -258,6 +270,7 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                     pid_signals: 0,
                     descriptor_signals: 0,
                     waits: 2,
+                    descriptor_waits: 0,
                 },
                 "the run of a tool past its pipes"
             );
@@ -267,6 +280,7 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                     pid_signals: 1,
                     descriptor_signals: 0,
                     waits: 4,
+                    descriptor_waits: 0,
                 },
                 "the drop behind that run"
             );
@@ -275,17 +289,17 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
     );
 }
 
-/// A seccomp filter on this thread, inherited by the threads and processes
-/// it starts, fails each `pidfd_open` with `ENOSYS`.
-fn refuse_pidfd_open() {
+/// `refuse` makes each later invocation of the system call `call` fail with
+/// `errno`.
+fn refuse(call: libc::c_long, errno: libc::c_int) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
         jf: 0,
         k,
     };
-    let number = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
-    let errno = u32::try_from(libc::ENOSYS).expect("an errno");
+    let number = u32::try_from(call).expect("a system call number");
+    let errno = u32::try_from(errno).expect("an errno");
     // The system call's number is the first word of `seccomp_data`.
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
@@ -352,4 +366,166 @@ fn is_child(pid: u32) -> bool {
         "waitid {pid}: {error}"
     );
     false
+}
+
+#[test]
+fn a_descriptor_signal_refused_with_eperm_leaves_stop_and_the_drop_the_tools_own_exit() {
+    exact_child::run(
+        "bind::tool_tests::a_descriptor_signal_refused_with_eperm_leaves_stop_and_the_drop_the_tools_own_exit",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 1");
+            let past_pid = past.id();
+            let before = tool::acts();
+            let mut stopping = Running::new(past);
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            let stopped = since(before);
+            drop(stopping);
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid: past_pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                (stopped.pid_signals, stopped.descriptor_signals),
+                (0, 1),
+                "the stop: {stopped:?}"
+            );
+            assert!(!is_child(past_pid), "the stop left {past_pid} unreaped");
+
+            let quiet = spawn_sh("exec sleep 1");
+            let quiet_pid = quiet.id();
+            let before = tool::acts();
+            drop(Running::new(quiet));
+            assert_eq!(
+                since(before),
+                Acts {
+                    pid_signals: 0,
+                    descriptor_signals: 1,
+                    waits: 2,
+                    descriptor_waits: 1,
+                },
+                "the drop"
+            );
+            assert!(!is_child(quiet_pid), "the drop left {quiet_pid} unreaped");
+        },
+    );
+}
+
+#[test]
+fn a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
+        CHILD_DEADLINE,
+        || {
+            let held = spawn_traced("exec sleep 60");
+            let held_pid = held.id();
+            await_state(held_pid, "sh", 't');
+            let before = tool::acts();
+            drop(Running::new(held));
+            assert_eq!(
+                since(before),
+                Acts {
+                    pid_signals: 0,
+                    descriptor_signals: 1,
+                    waits: 2,
+                    descriptor_waits: 1,
+                },
+                "the drop"
+            );
+            assert!(!is_child(held_pid), "the drop left {held_pid} unreaped");
+
+            let past =
+                spawn_traced("{ read line <&3; head -c 1048577 /dev/zero; } 3<&0 & exec sleep 60");
+            let past_pid = past.id();
+            await_state(past_pid, "sh", 't');
+            let mut stopping = Running::new(past);
+            resume(past_pid);
+            await_state(past_pid, "sleep", 't');
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            drop(stopping);
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid: past_pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert!(!is_child(past_pid), "the stop left {past_pid} unreaped");
+        },
+    );
+}
+
+fn stop_record(error: &std::io::Error) -> Option<Stopped> {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Stopped>())
+        .copied()
+}
+
+fn spawn_traced(script: &str) -> Child {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: the closure runs in the forked child ahead of `exec` and makes
+    // one `ptrace` call, which ignores its PID, `addr` and `data` for
+    // `PTRACE_TRACEME`.
+    unsafe {
+        command.pre_exec(|| {
+            let traced = libc::ptrace(
+                libc::PTRACE_TRACEME,
+                0_i32,
+                std::ptr::null_mut::<libc::c_void>(),
+                std::ptr::null_mut::<libc::c_void>(),
+            );
+            if traced < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn().expect("spawn a traced sh")
+}
+
+fn resume(pid: u32) {
+    let pid = libc::pid_t::try_from(pid).expect("a PID");
+    // SAFETY: `PTRACE_CONT` ignores `addr` and reads a null `data` as
+    // signal 0.
+    let resumed = unsafe {
+        libc::ptrace(
+            libc::PTRACE_CONT,
+            pid,
+            std::ptr::null_mut::<libc::c_void>(),
+            std::ptr::null_mut::<libc::c_void>(),
+        )
+    };
+    assert_eq!(resumed, 0, "{}", std::io::Error::last_os_error());
+}
+
+fn await_state(pid: u32, name: &str, state: char) {
+    let path = format!("/proc/{pid}/stat");
+    let started = Instant::now();
+    loop {
+        let stat = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let (head, tail) = stat.rsplit_once(") ").expect("a stat line");
+        let comm = head.split_once(" (").map(|(_, comm)| comm);
+        if comm == Some(name) && tail.starts_with(state) {
+            return;
+        }
+        assert!(started.elapsed() < RELEASE, "{path}: {stat}");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
