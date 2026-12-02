@@ -120,9 +120,9 @@ fn the_report_writes_its_instance_and_boot_through_escape_default() {
         "{}",
         first(instance, boot)
     );
-    let quoted = first(r#"i\0'1""#, "b");
+    let quoted = first(r#"i\0'1""#, r#"b\1'2"é"#);
     assert!(
-        quoted.starts_with(r#"instance=i\\0\'1\" boot=b address="#),
+        quoted.starts_with(r#"instance=i\\0\'1\" boot=b\\1\'2\"\u{e9} address="#),
         "{quoted}"
     );
 }
