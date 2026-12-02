@@ -444,20 +444,6 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
 pub(crate) type Records = crate::host::renewal::Renewal<'static>;
 
 #[cfg(test)]
-pub(crate) fn plant_shard_value(state: &Path, value: Vec<u8>) {
-    let dir = state.join(STORE_DIR);
-    let owner = std::fs::metadata(&dir).unwrap().uid();
-    let mut store = LocalStore { dir, owner };
-    let key = Key::Shard(Shard::new(SHARD).unwrap());
-    let item = store.read(&key).unwrap().unwrap();
-    let write = Write::Exact {
-        expect: item.version,
-        value,
-    };
-    assert!(matches!(store.write(&key, &write), Outcome::Committed(_)));
-}
-
-#[cfg(test)]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
     pub(crate) records: Option<Records>,

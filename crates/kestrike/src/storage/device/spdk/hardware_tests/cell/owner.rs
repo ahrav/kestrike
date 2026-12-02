@@ -546,9 +546,9 @@ fn replayed<'a, R: CellRig<'a>>(
         Readiness::Live => Some(Replayed::Live),
         Readiness::Loaded => match crate::soak::begin_replay(volume, rig.records()) {
             Err(failure) => Some(Replayed::Terminal(format!("{failure:?}"))),
-            Ok(crate::soak::Replay::Entered) => replayed(rig, volume, out),
-            Ok(crate::soak::Replay::Refused) => refused(),
-            Ok(crate::soak::Replay::WindowClosed) => {
+            Ok(Some(true)) => replayed(rig, volume, out),
+            Ok(Some(false)) => refused(),
+            Ok(None) => {
                 idle(rig, volume, out);
                 None
             }

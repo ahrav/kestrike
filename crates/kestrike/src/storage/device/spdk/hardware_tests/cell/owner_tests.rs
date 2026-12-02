@@ -3676,6 +3676,30 @@ fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failur
     );
 }
 
+/// Writes a slot at the shard record file's offset zero whose digest holds and whose value does not decode as a
+/// shard record, under a version above any the store wrote, so the store's next read of the shard is that value.
+fn plant_undecodable_shard(state: &std::path::Path) {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::FileExt;
+    let (version, value) = (1_u64 << 40, [0xff_u8; 7]);
+    let len = value.len() as u32;
+    let digest = Sha256::new()
+        .chain_update(0_u64.to_be_bytes())
+        .chain_update(version.to_be_bytes())
+        .chain_update(len.to_be_bytes())
+        .chain_update(value)
+        .finalize();
+    let mut slot = Vec::new();
+    slot.extend_from_slice(&version.to_be_bytes());
+    slot.extend_from_slice(&len.to_be_bytes());
+    slot.extend_from_slice(&digest);
+    slot.extend_from_slice(&value);
+    let path = state.join(crate::soak::STORE_DIR).join("shard-1");
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.write_all_at(&slot, 0).unwrap();
+    file.sync_all().unwrap();
+}
+
 #[test]
 fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_refusal() {
     let _gated = crate::storage::gated();
@@ -3687,7 +3711,7 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
     let storages = Storages::default();
     let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
     assert_eq!(first.open, Opened::Cold, "{first:?}");
-    crate::soak::plant_shard_value(&state, vec![0xff; 7]);
+    plant_undecodable_shard(&state);
     let started = std::time::Instant::now();
     let served = super::exercise::serve(
         &mut rig,

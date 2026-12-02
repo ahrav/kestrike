@@ -96,18 +96,9 @@ pub(crate) fn window_open<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
     volume.window_basis() != Some(Basis::Record) || volume.record_window_open()
 }
 
-/// Outcomes of [`begin_replay`]: the volume entered replay, the record window read closed at one of its two samples,
-/// or the volume refused the transition after the last window check passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Replay {
-    Entered,
-    WindowClosed,
-    Refused,
-}
-
-/// `Ok(Replay::WindowClosed)` means a check found the record window closed before or after the label commit; the
-/// label stays committed where the later check reads closed. `Ok(Replay::Refused)` means the volume refused the
-/// transition after the last window check passed.
+/// `Ok(None)` means a check found the record window closed before or after the label commit; the label stays
+/// committed where the later check reads closed. `Ok(Some(true))` means the volume entered replay, and
+/// `Ok(Some(false))` means the volume refused the transition after the last window check passed.
 ///
 /// # Errors
 ///
@@ -117,23 +108,20 @@ pub(crate) enum Replay {
 pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
-) -> Result<Replay, SoakFailure> {
+) -> Result<Option<bool>, SoakFailure> {
     if !window_open(volume) {
-        return Ok(Replay::WindowClosed);
+        return Ok(None);
     }
     if let Some(records) = labeled(volume, records)? {
         commit(volume, records)?;
         #[cfg(test)]
         AT_COMMIT.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
         if !window_open(volume) {
-            return Ok(Replay::WindowClosed);
+            return Ok(None);
         }
     }
     let feed = volume.storage().feed_contract();
-    Ok(match volume.begin_replay(feed, 0) {
-        Ok(_) => Replay::Entered,
-        Err(_) => Replay::Refused,
-    })
+    Ok(Some(volume.begin_replay(feed, 0).is_ok()))
 }
 
 #[cfg(test)]

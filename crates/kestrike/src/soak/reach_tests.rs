@@ -789,7 +789,7 @@ fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until
 
 #[test]
 fn begin_replay_answers_which_sample_refused() {
-    use super::open::{Replay, begin_replay};
+    use super::open::begin_replay;
     const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-replay-answer");
     let device = media(MEDIA);
@@ -799,14 +799,14 @@ fn begin_replay_answers_which_sample_refused() {
         assert!(scene.soak.volume.record_window_open(), "premise: open");
         assert_eq!(
             begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
-            Ok(Replay::Refused),
+            Ok(Some(false)),
             "a live volume refuses the transition behind an open window"
         );
         let planted = Unrenewed::planted();
         scene.now.set(WINDOW);
         assert_eq!(
             begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
-            Ok(Replay::WindowClosed),
+            Ok(None),
             "a closed window answers ahead of the transition"
         );
         drop(planted);
