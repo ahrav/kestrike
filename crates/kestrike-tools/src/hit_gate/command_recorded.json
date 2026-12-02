@@ -1,8 +1,8 @@
 {
  "recorded": {
-  "commit": "e0a6c4ab8c9e208abb040f8e5ba76688ea9ab29e",
-  "python": "3.9.25",
-  "command": "import copy, errno, hashlib, importlib.util, io, json, os, re, stat, subprocess, sys, tempfile\nfrom contextlib import redirect_stderr, redirect_stdout\n\nos.environ[\"COLUMNS\"] = \"1000\"\nsys.argv[0] = \"scripts/hit-gate.py\"\nspec = importlib.util.spec_from_file_location(\"hit_gate\", \"scripts/hit-gate.py\")\ngate = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(gate)\nspec = importlib.util.spec_from_file_location(\"test_hit_gate\", \"scripts/test-hit-gate.py\")\nselftest = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(selftest)\nMAIN, CANDIDATE = selftest.MAIN, selftest.CANDIDATE\nwith open(\"scripts/hardware-profiles.json\", encoding=\"utf-8\") as file:\n    MANIFEST = file.read()\nwith open(\"verification/obligations.json\", encoding=\"utf-8\") as file:\n    CATALOG = json.dumps({\"records\": [{\"id\": record[\"id\"]} for record in json.load(file)[\"records\"]]})\nwith open(\"scripts/hit-gate.py\", \"rb\") as file:\n    JUDGE = hashlib.sha256(file.read()).hexdigest()\n\n\ndef edited(steps):\n    document = json.loads(MANIFEST)\n    for step in steps:\n        *path, last = step[1]\n        place = document\n        for key in path:\n            place = place[key]\n        if step[0] == \"set\":\n            place[last] = copy.deepcopy(step[2])\n        else:\n            del place[last]\n    return document\n\n\nq = [\"qualification\"]\nFILLED = [[\"set\", [\"platforms\", \"x86_64-nitro-ebs\", \"supported\"], False],\n          [\"set\", q + [\"offered_rate\"], selftest.RATE],\n          [\"set\", q + [\"build_environment\"], dict(selftest.BUILD)],\n          [\"set\", q + [\"protocol\"], selftest.filled()[\"qualification\"][\"protocol\"]]]\nFILLED += [[\"delete\", q + [\"workloads\", name, \"blocked\"]] for name in json.loads(MANIFEST)[\"qualification\"][\"workloads\"]]\nFILLED += [[\"set\", q + [\"recovery\", \"n_max\"], 1 << 28], [\"set\", q + [\"preservation\", \"qualified\"], True]]\nexpected = selftest.filled()\nexpected[\"platforms\"][\"x86_64-nitro-ebs\"][\"supported\"] = False\nassert json.dumps(edited(FILLED)) == json.dumps(expected)\nCOUNTS = [[\"set\", q + [\"protocol\", key], value] for key, value in ((\"null_blocks\", 2), (\"blocks\", 2), (\"repeats\", 1))]\nDOCUMENTS = {\n    \"committed\": [],\n    \"filled\": FILLED,\n    \"extra\": [[\"set\", [\"extra\"], {}]],\n    \"counted\": COUNTS,\n    \"counted but blocks\": COUNTS[:1] + COUNTS[2:],\n    \"ceiling\": [[\"set\", q + [\"workloads\", \"request-weighted\", \"p90_ms\"], 1.2]],\n}\nassert json.dumps(edited(DOCUMENTS[\"extra\"])) == json.dumps({**selftest.DOCUMENT, \"extra\": {}})\nTEXTS = {name: json.dumps(edited(steps)) for name, steps in DOCUMENTS.items()}\nrows = {}\n\n\ndef build(top, steps):\n    written = set()\n    for step in steps:\n        kind, name = step[0], os.path.join(top, step[1])\n        if kind == \"dir\":\n            os.mkdir(name, 0o700)\n            os.chmod(name, 0o700)\n        elif kind in (\"file\", \"document\", \"catalog\", \"repeated\"):\n            text = {\"file\": lambda: step[2], \"document\": lambda: TEXTS[step[2]], \"catalog\": lambda: CATALOG,\n                    \"repeated\": lambda: step[2] * step[3]}[kind]()\n            descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n            os.write(descriptor, text.encode())\n            os.fchmod(descriptor, 0o600)\n            os.close(descriptor)\n            if kind != \"file\":\n                written.add(step[1])\n        elif kind == \"link\":\n            os.symlink(step[2].replace(\"{dir}\", top), name)\n        elif kind == \"fifo\":\n            os.mkfifo(name, 0o600)\n            os.chmod(name, 0o600)\n    return written\n\n\ndef tree(top, written):\n    found = []\n    for base, dirs, files in os.walk(top):\n        for entry in sorted(dirs + files):\n            path = os.path.join(base, entry)\n            name = os.path.relpath(path, top)\n            mode = os.lstat(path).st_mode\n            if stat.S_ISLNK(mode):\n                detail = [\"link\", os.readlink(path).replace(top, \"{dir}\")]\n            elif stat.S_ISDIR(mode):\n                detail = [\"dir\", None]\n            elif stat.S_ISFIFO(mode):\n                detail = [\"fifo\", None]\n            elif name in written:\n                detail = [\"file\", None]\n            else:\n                with open(path, \"rb\") as file:\n                    detail = [\"file\", os.fsdecode(file.read()).replace(JUDGE, \"{judge_sha256}\").replace(top, \"{dir}\")]\n            found.append([name] + detail + [stat.S_IMODE(mode)] if detail[0] == \"file\" and name not in written else [name] + detail)\n        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]\n    return sorted(found)\n\n\ndef row(name, args, steps=(), mask=0o022, top_level=None):\n    steps = list(steps)\n    with tempfile.TemporaryDirectory(prefix=\"hit-gate-\") as top:\n        top = os.path.realpath(top)\n        written = build(top, steps)\n        given = [arg.replace(\"{dir}\", top) for arg in args]\n        out, err, raised = io.StringIO(), io.StringIO(), []\n        original = gate.write_receipt\n\n        def write(path, text):\n            try:\n                original(path, text)\n            except OSError as error:\n                raised.append([type(error).__name__, errno.errorcode[error.errno], error.strerror])\n                raise\n\n        gate.write_receipt = write\n        old = os.umask(mask)\n        try:\n            with redirect_stdout(out), redirect_stderr(err):\n                try:\n                    code = gate.main(given)\n                except SystemExit as exit:\n                    code = exit.code\n        finally:\n            os.umask(old)\n            gate.write_receipt = original\n        stderr = err.getvalue().replace(top, \"{dir}\")\n        if raised:\n            stderr = re.sub(r\"/\\.r\\.[A-Za-z0-9_]{8}'\", \"/{sibling}'\", stderr)\n        outcome = {\"args\": args, \"steps\": steps, \"mask\": mask, \"exit\": code,\n                   \"stdout\": out.getvalue().replace(JUDGE, \"{judge_sha256}\").replace(top, \"{dir}\"),\n                   \"stderr\": stderr, \"raised\": raised[0] if raised else None, \"after\": tree(top, written)}\n        rows[name] = outcome\n\n\nM = [\"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}/catalog.json\"]\nFILES = [[\"document\", \"manifest.json\", \"filled\"], [\"catalog\", \"catalog.json\"]]\n\n\ndef on(document):\n    return [[\"document\", \"manifest.json\", document], [\"catalog\", \"catalog.json\"]]\n\n\nREVS = [\"--main\", MAIN, \"--candidate\", CANDIDATE]\nIDLE = [\"--workload\", \"request-weighted\", \"--phase\", \"idle\"]\nPUBLISH = [\"--workload\", \"request-weighted\", \"--phase\", \"publish\"]\nrow(\"help\", [\"-h\"])\nrow(\"help of check\", [\"check\", \"-h\"])\nrow(\"help of schedule\", [\"schedule\", \"--help\"])\nrow(\"help of judge\", [\"judge\", \"-h\"])\nrow(\"help ahead of a refused manifest\", [\"check\", \"--manifest\", \"{dir}\", \"-h\"])\nrow(\"no command word\", [])\nrow(\"an unknown command word\", [\"report\"])\nrow(\"a missing required option of schedule\", [\"schedule\", \"--main\", MAIN])\nrow(\"a missing campaign\", [\"judge\"])\nrow(\"an unrecognized option\", [\"check\", \"--frob\"])\nrow(\"an ambiguous prefix\", [\"schedule\", \"--ma\", MAIN, \"--candidate\", CANDIDATE] + IDLE)\nrow(\"unique prefixes\", [\"schedule\", \"--manifest\", \"{dir}/manifest.json\", \"--obl\", \"{dir}/catalog.json\", \"--mai\", MAIN,\n                        \"--cand\", CANDIDATE, \"--work\", \"request-weighted\", \"--pha\", \"idle\", \"--perm\", \"0\"], FILES)\nrow(\"a share that is no integer over a refused manifest\", [\"schedule\", \"--manifest\", \"{dir}\"] + REVS + IDLE + [\"--permille\", \"x\"])\nrow(\"a share of 4301 digits\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"1\" * 4301], FILES)\nrow(\"a share of 4300 digits\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"1\" * 4300], FILES)\nrow(\"a negative share\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"-30\"], FILES)\nrow(\"a share of 30 digits\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"1\" + \"0\" * 29], FILES)\nrow(\"a negative share of an Arabic-Indic digit\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"-\\u0665\"], FILES)\nrow(\"a share with a sign, an underscore and spaces\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \" +1_00 \"], FILES)\nrow(\"a share with leading zeros\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"0025\"], FILES)\nrow(\"a share of minus zero\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"-0\"], FILES)\nrow(\"a share of Arabic-Indic digits\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"\\u0662\\u0665\"], FILES)\nrow(\"a manifest that is a directory, with a catalog that is one\", [\"check\", \"--manifest\", \"{dir}\", \"--obligations\", \"{dir}\"])\nrow(\"an absent manifest\", [\"check\", \"--manifest\", \"{dir}/absent\"])\nrow(\"a manifest the lane refuses\", [\"check\"] + M, on(\"extra\"))\nrow(\"a catalog that is a directory\", [\"check\", \"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}\"], FILES)\nrow(\"a catalog that is no JSON\", [\"check\"] + M, [[\"document\", \"manifest.json\", \"filled\"], [\"file\", \"catalog.json\", \"{\"]])\nrow(\"check over the committed manifest in place\", [\"check\"])\nrow(\"check over the filled manifest\", [\"check\"] + M, FILES)\nrow(\"schedule over the committed manifest in place\", [\"schedule\"] + REVS + IDLE)\nrow(\"undeclared counts\", [\"schedule\"] + M + REVS + IDLE, on(\"committed\"))\nrow(\"declared counts\", [\"schedule\"] + M + REVS + IDLE, on(\"counted\"))\nrow(\"one undeclared count\", [\"schedule\"] + M + REVS + IDLE, on(\"counted but blocks\"))\nrow(\"the schedule of the filled manifest\", [\"schedule\"] + M + REVS + IDLE, FILES)\nrow(\"equal revisions\", [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", MAIN] + IDLE, FILES)\nrow(\"an empty candidate\", [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", \"\"] + IDLE, FILES)\nrow(\"an undeclared cell\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"30\"], FILES)\nrow(\"a declared publish cell\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"100\"], FILES)\nrow(\"an undeclared cell ahead of equal revisions and undeclared counts\",\n    [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", MAIN] + PUBLISH + [\"--permille\", \"30\"], on(\"committed\"))\nrow(\"equal revisions ahead of undeclared counts\", [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", MAIN] + IDLE,\n    on(\"committed\"))\nrow(\"a main revision that is no UTF-8\", [\"schedule\"] + M + [\"--main\", \"a\\udcff\", \"--candidate\", CANDIDATE] + IDLE, FILES)\nrow(\"a refused check ahead of an undeclared cell\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"30\"], on(\"ceiling\"))\nC1 = json.dumps({\"campaign\": \"c1\", \"runs\": [], \"safety\": {**selftest.SAFETY, \"budget_usd\": 10 ** 400}})\nEMPTY = json.dumps({\"campaign\": \"c1\", \"runs\": []})\nJ = [\"judge\", \"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}/catalog.json\", \"--campaign\",\n     \"{dir}/campaign.json\"]\nCOMMITTED = on(\"committed\")\nrow(\"judge over the committed manifest in place\", [\"judge\", \"--campaign\", \"{dir}/campaign.json\"],\n    [[\"file\", \"campaign.json\", C1]])\nfor name, step in ((\"an open brace\", [\"file\", \"campaign.json\", \"{\"]), (\"an empty list\", [\"file\", \"campaign.json\", \"[]\"]),\n                   (\"100000 open brackets\", [\"repeated\", \"campaign.json\", \"[\", 100_000]),\n                   (\"a run whose block is true\",\n                    [\"file\", \"campaign.json\", json.dumps({\"campaign\": \"c1\", \"runs\": [{\"block\": True}]})])):\n    row(f\"a campaign of {name} over the committed manifest in place\", [\"judge\", \"--campaign\", \"{dir}/campaign.json\"],\n        [step])\nrow(\"a campaign that is a FIFO\", J, COMMITTED + [[\"fifo\", \"campaign.json\"]])\nrow(\"an absent campaign\", J, COMMITTED)\nfor mask in (0o022, 0o002):\n    row(f\"a receipt over an earlier one under the mask {mask:03o}\", J + [\"--output\", \"{dir}/receipt.json\"],\n        COMMITTED + [[\"file\", \"campaign.json\", EMPTY], [\"file\", \"receipt.json\", \"an earlier receipt\\n\"]], mask)\nrow(\"an output that is a link\", J + [\"--output\", \"{dir}/receipt.json\"],\n    COMMITTED + [[\"file\", \"campaign.json\", EMPTY], [\"file\", \"target\", \"kept\\n\"], [\"link\", \"receipt.json\", \"{dir}/target\"]])\nrow(\"an output under an absent directory\", J + [\"--output\", \"{dir}/no/r\"], COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"an output with a parent step\", J + [\"--output\", \"{dir}/no/../receipt.json\"],\n    COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"an empty output\", J + [\"--output\", \"\"], COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"a receipt on standard output\", J, COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"a refused campaign ahead of a refused output\", J + [\"--output\", \"{dir}/no/../receipt.json\"],\n    COMMITTED + [[\"file\", \"campaign.json\", \"[]\"]])\nrow(\"a refused catalog in judge\", [\"judge\", \"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}\", \"--campaign\",\n                                   \"{dir}/campaign.json\"],\n    [[\"document\", \"manifest.json\", \"committed\"], [\"file\", \"campaign.json\", \"[]\"]])\nhead = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, text=True, check=True).stdout.strip()\ndocument = {\n    \"recorded\": {\"commit\": head, \"python\": sys.version.split()[0], \"command\": sys.argv[1] if len(sys.argv) > 1 else None,\n                 \"judge_sha256\": JUDGE},\n    \"edits\": [[\"hit-gate.py \", \"hit-gate \"], [\"hit-gate.py:\", \"hit-gate:\"]],\n    \"inputs\": {\"manifest\": MANIFEST, \"catalog\": CATALOG},\n    \"documents\": {name: {\"steps\": steps, \"sha256\": hashlib.sha256(TEXTS[name].encode()).hexdigest()}\n                  for name, steps in DOCUMENTS.items()},\n    \"rows\": rows,\n}\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")",
+  "commit": "81b4bb839caefa28fceb242cb6c8c2536642682e",
+  "release": "3.9.25",
+  "command": "import copy, errno, hashlib, importlib.util, io, json, os, re, stat, subprocess, sys, tempfile\nfrom contextlib import redirect_stderr, redirect_stdout\n\nos.environ[\"COLUMNS\"] = \"1000\"\nsys.argv[0] = \"scripts/hit-gate.py\"\nspec = importlib.util.spec_from_file_location(\"hit_gate\", \"scripts/hit-gate.py\")\ngate = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(gate)\nspec = importlib.util.spec_from_file_location(\"test_hit_gate\", \"scripts/test-hit-gate.py\")\nselftest = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(selftest)\nMAIN, CANDIDATE = selftest.MAIN, selftest.CANDIDATE\nwith open(\"scripts/hardware-profiles.json\", encoding=\"utf-8\") as file:\n    MANIFEST = file.read()\nwith open(\"verification/obligations.json\", encoding=\"utf-8\") as file:\n    CATALOG = json.dumps({\"records\": [{\"id\": record[\"id\"]} for record in json.load(file)[\"records\"]]})\nwith open(\"scripts/hit-gate.py\", \"rb\") as file:\n    JUDGE = hashlib.sha256(file.read()).hexdigest()\n\n\ndef edited(steps):\n    document = json.loads(MANIFEST)\n    for step in steps:\n        *path, last = step[1]\n        place = document\n        for key in path:\n            place = place[key]\n        if step[0] == \"set\":\n            place[last] = copy.deepcopy(step[2])\n        else:\n            del place[last]\n    return document\n\n\nq = [\"qualification\"]\nFILLED = [[\"set\", [\"platforms\", \"x86_64-nitro-ebs\", \"supported\"], False],\n          [\"set\", q + [\"offered_rate\"], selftest.RATE],\n          [\"set\", q + [\"build_environment\"], dict(selftest.BUILD)],\n          [\"set\", q + [\"protocol\"], selftest.filled()[\"qualification\"][\"protocol\"]]]\nFILLED += [[\"delete\", q + [\"workloads\", name, \"blocked\"]] for name in json.loads(MANIFEST)[\"qualification\"][\"workloads\"]]\nFILLED += [[\"set\", q + [\"recovery\", \"n_max\"], 1 << 28], [\"set\", q + [\"preservation\", \"qualified\"], True]]\nexpected = selftest.filled()\nexpected[\"platforms\"][\"x86_64-nitro-ebs\"][\"supported\"] = False\nassert json.dumps(edited(FILLED)) == json.dumps(expected)\nCOUNTS = [[\"set\", q + [\"protocol\", key], value] for key, value in ((\"null_blocks\", 2), (\"blocks\", 2), (\"repeats\", 1))]\nDOCUMENTS = {\n    \"committed\": [],\n    \"filled\": FILLED,\n    \"extra\": [[\"set\", [\"extra\"], {}]],\n    \"counted\": COUNTS,\n    \"counted but blocks\": COUNTS[:1] + COUNTS[2:],\n    \"counted but null blocks\": COUNTS[1:],\n    \"counted but repeats\": COUNTS[:2],\n    \"surrogate\": COUNTS + [[\"set\", q + [\"workloads\", \"\\udcff\"],\n                            json.loads(MANIFEST)[\"qualification\"][\"workloads\"][\"large-object\"]]],\n    \"ceiling\": [[\"set\", q + [\"workloads\", \"request-weighted\", \"p90_ms\"], 1.2]],\n}\nassert json.dumps(edited(DOCUMENTS[\"extra\"])) == json.dumps({**selftest.DOCUMENT, \"extra\": {}})\nTEXTS = {name: json.dumps(edited(steps)) for name, steps in DOCUMENTS.items()}\nrows = {}\n\n\ndef build(top, steps):\n    written = set()\n    for step in steps:\n        kind, name = step[0], os.path.join(top, step[1])\n        if kind == \"dir\":\n            os.mkdir(name, 0o700)\n            os.chmod(name, 0o700)\n        elif kind in (\"file\", \"document\", \"catalog\", \"repeated\", \"utf-16\"):\n            text = {\"file\": lambda: step[2], \"document\": lambda: TEXTS[step[2]], \"catalog\": lambda: CATALOG,\n                    \"repeated\": lambda: step[2] * step[3], \"utf-16\": lambda: step[2]}[kind]()\n            descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n            os.write(descriptor, text.encode(\"utf-16\") if kind == \"utf-16\" else text.encode())\n            os.fchmod(descriptor, 0o600)\n            os.close(descriptor)\n            if kind != \"file\":\n                written.add(step[1])\n        elif kind == \"link\":\n            os.symlink(step[2].replace(\"{dir}\", top), name)\n        elif kind == \"fifo\":\n            os.mkfifo(name, 0o600)\n            os.chmod(name, 0o600)\n    return written\n\n\ndef tree(top, written):\n    found = []\n    for base, dirs, files in os.walk(top):\n        for entry in sorted(dirs + files):\n            path = os.path.join(base, entry)\n            name = os.path.relpath(path, top)\n            mode = os.lstat(path).st_mode\n            if stat.S_ISLNK(mode):\n                detail = [\"link\", os.readlink(path).replace(top, \"{dir}\")]\n            elif stat.S_ISDIR(mode):\n                detail = [\"dir\", None]\n            elif stat.S_ISFIFO(mode):\n                detail = [\"fifo\", None]\n            elif name in written:\n                detail = [\"file\", None]\n            else:\n                with open(path, \"rb\") as file:\n                    detail = [\"file\", os.fsdecode(file.read()).replace(JUDGE, \"{judge_sha256}\").replace(top, \"{dir}\")]\n            found.append([name] + detail + [stat.S_IMODE(mode)] if detail[0] == \"file\" and name not in written else [name] + detail)\n        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]\n    return sorted(found)\n\n\ndef row(name, args, steps=(), mask=0o022, top_level=None):\n    steps = list(steps)\n    with tempfile.TemporaryDirectory(prefix=\"hit-gate-\") as top:\n        top = os.path.realpath(top)\n        written = build(top, steps)\n        given = [arg.replace(\"{dir}\", top) for arg in args]\n        out, err, raised = io.StringIO(), io.StringIO(), []\n        original = gate.write_receipt\n\n        def write(path, text):\n            try:\n                original(path, text)\n            except OSError as error:\n                raised.append([type(error).__name__, errno.errorcode[error.errno], error.strerror])\n                raise\n\n        gate.write_receipt = write\n        old = os.umask(mask)\n        try:\n            with redirect_stdout(out), redirect_stderr(err):\n                try:\n                    code = gate.main(given)\n                except SystemExit as exit:\n                    code = exit.code\n        finally:\n            os.umask(old)\n            gate.write_receipt = original\n        stderr = err.getvalue().replace(top, \"{dir}\")\n        if raised:\n            stderr = re.sub(r\"/\\.r\\.[A-Za-z0-9_]{8}'\", \"/{sibling}'\", stderr)\n        outcome = {\"args\": args, \"steps\": steps, \"mask\": mask, \"exit\": code,\n                   \"stdout\": out.getvalue().replace(JUDGE, \"{judge_sha256}\").replace(top, \"{dir}\"),\n                   \"stderr\": stderr, \"raised\": raised[0] if raised else None, \"after\": tree(top, written)}\n        rows[name] = outcome\n\n\nM = [\"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}/catalog.json\"]\nFILES = [[\"document\", \"manifest.json\", \"filled\"], [\"catalog\", \"catalog.json\"]]\n\n\ndef on(document):\n    return [[\"document\", \"manifest.json\", document], [\"catalog\", \"catalog.json\"]]\n\n\nREVS = [\"--main\", MAIN, \"--candidate\", CANDIDATE]\nIDLE = [\"--workload\", \"request-weighted\", \"--phase\", \"idle\"]\nPUBLISH = [\"--workload\", \"request-weighted\", \"--phase\", \"publish\"]\nrow(\"help\", [\"-h\"])\nrow(\"help of check\", [\"check\", \"-h\"])\nrow(\"help of schedule\", [\"schedule\", \"--help\"])\nrow(\"help of judge\", [\"judge\", \"-h\"])\nrow(\"help ahead of a refused manifest\", [\"check\", \"--manifest\", \"{dir}\", \"-h\"])\nrow(\"no command word\", [])\nrow(\"an unknown command word\", [\"report\"])\nrow(\"a missing required option of schedule\", [\"schedule\", \"--main\", MAIN])\nrow(\"a missing campaign\", [\"judge\"])\nrow(\"an unrecognized option\", [\"check\", \"--frob\"])\nrow(\"an ambiguous prefix\", [\"schedule\", \"--ma\", MAIN, \"--candidate\", CANDIDATE] + IDLE)\nrow(\"unique prefixes\", [\"schedule\", \"--manifest\", \"{dir}/manifest.json\", \"--obl\", \"{dir}/catalog.json\", \"--mai\", MAIN,\n                        \"--cand\", CANDIDATE, \"--work\", \"request-weighted\", \"--pha\", \"idle\", \"--perm\", \"0\"], FILES)\nrow(\"a share that is no integer over a refused manifest\", [\"schedule\", \"--manifest\", \"{dir}\"] + REVS + IDLE + [\"--permille\", \"x\"])\nrow(\"a share of zero over a refused manifest\", [\"schedule\", \"--manifest\", \"{dir}\"] + REVS + IDLE + [\"--permille\", \"0\"])\nrow(\"check over a manifest that is a directory\", [\"check\", \"--manifest\", \"{dir}\"])\nrow(\"a share of 4301 digits\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"1\" * 4301], FILES)\nrow(\"a share of 4300 digits\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"1\" * 4300], FILES)\nrow(\"a negative share\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"-30\"], FILES)\nrow(\"a share of 30 digits\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"1\" + \"0\" * 29], FILES)\nrow(\"a negative share of an Arabic-Indic digit\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"-\\u0665\"], FILES)\nrow(\"a share with a sign, an underscore and spaces\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \" +1_00 \"], FILES)\nrow(\"a share with leading zeros\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"0025\"], FILES)\nrow(\"a share of minus zero\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"-0\"], FILES)\nrow(\"a share of Arabic-Indic digits\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"\\u0662\\u0665\"], FILES)\nrow(\"a manifest that is a directory, with a catalog that is one\", [\"check\", \"--manifest\", \"{dir}\", \"--obligations\", \"{dir}\"])\nrow(\"an absent manifest\", [\"check\", \"--manifest\", \"{dir}/absent\"])\nrow(\"a manifest the lane refuses\", [\"check\"] + M, on(\"extra\"))\nrow(\"a catalog that is a directory\", [\"check\", \"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}\"], FILES)\nrow(\"a catalog that is no JSON\", [\"check\"] + M, [[\"document\", \"manifest.json\", \"filled\"], [\"file\", \"catalog.json\", \"{\"]])\nrow(\"check over the committed manifest in place\", [\"check\"])\nrow(\"check over the filled manifest\", [\"check\"] + M, FILES)\nrow(\"schedule over the committed manifest in place\", [\"schedule\"] + REVS + IDLE)\nrow(\"undeclared counts\", [\"schedule\"] + M + REVS + IDLE, on(\"committed\"))\nrow(\"declared counts\", [\"schedule\"] + M + REVS + IDLE, on(\"counted\"))\nrow(\"one undeclared count\", [\"schedule\"] + M + REVS + IDLE, on(\"counted but blocks\"))\nrow(\"undeclared null blocks alone\", [\"schedule\"] + M + REVS + IDLE, on(\"counted but null blocks\"))\nrow(\"undeclared repeats alone\", [\"schedule\"] + M + REVS + IDLE, on(\"counted but repeats\"))\nrow(\"an undeclared cell over the committed manifest\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"30\"],\n    on(\"committed\"))\nrow(\"a declared workload that is a lone surrogate\", [\"schedule\"] + M + REVS + [\"--workload\", \"\\udcff\", \"--phase\", \"idle\"],\n    on(\"surrogate\"))\nrow(\"a workload of an unassigned code point\", [\"schedule\"] + M + REVS + [\"--workload\", \"\\u0378\", \"--phase\", \"idle\"], FILES)\nrow(\"a share of an unassigned code point\", [\"schedule\"] + M + REVS + IDLE + [\"--permille\", \"\\u0378\"], FILES)\nrow(\"the schedule of the filled manifest\", [\"schedule\"] + M + REVS + IDLE, FILES)\nrow(\"equal revisions\", [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", MAIN] + IDLE, FILES)\nrow(\"an empty candidate\", [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", \"\"] + IDLE, FILES)\nrow(\"an undeclared cell\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"30\"], FILES)\nrow(\"a declared publish cell\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"100\"], FILES)\nrow(\"an undeclared cell ahead of equal revisions and undeclared counts\",\n    [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", MAIN] + PUBLISH + [\"--permille\", \"30\"], on(\"committed\"))\nrow(\"equal revisions ahead of undeclared counts\", [\"schedule\"] + M + [\"--main\", MAIN, \"--candidate\", MAIN] + IDLE,\n    on(\"committed\"))\nrow(\"a main revision that is no UTF-8\", [\"schedule\"] + M + [\"--main\", \"a\\udcff\", \"--candidate\", CANDIDATE] + IDLE, FILES)\nrow(\"a refused check ahead of an undeclared cell\", [\"schedule\"] + M + REVS + PUBLISH + [\"--permille\", \"30\"], on(\"ceiling\"))\nC1 = json.dumps({\"campaign\": \"c1\", \"runs\": [], \"safety\": {**selftest.SAFETY, \"budget_usd\": 10 ** 400}})\nEMPTY = json.dumps({\"campaign\": \"c1\", \"runs\": []})\nJ = [\"judge\", \"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}/catalog.json\", \"--campaign\",\n     \"{dir}/campaign.json\"]\nCOMMITTED = on(\"committed\")\nrow(\"judge over the committed manifest in place\", [\"judge\", \"--campaign\", \"{dir}/campaign.json\"],\n    [[\"file\", \"campaign.json\", C1]])\nfor name, step in ((\"an open brace\", [\"file\", \"campaign.json\", \"{\"]), (\"an empty list\", [\"file\", \"campaign.json\", \"[]\"]),\n                   (\"100000 open brackets\", [\"repeated\", \"campaign.json\", \"[\", 100_000]),\n                   (\"a run whose block is true\",\n                    [\"file\", \"campaign.json\", json.dumps({\"campaign\": \"c1\", \"runs\": [{\"block\": True}]})])):\n    row(f\"a campaign of {name} over the committed manifest in place\", [\"judge\", \"--campaign\", \"{dir}/campaign.json\"],\n        [step])\nrow(\"a campaign in UTF-16\", J, COMMITTED + [[\"utf-16\", \"campaign.json\", EMPTY]])\nrow(\"a campaign nested 995 levels\", J,\n    COMMITTED + [[\"file\", \"campaign.json\", '{\"campaign\": \"c1\", \"runs\": [], \"note\": ' + \"[\" * 995 + \"]\" * 995 + \"}\"]])\nrow(\"a campaign that is a FIFO\", J, COMMITTED + [[\"fifo\", \"campaign.json\"]])\nrow(\"an absent campaign\", J, COMMITTED)\nfor mask in (0o022, 0o002):\n    row(f\"a receipt over an earlier one under the mask {mask:03o}\", J + [\"--output\", \"{dir}/receipt.json\"],\n        COMMITTED + [[\"file\", \"campaign.json\", EMPTY], [\"file\", \"receipt.json\", \"an earlier receipt\\n\"]], mask)\nrow(\"an output that is a link\", J + [\"--output\", \"{dir}/receipt.json\"],\n    COMMITTED + [[\"file\", \"campaign.json\", EMPTY], [\"file\", \"target\", \"kept\\n\"], [\"link\", \"receipt.json\", \"{dir}/target\"]])\nrow(\"an output under an absent directory\", J + [\"--output\", \"{dir}/no/r\"], COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"an output with a parent step\", J + [\"--output\", \"{dir}/no/../receipt.json\"],\n    COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"an empty output\", J + [\"--output\", \"\"], COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"a receipt on standard output\", J, COMMITTED + [[\"file\", \"campaign.json\", EMPTY]])\nrow(\"a refused campaign ahead of a refused output\", J + [\"--output\", \"{dir}/no/../receipt.json\"],\n    COMMITTED + [[\"file\", \"campaign.json\", \"[]\"]])\nrow(\"a refused catalog in judge\", [\"judge\", \"--manifest\", \"{dir}/manifest.json\", \"--obligations\", \"{dir}\", \"--campaign\",\n                                   \"{dir}/campaign.json\"],\n    [[\"document\", \"manifest.json\", \"committed\"], [\"file\", \"campaign.json\", \"[]\"]])\nhead = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, text=True, check=True).stdout.strip()\ndocument = {\n    \"recorded\": {\"commit\": head, \"release\": sys.version.split()[0], \"command\": sys.argv[1] if len(sys.argv) > 1 else None,\n                 \"judge_sha256\": JUDGE},\n    \"edits\": [[\"hit-gate.py \", \"hit-gate \"], [\"hit-gate.py:\", \"hit-gate:\"]],\n    \"inputs\": {\"manifest\": MANIFEST, \"catalog\": CATALOG},\n    \"documents\": {name: {\"steps\": steps, \"sha256\": hashlib.sha256(TEXTS[name].encode()).hexdigest()}\n                  for name, steps in DOCUMENTS.items()},\n    \"rows\": rows,\n}\nsys.stdout.write(json.dumps(document, indent=1) + \"\\n\")",
   "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974"
  },
  "edits": [
@@ -179,6 +179,122 @@
     ]
    ],
    "sha256": "4b858003fb3765f950c47e2f61d49c781df15d84bcac870b1e3d690afef67009"
+  },
+  "counted but null blocks": {
+   "steps": [
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "blocks"
+     ],
+     2
+    ],
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "repeats"
+     ],
+     1
+    ]
+   ],
+   "sha256": "8788ef15bbdf621c0918c2276ee2357c9161434419df7e7420ad47c9bf7172a7"
+  },
+  "counted but repeats": {
+   "steps": [
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "null_blocks"
+     ],
+     2
+    ],
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "blocks"
+     ],
+     2
+    ]
+   ],
+   "sha256": "7382260303dcebbd12e19fada6d4d4ab312eb3f2b75541c59d1a045ed71f92dd"
+  },
+  "surrogate": {
+   "steps": [
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "null_blocks"
+     ],
+     2
+    ],
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "blocks"
+     ],
+     2
+    ],
+    [
+     "set",
+     [
+      "qualification",
+      "protocol",
+      "repeats"
+     ],
+     1
+    ],
+    [
+     "set",
+     [
+      "qualification",
+      "workloads",
+      "\udcff"
+     ],
+     {
+      "records": [
+       [
+        8192,
+        48
+       ],
+       [
+        15743,
+        48
+       ],
+       [
+        241011,
+        48
+       ],
+       [
+        8076,
+        0
+       ]
+      ],
+      "weights": [
+       0,
+       0,
+       1,
+       0
+      ],
+      "large_object": true,
+      "p90_ms": 1.0,
+      "p99_ms": 5.0,
+      "blocked": "the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared"
+     }
+    ]
+   ],
+   "sha256": "a24f664ceca615b99883524edba812222cd87209a33c6bbe75018d711c54fe00"
   },
   "ceiling": {
    "steps": [
@@ -412,6 +528,44 @@
    "exit": 2,
    "stdout": "",
    "stderr": "usage: hit-gate.py schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] --main MAIN --candidate CANDIDATE --workload WORKLOAD --phase PHASE [--permille PERMILLE]\nhit-gate.py schedule: error: argument --permille: invalid int value: 'x'\n",
+   "raised": null,
+   "after": []
+  },
+  "a share of zero over a refused manifest": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "request-weighted",
+    "--phase",
+    "idle",
+    "--permille",
+    "0"
+   ],
+   "steps": [],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: manifest '{dir}' is not a regular file\n",
+   "raised": null,
+   "after": []
+  },
+  "check over a manifest that is a directory": {
+   "args": [
+    "check",
+    "--manifest",
+    "{dir}"
+   ],
+   "steps": [],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: manifest '{dir}' is not a regular file\n",
    "raised": null,
    "after": []
   },
@@ -1185,6 +1339,280 @@
     ]
    ]
   },
+  "undeclared null blocks alone": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "request-weighted",
+    "--phase",
+    "idle"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "counted but null blocks"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: the protocol declares no block or repeat counts\n",
+   "raised": null,
+   "after": [
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
+  "undeclared repeats alone": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "request-weighted",
+    "--phase",
+    "idle"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "counted but repeats"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: the protocol declares no block or repeat counts\n",
+   "raised": null,
+   "after": [
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
+  "an undeclared cell over the committed manifest": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "request-weighted",
+    "--phase",
+    "publish",
+    "--permille",
+    "30"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "committed"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: the qualification declares no cell ('request-weighted', 'publish', 30)\n",
+   "raised": null,
+   "after": [
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
+  "a declared workload that is a lone surrogate": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "\udcff",
+    "--phase",
+    "idle"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "surrogate"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "{\"campaign\": \"hit-gate-2af21a65806ef5db\", \"seed\": 3094564917205726683}\n",
+   "stderr": "hit-gate: refused: 'utf-8' codec can't encode character '\\udcff' in position 20: surrogates not allowed\n",
+   "raised": null,
+   "after": [
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
+  "a workload of an unassigned code point": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "\u0378",
+    "--phase",
+    "idle"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "filled"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: the qualification declares no cell ('\\u0378', 'idle', 0)\n",
+   "raised": null,
+   "after": [
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
+  "a share of an unassigned code point": {
+   "args": [
+    "schedule",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--main",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--candidate",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--workload",
+    "request-weighted",
+    "--phase",
+    "idle",
+    "--permille",
+    "\u0378"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "filled"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: hit-gate.py schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] --main MAIN --candidate CANDIDATE --workload WORKLOAD --phase PHASE [--permille PERMILLE]\nhit-gate.py schedule: error: argument --permille: invalid int value: '\\u0378'\n",
+   "raised": null,
+   "after": [
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
   "the schedule of the filled manifest": {
    "args": [
     "schedule",
@@ -1730,6 +2158,105 @@
      "file",
      "{\"campaign\": \"c1\", \"runs\": [{\"block\": true}]}",
      384
+    ]
+   ]
+  },
+  "a campaign in UTF-16": {
+   "args": [
+    "judge",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--campaign",
+    "{dir}/campaign.json"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "committed"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ],
+    [
+     "utf-16",
+     "campaign.json",
+     "{\"campaign\": \"c1\", \"runs\": []}"
+    ]
+   ],
+   "mask": 18,
+   "exit": 1,
+   "stdout": "{\n \"campaign\": \"c1\",\n \"campaign_sha256\": \"d6846e7bb51dec606ba2622399d02031ff16e6dd96b2171be653e4055a6ff609\",\n \"candidate\": null,\n \"cells\": {\n  \"large-object/idle/0\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"large-object/publish/100\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"large-object/publish/25\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"large-object/publish/50\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"large-object/scan/0\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"large-object/takeover/0\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"request-weighted/idle/0\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"request-weighted/publish/100\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"request-weighted/publish/25\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"request-weighted/publish/50\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"request-weighted/scan/0\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  },\n  \"request-weighted/takeover/0\": {\n   \"reasons\": [\n    \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n    \"no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval\"\n   ],\n   \"verdict\": \"inconclusive\"\n  }\n },\n \"envelope\": {\n  \"section\": \"hit-gate\",\n  \"version\": 1\n },\n \"handoff\": {\n  \"obligation\": \"takeover-history-suffix-damage-qualification-failure\",\n  \"reason\": \"warm takeover stays closed to production: the warm load refuses a whole slot for one damaged certified suffix block, which fails fault-local retention of S; it reopens when the load installs the entries a damaged suffix history leaves, or when the parent specification accepts whole-load refusal as the suffix damage bound, a decision of the preservation qualification frontier beside the END provider contract\"\n },\n \"judge_sha256\": \"{judge_sha256}\",\n \"main\": null,\n \"manifest_sha256\": \"42bc714d043def61d34f8ec0c3d3fa6b9d53483fe8ea36dd5269cc90ae76a377\",\n \"open\": [\n  \"platform row x86_64-nitro-ebs is unsupported\",\n  \"workload request-weighted is blocked: the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n  \"workload large-object is blocked: the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\",\n  \"phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\",\n  \"phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval\",\n  \"phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval\",\n  \"the workload manifest declares no offered_rate\",\n  \"the qualification declares no build_environment, so no build profile is pinned\",\n  \"the protocol declares no null_blocks\",\n  \"the protocol declares no blocks\",\n  \"the protocol declares no repeats\",\n  \"the protocol declares no requests\",\n  \"the protocol declares no max_lag_us\",\n  \"the protocol declares no position_hits\",\n  \"the protocol declares no max_non_hits\",\n  \"the protocol declares no band_coverage\",\n  \"the protocol declares no p90 tolerance\",\n  \"the protocol declares no p99 tolerance\",\n  \"the recovery manifest declares no n_max\",\n  \"recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path\",\n  \"preservation takeover-history-suffix-damage-qualification-failure is unqualified: warm takeover stays closed to production: the warm load refuses a whole slot for one damaged certified suffix block, which fails fault-local retention of S; it reopens when the load installs the entries a damaged suffix history leaves, or when the parent specification accepts whole-load refusal as the suffix damage bound, a decision of the preservation qualification frontier beside the END provider contract\"\n ],\n \"pacing\": {\n  \"permille\": null,\n  \"reason\": \"no hit-gate verdict at 100 permille\",\n  \"verdict\": \"inconclusive\"\n },\n \"reasons\": [\n  \"no distinct main and candidate revisions\",\n  \"the campaign records no safety manifest\"\n ],\n \"recovery\": {\n  \"reasons\": [\n   \"no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path\"\n  ],\n  \"verdict\": \"inconclusive\"\n },\n \"seed\": null,\n \"verdict\": \"handoff\"\n}\n",
+   "stderr": "",
+   "raised": null,
+   "after": [
+    [
+     "campaign.json",
+     "file",
+     null
+    ],
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
+    ]
+   ]
+  },
+  "a campaign nested 995 levels": {
+   "args": [
+    "judge",
+    "--manifest",
+    "{dir}/manifest.json",
+    "--obligations",
+    "{dir}/catalog.json",
+    "--campaign",
+    "{dir}/campaign.json"
+   ],
+   "steps": [
+    [
+     "document",
+     "manifest.json",
+     "committed"
+    ],
+    [
+     "catalog",
+     "catalog.json"
+    ],
+    [
+     "file",
+     "campaign.json",
+     "{\"campaign\": \"c1\", \"runs\": [], \"note\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"
+    ]
+   ],
+   "mask": 18,
+   "exit": 2,
+   "stdout": "",
+   "stderr": "hit-gate: refused: campaign {dir}/campaign.json is not JSON: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n",
+   "raised": null,
+   "after": [
+    [
+     "campaign.json",
+     "file",
+     "{\"campaign\": \"c1\", \"runs\": [], \"note\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+     384
+    ],
+    [
+     "catalog.json",
+     "file",
+     null
+    ],
+    [
+     "manifest.json",
+     "file",
+     null
     ]
    ]
   },

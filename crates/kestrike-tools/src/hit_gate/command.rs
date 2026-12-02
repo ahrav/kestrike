@@ -129,8 +129,9 @@ fn word(
     }
 }
 
-/// `run` runs [`command`] for `args`, the arguments behind the program's name, with the checkout's top
-/// `top` and the process's standard output and standard error.
+/// `run` parses `args`, the arguments behind the program's name, reads the files they name under the
+/// checkout's top `top`, and leaves the command's outcome on the process's standard output and standard
+/// error and in the exit it returns; `judge` writes its receipt to the file a non-empty `--output` names.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     command(
         top,
@@ -257,23 +258,23 @@ fn scheduled(
         )));
     };
     let protocol = section(q, "protocol", "qualification")?;
-    let keys = ["null_blocks", "blocks", "repeats"];
-    for key in keys {
-        if matches!(
-            member(protocol, key, "qualification.protocol")?,
-            Value::Null
-        ) {
-            return Err(Refusal::refused(Text::from(
-                "the protocol declares no block or repeat counts",
-            )));
-        }
+    let [null_blocks, blocks, repeats] = ["null_blocks", "blocks", "repeats"]
+        .map(|key| member(protocol, key, "qualification.protocol").map(|value| (key, value)));
+    let declared = [null_blocks?, blocks?, repeats?];
+    if declared
+        .iter()
+        .any(|(_, value)| matches!(value, Value::Null))
+    {
+        return Err(Refusal::refused(Text::from(
+            "the protocol declares no block or repeat counts",
+        )));
     }
     let seed = campaign_seed(digest, &main, &candidate).ok_or_else(|| {
         Refusal::fault(Text::from(
             "the campaign seed's key holds a lone surrogate, which has no UTF-8 form",
         ))
     })?;
-    let [null_blocks, blocks, repeats] = keys.map(|key| count(protocol, key));
+    let [null_blocks, blocks, repeats] = declared.map(|(key, value)| count(key, value));
     let counts = Counts {
         null_blocks: null_blocks?,
         blocks: blocks?,
@@ -321,9 +322,8 @@ fn qualification(document: &Value) -> Result<&Value, Refusal> {
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))
 }
 
-/// `count` reads `protocol.key` as a count that a [`Counts`] field holds.
-fn count(protocol: &Object, key: &str) -> Result<u32, Refusal> {
-    let value = member(protocol, key, "qualification.protocol")?;
+/// `count` reads the protocol's member `key`, `value`, as a count that a [`Counts`] field holds.
+fn count(key: &str, value: &Value) -> Result<u32, Refusal> {
     match value {
         Value::Integer(integer) => integer.to_string().parse::<u32>().ok(),
         _ => None,

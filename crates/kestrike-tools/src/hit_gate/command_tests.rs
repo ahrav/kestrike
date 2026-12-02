@@ -74,8 +74,8 @@ fn input(name: &str) -> String {
     utf8(at(members(at(&RECORDED, "inputs")), name))
 }
 
-/// `edited` applies the recorded edits, which name the program `hit-gate` where the script names
-/// itself `hit-gate.py`.
+/// `edited` applies the recorded edits, which rename the program in the recorded usage and refusal
+/// texts.
 fn edited(text: &str) -> String {
     items(at(&RECORDED, "edits"))
         .iter()
@@ -92,12 +92,20 @@ fn document_text(name: &str) -> String {
     let mut value = json::parse_unique(&input("manifest")).expect("the recorded manifest is JSON");
     for step in items(at(document, "steps")) {
         let step = items(step);
-        let path: Vec<String> = items(&step[1]).iter().map(utf8).collect();
+        let path: Vec<Text> = items(&step[1])
+            .iter()
+            .map(|key| string(key).clone())
+            .collect();
         let (last, above) = path.split_last().expect("a step names a member");
         let mut place = &mut value;
         for key in above {
             place = match place {
-                Value::Object(members) => members.get_mut(key).expect("the step's path stands"),
+                Value::Object(members) => members
+                    .get_mut(
+                        key.to_str()
+                            .expect("a step's path above its member is UTF-8"),
+                    )
+                    .expect("the step's path stands"),
                 other => panic!("a step's path crosses {other:?}"),
             };
         }
@@ -105,8 +113,12 @@ fn document_text(name: &str) -> String {
             panic!("a step's member stands in an object");
         };
         match utf8(&step[0]).as_str() {
-            "set" => place.insert(last.as_str(), step[2].clone()),
-            "delete" => drop(place.remove(last).expect("the deleted member stands")),
+            "set" => place.insert(last.clone(), step[2].clone()),
+            "delete" => drop(
+                place
+                    .remove(last.to_str().expect("a deleted member's key is UTF-8"))
+                    .expect("the deleted member stands"),
+            ),
             other => panic!("a step of kind {other}"),
         }
     }
@@ -171,6 +183,13 @@ impl Arranged {
                 "file" => file(&path, utf8(&step[2]).as_bytes()),
                 "document" => file(&path, document_text(&utf8(&step[2])).as_bytes()),
                 "catalog" => file(&path, input("catalog").as_bytes()),
+                "utf-16" => {
+                    let mut bytes = vec![0xff, 0xfe];
+                    for unit in utf8(&step[2]).encode_utf16() {
+                        bytes.extend(unit.to_le_bytes());
+                    }
+                    file(&path, &bytes);
+                }
                 "repeated" => {
                     let Value::Integer(times) = &step[3] else {
                         panic!("a repeated step holds a count");
@@ -184,7 +203,10 @@ impl Arranged {
                 "fifo" => fifo(&path),
                 other => panic!("a step of kind {other}"),
             }
-            if matches!(utf8(&step[0]).as_str(), "document" | "catalog" | "repeated") {
+            if matches!(
+                utf8(&step[0]).as_str(),
+                "document" | "catalog" | "repeated" | "utf-16"
+            ) {
                 written.push(name);
             }
         }
@@ -249,12 +271,12 @@ impl Arranged {
                     let bytes = fs::read(&path).expect("the file reads");
                     let read = Text::from_os(OsStr::from_bytes(&bytes)).to_string();
                     entry.extend([
+                        text("file"),
                         text(&placed(&read, self.dir())),
                         Value::Integer(Integer::from(u64::from(
                             status.permissions().mode() & 0o7777,
                         ))),
                     ]);
-                    entry.insert(1, text("file"));
                 }
                 found.push(entry);
             }
@@ -343,12 +365,26 @@ fn held_to(name: &str, split: &str, own: &str) {
     assert_eq!(arranged.after(), *at(row, "after"), "{name}");
 }
 
-fn ids_of(path: &Path) -> Vec<Value> {
-    obligation_ids(path, Form::Text)
-        .expect("the catalog gives its ids")
-        .iter()
-        .cloned()
-        .collect()
+/// `held_own` runs the row `name`, whose recorded standard error is a refusal line that ends in the
+/// interpreter's or the system's text, and holds its exit, standard output and scratch tree to the
+/// recorded ones and its standard error whole to `own`, the entry's line with `{dir}` for the scratch
+/// path.
+fn held_own(name: &str, own: &str) {
+    let row = row(name);
+    let recorded = recorded_ran(row);
+    assert!(
+        recorded.err.starts_with("hit-gate: refused: "),
+        "{name}: {}",
+        recorded.err
+    );
+    let arranged = Arranged::of(row);
+    let found = ran(&arranged.args(row), arranged.dir());
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (recorded.exit, recorded.out.as_str(), own),
+        "{name}"
+    );
+    assert_eq!(arranged.after(), *at(row, "after"), "{name}");
 }
 
 fn lines(out: &str) -> Vec<Value> {
@@ -378,16 +414,20 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     );
     let catalog = Scratch::new("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
-    assert_eq!(
-        ids_of(&catalog.0.join("catalog.json")),
-        ids_of(&top().join(OBLIGATIONS)),
-        "the committed catalog holds the recorded ids"
-    );
+    let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
+    let qualification = members(at(members(&manifest), "qualification"));
+    let obligation = at(members(at(qualification, "preservation")), "obligation");
+    for path in [catalog.0.join("catalog.json"), top().join(OBLIGATIONS)] {
+        let ids = obligation_ids(&path, Form::Text).expect("the catalog gives its ids");
+        assert!(
+            ids.contains(obligation).expect("the obligation is a text"),
+            "{}: the catalog holds the preservation's obligation",
+            path.display()
+        );
+    }
     let checked = held("check over the committed manifest in place");
-    let open = lines(&checked.out.replace('\n', " "));
-    let Value::Object(open) = &open[0] else {
-        panic!("check prints an object");
-    };
+    let open = json::parse_unique(&checked.out).expect("check prints JSON");
+    let open = members(&open);
     assert!(
         items(at(open, "open")).contains(&text("the workload manifest declares no offered_rate"))
     );
@@ -485,7 +525,11 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
 
 #[test]
 fn a_special_file_is_refused_instead_of_read() {
-    let found = held("a campaign that is a FIFO");
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(held("a campaign that is a FIFO")));
+    let found = received
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the read of the FIFO ends");
     assert_eq!(found.exit, 2);
     assert!(found.err.contains("not a regular file"), "{}", found.err);
 }
@@ -544,9 +588,8 @@ fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
         raised.iter().map(utf8).collect::<Vec<_>>()[..2],
         ["FileNotFoundError", "ENOENT"]
     );
-    held_to(
+    held_own(
         "an output under an absent directory",
-        "hit-gate: refused: ",
         &format!(
             "hit-gate: refused: --output '{{dir}}/no/r' is not written: the sibling's create: {}\n",
             utf8(&raised[2])
@@ -556,8 +599,9 @@ fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
     assert!(parent.err.contains("holds a `..` step"), "{}", parent.err);
 }
 
-#[test]
-fn the_real_lane_refuses_receipts_of_another_manifest() {
+/// `credited_run` writes run 0's receipts under the profile `hit-gate`, the hardware lane's envelope and
+/// `manifest_sha256`, and returns the arrangement with the run named `r`.
+fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
     let arranged = Campaign::new();
     let samples = arranged.samples_text(200, text("none"), None, &[]);
     let mut run = arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
@@ -567,7 +611,7 @@ fn the_real_lane_refuses_receipts_of_another_manifest() {
                 panic!("a receipt's hardware section is an object");
             };
             hardware.insert("profile", text("hit-gate"));
-            hardware.insert("manifest_sha256", text(&"e".repeat(64)));
+            hardware.insert("manifest_sha256", text(manifest_sha256));
         });
         let path = arranged.receipt_path(EPISODE, role);
         let mut receipt =
@@ -580,6 +624,42 @@ fn the_real_lane_refuses_receipts_of_another_manifest() {
         fs::write(&path, json::line(&receipt)).expect("the receipt is written");
     }
     run.insert("id", text("r"));
+    (arranged, run)
+}
+
+fn lane_reasons(revision: &str) -> Vec<String> {
+    let (arranged, _) = credited_run(DIGEST);
+    let receipts: Vec<Value> = ["owner", "client"]
+        .iter()
+        .map(|role| {
+            let path = arranged.receipt_path(EPISODE, role);
+            json::parse_unique(&fs::read_to_string(path).expect("the receipt reads"))
+                .expect("the receipt is JSON")
+        })
+        .collect();
+    let document = members(&arranged.document);
+    let name = string(at(members(at(document, "qualification")), "profile"));
+    let profile = at(
+        members(at(document, "profiles")),
+        name.to_str().expect("a profile's name is UTF-8"),
+    );
+    lane(
+        at(document, "platforms"),
+        name,
+        profile,
+        &receipts,
+        &Text::from(DIGEST),
+        &Text::from(revision),
+    )
+    .expect("the lane judges the receipts")
+    .iter()
+    .map(Text::to_string)
+    .collect()
+}
+
+#[test]
+fn the_real_lane_refuses_receipts_of_another_manifest() {
+    let (arranged, run) = credited_run(&"e".repeat(64));
     let refusal = admit(
         &lane,
         &arranged.document,
@@ -591,14 +671,26 @@ fn the_real_lane_refuses_receipts_of_another_manifest() {
     )
     .expect_err("receipts of another manifest credit no run");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+    let sentence = refusal.sentence().to_string();
     let reason = format!(
         "ran under manifest_sha256 '{}', not the current manifest's {DIGEST}",
         "e".repeat(64)
     );
-    let sentence = refusal.sentence().to_string();
     assert!(
         sentence.starts_with("run r is uncredited: role ") && sentence.ends_with(&reason),
         "{sentence}"
+    );
+}
+
+#[test]
+fn the_lane_judges_receipts_under_the_revision_the_gate_names() {
+    let named = lane_reasons(CANDIDATE);
+    let reason = format!("the receipts name revision ['{MAIN}'], not {CANDIDATE}");
+    assert!(named.contains(&reason), "{named:?}");
+    let control = lane_reasons(MAIN);
+    assert!(
+        control.iter().all(|reason| !reason.contains("revision")),
+        "{control:?}"
     );
 }
 
@@ -635,7 +727,12 @@ fn revisions_that_are_not_distinct_are_refused_beside_distinct_ones() {
 /// counts.
 #[test]
 fn a_protocol_without_counts_is_refused_beside_declared_counts() {
-    for name in ["undeclared counts", "one undeclared count"] {
+    for name in [
+        "undeclared counts",
+        "one undeclared count",
+        "undeclared null blocks alone",
+        "undeclared repeats alone",
+    ] {
         let refused = held(name);
         assert_eq!(
             (refused.exit, refused.out.as_str(), refused.err.as_str()),
@@ -662,6 +759,8 @@ fn the_schedule_refusals_come_in_the_scripts_order() {
     ] {
         assert_eq!(held(name).exit, 2, "{name}");
     }
+    let cell = held("an undeclared cell over the committed manifest");
+    assert!(cell.err.contains("declares no cell"), "{}", cell.err);
 }
 
 #[test]
@@ -733,6 +832,12 @@ fn help_at_both_levels_prints_the_recorded_text() {
         let found = held(name);
         assert_eq!((found.exit, found.err.as_str()), (0, ""), "{name}");
     }
+    let refused = held("check over a manifest that is a directory");
+    assert!(
+        refused.err.contains("is not a regular file"),
+        "{}",
+        refused.err
+    );
 }
 
 #[test]
@@ -770,6 +875,12 @@ fn a_usage_fault_is_the_readers_and_comes_ahead_of_every_read() {
         assert!(found.err.starts_with("usage: hit-gate "), "{name}");
     }
     assert_eq!(held("unique prefixes").exit, 0);
+    let manifest = held("a share of zero over a refused manifest");
+    assert!(
+        manifest.err.contains("is not a regular file"),
+        "{}",
+        manifest.err
+    );
 }
 
 #[test]
@@ -837,9 +948,8 @@ fn a_refused_campaign_comes_ahead_of_a_refused_output() {
 
 #[test]
 fn a_revision_that_is_no_utf8_is_a_fault_the_entry_words() {
-    held_to(
+    held_own(
         "a main revision that is no UTF-8",
-        "hit-gate: refused: ",
         "hit-gate: refused: the campaign seed's key holds a lone surrogate, which has no UTF-8 form\n",
     );
 }
@@ -919,4 +1029,70 @@ fn a_failed_write_of_either_stream_exits_120() {
         );
         assert_eq!((exit, out.len()), (120, 0), "{at_flush}");
     }
+}
+
+/// The script prints the campaign line and then faults where the cell's key holds a lone surrogate;
+/// the entry builds every position first, so its fault leaves standard output empty.
+#[test]
+fn a_fault_in_the_schedule_prints_no_line() {
+    let name = "a declared workload that is a lone surrogate";
+    assert!(
+        recorded_ran(row(name))
+            .out
+            .starts_with("{\"campaign\": \"hit-gate-")
+    );
+    let row = row(name);
+    let arranged = Arranged::of(row);
+    let found = ran(&arranged.args(row), arranged.dir());
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "hit-gate: refused: the schedule's key of the cell holds a lone surrogate, which has no UTF-8 form\n".to_owned(),
+        }
+    );
+}
+
+/// `Text::repr` writes a code point that Unicode 13.0 leaves unassigned as it is, where Python 3.9
+/// writes its escape.
+#[test]
+fn an_unassigned_code_point_is_written_as_it_is() {
+    held_to(
+        "a workload of an unassigned code point",
+        "cell (",
+        "hit-gate: refused: the qualification declares no cell ('\u{378}', 'idle', 0)\n",
+    );
+    held_to(
+        "a share of an unassigned code point",
+        "invalid int value: ",
+        &format!(
+            "{SCHEDULE_USAGE}\nhit-gate schedule: error: argument --permille: invalid int value: '\u{378}'\n"
+        ),
+    );
+}
+
+/// The library's JSON reader takes UTF-8 alone and reads a campaign nested up to `json::MAX_DEPTH`
+/// levels, where the script's reader takes UTF-16 and stops short of its recursion limit.
+#[test]
+fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
+    let utf16 = row("a campaign in UTF-16");
+    assert_eq!(recorded_ran(utf16).exit, 1);
+    let arranged = Arranged::of(utf16);
+    let found = ran(&arranged.args(utf16), arranged.dir());
+    assert_eq!((found.exit, found.out.as_str()), (2, ""), "{}", found.err);
+    assert!(
+        found
+            .err
+            .starts_with("hit-gate: refused: campaign {dir}/campaign.json is not JSON: "),
+        "{}",
+        found.err
+    );
+    let nested = row("a campaign nested 995 levels");
+    assert_eq!(recorded_ran(nested).exit, 2);
+    let arranged = Arranged::of(nested);
+    let found = ran(&arranged.args(nested), arranged.dir());
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let receipt = json::parse_unique(&found.out).expect("the receipt is JSON");
+    assert_eq!(*at(members(&receipt), "verdict"), text("handoff"));
 }
