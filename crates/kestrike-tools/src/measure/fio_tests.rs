@@ -488,9 +488,11 @@ fn each_latency_job_holds_its_three_percentiles_in_order() {
         assert_eq!(set("90.000000", p90), OUTPUT, "{job}");
         assert_eq!(set("99.000000", p99), OUTPUT, "{job}");
         let below = set("99.000000", p90 - 1);
-        assert_eq!(refused(&below), Refusal::Order(job), "{job}: p99 below p90");
+        let judged = judge(&made(), below.as_bytes());
+        assert_eq!(judged, Err(Refusal::Order(job)), "{job}: p99 below p90");
         let low = set("90.000000", p50 - 1);
-        assert_eq!(refused(&low), Refusal::Order(job), "{job}: p90 below p50");
+        let judged = judge(&made(), low.as_bytes());
+        assert_eq!(judged, Err(Refusal::Order(job)), "{job}: p90 below p50");
         let level = set("50.000000", p90);
         let judged = judge(&made(), level.as_bytes());
         assert!(judged.is_ok(), "{job}: equal percentiles: {judged:?}");
@@ -1980,20 +1982,17 @@ fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_re
         );
     }
     for (job, side, unit, each, bound) in cases {
-        let late = whole(&long, job, "job_runtime", 100_900);
-        let late = member(&late, job, side, "runtime", 100_901);
-        let under = moved(&late, job, side, bound - 1, (bound - 1) * MIB);
-        assert_eq!(
-            judge(&workload, under.as_bytes()),
-            Err(Refusal::UnderRate(
-                job,
-                (bound - 1) * each,
-                100,
-                bound * each,
-                unit
-            )),
-            "{job} below its bound in 100,900 ms: the seconds are the section's, not fio's runtime"
-        );
+        for (total, runtime) in [(100_900, 100_901), (99_999, 99_999)] {
+            let late = whole(&long, job, "job_runtime", total);
+            let late = member(&late, job, side, "runtime", runtime);
+            let under = moved(&late, job, side, bound - 1, (bound - 1) * MIB);
+            let limit = bound * each;
+            assert_eq!(
+                judge(&workload, under.as_bytes()),
+                Err(Refusal::UnderRate(job, limit - each, 100, limit, unit)),
+                "{job} below its bound in {total} ms: the seconds are the section's, not fio's"
+            );
+        }
     }
     for (job, side) in [("read", "read"), ("read-large", "read")] {
         let slow = moved(OUTPUT, job, side, 4, 4 * MIB);
@@ -2027,16 +2026,7 @@ fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged(
     let short = (made(), OUTPUT.to_owned());
     let long = (long, hundred);
     let cases = [
-        (
-            &short,
-            2,
-            "read",
-            "read",
-            "bytes",
-            MIB,
-            5u128,
-            5_179_966u128,
-        ),
+        (&short, 2, "read", "read", "bytes", MIB, 5, 5_179_966),
         (&short, 2, "read-large", "read", "requests", 1, 5, 5),
         (&long, 100, "read", "read", "bytes", MIB, 296, 296 * MIB),
         (&long, 100, "read-large", "read", "requests", 1, 296, 296),
@@ -2060,6 +2050,10 @@ fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged(
         assert_eq!(refusal.to_string(), text);
         assert_eq!(judge(workload, below.as_bytes()), Err(refusal), "{job}");
     }
+    assert_eq!(
+        Refusal::UnderRate("read-large", 0, 1, 1, "requests").to_string(),
+        "job read-large: 0 requests in 1 s are below 1, its rate less 1 percent and its slack"
+    );
 }
 
 #[test]

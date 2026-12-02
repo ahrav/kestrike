@@ -246,12 +246,16 @@ fn no_stored_catch_is_a_panic_in_a_test_source() {
 #[test]
 fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class() {
     const SEEDS: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
+    const ROW: &str = "the row of crates/kestrike-tools/src/plants/suspects.rs under \"Rules held \
+                       twice\" in docs/agents/tools.md names both files";
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = fs::read_to_string(top.join(SEEDS)).expect("the supervisor's source reads");
-    let tokens = crate::rust_tokens::read(&text).expect("the supervisor's source lexes");
+    let text = fs::read_to_string(top.join(SEEDS))
+        .unwrap_or_else(|error| panic!("{SEEDS} does not read: {error}; {ROW}"));
+    let tokens = crate::rust_tokens::read(&text)
+        .unwrap_or_else(|refusal| panic!("{SEEDS} does not lex at line {}; {ROW}", refusal.line()));
     let entries = tokens.entries();
     let word = |at: usize| entries.get(at).map_or("", |entry| &text[entry.range()]);
-    let (mut suspects, mut literals) = (Vec::new(), Vec::new());
+    let (mut suspects, mut replays) = (Vec::new(), Vec::new());
     for (at, entry) in entries.iter().enumerate() {
         let Kind::Literal {
             kind: LiteralKind::Str,
@@ -260,7 +264,11 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
         else {
             continue;
         };
-        literals.push(&text[content.clone()]);
+        let class = &text[content.clone()];
+        let head = entry.place() == 0 && [word(at + 1), word(at + 2)] == [",", "Some"];
+        if head && entry.group().is_some() {
+            replays.push((entry.line(), class));
+        }
         let made = entry
             .group()
             .filter(|_| entry.place() == 0)
@@ -273,24 +281,23 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
                         .is_some_and(|call| call.group() == entry.group())
             });
         if made {
-            suspects.push(&text[content.clone()]);
+            suspects.push(class);
         }
     }
     let alone = |word: &str, form: &str| {
         format!(
             "{word:?} stands in crates/kestrike-tools/src/plants/suspects.rs and {SEEDS} makes no \
-             class {form}; the row of crates/kestrike-tools/src/plants/suspects.rs under \"Rules \
-             held twice\" in docs/agents/tools.md names both files"
+             class {form}; {ROW}"
         )
     };
     for class in CATCH_CLASSES {
         let form = format!("as Ending::Suspect({class:?}.into())");
         assert!(suspects.contains(&class), "{}", alone(class, &form));
     }
-    let form = "by that literal";
-    assert!(
-        literals.contains(&REPLAY_DIFFERS),
-        "{}",
-        alone(REPLAY_DIFFERS, form)
-    );
+    let form = "as (\"replay differs\", Some(..))";
+    assert!(!replays.is_empty(), "{}", alone(REPLAY_DIFFERS, form));
+    for (line, class) in replays {
+        let other = format!("{class:?} at line {line} of {SEEDS} where the tools crate reads");
+        assert_eq!(class, REPLAY_DIFFERS, "{}", alone(&other, form));
+    }
 }

@@ -786,7 +786,10 @@ fn a_usage_fault_exits_2_with_no_output() {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
     let joined = text.replace('\n', " ");
-    let device = "DEVICE and every directory of its path exist before fio starts: fio makes the \
+    let device = "fio runs the job file on DEVICE by the command line measure-judge's usage text \
+                  gives, fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE \
+                  JOBFILE. DEVICE and every directory of its path exist before fio starts: fio \
+                  makes the \
                   missing directories of the path, with mode 0700, before it fails on an absent \
                   file, and no option of the job file prevents that.";
     assert!(joined.contains(device), "{text}");
@@ -1482,6 +1485,8 @@ fn outside_returns_ok_for_a_type_another_file_re_exports_and_refuses_an_alias_in
     let aliased = "use crate::measure::workload::Workload as Renamed;\nimpl Renamed {}\n";
     let refusal = "line 2: an impl of Renamed".to_owned();
     assert_eq!(impls::outside(aliased, &types), Err(refusal));
+    let other = "use crate::elsewhere::Other as Renamed;\nimpl Renamed {}\n";
+    assert_eq!(impls::outside(other, &types), Ok(()));
 }
 
 #[test]
@@ -1502,9 +1507,16 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
     let tests = impls_outside(&dir, &[], &types);
     made("target/debug/build", "out.rs");
     let target = impls_outside(&dir, &[], &types);
+    made("", "build.rs");
+    let build = impls_outside(&dir, &[], &types);
     made("src", "plain.rs");
     let src = impls_outside(&dir, &[], &types);
-    for path in ["tests/impl.rs", "target/debug/build/out.rs", "src/plain.rs"] {
+    for path in [
+        "tests/impl.rs",
+        "target/debug/build/out.rs",
+        "build.rs",
+        "src/plain.rs",
+    ] {
         fs::remove_file(dir.join(path)).expect("the file is removed");
     }
     for path in [
@@ -1519,6 +1531,7 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
     }
     assert_eq!(tests, Ok(0), "an impl under tests/");
     assert_eq!(target, Ok(0), "an impl under the build's output directory");
+    assert_eq!(build, Ok(0), "an impl in the package's build script");
     let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
     assert_eq!(src, Err(refusal.to_owned()));
 }
