@@ -450,8 +450,18 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
     let committed = label(LabelState::Committed, id);
     let device = cut_with(&own_roots, None);
     let run = handed_over(&device, committed, Handed::Nothing);
-    assert_eq!(run.exit, None, "a committed label needs no label write");
-    assert_eq!((run.commits, run.label), (0, committed));
+    held_unwritten("a committed label with no read", &run, committed);
+    let device = cut_with(&own_roots, None);
+    let run = handed_over(&device, committed, Handed::Named);
+    assert_eq!(
+        run.exit, None,
+        "control: the tenure's own read opens a committed label"
+    );
+    assert_eq!(
+        (run.commits, run.label),
+        (0, committed),
+        "a committed label needs no label write"
+    );
 }
 
 struct Planted;

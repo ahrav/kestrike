@@ -152,13 +152,8 @@ where
     let enrolled = tenure.enrolled.take();
     let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
     if let Some(records) = records.as_deref_mut() {
-        let handed = enrolled.is_some();
         let named = enrolled.filter(|read| names_the_tenure(read, owner.tenure()));
-        let unproven = match owner.volume_label() {
-            Labeled::Shared => false,
-            Labeled::Committed(_) => handed && named.is_none(),
-            Labeled::Unlabeled | Labeled::Pending(_) => named.is_none(),
-        };
+        let unproven = owner.volume_label() != Labeled::Shared && named.is_none();
         records.enroll(named);
         if unproven {
             let recovery = owner.tenure().target();

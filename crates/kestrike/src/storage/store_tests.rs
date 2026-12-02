@@ -4877,12 +4877,23 @@ fn a_label_at_attempt_zero_refuses_its_codec_error_at_the_create_and_at_the_read
             );
             unused_arm(&store);
             let store = planted(&labelled);
+            let stored = store.0.borrow().current(&key).cloned();
             assert_eq!(
                 client(&store).read::<ShardRecord>(key).map(drop),
                 Err(StoreError::Codec(CodecError::Field)),
                 "{reach:?} {state:?}"
             );
             assert_eq!(store.0.borrow().commit_count(&key), 1, "no bump commits");
+            assert_eq!(
+                store.0.borrow().current(&key).cloned(),
+                stored,
+                "{reach:?} {state:?}: the stored bytes and version are unchanged"
+            );
+            let binding = crate::failover::records::TenureBinding {
+                instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0")
+                    .unwrap(),
+                execution: crate::failover::records::Execution::new([9; 8]),
+            };
             let store = planted(&ShardRecord {
                 attempts: 1,
                 ..labelled
@@ -4893,6 +4904,17 @@ fn a_label_at_attempt_zero_refuses_its_codec_error_at_the_create_and_at_the_read
             assert_eq!(
                 (bumped.attempts, bumped.label),
                 (2, labelled.label),
+                "{reach:?} {state:?}"
+            );
+            let read = owner.read::<ShardRecord>(key).unwrap();
+            let bound = *owner
+                .bump_bound(&read, binding)
+                .unwrap()
+                .committed()
+                .value();
+            assert_eq!(
+                (bound.attempts, bound.label, bound.binding),
+                (3, labelled.label, Some(binding)),
                 "{reach:?} {state:?}"
             );
         }
