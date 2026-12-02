@@ -1786,11 +1786,13 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
         assert_eq!(*member(&report, "excluded"), names(&[STEPS]), "{label}");
     }
     let climbing = "mod nested {\n    mod deeper {\n        #[path = \"../../credit_steps.rs\"]\n        mod steps;\n    }\n}\n";
-    refused(
-        vec![(STORAGE, text(format!("{storage}{climbing}")))],
-        "scope file",
-        &lacks(STEPS),
-    );
+    let climbs = || vec![(STORAGE, text(format!("{storage}{climbing}")))];
+    let scratch = planted_package(&[], Some(""));
+    let deeper = root_of(&scratch).join("crates/kestrike/src/storage/nested/deeper");
+    fs::create_dir_all(deeper).expect("the inline modules' directories are made");
+    refused_at(&root_of(&scratch), climbs(), "scope file", &lacks(STEPS));
+    let report = accepted(climbs());
+    assert_eq!(*member(&report, "excluded"), names(&[STEPS]));
 }
 
 #[test]
@@ -1807,10 +1809,14 @@ fn a_module_declared_by_a_raw_identifier_loads_its_file() {
             "mod r#storage {\n    #[path = \"../credit_steps.rs\"]\n    mod steps;\n}",
         ),
     ] {
-        let (report, code) = checked(vec![(
+        let scratch = planted_package(&[], Some(""));
+        let inline = root_of(&scratch).join("crates/kestrike/src/storage/storage");
+        fs::create_dir_all(inline).expect("the inline module's directory is made");
+        let plants = vec![(
             STORAGE,
             text(format!("{storage}#[cfg(not(test))]\n{declaration}\n")),
-        )]);
+        )];
+        let (report, code) = checked_at(&root_of(&scratch), plants, EXTERNAL);
         assert_eq!(code, 1, "{label}: {report:?}");
         assert_eq!(*member(&report, "credited"), Value::Bool(false), "{label}");
         assert!(

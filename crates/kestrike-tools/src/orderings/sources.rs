@@ -90,7 +90,9 @@ pub fn confined_text(root: &Path, path: &str, read: Reader<'_>) -> io::Result<St
 }
 
 /// The repository path of the place that `path` reaches under the checkout `root`, where `path` is a
-/// module file's path as the compiler records it, each `..` kept.
+/// module file's path as the compiler records it, each `..` kept, or `None` where the operating
+/// system opens no file at `path`: [`stepped`] finds a `..` of it behind an entry that is no
+/// directory.
 ///
 /// The path checked is `path` as the operating system opens it, each link followed before the `..`
 /// after it and a link at the file's own name last: it stands under `root`, and so does the directory
@@ -104,12 +106,17 @@ pub fn confined_text(root: &Path, path: &str, read: Reader<'_>) -> io::Result<St
 /// The refusal, which names `path` or its lexical normal form, of a path that is absolute; of one
 /// whose walk leaves `root`, by its `..` components where its normal form climbs out too and else by
 /// its links; of one whose walk cannot be followed; and of one whose directory has no form as text.
-fn placed(root: &Path, path: &str) -> Result<String, Outside> {
+/// [`within`] judges a missing component by the path's text, so a path it refuses is refused whatever
+/// [`stepped`] finds.
+fn placed(root: &Path, path: &str) -> Result<Option<String>, Outside> {
     if path.starts_with('/') {
         plain(Path::new(path))?;
     }
     within(root, &root.join(path))
         .map_err(|walked| plain(Path::new(&normpath(path))).err().unwrap_or(walked))?;
+    if !stepped(root, path) {
+        return Ok(None);
+    }
     // A path that ends in `..` names a directory, which is walked whole and read as no file.
     let file = Some(name(path)).filter(|&file| file != "..");
     let directory = file.map_or_else(|| path.to_owned(), |_| parent(path));
@@ -117,7 +124,21 @@ fn placed(root: &Path, path: &str) -> Result<String, Outside> {
     let home = home
         .to_str()
         .ok_or_else(|| Outside::textless(path.to_owned()))?;
-    Ok(joined(home, file.unwrap_or("")))
+    Ok(Some(joined(home, file.unwrap_or(""))))
+}
+
+/// Whether the operating system can take each `..` of the relative path `path` under `root`: the
+/// components before the `..` name a directory, each link followed. A component that is missing, a
+/// regular file, a link to either, or one whose status cannot be read is no directory.
+fn stepped(root: &Path, path: &str) -> bool {
+    let mut walked = root.to_owned();
+    for component in path.split('/') {
+        if component == ".." && !walked.is_dir() {
+            return false;
+        }
+        walked.push(component);
+    }
+    true
 }
 
 /// One refusal of the catalog's check, a `scope file` refusal with its sentence.
@@ -274,7 +295,24 @@ static LAST_ARGUMENT: LazyLock<Regex> =
 /// no word character precedes, then white space and `=`, before the first `]`. A `cfg_attr` match ends
 /// at the `=` after the last such `path`.
 pub(super) fn path_attributes(text: &str) -> Vec<(usize, usize)> {
+    scanned(text, false).0
+}
+
+/// [`path_attributes`] of `view`, a text with its comments and literals blanked, where a `path` in
+/// the predicate of a `cfg_attr` is a configuration option: the predicate runs from the `(` to the
+/// first `,` outside inner parentheses, and the `cfg_attr` applies the attributes behind it.
+fn applied_paths(view: &str) -> Vec<(usize, usize)> {
+    scanned(view, true).0
+}
+
+/// The path attributes of `text` as [`path_attributes`] lists them, or as [`applied_paths`] does
+/// where `predicates` is set, and the count of bytes read behind the `cfg_attr` heads. The heads
+/// before one `]` share one search for that `]` and one search for the last `path` before it, and
+/// the predicates of two heads share no byte, so the count stays within twice the length of `text`.
+fn scanned(text: &str, predicates: bool) -> (Vec<(usize, usize)>, usize) {
     let mut found = Vec::new();
+    let mut read = 0;
+    let mut region: Option<(usize, Option<(usize, usize)>)> = None;
     let mut at = 0;
     while let Some(offset) = text[at..].find('#') {
         let start = at + offset;
@@ -287,7 +325,24 @@ pub(super) fn path_attributes(text: &str) -> Vec<(usize, usize)> {
             let after = text[head_end..].chars().next();
             (!after.is_some_and(is_word)).then_some(head_end)
         } else {
-            cfg_path(text, head_end)
+            let (close, last) = match region {
+                Some(kept) if head_end < kept.0 => kept,
+                _ => {
+                    let close = text[head_end..]
+                        .find(']')
+                        .map_or(text.len(), |offset| head_end + offset);
+                    read += close - head_end;
+                    *region.insert((close, last_path(text, head_end, close)))
+                }
+            };
+            let from = if predicates {
+                let (applied, scanned) = applied_from(text, head_end, close);
+                read += scanned;
+                applied
+            } else {
+                head_end
+            };
+            last.filter(|&(path, _)| path >= from).map(|(_, end)| end)
         };
         match end {
             Some(end) => {
@@ -297,31 +352,41 @@ pub(super) fn path_attributes(text: &str) -> Vec<(usize, usize)> {
             None => at = start + 1,
         }
     }
-    found
+    (found, read)
 }
 
-/// The end of the `=` after the last `path` between `from` and the first `]` after it that no word
-/// character precedes and white space and `=` follow.
-fn cfg_path(text: &str, from: usize) -> Option<usize> {
-    let close = text[from..]
-        .find(']')
-        .map_or(text.len(), |offset| from + offset);
-    let region = &text[from..close];
-    region
-        .match_indices("path")
-        .filter(|&(offset, _)| {
-            !text[..from + offset]
-                .chars()
-                .next_back()
-                .is_some_and(is_word)
+/// The offset of the last `path` between `from` and `close` that no word character precedes and
+/// white space and `=` follow, and the end of that `=`.
+fn last_path(text: &str, from: usize, close: usize) -> Option<(usize, usize)> {
+    text[from..close]
+        .rmatch_indices("path")
+        .map(|(offset, _)| from + offset)
+        .filter(|&path| !text[..path].chars().next_back().is_some_and(is_word))
+        .find_map(|path| {
+            let after = path + "path".len();
+            let assigned = ASSIGNED.find(&text[after..])?;
+            Some((path, after + assigned.end()))
         })
-        .filter_map(|(offset, _)| {
-            let after = from + offset + "path".len();
-            ASSIGNED
-                .find(&text[after..])
-                .map(|assigned| after + assigned.end())
-        })
-        .last()
+}
+
+/// `applied_from` returns the offset from which [`scanned`] counts a `path` of the `cfg_attr`
+/// whose `(` stands before `from`, and the count of bytes read to find it. The first `,` outside
+/// inner parentheses ends the predicate and gives its own offset. `applied_from` treats the first
+/// `#` it scans as a boundary at any parenthesis depth. A `)` outside inner parentheses, or `close`
+/// itself, ends the scan with the offset `close`.
+fn applied_from(text: &str, from: usize, close: usize) -> (usize, usize) {
+    let mut depth = 0_usize;
+    for (offset, byte) in text.as_bytes()[from..close].iter().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return (close, offset + 1),
+            b')' => depth -= 1,
+            b',' if depth == 0 => return (from + offset, offset + 1),
+            b'#' => return (from + offset, offset + 1),
+            _ => {}
+        }
+    }
+    (close, close - from)
 }
 
 /// The offsets of the `mod` keywords of `text` that neither `#` nor a word character precedes and no
@@ -337,8 +402,9 @@ pub(super) fn mod_keywords(text: &str) -> impl Iterator<Item = usize> {
 }
 
 /// One path attribute: the path the compiler records for its target, each component as written,
-/// and the place of that path or its refusal.
-type Spelling = (String, Result<String, Outside>);
+/// and what [`placed`] returns for the target joined to its base: the place, `None` if [`stepped`]
+/// returns false, or the refusal.
+type Spelling = (String, Result<Option<String>, Outside>);
 
 /// What the module declarations of one module file load.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -505,8 +571,9 @@ fn item_path(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<Strin
 }
 
 /// Whether the attribute whose bracket group is `group` names `path`: its first entry is `path`, or
-/// it is `cfg_attr` and its parenthesis group holds `path` directly before `=` at any depth outside a
-/// macro's tokens.
+/// it is `cfg_attr` and its parenthesis group holds, behind the first `,` among its direct entries,
+/// `path` directly before `=` at any depth outside a macro's tokens. The entries before that `,` are
+/// the predicate, where `path` is a configuration option.
 fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
     let held = direct_entries(tokens, Some(group));
     match held.as_slice() {
@@ -516,12 +583,19 @@ fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
                 && bracket(second) == Some(Bracket::Parenthesis) =>
         {
             let mut groups = vec![*list];
+            let mut predicate = true;
             while let Some(group) = groups.pop() {
                 let items = direct_entries(tokens, Some(group));
+                let comma = items.iter().position(|(_, entry)| sign(source, entry, ","));
+                let from = match (std::mem::take(&mut predicate), comma) {
+                    (true, Some(comma)) => comma + 1,
+                    (true, None) => items.len(),
+                    (false, _) => 0,
+                };
                 let hidden: BTreeSet<usize> = (0..items.len())
                     .filter_map(|at| macro_tokens(source, &items, at))
                     .collect();
-                for (at, &(index, entry)) in items.iter().enumerate() {
+                for (at, &(index, entry)) in items.iter().enumerate().skip(from) {
                     if ident(source, entry) == Some("path")
                         && items
                             .get(at + 1)
@@ -905,7 +979,7 @@ fn modules(
     };
     for (line, tokens, marked) in &read.macros {
         let held = &view[tokens.clone()];
-        if *marked || mod_keywords(held).next().is_some() || !path_attributes(held).is_empty() {
+        if *marked || mod_keywords(held).next().is_some() || !applied_paths(held).is_empty() {
             found.loads.refusals.push(Refusal::scope(format!(
                 "{module}:{line}: a module declaration inside a macro's tokens, which the scope rule \
                  cannot read"
@@ -1028,9 +1102,16 @@ fn modules(
                     Text::from(target).repr()
                 ))
             });
-            if pair && let Ok(place) = &place {
-                let declared = found.loads.attributed.entry(place.clone()).or_default();
-                declared.insert(name.clone());
+            if pair && let Ok(Some(place)) = &place {
+                let mut keys = vec![place.clone()];
+                // A link at the file's own name leads to the file the compiler builds under the
+                // attribute, which an included file's resolved path names.
+                let led = reached(root, &root.join(place));
+                keys.extend(led.ok().and_then(|file| file.to_str().map(str::to_owned)));
+                for key in keys {
+                    let declared = found.loads.attributed.entry(key).or_default();
+                    declared.insert(name.clone());
+                }
             }
             let spelling = (under(&spelled, target), place);
             let kin = found.kin.entry(folded(&name)).or_default();
@@ -1039,7 +1120,7 @@ fn modules(
             spellings.push(spelling);
         }
     }
-    if !lookup && (path_attributes(&view).len() != paired || read.attributes != paired) {
+    if !lookup && (applied_paths(&view).len() != paired || read.attributes != paired) {
         found.loads.refusals.push(Refusal::scope(format!(
             "{module} holds a path attribute the scope rule cannot read"
         )));
@@ -1101,7 +1182,9 @@ pub fn module_file(
     read: Reader<'_>,
 ) -> Result<Option<(String, String)>, Unread> {
     let text_at = |path: &str| {
-        let placed = placed(root, path).map_err(Unread::Outside)?;
+        let Some(placed) = placed(root, path).map_err(Unread::Outside)? else {
+            return Ok(None);
+        };
         match confined_text(root, &placed, read) {
             Ok(text) => Ok(Some(text)),
             Err(error) => match SourceRefusal::of(&error) {
@@ -1800,7 +1883,9 @@ fn declared_names(text: &str) -> impl Iterator<Item = String> + '_ {
 /// The text a module file holds for the classification.
 #[derive(Clone)]
 enum Source {
-    Text(String),
+    /// The file's text with each `\r\n` as `\n`, and the refusal of its first lone `\r`, which stays
+    /// in the text. A reading of the text's tokens gives that refusal in their place.
+    Text(String, Option<SourceRefusal>),
     Absent,
     Failed(String),
 }
@@ -1850,7 +1935,6 @@ struct Classifier<'r> {
     holders: Vec<String>,
     pathed: BTreeMap<String, BTreeSet<String>>,
     lexed: BTreeMap<String, bool>,
-    lone: BTreeMap<String, SourceRefusal>,
     scope: Scope,
     /// The module files whose standings are being found, one inside the next.
     depth: usize,
@@ -1869,7 +1953,7 @@ impl Classifier<'_> {
     }
 
     /// `source` reads `module` once and keeps its text with each `\r\n` as `\n`. A lone `\r` stays in
-    /// the text, and `lone` holds its refusal.
+    /// the text, and its refusal stands beside the text in [`Source::Text`].
     ///
     /// # Errors
     ///
@@ -1877,14 +1961,13 @@ impl Classifier<'_> {
     fn source(&mut self, module: &str) -> io::Result<Source> {
         if !self.texts.contains_key(module) {
             let source = match (self.read)(module) {
-                Ok(text) => Source::Text(match lone_return(&text) {
+                Ok(text) => match lone_return(&text) {
                     Some(line) => {
                         let refusal = SourceRefusal::Return { line };
-                        self.lone.insert(module.to_owned(), refusal);
-                        text.replace("\r\n", "\n")
+                        Source::Text(text.replace("\r\n", "\n"), Some(refusal))
                     }
-                    None => newlines(text),
-                }),
+                    None => Source::Text(newlines(text), None),
+                },
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Source::Absent,
                 Err(error) if Outside::of(&error).is_some() => return Err(error),
                 Err(error) => Source::Failed(error.to_string()),
@@ -1899,11 +1982,11 @@ impl Classifier<'_> {
     fn parse(&mut self, module: &str, child: &str, live: bool) -> &Loads {
         let key = (module.to_owned(), child.to_owned(), live);
         if !self.parsed.contains_key(&key) {
-            let Some(Source::Text(text)) = self.texts.get(module) else {
+            let Some(Source::Text(text, lone)) = self.texts.get(module) else {
                 unreachable!("a module file is parsed after its text is read");
             };
             let reading = if live { Reading::Live } else { Reading::Full };
-            let read = match self.lone.get(module) {
+            let read = match lone {
                 Some(refusal) => Err(refusal.clone()),
                 None => modules(self.root, module, child, text, reading),
             };
@@ -1964,8 +2047,7 @@ impl Classifier<'_> {
             };
         let mut names = BTreeSet::new();
         for module in &named {
-            if let Source::Text(text) = self.source(module)?
-                && !self.lone.contains_key(module)
+            if let Source::Text(text, None) = self.source(module)?
                 && kept_tokens(&text).is_ok()
             {
                 names.extend(declared_names(&text));
@@ -1999,10 +2081,8 @@ impl Classifier<'_> {
         for holder in holders {
             if !self.lexed.contains_key(&holder) {
                 let refusal = match self.texts.get(&holder) {
-                    Some(Source::Text(text)) => self
-                        .lone
-                        .get(&holder)
-                        .cloned()
+                    Some(Source::Text(text, lone)) => lone
+                        .clone()
                         .or_else(|| kept_tokens(text).err().map(SourceRefusal::Tokens)),
                     _ => None,
                 };
@@ -2017,23 +2097,58 @@ impl Classifier<'_> {
         vouched
     }
 
-    /// The standings of [`Classifier::place`] for `file`, and the module files whose bare declarations
-    /// load from its directory, which a refusal names as searched.
+    /// The standings of [`Classifier::place`] for `file`, and the module files searched for its
+    /// declaration, which a refusal names. The first search directory is `parent(parent(file))` for a
+    /// `mod.rs` and `parent(file)` for other files, and that search reads the roots and the path
+    /// holders too. Until `found` contains `Standing::Production`, each further search
+    /// starts one level above the preceding search directory and includes the crate's source
+    /// directory if the search reaches it. A further search reads bare declarations inside inline
+    /// modules, which load `file` from a directory above its own, and contributes only to `found[0]`.
     fn declared(&mut self, file: &str) -> io::Result<(Standings, Vec<String>)> {
         let directory = if name(file) == "mod.rs" {
             parent(&parent(file))
         } else {
             parent(file)
         };
-        let (mut modules, lent) = self.searched(file, &directory)?;
+        let (mut found, mut searched) = self.loaded(file, &directory, true)?;
+        let mut above = directory;
+        while first(found[0], found[1]) != Some(Standing::Production)
+            && above.starts_with(&format!("{CRATE}/"))
+        {
+            above = parent(&above);
+            let ([bare, _], modules) = self.loaded(file, &above, false)?;
+            found[0] = first(found[0], bare);
+            searched.extend(modules);
+        }
+        Ok((found, searched))
+    }
+
+    /// The standings the module files whose bare declarations load from `directory` give `file`,
+    /// and those module files. With `own` set, `directory` is the one `file` is declared from, the
+    /// search also reads the roots and path holders, and a path attribute gives a standing. When
+    /// `own` is false, `loaded` calls `source` for each candidate it visits before checking the
+    /// module's text for the declaration name, and returns bare standings alone.
+    fn loaded(
+        &mut self,
+        file: &str,
+        directory: &str,
+        own: bool,
+    ) -> io::Result<(Standings, Vec<String>)> {
+        let (mut modules, lent) = self.searched(file, directory)?;
         let extra: Vec<String> = self
             .roots
             .iter()
             .chain(&self.holders)
-            .filter(|module| !modules.contains(module))
+            .filter(|module| own && !modules.contains(module))
             .cloned()
             .collect();
-        let file_name = name(file).to_owned();
+        let file_name = if own {
+            name(file).to_owned()
+        } else if name(file) == "mod.rs" {
+            name(&parent(file)).to_owned()
+        } else {
+            stem(file).to_owned()
+        };
         let mut found: Standings = [None, None];
         let mut dropped = BTreeSet::new();
         for module in modules.iter().chain(&extra) {
@@ -2054,14 +2169,14 @@ impl Classifier<'_> {
                 found[0] = first(found[0], Some(Standing::Unreadable));
             }
             let is_root = self.roots.contains(module);
-            let Source::Text(text) = source else {
+            let Source::Text(text, _) = source else {
                 continue;
             };
-            if !(home || is_root || text.contains(&file_name)) {
+            if !((own && home) || is_root || text.contains(&file_name)) {
                 continue;
             }
             let child = if home {
-                directory.clone()
+                directory.to_owned()
             } else if matches!(name(module), "mod.rs" | "lib.rs" | "main.rs") {
                 parent(module)
             } else {
@@ -2074,7 +2189,7 @@ impl Classifier<'_> {
                 continue;
             }
             for attribute in [false, true] {
-                if !loaded[usize::from(attribute)] {
+                if !loaded[usize::from(attribute)] || (attribute && !own) {
                     continue;
                 }
                 let standing = if !home && !is_root {
@@ -2083,7 +2198,7 @@ impl Classifier<'_> {
                     let [bare, attributed] = self.place(module)?;
                     first(bare, attributed)
                 } else {
-                    let sibling = *module == with_suffix(&directory, ".rs")?;
+                    let sibling = *module == with_suffix(directory, ".rs")?;
                     self.place(module)?[usize::from(!sibling)]
                 };
                 let tested = standing == Some(Standing::Production)
@@ -2149,12 +2264,11 @@ pub fn scope_files(
         holders: Vec::new(),
         pathed: BTreeMap::new(),
         lexed: BTreeMap::new(),
-        lone: BTreeMap::new(),
         scope: Scope::default(),
         depth: 0,
     };
     for holder in path_holders(tree, &confining)? {
-        if let Source::Text(text) = classifier.source(&holder)? {
+        if let Source::Text(text, _) = classifier.source(&holder)? {
             for name in declared_names(&text) {
                 let holders = classifier.pathed.entry(name).or_default();
                 holders.insert(holder.clone());

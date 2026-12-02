@@ -565,11 +565,11 @@ fn a_module_declaration_inside_a_macro_is_refused() {
 
 /// The files the reading of `appended` after the committed module file adds to its bare declarations,
 /// and the path attributes it adds.
-fn added(file: &str, appended: &str) -> Added {
+fn added(root: &Path, file: &str, appended: &str) -> Added {
     let child = "crates/kestrike/src/storage";
-    let base = loads(&top(), STORAGE, child, file, false);
+    let base = loads(root, STORAGE, child, file, false);
     let source = format!("{file}{appended}");
-    let declared = loads(&top(), STORAGE, child, &source, false);
+    let declared = loads(root, STORAGE, child, &source, false);
     let bare = declared.bare.difference(&base.bare).cloned().collect();
     let attributed = declared
         .attributed
@@ -585,9 +585,12 @@ fn added(file: &str, appended: &str) -> Added {
 }
 
 /// A declaration inside an inline module loads from that module's directory, a bare one and a path
-/// attribute alike, and a path attribute may climb out of it.
+/// attribute alike, and a path attribute may climb out of it. A path attribute that traverses a
+/// missing directory declares nothing.
 #[test]
 fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-inline-climb");
+    fs::create_dir_all(crate_dir.join("storage/nested/deeper")).expect("the directories are made");
     let moved = planted(
         STORAGE,
         "\nmod fill;\n",
@@ -595,7 +598,7 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
     );
     let base = committed(STORAGE);
     let storage = |rest: &str| format!("crates/kestrike/src/storage/{rest}");
-    let rows: [(&str, &str, &str, Added); 4] = [
+    let rows: [(&str, &str, &str, Added); 5] = [
         (
             "a bare declaration in an inline module",
             &moved,
@@ -642,9 +645,15 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
                 vec![],
             ),
         ),
+        (
+            "a path attribute that climbs out of directories the checkout lacks",
+            &base,
+            "mod absent {\n    mod deeper {\n        #[path = \"../../credit_steps.rs\"]\n        mod steps;\n    }\n}\n",
+            (vec![], vec![], vec![]),
+        ),
     ];
     for (label, file, appended, expected) in rows {
-        assert_eq!(added(file, appended), expected, "{label}");
+        assert_eq!(added(&root, file, appended), expected, "{label}");
     }
 }
 
@@ -652,6 +661,8 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
 /// a path attribute and an inline module; among a macro's tokens it is refused.
 #[test]
 fn a_module_declared_by_a_raw_identifier_loads_its_file() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-raw-identifier");
+    fs::create_dir_all(crate_dir.join("storage/storage")).expect("the directories are made");
     let base = committed(STORAGE);
     let line = base.matches('\n').count() + 1;
     let rows: [(&str, &str, Added); 4] = [
@@ -696,7 +707,7 @@ fn a_module_declared_by_a_raw_identifier_loads_its_file() {
         ),
     ];
     for (label, appended, expected) in rows {
-        assert_eq!(added(&base, appended), expected, "{label}");
+        assert_eq!(added(&root, &base, appended), expected, "{label}");
     }
     let live = format!("{base}#[cfg(not(test))]\nmod r#credit_steps;\n");
     let read = reader(vec![(STORAGE, text(live))]);
@@ -1716,6 +1727,8 @@ fn the_standings_rank_elsewhere_before_excluded_before_unreadable() {
     let extra = "crates/kestrike/src/storage/extra.rs";
     let scratch = planted_package(&[extra], None);
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    fs::create_dir_all(root_of(&scratch).join("crates/kestrike/src/failover"))
+        .expect("the holder's directory is made");
     let read = reader(vec![
         (
             STORAGE,
@@ -2330,23 +2343,20 @@ fn a_macro_inside_an_inline_module_leaves_the_module_closed() {
     );
 }
 
-/// A bare declaration inside an inline module of a module file that is no root declares nothing the
-/// classification finds: the file it loads is refused as declared by no module file.
 #[test]
-fn a_bare_child_of_an_inline_module_stands_undeclared() {
+fn a_bare_child_of_an_inline_module_stands_as_its_inline_module_does() {
     let include = "crates/kestrike/src/storage/nested/probe.rs";
-    let scratch = planted_package(&[include], None);
-    let parent = format!("{}mod nested {{\n    mod probe;\n}}\n", committed(STORAGE));
-    let found = scope_messages(&root_of(&scratch), vec![(STORAGE, text(parent))]);
-    let head = format!("the kernel package includes {include} and no module file declares it");
-    assert_eq!(
-        found
-            .iter()
-            .filter(|message| message.starts_with(&head))
-            .count(),
-        1,
-        "{found:?}"
-    );
+    for (attribute, expected) in [("", (true, false)), ("#[cfg(test)]\n", (false, true))] {
+        let parent = format!(
+            "{}{attribute}mod nested {{\n    mod probe;\n}}\n",
+            committed(STORAGE)
+        );
+        assert_eq!(
+            standing(include, vec![(STORAGE, text(parent))]),
+            (expected, vec![]),
+            "{attribute:?}"
+        );
+    }
 }
 
 /// A path holder that cannot be read loses its path attributes without a refusal: the file only it
@@ -2523,6 +2533,8 @@ fn a_root_and_a_live_home_declaration_make_production() {
     let extra = "crates/kestrike/src/storage/extra.rs";
     let scratch = planted_package(&[extra], None);
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    fs::create_dir_all(root_of(&scratch).join("crates/kestrike/src/failover"))
+        .expect("the holder's directory is made");
     let read = reader(vec![
         (STORAGE, text(format!("{}mod extra;\n", committed(STORAGE)))),
         (
@@ -3472,9 +3484,8 @@ fn the_kernel_texts_are_the_packages_sources() {
     );
 }
 
-/// Kept readings of links: a package link that no `#[path]` names, into a crate file, is an include the
-/// classification reads as production; and a path attribute that names a link loads the link's name, so
-/// the file the link resolves to stands declared by no module file.
+/// When package source discovery follows `src/extra.rs` to `slot.rs`, the classifier treats `slot.rs`
+/// as a production include.
 #[test]
 fn a_link_is_classified_by_the_name_it_resolves_to() {
     let scratch = planted_package(&[], None);
@@ -3503,31 +3514,6 @@ fn a_link_is_classified_by_the_name_it_resolves_to() {
             scope.refusals()
         ),
         (true, &[][..])
-    );
-    let real = "crates/kestrike/src/storage/real.rs";
-    let scratch = planted_package(&[real], None);
-    let storage = root_of(&scratch).join("crates/kestrike/src/storage");
-    fs::create_dir_all(&storage).expect("the crate directory is made");
-    fs::write(storage.join("real.rs"), "// real\n").expect("the file is written");
-    symlink("real.rs", storage.join("alias.rs")).expect("the link is made");
-    let found = scope_messages(
-        &root_of(&scratch),
-        vec![(
-            STORAGE,
-            text(format!(
-                "{}#[path = \"alias.rs\"]\nmod alias;\n",
-                committed(STORAGE)
-            )),
-        )],
-    );
-    let head = format!("the kernel package includes {real} and no module file declares it");
-    assert_eq!(
-        found
-            .iter()
-            .filter(|message| message.starts_with(&head))
-            .count(),
-        1,
-        "{found:?}"
     );
 }
 
@@ -6604,7 +6590,6 @@ fn the_classification_pairs_a_path_attribute_with_its_declaration() {
         "#![path = \"credit_steps.rs\"]\nmod steps;\n",
         "#[path = \"credit_steps.rs\"]\nfn steps() {}\n",
         "#[path = \"credit_steps.rs\"]\nmod steps {}\n",
-        "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod steps;\n",
         "#[cfg_attr(loom, path = \"credit_steps.rs\")]\nmod steps;\n",
     ] {
         for live in [false, true] {
@@ -6854,4 +6839,526 @@ fn a_file_on_disk_with_a_lone_carriage_return_is_refused_through_the_decoding_re
     let fed = looked("\n");
     assert_eq!(fed, Ok(Some(("crates/kestrike/src/m.rs".to_owned(), 4))));
     assert_eq!(looked("\r\n"), fed);
+}
+
+/// `standing` returns `((production, excluded), refusals)` for `include`, the one file a planted
+/// package includes. The scope reader gives each plant by its path.
+fn standing(include: &str, plants: Vec<(&str, Plant)>) -> ((bool, bool), Vec<String>) {
+    let scratch = planted_package(&[include], None);
+    let read = reader(plants);
+    let scope = scope_files(
+        &package_of(&scratch),
+        &root_of(&scratch),
+        &read,
+        &top(),
+        &package_sources,
+    )
+    .expect("the scope reads");
+    let listed = (
+        scope.included().iter().any(|path| path == include),
+        scope.excluded().iter().any(|path| path == include),
+    );
+    let refusals = messages(scope.refusals())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (listed, refusals)
+}
+
+/// A bare declaration inside the inline modules of a module file above the included file's directory
+/// loads the file relative to that module file's load base. The file takes the module file's
+/// standing even when a test-only path attribute in the crate root names the same file. Each row
+/// contains a label, the included file's path, the crate-root declarations, the module file's path,
+/// its source, and the expected `(production, excluded)` pair. In the controls, only the test-only
+/// path attribute reaches the file, so the scope classifies the file as excluded.
+#[test]
+fn an_inline_module_of_a_module_file_above_declares_its_file() {
+    let parent = "crates/kestrike/src/scope_parent/mod.rs";
+    let sibling = "crates/kestrike/src/scope_parent.rs";
+    let leaf = "crates/kestrike/src/scope_parent/ab/leaf.rs";
+    let alias = "#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n";
+    let live = format!("mod scope_parent;\n{alias}");
+    let inline = "mod ab { mod leaf; }\n";
+    type Row<'r> = (&'r str, &'r str, &'r str, &'r str, &'r str, (bool, bool));
+    let rows: [Row<'_>; 11] = [
+        (
+            "an inline module of a directory's module file beside a test-only alias",
+            leaf,
+            &live,
+            parent,
+            inline,
+            (true, false),
+        ),
+        (
+            "an inline module of a directory's module file alone",
+            leaf,
+            "mod scope_parent;\n",
+            parent,
+            inline,
+            (true, false),
+        ),
+        (
+            "an inline module of a sibling module file",
+            leaf,
+            &live,
+            sibling,
+            inline,
+            (true, false),
+        ),
+        (
+            "two inline modules, one inside the other",
+            "crates/kestrike/src/scope_parent/a/b/leaf.rs",
+            "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/a/b/leaf.rs\"]\nmod helper;\n",
+            parent,
+            "mod a { mod b { mod leaf; } }\n",
+            (true, false),
+        ),
+        (
+            "a directory module under an inline module",
+            "crates/kestrike/src/scope_parent/ab/leaf/mod.rs",
+            "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf/mod.rs\"]\nmod helper;\n",
+            parent,
+            inline,
+            (true, false),
+        ),
+        (
+            "the inline module in a root",
+            "crates/kestrike/src/ab/leaf.rs",
+            "mod ab { mod leaf; }\n#[cfg(test)]\n#[path = \"ab/leaf.rs\"]\nmod helper;\n",
+            parent,
+            "// no declaration\n",
+            (true, false),
+        ),
+        (
+            "a control: the module file declares nothing",
+            leaf,
+            &live,
+            parent,
+            "// no declaration\n",
+            (false, true),
+        ),
+        (
+            "a control: the inline module is test-only",
+            leaf,
+            &live,
+            parent,
+            "#[cfg(test)]\nmod ab { mod leaf; }\n",
+            (false, true),
+        ),
+        (
+            "a control: the module file is test-only",
+            leaf,
+            &format!("#[cfg(test)]\nmod scope_parent;\n{alias}"),
+            parent,
+            inline,
+            (false, true),
+        ),
+        (
+            "a control: no root declares the module file",
+            leaf,
+            alias,
+            parent,
+            inline,
+            (false, true),
+        ),
+        (
+            "a control: the inline module has another name",
+            leaf,
+            &live,
+            parent,
+            "mod abc { mod leaf; }\n",
+            (false, true),
+        ),
+    ];
+    for (label, include, declarations, module, held, expected) in rows {
+        let root = format!("{}{declarations}", committed(TREE));
+        let plants = vec![(TREE, text(root)), (module, text(held.to_owned()))];
+        assert_eq!(standing(include, plants), (expected, vec![]), "{label}");
+    }
+}
+
+/// `Stands` selects the filesystem state of the component immediately before `..`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    Nothing,
+    File,
+    DanglingLink,
+    LinkToFile,
+    Directory,
+    LinkToDirectory,
+}
+
+const STANDS: [Stands; 6] = [
+    Stands::Nothing,
+    Stands::File,
+    Stands::DanglingLink,
+    Stands::LinkToFile,
+    Stands::Directory,
+    Stands::LinkToDirectory,
+];
+
+impl Stands {
+    /// `Stands::Nothing` leaves `directory` unchanged. `LinkToFile` and `LinkToDirectory` create
+    /// targets named `a_file` and `a_directory`, respectively, beside `entry`.
+    fn make(self, directory: &Path, entry: &str) {
+        let at = directory.join(entry);
+        match self {
+            Stands::Nothing => {}
+            Stands::File => fs::write(&at, "").expect("the file is written"),
+            Stands::DanglingLink => symlink("nowhere", &at).expect("the link is made"),
+            Stands::LinkToFile => {
+                fs::write(at.with_file_name("a_file"), "").expect("the file is written");
+                symlink("a_file", &at).expect("the link is made");
+            }
+            Stands::Directory => fs::create_dir_all(&at).expect("the directory is made"),
+            Stands::LinkToDirectory => {
+                fs::create_dir_all(at.with_file_name("a_directory"))
+                    .expect("the directory is made");
+                symlink("a_directory", &at).expect("the link is made");
+            }
+        }
+    }
+
+    fn is_directory(self) -> bool {
+        matches!(self, Stands::Directory | Stands::LinkToDirectory)
+    }
+}
+
+/// The model source lookup names a file through a `..` of a path attribute only where the component
+/// the `..` cancels is a directory, links followed. Each row holds a label, the crate's files, the
+/// entry made as each [`Stands`] value in turn, the test, and the name the lookup returns where that
+/// entry is a directory or a link to one. For `Nothing`, `File`, `DanglingLink` and `LinkToFile` the
+/// lookup returns `Ok(None)`.
+#[test]
+fn the_lookup_takes_a_parent_step_across_a_directory_alone() {
+    type Row<'r> = (&'r str, &'r [(&'r str, &'r str)], &'r str, &'r str, &'r str);
+    let rows: [Row<'_>; 5] = [
+        (
+            "a path attribute inside an inline module",
+            &[
+                (
+                    "mod.rs",
+                    "mod group { #[path = \"../../../../model.rs\"] mod model; }\n",
+                ),
+                ("../../../model.rs", "// the model\n"),
+            ],
+            "group",
+            "group::model::t",
+            "group/../../../../model.rs",
+        ),
+        (
+            "a path attribute at a module file's top",
+            &[
+                ("mod.rs", "#[path = \"missing/../parent.rs\"]\nmod a;\n"),
+                ("parent.rs", "// the parent\n"),
+            ],
+            "missing",
+            "a::t",
+            "missing/../parent.rs",
+        ),
+        (
+            "a child of the file a path attribute names",
+            &[
+                ("mod.rs", "#[path = \"missing/../parent.rs\"]\nmod a;\n"),
+                ("parent.rs", "mod child;\n"),
+                ("child.rs", "// the child\n"),
+            ],
+            "missing",
+            "a::child::t",
+            "missing/../child.rs",
+        ),
+        (
+            "a child of the file a path attribute names, under an inner path attribute",
+            &[
+                ("mod.rs", "#[path = \"missing/../parent.rs\"]\nmod a;\n"),
+                ("parent.rs", "#![path = \"moved\"]\nmod child;\n"),
+                ("child.rs", "// the child\n"),
+                ("moved/child.rs", "// the moved child\n"),
+            ],
+            "missing",
+            "a::child::t",
+            "missing/../child.rs",
+        ),
+        (
+            "two parent steps, the first across the entry",
+            &[
+                ("mod.rs", "#[path = \"sub/missing/../../m.rs\"]\nmod a;\n"),
+                ("sub/x", ""),
+                ("m.rs", "// the model\n"),
+            ],
+            "sub/missing",
+            "a::t",
+            "sub/missing/../../m.rs",
+        ),
+    ];
+    for (label, files, entry, test, name) in rows {
+        for stands in STANDS {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-parent-step");
+            written(&crate_dir, files);
+            stands.make(&crate_dir, entry);
+            let read = |path: &str| read_decoded(&root, path);
+            let found = super::module_file(test, &root, &read)
+                .map(|found| found.map(|(path, _)| path))
+                .map_err(|unread| unread.to_string());
+            let expected = stands
+                .is_directory()
+                .then(|| format!("{}/{name}", super::CRATE));
+            assert_eq!(found, Ok(expected), "{label}: {stands:?}");
+        }
+    }
+}
+
+/// `classified` returns `(production, excluded, refusals)` of the scratch checkout `root` whose
+/// kernel source file `package/src/k.rs` declares `included` as module `held`.
+fn classified(root: &Path, included: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let kernel = format!("#[path = \"../../{included}\"]\nmod held;\n");
+    written(root, &[("package/src/k.rs", kernel.as_str())]);
+    let read = |path: &str| read_decoded(root, path);
+    let scope = scope_files(&root.join("package"), root, &read, root, &package_sources)
+        .expect("the classification completes");
+    let refusals = messages(scope.refusals())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (
+        scope.included().to_vec(),
+        scope.excluded().to_vec(),
+        refusals,
+    )
+}
+
+/// The classification gives a path attribute a place through a `..` only where the component the
+/// `..` cancels is a directory, links followed. Each row holds a label, the root module's source,
+/// the entry varied across [`Stands`], and whether a test-only path attribute also names `held.rs`.
+/// Where the entry is a directory or a link to one, `held.rs` is production. For `Nothing`, `File`,
+/// `DanglingLink` and `LinkToFile` the classification lists `held.rs` as excluded beside a test-only
+/// path attribute, and otherwise refuses it as declared by no module file.
+#[test]
+fn the_classification_takes_a_parent_step_across_a_directory_alone() {
+    let held = "crates/kestrike/src/held.rs";
+    let alias = "#[cfg(test)]\n#[path = \"held.rs\"]\nmod helper;\n";
+    let rows = [
+        (
+            "a path attribute at the root's top",
+            "#[path = \"missing/../held.rs\"]\nmod held;\n".to_owned(),
+            "missing",
+            false,
+        ),
+        (
+            "a path attribute inside an inline module",
+            "mod group {\n    #[path = \"../held.rs\"]\n    mod held;\n}\n".to_owned(),
+            "group",
+            false,
+        ),
+        (
+            "a path attribute beside a test-only one",
+            format!("#[path = \"missing/../held.rs\"]\nmod held;\n{alias}"),
+            "missing",
+            true,
+        ),
+    ];
+    for (label, module, entry, aliased) in rows {
+        for stands in STANDS {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-parent-place");
+            written(&crate_dir, &[("mod.rs", &module), ("held.rs", "")]);
+            stands.make(&crate_dir, entry);
+            let (included, excluded, refusals) = classified(&root, held);
+            let label = format!("{label}: {stands:?}");
+            if stands.is_directory() {
+                assert_eq!(
+                    (included, excluded),
+                    (vec![held.to_owned()], vec![]),
+                    "{label}"
+                );
+                assert_eq!(refusals, Vec::<String>::new(), "{label}");
+            } else if aliased {
+                assert_eq!(
+                    (included, excluded),
+                    (vec![], vec![held.to_owned()]),
+                    "{label}"
+                );
+                assert_eq!(refusals, Vec::<String>::new(), "{label}");
+            } else {
+                let head =
+                    format!("the kernel package includes {held} and no module file declares it");
+                assert_eq!((included, excluded), (vec![], vec![]), "{label}");
+                assert!(
+                    matches!(refusals.as_slice(), [refusal] if refusal.starts_with(&head)),
+                    "{label}: {refusals:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A path attribute that names a link declares the file the link leads to: that file is production
+/// under a live attribute, even beside a test-only declaration of the file by its own name. Each
+/// row holds a label, the root module's source, the links as `(name, target)`, and whether
+/// `real/target.rs` is production; in the other rows it is excluded.
+#[test]
+fn a_path_attribute_that_names_a_link_declares_the_file_the_link_leads_to() {
+    let target = "crates/kestrike/src/real/target.rs";
+    let tested = "#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+    let bare = "#[cfg(test)]\nmod real {\n    mod target;\n}\n";
+    let live = "#[path = \"alias.rs\"]\nmod live;\n";
+    let one: &[(&str, &str)] = &[("alias.rs", "real/target.rs")];
+    let rows: [(&str, String, &[(&str, &str)], bool); 8] = [
+        ("the link alone", live.to_owned(), one, true),
+        (
+            "the link beside a test-only path attribute",
+            format!("{live}{tested}"),
+            one,
+            true,
+        ),
+        (
+            "the link beside a test-only bare declaration",
+            format!("{live}{bare}"),
+            one,
+            true,
+        ),
+        (
+            "a link that leads to a link",
+            format!("{live}{tested}"),
+            &[("alias.rs", "middle.rs"), ("middle.rs", "real/target.rs")],
+            true,
+        ),
+        (
+            "a link behind a directory link and a parent step",
+            format!("#[path = \"hop/../alias.rs\"]\nmod live;\n{tested}"),
+            &[("hop", "real"), ("alias.rs", "real/target.rs")],
+            true,
+        ),
+        (
+            "a control: the test-only path attribute alone",
+            tested.to_owned(),
+            one,
+            false,
+        ),
+        (
+            "a control: the link under a test-only path attribute",
+            format!("#[cfg(test)]\n{live}{tested}"),
+            one,
+            false,
+        ),
+        (
+            "a control: the link leads to another file",
+            format!("{live}{tested}"),
+            &[("alias.rs", "real/other.rs")],
+            false,
+        ),
+    ];
+    for (label, module, links, production) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-link-target");
+        let files = [
+            ("mod.rs", module.as_str()),
+            ("real/target.rs", ""),
+            ("real/other.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        for (name, to) in links {
+            symlink(to, crate_dir.join(name)).expect("the link is made");
+        }
+        let listed = vec![target.to_owned()];
+        let expected = if production {
+            (listed, vec![], vec![])
+        } else {
+            (vec![], listed, vec![])
+        };
+        assert_eq!(classified(&root, target), expected, "{label}");
+    }
+}
+
+/// When a `cfg_attr` predicate contains `path`, the scope rule records `mod steps;` under it as
+/// bare and accepts a macro whose tokens hold the predicate. The scope rule reports an unreadable
+/// path attribute when `path` appears in an attribute following the `cfg_attr` predicate.
+#[test]
+fn path_in_the_predicate_of_a_cfg_attr_is_a_configuration_option() {
+    let child = "crates/kestrike/src/storage";
+    let cannot = format!("{STORAGE} holds a path attribute the scope rule cannot read");
+    let bare = [
+        "crates/kestrike/src/storage/steps.rs",
+        "crates/kestrike/src/storage/steps/mod.rs",
+    ];
+    let rows = [
+        (
+            "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(not(path = \"x\"), allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(any(path, path = \"x\"), allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(loom, cfg_attr(path = \"x\", allow(dead_code)))]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(path = \"x\", path = \"y.rs\")]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(path = \"x\", doc(path = \"y.rs\"))]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(path = \"x\", cfg_attr(loom, path = \"y.rs\"))]\nmod steps;\n",
+            Some(&cannot),
+        ),
+    ];
+    for (source, refusal) in rows {
+        for live in [false, true] {
+            let declared = loads(&top(), STORAGE, child, source, live);
+            let expected: Vec<&str> = refusal.map(String::as_str).into_iter().collect();
+            assert_eq!(
+                messages(&declared.refusals),
+                expected,
+                "{source:?}, live {live}"
+            );
+            assert_eq!(
+                declared.bare.iter().map(String::as_str).collect::<Vec<_>>(),
+                bare,
+                "{source:?}, live {live}"
+            );
+            assert!(declared.attributed.is_empty(), "{source:?}, live {live}");
+        }
+    }
+    let marker = in_macro(1);
+    let macros = [
+        (
+            "m! { #[cfg_attr(path = \"x\", allow(dead_code))] fn f() {} }\n",
+            None,
+        ),
+        (
+            "m! { #[cfg_attr(not(path = \"x\"), allow(dead_code))] fn f() {} }\n",
+            None,
+        ),
+        (
+            "m! { #[cfg_attr(path = \"x\", path = \"y.rs\")] fn f() {} }\n",
+            Some(&marker),
+        ),
+    ];
+    for (source, refusal) in macros {
+        for live in [false, true] {
+            let declared = loads(&top(), STORAGE, child, source, live);
+            let expected: Vec<&str> = refusal.map(String::as_str).into_iter().collect();
+            assert_eq!(
+                messages(&declared.refusals),
+                expected,
+                "{source:?}, live {live}"
+            );
+        }
+    }
+    let include = "crates/kestrike/src/storage/planted_steps.rs";
+    let declared = format!(
+        "{}#[cfg_attr(path = \"x\", allow(dead_code))]\nmod planted_steps;\n",
+        committed(STORAGE)
+    );
+    assert_eq!(
+        standing(include, vec![(STORAGE, text(declared))]),
+        ((true, false), vec![])
+    );
 }
