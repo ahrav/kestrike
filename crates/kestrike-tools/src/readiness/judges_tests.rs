@@ -734,7 +734,7 @@ fn the_hit_gates_receipt_carries_the_owning_maps_entry_as_its_judge_digest() {
             .iter()
             .map(|(path, _)| path.clone())
             .collect::<Vec<_>>(),
-        [path.clone()]
+        std::slice::from_ref(&path)
     );
     bench.owning.insert(HIT_GATE, Value::Null);
     let fault = bench
