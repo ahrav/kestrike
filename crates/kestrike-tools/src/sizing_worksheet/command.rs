@@ -4,7 +4,7 @@
 //! `Sources`; and writes each command's text once, behind every read and check. It returns 0, 2 or
 //! 120.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -98,10 +98,21 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// `run` builds the `Sources` of the checkout at `top` from the process's environment and runs
 /// [`command`] for `args`, the arguments behind the program's name, on the resolved top, with the
 /// process's standard output and standard error. Where `top` does not resolve, `run` writes the refusal
-/// line to standard error and returns 2 where that write succeeds. `run` returns 120 when a write to
-/// a standard stream returns an error. A write past the soft file size limit returns `EFBIG` where the
-/// process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under
-/// SIGXFSZ's default action that write ends the process.
+/// line to standard error and returns 2 where that write succeeds.
+///
+/// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
+/// the lister, the Python command and Git's listing of the tracked files there, each child under the
+/// limit of the `Sources`. The caller also trusts the parent directory of `evaluate`'s `--output` path
+/// and each directory above it, since [`hit_gate::write_receipt`] resolves that path by name at each
+/// step. While the call runs, the caller keeps the conditions of [`check`]: the call is each child's
+/// only waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
+/// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
+///
+/// `run` returns 120 when a write to a standard stream returns an error. A write to a standard stream
+/// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
+/// [`crate::stream::catch_file_size_signal`]; under SIGXFSZ's default action that write ends the
+/// process. The receipt write compares the text with that limit before its first byte and refuses a
+/// longer text, which `run` reports with exit 2.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Standard(stdout.as_fd()), Standard(stderr.as_fd()));
@@ -143,10 +154,12 @@ impl Write for Standard<'_> {
 /// `command` parses `args` before any read, then reads the inputs file for `evaluate`, the worksheet,
 /// the records and the manifest under `top` or the paths `args` names, and runs the command over
 /// `sources`. A command's text reaches `out` by one call of `written`, behind every read and check;
-/// `evaluate` with a non-empty `--output` writes its text to that path alone.
+/// `evaluate` writes its text to the path of an `--output` other than an empty one or `--`, and to
+/// `out` otherwise.
 /// `command` returns 0 behind help or the command's text, 2 behind a usage text or the refusal line on
-/// `err`, and 120 where a write fails. The checks can start Cargo, the lister, the Python command and
-/// Git's listing of the tracked files, each under the limit of `sources`.
+/// `err`, and 120 where a write or a flush of `out` or `err` fails. The checks can start Cargo, the
+/// lister, the Python command and Git's listing of the tracked files, each under the limit of
+/// `sources`.
 fn command(
     top: &Path,
     args: &[OsString],
@@ -199,8 +212,9 @@ fn command(
 
 /// `commanded` reads the inputs file for `evaluate`, the worksheet, the records and the manifest, and
 /// discards the open items of `measurement_frame::check`. For `check` it returns the worksheet's open
-/// items under `open` as JSON with a line feed. For `evaluate` it returns the rendered output, or writes
-/// it to a non-empty `--output` and returns `None`. The worksheet's rules share one `Constants`.
+/// items under `open` as JSON with a line feed. The worksheet's rules share one `Constants`. For
+/// `evaluate`, `commanded` hashes the inputs and worksheet bytes that it parses and drops each buffer
+/// once its digest stands.
 fn commanded(
     top: &Path,
     word: &str,
@@ -217,11 +231,10 @@ fn commanded(
             let what = Text::from("inputs file");
             let given = values
                 .get("--inputs")
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            let raw = hit_gate::read_file(&given, Form::Text, &what, None)?;
+                .expect("the reader requires `--inputs` of `evaluate`");
+            let raw = hit_gate::read_file(Path::new(given), Form::Text, &what, None)?;
             let document = hit_gate::parse(&raw, &what)?;
-            Some((raw, document))
+            Some((hexdigest(&raw), document))
         }
         "check" => None,
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
@@ -229,6 +242,8 @@ fn commanded(
     let what = Text::from("sizing worksheet");
     let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
     let worksheet = hit_gate::parse(&data, &what)?;
+    let inputs = inputs.map(|(inputs_sha256, inputs)| (hexdigest(&data), inputs_sha256, inputs));
+    drop(data);
     let (records, log) = measurement_frame::load(&path("--records", RECORDS_PATH))?;
     let (document, manifest_sha256) =
         hit_gate::read_document(&path("--manifest", MANIFEST), Form::Text)?;
@@ -239,7 +254,7 @@ fn commanded(
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
     measurement_frame::check(sources, &records, &log, qualification, None)?;
     let mut constants = Constants::new();
-    let Some((raw, inputs)) = inputs else {
+    let Some((worksheet_sha256, inputs_sha256, inputs)) = inputs else {
         let open = check(&worksheet, &records, sources, &mut constants, &COUNTS)?;
         let mut printed = Object::new();
         printed.insert(
@@ -253,8 +268,8 @@ fn commanded(
         &worksheet,
         &records,
         &inputs,
-        &Text::from(hexdigest(&data)),
-        &Text::from(hexdigest(&raw)),
+        &Text::from(worksheet_sha256),
+        &Text::from(inputs_sha256),
         &Text::from(manifest_sha256),
         Judges {
             frame: &frame,
@@ -266,7 +281,7 @@ fn commanded(
     )?;
     let text = hit_gate::render(&out);
     match values.get("--output") {
-        Some(output) if !output.is_empty() => {
+        Some(output) if !output.is_empty() && output != OsStr::new("--") => {
             hit_gate::write_receipt(Path::new(output), &text)?;
             Ok(None)
         }

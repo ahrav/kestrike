@@ -2,22 +2,27 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::fd::AsFd;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{CHECK_HELP, CHECK_USAGE, EVALUATE_HELP, EVALUATE_USAGE, HELP, USAGE, command};
-use crate::environ::{remove, set};
+use super::{
+    CHECK_HELP, CHECK_USAGE, EVALUATE_HELP, EVALUATE_USAGE, HELP, Standard, USAGE, command,
+    refused, run, unresolved,
+};
+use crate::environ::set;
 use crate::fixtures::tests::script;
-use crate::hit_gate::run_support::IDS;
-use crate::hit_gate::{Form, read_document};
+use crate::hit_gate::{Form, ObligationIds, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
-use crate::measurement_frame::frame_support::{anchors, edited};
+use crate::measurement_frame::frame_support::{anchors, edited, written as added};
 use crate::measurement_frame::replay;
 use crate::measurement_frame::sources_support::{self, Replayed, replayed};
 use crate::measurement_frame::test_support::{items, members};
-use crate::measurement_frame::tracked_tree::{environ, tracked_tree};
+use crate::measurement_frame::tracked_tree::{
+    environ, sources as tree_sources, starts as log_lines, tracked_tree,
+};
 use crate::measurement_frame::{Sources, VARIANT, load};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -92,16 +97,6 @@ fn made(directory: &Path) {
         .mode(0o700)
         .create(directory)
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-}
-
-fn added(path: &Path, bytes: &[u8]) {
-    made(path.parent().expect("a file has a directory"));
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(bytes))
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 fn declared_as(symbol: &str) -> &'static str {
@@ -220,6 +215,7 @@ fn one_tree() -> OneTree {
             .remove(&hexdigest(before.as_bytes()))
             .expect("the parent module has its recorded reply");
         let after = format!("{before}{line};\n");
+        framed.retain(|digest| *digest != hexdigest(before.as_bytes()));
         framed.push(hexdigest(after.as_bytes()));
         rust.insert(
             hexdigest(after.as_bytes()),
@@ -323,27 +319,19 @@ fn one_tree() -> OneTree {
 
 impl OneTree {
     fn sources(&self) -> Sources {
-        let mut environ = environ();
-        for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
-            remove(&mut environ, name);
-        }
-        Sources::new(self.root.clone(), self.root.clone(), environ)
+        tree_sources(&self.root)
             .with_cargo(self.stand_ins.cargo.clone().into_os_string())
             .with_python(self.stand_ins.python.clone().into_os_string())
     }
 
     fn unread(&self) -> Vec<String> {
-        let mut listed = String::new();
-        for log in [&self.stand_ins.rust_log, &self.stand_ins.python_log] {
-            match std::fs::read_to_string(log) {
-                Ok(text) => listed.push_str(&text),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => panic!("{}: {error}", log.display()),
-            }
-        }
+        let listed: Vec<String> = [&self.stand_ins.rust_log, &self.stand_ins.python_log]
+            .into_iter()
+            .flat_map(|log| log_lines(log))
+            .collect();
         self.replied
             .iter()
-            .filter(|digest| !listed.lines().any(|line| line == digest.as_str()))
+            .filter(|digest| !listed.contains(digest))
             .cloned()
             .collect()
     }
@@ -595,29 +583,22 @@ struct Starts {
     log: PathBuf,
 }
 
-impl Starts {
-    fn lines(&self) -> Vec<String> {
-        match std::fs::read_to_string(&self.log) {
-            Ok(text) => text.lines().map(str::to_owned).collect(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => panic!("{}: {error}", self.log.display()),
-        }
-    }
-}
-
 fn watched(tree: &OneTree) -> (Sources, Starts) {
-    let plain = tree.sources();
     let scratch = Scratch::new("sizing-command-starts");
     let log = scratch.0.join("starts.log");
     let bin = scratch.0.join("bin");
     made(&bin);
-    let mut environ = plain.environ().clone();
+    let mut environ = environ();
     let path = crate::environ::get(&environ, "PATH")
         .cloned()
         .expect("the case's environment holds a PATH");
     let git = std::env::split_paths(&path)
+        .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join("git"))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
         .expect("git stands on the PATH");
     let wrapper = |name: &str, target: &Path| {
         let at = bin.join(name);
@@ -638,20 +619,16 @@ fn watched(tree: &OneTree) -> (Sources, Starts) {
         );
         at
     };
-    let cargo = wrapper("cargo", Path::new(plain.cargo()));
-    let python = wrapper("python3", Path::new(plain.python()));
+    let cargo = wrapper("cargo", &tree.stand_ins.cargo);
+    let python = wrapper("python3", &tree.stand_ins.python);
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
             .expect("the search path joins");
     set(&mut environ, "PATH", searched);
-    let sources = Sources::new(
-        plain.root().to_path_buf(),
-        plain.build().to_path_buf(),
-        environ,
-    )
-    .with_cargo(cargo.into_os_string())
-    .with_python(python.into_os_string());
+    let sources = Sources::new(tree.root.clone(), tree.root.clone(), environ)
+        .with_cargo(cargo.into_os_string())
+        .with_python(python.into_os_string());
     (
         sources,
         Starts {
@@ -669,11 +646,11 @@ fn idle(rows: &[&str], control: &str) {
     for name in rows {
         replayed_row(name, &mut sources);
         assert_eq!(tree.unread(), replies, "{name}");
-        assert_eq!(starts.lines(), Vec::<String>::new(), "{name}");
+        assert_eq!(log_lines(&starts.log), Vec::<String>::new(), "{name}");
     }
     replayed_row(control, &mut sources);
     assert_eq!(tree.unread(), Vec::<String>::new(), "{control}");
-    let lines = starts.lines();
+    let lines = log_lines(&starts.log);
     assert!(!lines.is_empty(), "{control}");
     for program in ["git", "cargo"] {
         assert_eq!(
@@ -776,6 +753,8 @@ fn help_at_both_levels_prints_the_recorded_text_and_starts_nothing() {
             "check help",
             "evaluate help",
             "help over a refused worksheet",
+            "top help alone",
+            "evaluate help with no inputs",
         ],
         "check",
     );
@@ -790,6 +769,7 @@ fn an_absent_or_unknown_word_and_a_missing_or_foreign_option_are_usage_faults() 
             "no inputs",
             "no inputs over a refused worksheet",
             "check with the inputs of evaluate",
+            "check with the output of evaluate",
             "an option with no value",
             "an empty attachment to the long help of check",
         ],
@@ -837,21 +817,53 @@ fn a_receipt_of_the_frame_script_s_digest_is_not_admitted_beside_the_frame_s_own
     assert_ne!(frame_judge(), worksheet_judge());
 }
 
+fn dashes_in_the_working_directory() -> bool {
+    std::env::current_dir()
+        .expect("the working directory resolves")
+        .join("--")
+        .symlink_metadata()
+        .is_ok()
+}
+
 #[test]
 fn evaluate_prints_to_standard_output_for_an_absent_or_empty_output() {
     let tree = one_tree();
     let mut sources = tree.sources();
     let file = replayed_row("evaluate to a file", &mut sources);
     assert!(file.out.is_empty() && file.written.is_some());
+    assert!(!dashes_in_the_working_directory());
     for name in [
         "evaluate to standard output",
         "evaluate with an empty output",
+        "evaluate to an output of two dashes attached",
     ] {
         let found = replayed_row(name, &mut sources);
         assert_eq!(found.written, None, "{name}");
         assert!(found.out.starts_with("{\n \"envelope\""), "{name}");
     }
+    assert!(!dashes_in_the_working_directory());
     replayed_row("evaluate by unique prefixes", &mut sources);
+    assert_eq!(
+        replayed_row("check by unique prefixes", &mut sources).out,
+        replayed_row("check", &mut sources).out
+    );
+}
+
+#[test]
+fn evaluate_hashes_the_worksheet_bytes_it_reads() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let digest = |found: &Ran| {
+        let printed = json::parse_unique(&found.out).expect("the output is JSON");
+        word(members(&printed).get("worksheet_sha256").expect("a digest")).to_owned()
+    };
+    let longer = replayed_row("evaluate over a worksheet one byte longer", &mut sources);
+    let plain = replayed_row("evaluate to standard output", &mut sources);
+    assert_eq!(
+        digest(&longer),
+        hexdigest(format!("{}\n", input("worksheet")).as_bytes())
+    );
+    assert_eq!(digest(&plain), hexdigest(input("worksheet").as_bytes()));
 }
 
 #[test]
@@ -883,6 +895,12 @@ fn a_refused_inputs_file_comes_ahead_of_a_refused_worksheet() {
         "is not JSON: ",
         "sizing-worksheet: refused: sizing worksheet is not JSON: expected a key at byte 1\n",
     );
+    own(
+        "a worksheet that is no JSON ahead of a refused record",
+        &mut sources,
+        "is not JSON: ",
+        "sizing-worksheet: refused: sizing worksheet is not JSON: expected a key at byte 1\n",
+    );
 }
 
 #[test]
@@ -893,8 +911,10 @@ fn a_refused_worksheet_record_and_manifest_each_come_through_as_the_first_refusa
         "a refused worksheet ahead of a refused record",
         "a refused record ahead of a refused manifest",
         "a refused manifest",
+        "a manifest of another version",
+        "a worksheet of another frame pin",
     ] {
-        replayed_row(name, &mut sources);
+        assert_eq!(replayed_row(name, &mut sources).exit, 2, "{name}");
     }
     own(
         "a manifest that is no JSON",
@@ -911,22 +931,42 @@ fn a_refused_worksheet_record_and_manifest_each_come_through_as_the_first_refusa
     assert_eq!(replayed_row("check", &mut sources).exit, 0);
 }
 
+fn cited(manifest: &Value) -> ObligationIds {
+    let qualification = members(manifest)
+        .get("qualification")
+        .expect("the manifest holds its qualification");
+    let preservation = members(qualification)
+        .get("preservation")
+        .expect("the qualification holds its preservation");
+    let obligation = members(preservation)
+        .get("obligation")
+        .expect("the preservation cites its obligation");
+    ObligationIds::of(std::slice::from_ref(obligation)).expect("an obligation id is a text")
+}
+
+fn gate_checked(inputs: &Inputs) -> Result<(), String> {
+    let (manifest, _) = read_document(&inputs.scratch.0.join("manifest.json"), Form::Text)
+        .expect("the manifest reads");
+    crate::hit_gate::check(&manifest, &cited(&manifest))
+        .map(drop)
+        .map_err(|refusal| refusal.to_string())
+}
+
 #[test]
 fn a_manifest_the_hit_gate_refuses_is_refused_by_the_frame_s_check() {
     let tree = one_tree();
     let mut sources = tree.sources();
-    let edited = Inputs::of(
+    let ceiling = Inputs::of(
         row("a manifest the hit gate refuses under check"),
         Receipt::Admitted,
     );
-    let (manifest, _) = read_document(&edited.scratch.0.join("manifest.json"), Form::Text)
-        .expect("the edited manifest reads");
-    let refusal = crate::hit_gate::check(&manifest, &IDS).expect_err("the hit gate refuses");
-    assert!(refusal.to_string().contains("p99_ms over 5.0"), "{refusal}");
+    let refusal = gate_checked(&ceiling).expect_err("the hit gate refuses");
+    assert!(refusal.contains("p99_ms over 5.0"), "{refusal}");
+    let reordered = Inputs::of(row("a manifest of reordered phases"), Receipt::Admitted);
+    let refusal = gate_checked(&reordered).expect_err("the hit gate refuses");
+    assert!(refusal.contains("phases"), "{refusal}");
     let plain = Inputs::of(row("check"), Receipt::Admitted);
-    let (manifest, _) = read_document(&plain.scratch.0.join("manifest.json"), Form::Text)
-        .expect("the recorded manifest reads");
-    crate::hit_gate::check(&manifest, &IDS).expect("the hit gate takes the recorded manifest");
+    gate_checked(&plain).expect("the hit gate takes the recorded manifest");
     for name in [
         "a manifest the hit gate refuses under check",
         "a manifest the hit gate refuses under evaluate",
@@ -940,6 +980,10 @@ fn a_manifest_the_hit_gate_refuses_is_refused_by_the_frame_s_check() {
         );
     }
     assert_eq!(replayed_row("check", &mut sources).exit, 0);
+    assert_eq!(
+        replayed_row("a manifest of reordered phases", &mut sources).out,
+        replayed_row("check", &mut sources).out
+    );
     assert!(
         replayed_row("a value off its kind", &mut sources)
             .err
@@ -1162,6 +1206,7 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
         let recorded = expected(row, &inputs);
         assert_eq!(recorded.exit, 2, "{name}");
         assert!(recorded.err.contains(script), "{name}: {}", recorded.err);
+        assert!(!dashes_in_the_working_directory(), "{name}");
         let found = ran(&recorded_args(row, &inputs), &mut sources, &inputs);
         assert_eq!(
             found,
@@ -1187,15 +1232,12 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
         ),
     ] {
         let row = row(name);
+        let inputs = Inputs::of(row, Receipt::Admitted);
         assert_eq!(
-            (
-                row.get("raised").map(word),
-                expected(row, &Inputs::of(row, Receipt::Admitted)).exit
-            ),
+            (row.get("raised").map(word), expected(row, &inputs).exit),
             (Some("IndexError"), 1),
             "{name}"
         );
-        let inputs = Inputs::of(row, Receipt::Admitted);
         let found = ran(&recorded_args(row, &inputs), &mut sources, &inputs);
         assert_eq!(
             found,
@@ -1210,4 +1252,104 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
+    let scratch = Scratch::new("sizing-command-streams");
+    let mut sources = tree_sources(&scratch.0);
+    let read = std::fs::File::open("/dev/null").expect("the null device opens for reading");
+    let writable = OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens for writing");
+    let mut call = |args: &[&str], out: &mut dyn Write, err: &mut dyn Write| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        invoked(&scratch.0, &args, &mut sources, out, err)
+    };
+    let mut err = Vec::new();
+    assert_eq!(
+        call(&["--help"], &mut Standard(read.as_fd()), &mut err),
+        120
+    );
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "sizing-worksheet: standard output: Bad file descriptor (os error 9)\n"
+    );
+    let mut err = Vec::new();
+    assert_eq!(
+        call(&["--help"], &mut Standard(writable.as_fd()), &mut err),
+        0
+    );
+    assert!(err.is_empty());
+    let mut out = Vec::new();
+    assert_eq!(call(&["frob"], &mut out, &mut Standard(read.as_fd())), 120);
+    assert_eq!(
+        call(&["frob"], &mut out, &mut Standard(writable.as_fd())),
+        2
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_top_that_does_not_resolve_is_refused_on_one_line() {
+    let mut err = Vec::new();
+    let error = io::Error::other("first\nsecond");
+    assert_eq!(
+        refused(&mut err, &unresolved(Path::new("/a\nb"), &error)),
+        2
+    );
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "sizing-worksheet: refused: the checkout '/a\\nb' does not resolve: first\\nsecond\n"
+    );
+    assert_eq!(
+        refused(&mut Full, &unresolved(Path::new("/a"), &error)),
+        120
+    );
+}
+
+const ROLE: &str = "KESTRIKE_SIZING_COMMAND_ROLE";
+
+#[test]
+fn closed_standard_streams_take_every_byte() {
+    let scratch = Scratch::new("sizing-command-closed");
+    let output =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"))
+            .args([
+                "--exact",
+                "sizing_worksheet::command::tests::role_of_the_closed_streams",
+                "--test-threads=1",
+            ])
+            .env(ROLE, &scratch.0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+        "closed 0 2"
+    );
+}
+
+#[test]
+fn role_of_the_closed_streams() {
+    let Some(top) = std::env::var_os(ROLE) else {
+        return;
+    };
+    let top = PathBuf::from(top);
+    // SAFETY: `close` takes no pointer, and this process runs this case alone on one test thread, so
+    // no other thread writes to descriptors 1 and 2 while `run` does.
+    let closed = unsafe { (libc::close(1), libc::close(2)) };
+    let state = if closed == (0, 0) { "closed" } else { "open" };
+    let help = run(&top, &[OsString::from("--help")]);
+    let usage = run(&top, &[OsString::from("frob")]);
+    std::fs::write(top.join("result"), format!("{state} {help} {usage}"))
+        .expect("the result is written");
 }
