@@ -99,6 +99,7 @@ use crate::failover::takeover::tests::{c_host, d_host, holder_of, takeover_of};
 use crate::failover::takeover::{Check, Next};
 use crate::oracle::{Obligation, Preserved, Tenure, Verdict as Judged, check_clients, preserved};
 use crate::sim::cut::{Class, Site};
+use crate::storage::checkpoint::UnitDamage;
 use crate::storage::lenses::SlotFact;
 use crate::storage::page_coverage::{Limits as PageLimits, decode_entries, merged};
 use crate::storage::store::sim::{Arm, Shared};
@@ -471,6 +472,8 @@ pub(crate) struct Cycle {
     pub(crate) served: u32,
     /// The units the recovery's own loss report counts failed.
     pub(crate) failed_units: u32,
+    /// The first damage the recovery's own loss report names, by the unit's index in the checkpoint's slot.
+    pub(crate) first_damage: Option<UnitDamage>,
     /// Whether the tenure recorded its suffix and opened its log; false once the chain is at its cap.
     pub(crate) suffix: bool,
     pub(crate) fills: u32,
@@ -513,6 +516,8 @@ pub(crate) struct Composed {
 pub(crate) struct Torn {
     /// The device unit containing the checkpoint rows.
     pub(crate) unit: u32,
+    /// The unit's index in the named checkpoint's slot, by which a load's [`UnitDamage`] names it.
+    pub(crate) slot_unit: u32,
     /// The object whose row the run recorded as torn.
     pub(crate) object: u8,
     /// The cycle whose recovery is the first after the tear.
@@ -891,6 +896,7 @@ impl Run<'_> {
         let entries = world.rows_on(unit).count();
         self.torn.push(Torn {
             unit,
+            slot_unit: world.slot_unit(unit),
             object: n,
             before: self.cycles.len() as u32,
             entries: entries as u32,
@@ -2224,7 +2230,8 @@ fn tenure(
         let rule = "a recovery changed the generation, the volume or the named checkpoint";
         fail(&mut run.containment, rule, at("the manifest"));
     }
-    let failed_units = serving.owner.recovery_report().warm.failed_units;
+    let warm = serving.owner.recovery_report().warm;
+    let failed_units = warm.failed_units;
     if failed_units as usize != run.damaged.intersection(&run.rows).count() {
         let rule = "the recovery's loss report differs from the injected row units";
         fail(
@@ -2275,6 +2282,7 @@ fn tenure(
         eligible: eligible.len() as u32,
         served: eligible.intersection(&opening).count() as u32,
         failed_units,
+        first_damage: warm.first_damage,
         suffix,
         fills: 0,
         invalidations: 0,
@@ -3222,6 +3230,7 @@ fn one_tear(report: &Report) -> Result<Torn, String> {
     };
     let Torn {
         unit,
+        slot_unit,
         object,
         before,
         entries,
@@ -3241,6 +3250,19 @@ fn one_tear(report: &Report) -> Result<Torn, String> {
         return Err(format!(
             "seed {seed}: the recoveries counted {loss:?} failed units around a tear of object {object}'s row unit \
              {unit} before cycle {before}"
+        ));
+    }
+    let chunk = Some(UnitDamage::Chunk { unit: slot_unit });
+    let damage: Vec<Option<UnitDamage>> = (report.cycles.iter())
+        .map(|cycle| cycle.first_damage)
+        .collect();
+    let named: Vec<Option<UnitDamage>> = (0..report.config.cycles)
+        .map(|at| chunk.filter(|_| at >= before))
+        .collect();
+    if damage != named {
+        return Err(format!(
+            "seed {seed}: the recoveries named {damage:?} as their first damage around a tear of object {object}'s \
+             row unit {unit}, unit {slot_unit} of its slot, before cycle {before}"
         ));
     }
     Ok(torn)

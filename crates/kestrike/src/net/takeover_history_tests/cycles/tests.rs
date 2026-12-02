@@ -614,6 +614,17 @@ fn control_a_mended_tear_fails_safety_by_the_exposure_rule_at_the_second_recover
         .map(|cycle| cycle.failed_units)
         .collect();
     assert_eq!(loss, [0, 1, 0]);
+    let chunk = Some(UnitDamage::Chunk {
+        unit: torn.slot_unit,
+    });
+    let damage: Vec<Option<UnitDamage>> = (report.cycles.iter())
+        .map(|cycle| cycle.first_damage)
+        .collect();
+    assert_eq!(
+        damage,
+        [None, chunk, None],
+        "each recovery's first damage around the torn unit, the one failed row unit of cycle 1"
+    );
 }
 
 #[test]
@@ -644,11 +655,42 @@ fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
     let torn = one_tear(&report).expect("seed 1 tears one row unit");
     let pinned = Torn {
         unit: 10,
+        slot_unit: 1,
         object: 40,
         before: 1,
         entries: 41,
     };
     assert_eq!((torn, &report.torn[..]), (pinned, &[pinned][..]));
+    let damage = |report: &Report| {
+        (report.cycles.iter())
+            .map(|cycle| cycle.first_damage)
+            .collect::<Vec<_>>()
+    };
+    let chunk = Some(UnitDamage::Chunk { unit: 1 });
+    assert_eq!(
+        damage(&report),
+        [None, chunk, chunk, chunk, chunk, chunk],
+        "each recovery behind the tear names a failed chunk checksum of the torn unit"
+    );
+    let header =
+        |damage: &Option<UnitDamage>| matches!(damage, Some(UnitDamage::Header { unit: 1, .. }));
+    let whole = damage(&flipped);
+    assert!(
+        whole[0].is_none() && whole[1..].iter().all(header),
+        "each recovery behind the sibling's whole-unit flip names a failed header: {whole:?}"
+    );
+    for at in [1, TORN_CYCLES as usize - 1] {
+        let mut headed = report.clone();
+        headed.cycles[at].first_damage = whole[at];
+        assert_eq!(
+            one_tear(&headed),
+            Err(format!(
+                "seed 1: the recoveries named {:?} as their first damage around a tear of object 40's row unit \
+                 10, unit 1 of its slot, before cycle 1",
+                damage(&headed)
+            ))
+        );
+    }
     let Torn {
         unit,
         object,
@@ -1214,6 +1256,7 @@ fn a_cut_reaches_response_only_when_its_owner_held_a_get() {
         eligible: 0,
         served: 0,
         failed_units: 0,
+        first_damage: None,
         suffix: true,
         fills: 1,
         invalidations: 1,

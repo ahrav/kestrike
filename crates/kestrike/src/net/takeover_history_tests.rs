@@ -696,6 +696,11 @@ impl World {
             .expect("a captured object")
     }
 
+    /// The index of device unit `unit` in the named checkpoint's slot, whose first data unit is unit 1.
+    fn slot_unit(&self, unit: u32) -> u32 {
+        unit + 1 - row_unit(self.a.named, 0)
+    }
+
     /// The objects with a row on device unit `unit` or their payload on it.
     fn on_unit(&self, unit: u32) -> Vec<u8> {
         (self.objects.iter())
