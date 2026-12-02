@@ -32,7 +32,9 @@ use super::test_platform::TestPlatform;
 use super::volume_fixture::{Device, arena_with};
 use super::writable_tests::reserve_at;
 use crate::index::IndexConfig;
-use crate::oracle::{Failure, KeyId, Label, Obligation, Outcome, Recorder, Script, Verdict, check};
+use crate::oracle::{
+    Failure, KeyId, Label, Obligation, Outcome, Recorder, Script, SessionId, Verdict, check,
+};
 
 const VERSION: u64 = 0x000B_1EC7;
 const METADATA_LEN: usize = 4;
@@ -150,22 +152,6 @@ fn observe(readers: impl Fn(u64) -> Vec<u64>) -> Observed {
     observed
 }
 
-/// Records a session change to `session` in `script`. The oracle's session id type is private to the
-/// oracle, so its value comes from a delivery row of a probe script and is then set to `session`.
-fn change_session(script: &mut Script, session: u64) {
-    let mut probe = Script::new();
-    let read = probe.lookup(KEY, Outcome::Hit, Some(LABEL));
-    probe.deliver_sized(read, KEY, LABEL, (0, 0), Outcome::Complete, Vec::new());
-    let history = probe.finish();
-    let mut id = history
-        .rows()
-        .iter()
-        .find_map(|row| row.session)
-        .expect("a delivery row names a session");
-    id.0 = session;
-    script.session_change(id);
-}
-
 /// The oracle's verdict on the publication, a hit, a session change to the reader's session when
 /// `superseding`, and the delivery `read` returned: complete with the delivered bytes, or a header mismatch
 /// with none.
@@ -175,7 +161,7 @@ fn judged(read: &Read, superseding: bool) -> Verdict {
     script.publish_sized(KEY, LABEL, lengths.0, lengths.1);
     let hit = script.lookup(KEY, Outcome::Hit, Some(LABEL));
     if superseding {
-        change_session(&mut script, read.reader);
+        script.session_change(SessionId(read.reader));
     }
     let (outcome, bytes) = match &read.delivered {
         Some((_, bytes)) => (Outcome::Complete, bytes.clone()),
