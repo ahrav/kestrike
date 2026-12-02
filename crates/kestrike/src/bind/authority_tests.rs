@@ -2244,16 +2244,16 @@ fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
     setup
 }
 
-const UNATTACHED: [(super::DeviceKind, (u16, u16)); 4] = [
+const UNATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
     (super::DeviceKind::Nvme, (0x1d0f, 0xcd02)),
-    (super::DeviceKind::Hdd, (0x1d0f, 0x8061)),
     (super::DeviceKind::Ebs, (0x1d0f, 0xcd01)),
     (super::DeviceKind::Ebs, (0x144d, 0x8061)),
 ];
 
-const ATTACHED: [(super::DeviceKind, (u16, u16)); 2] = [
+const ATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
     (super::DeviceKind::Nvme, (0x1d0f, 0xcd01)),
     (super::DeviceKind::Hdd, (0x1d0f, 0xcd02)),
+    (super::DeviceKind::Hdd, (0x1d0f, 0x8061)),
 ];
 
 #[test]
