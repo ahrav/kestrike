@@ -2004,9 +2004,8 @@ require:
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
-  under `crates/kestrike-tools/src/links/` or
-  `crates/kestrike-tools/src/tools/model_links/`, which hold the rules the
-  check judges the tip's registry by. The row is the pushing
+  under `crates/kestrike-tools/src/`, the tools crate's library sources, which
+  hold the check's own code and the crate modules it calls. The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout, so the tool checks that worktree with the
   tip's registry, models, cited code, `tla/check.py` and judges. At a tip cut

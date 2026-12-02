@@ -183,8 +183,9 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 }
 
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
-/// change under the links module or the tool's root runs the check and the links cases, and a change
-/// under the tool's cases runs the links cases alone.
+/// change under the links module or the tool's root runs the check and the links cases, a change to
+/// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
+/// runs the links cases alone.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
@@ -198,7 +199,7 @@ fn each_links_input_runs_its_checks() {
         .into_iter()
         .chain(strings(&[LINKS_RUN]))
         .collect();
-    let cases: [(&str, Vec<String>); 10] = [
+    let cases: [(&str, Vec<String>); 11] = [
         (REGISTRY, strings(&LINKS)),
         ("tla/Lifecycle.tla", strings(&LINKS)),
         ("tla/Other.tla", vec![]),
@@ -211,6 +212,7 @@ fn each_links_input_runs_its_checks() {
             "crates/kestrike-tools/src/tools/model_links/command.rs",
             rules,
         ),
+        ("crates/kestrike-tools/src/classes.rs", strings(&LINKS)),
         (LINKS_CASES, strings(&[LINKS_RUN])),
     ];
     for (path, expected) in cases {

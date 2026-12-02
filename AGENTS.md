@@ -79,12 +79,12 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names, `tla/check.py`,
-  `scripts/judge-verus.py`, `scripts/judge-rc11.py`, the links module under
-  `crates/kestrike-tools/src/links/` or the tool root
-  `crates/kestrike-tools/src/tools/model_links/`, run
-  `bash scripts/tool.sh model-links check`. After a change to the links module,
-  its unit cases in
-  `crates/kestrike-tools/src/links_tests.rs`, the tool root or the cases under
+  `scripts/judge-verus.py`, `scripts/judge-rc11.py` or the tools crate's
+  library sources under `crates/kestrike-tools/src/`, run
+  `bash scripts/tool.sh model-links check`. After a change to the links module
+  under `crates/kestrike-tools/src/links/`, its unit cases in
+  `crates/kestrike-tools/src/links_tests.rs`, the tool root
+  `crates/kestrike-tools/src/tools/model_links/` or the cases under
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone

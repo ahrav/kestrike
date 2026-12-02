@@ -432,11 +432,12 @@ fn a_verus_source_change_runs_reconciliation() {
 }
 
 /// A path the registry names and a script the check loads select the links check, and a registry that
-/// could not be read selects it on any change. A change at or under the links module or its tool root
-/// selects `Check::Links` and `Check::LinksSelfTest`, because those directories hold the rules that
-/// judge the tip's registry. A change at or under their cases, or to the module's unit cases, selects
-/// only `Check::LinksSelfTest`; a path that shares only a textual prefix with one of them selects an
-/// empty list.
+/// could not be read selects it on any change. A change at or under the tools crate's library sources
+/// selects `Check::Links`, because that directory holds the check's own code and the crate modules it
+/// calls; where the path is also one of the links module, its tool root or the module's unit cases, it
+/// selects `Check::LinksSelfTest` beside it. A change at or under the links cases' directories selects
+/// only `Check::LinksSelfTest`, and a path that shares only a textual prefix with the library's directory
+/// or with a cases' directory selects an empty list.
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
@@ -461,6 +462,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     for path in [
         "crates/kestrike-tools/src/links",
         "crates/kestrike-tools/src/links/check.rs",
+        "crates/kestrike-tools/src/links_tests.rs",
         "crates/kestrike-tools/src/tools/model_links",
         "crates/kestrike-tools/src/tools/model_links/command.rs",
     ] {
@@ -471,7 +473,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         );
     }
     for path in [
-        "crates/kestrike-tools/src/links_tests.rs",
         "crates/kestrike-tools/tests/links/support.rs",
         "crates/kestrike-tools/tests/model_links/mod.rs",
         "crates/kestrike-tools/tests/process_support/mod.rs",
@@ -483,11 +484,23 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         );
     }
     for path in [
+        "crates/kestrike-tools/src",
+        "crates/kestrike-tools/src/classes.rs",
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",
+        "crates/kestrike-tools/src/tools/model_linksx/a.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&links)),
+            [Check::Links],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/srcx/classes.rs",
+        "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
         "crates/kestrike-tools/tests/linksx/a.rs",
-        "crates/kestrike-tools/src/tools/model_linksx/a.rs",
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }
