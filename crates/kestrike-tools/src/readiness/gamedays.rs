@@ -629,11 +629,10 @@ fn check_floors(
             Value::String(_) => true,
             _ => return Err(fault("a clause's bound is neither null nor a text")),
         };
-        let graded = text_list(held(clause, "items", "a clause")?, "a clause's items")?;
         if !bounded {
             continue;
         }
-        for id in graded {
+        for id in strings(held(clause, "items", "a clause")?) {
             if !matches!(floor(id)?, Value::Null) {
                 floored.insert(id);
             }
