@@ -1,5 +1,5 @@
 use std::ffi::{CString, OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -14,10 +14,12 @@ use super::operator::{Operator, check_operator};
 use super::profiles::{Manifest, check_attachments, check_episode, check_manifest};
 use super::seam::Seam;
 use super::seconds::Seconds;
+use super::section::read_closed;
 use super::system::Real;
 use super::whole::{make_directory, pure};
 use crate::args::Parsed;
 use crate::environ::{self, Environ};
+use crate::fixtures::close;
 use crate::hardware_host::{
     BOOT_ID, Clocks, CustodyError, Reservation, held_custody, reserve_host,
 };
@@ -122,6 +124,12 @@ fn bound(error: Error) -> Ended {
 
 fn system(error: &io::Error, names: &[&Path]) -> Ended {
     classed_system(&SystemError::of(error, names))
+}
+
+/// The whole file at `path`, with `close` as its close. A failed open, read or close is the system
+/// error that names `path`.
+fn input(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Result<Vec<u8>, Ended> {
+    read_closed(path, close).map_err(|error| system(&error, &[path]))
 }
 
 fn classed_system(error: &SystemError) -> Ended {
@@ -236,13 +244,11 @@ fn checked<S: Seam>(
         )
     });
     let manifest_path = pure(Path::new(&command.manifest));
-    let manifest_bytes =
-        fs::read(&manifest_path).map_err(|error| system(&error, &[&manifest_path]))?;
+    let manifest_bytes = input(&manifest_path, close)?;
     let document = decoded(&manifest_bytes)?;
     let profiles_sha256 = hexdigest(&manifest_bytes);
     let operator_path = pure(Path::new(&command.operator));
-    let operator_bytes =
-        fs::read(&operator_path).map_err(|error| system(&error, &[&operator_path]))?;
+    let operator_bytes = input(&operator_path, close)?;
     let operator_document = parsed(utf8(&operator_bytes)?)?;
     let operator = check_operator(&operator_document).map_err(rejected)?;
     let manifest = check_manifest(&document).map_err(rejected)?;

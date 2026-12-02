@@ -8671,16 +8671,23 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
     });
 }
 
+/// Another client has committed a later version of the held entry's page, and the tenure's client has recorded it,
+/// while the fencing still knows the earlier one. The first call's page write fails its condition, the fencing
+/// reads the page again and adopts the current read, and the call ends with the entry held and nothing
+/// acknowledged. The second call's write, on the adopted version, commits and acknowledges the entry. Both calls
+/// withdraw nothing and keep the serving authority and peer 0's session.
 #[test]
 fn a_current_read_while_covering_keeps_the_serving_authority_and_the_entry() {
     use super::put_tests::scene;
     use crate::failover::serving::State;
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::Interval;
     scene(&PRINCIPALS, |mut scene| {
         let (_store, mut tenure, _page) = held_entry_under_a_later_page_version(&mut scene);
         assert_eq!(scene.owner.held_invalidations(), 1);
         let mut acknowledged = Vec::new();
         let now = scene.turn * 100;
-        for call in ["first", "second"] {
+        for (call, held, acked) in [("first", 1, 0), ("second", 0, 1)] {
             let covered = (scene.owner).cover_pending(&mut tenure, &mut acknowledged, now);
             assert_eq!(covered, Ok(()), "the {call} call withdraws nothing");
             let report = scene.owner.authority_report();
@@ -8694,11 +8701,17 @@ fn a_current_read_while_covering_keeps_the_serving_authority_and_the_entry() {
                 "peer 0's session stays after the {call} call"
             );
             assert_eq!(
-                scene.owner.held_invalidations() + acknowledged.len(),
-                1,
-                "the entry is acknowledged or still held after the {call} call"
+                (scene.owner.held_invalidations(), acknowledged.len()),
+                (held, acked),
+                "the entries held and acknowledged after the {call} call"
             );
         }
+        let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+        assert_eq!(
+            acknowledged,
+            [(key(1), versions)],
+            "the second call acknowledges the held entry"
+        );
     });
 }
 
