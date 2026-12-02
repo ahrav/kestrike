@@ -3,6 +3,7 @@
 //! the scan's entry, each named by the hook case whose input it reuses, and the hook's cases that start the
 //! tool `pre-push-checks` over the self-test's repository.
 
+mod admit_base;
 mod cancelled;
 mod chaos_checks;
 mod exits;

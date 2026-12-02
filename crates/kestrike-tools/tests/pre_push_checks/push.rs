@@ -20,7 +20,8 @@
 //! ignores SIGINT, SIGTERM, SIGHUP and SIGQUIT and then hangs as `# hang` does; one that holds
 //! `# release` hangs, then exits 0 once `STUB_LOG.release` stands or 60 seconds pass; one that holds
 //! `# locked` makes the directory `locked` in its working directory, holding the empty file `kept`, with
-//! mode 0500.
+//! mode 0500. A script that holds `# argv` also appends the count of its arguments and each argument on
+//! a line of its own to `STUB_LOG.argv`.
 //!
 //! A stand-in `cargo`, first on `PATH` beside it, appends `cargo ARGUMENT...` to the file `STUB_LOG`
 //! names, the value of `CARGO_TARGET_DIR` to `STUB_LOG.target`, the values of `CARGO_BUILD_BUILD_DIR`
@@ -136,6 +137,7 @@ line=$name
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 if [ "$isolated" = yes ]; then printf '%s\n' "$line" >> "$STUB_LOG.isolated"; fi
+if grep -qx '# argv' "$script"; then printf '%s\n' "$#" "$@" >> "$STUB_LOG.argv"; fi
 child() {
   sh -c 'printf "%s\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 600' sh "$1" > /dev/null 2>&1 < /dev/null &
 }
@@ -552,6 +554,7 @@ impl Fixture {
         for suffix in [
             "",
             ".isolated",
+            ".argv",
             ".child",
             ".leader",
             ".lingering",
