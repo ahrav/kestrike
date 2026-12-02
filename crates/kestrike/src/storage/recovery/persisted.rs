@@ -15,10 +15,10 @@ pub(crate) struct Area {
     profile: PersistenceProfile,
 }
 
-/// The reason [`Area::new`] refuses a metadata prefix.
+/// The reason `Area::new` refuses a metadata prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AreaRefusal {
-    /// The prefix fails [`tile`]'s check; `unit` is the profile's unit in bytes.
+    /// The prefix fails `tile`'s check; `unit` is the profile's unit in bytes.
     Layout { refusal: TileRefusal, unit: u64 },
     /// Block `block` fails the profile's `qualifies`.
     Unqualified { block: u64 },

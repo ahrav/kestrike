@@ -16,7 +16,7 @@
 //!    `g·2^32 + 2n + 2`.
 //! 4. Detect the driver, wait for the controller to report ready and set the local record's host ID.
 //! 5. Report #1, judged against a volume record read after it that repeats the volume and own-enrollment checks:
-//!    [`LineagePreempt::resolve`] admits a type-2 reservation held by a pair the volume record records for another
+//!    `LineagePreempt::resolve` admits a type-2 reservation held by a pair the volume record records for another
 //!    host, on a live attach or an ended entry (`VolumeRecord::recorded_beside`), the owner the nomination names or a
 //!    host whose tenure that owner's line of takeovers succeeded, with at most one record carrying the own host ID,
 //!    under the own key, and every other registrant the own pair or a pair of `VolumeRecord::admitted`: a recorded
@@ -33,8 +33,8 @@
 //! 8. Report #2, judged against a volume record read after it that repeats the volume and own-enrollment checks: the
 //!    own pair as the one holder, with one own record and every other registrant a pair of
 //!    `VolumeRecord::admitted`, so the tenure starts with the recorded pairs and those ended-key registrants.
-//!    [`Fenced::restarted`] reads it as the admission capability; a final shard read must still name this tenure.
-//! 9. Fence every coverage page under the new session ([`Fencing::fenced`](crate::storage::page_coverage::Fencing::fenced)),
+//!    `Fenced::restarted` reads it as the admission capability; a final shard read must still name this tenure.
+//! 9. Fence every coverage page under the new session (`Fencing::fenced`),
 //!    so the acknowledged invalidations precede the tenure's service; the final shard read names the checkpoint, cut
 //!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)).
 //!
