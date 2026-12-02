@@ -25,6 +25,14 @@ fn below(format: FormatId) -> Probed {
     valid(format, session().get() - 1)
 }
 
+fn tied(format: FormatId) -> Probed {
+    let mut probed = below(format);
+    if let Some(Ok((_, root))) = probed.as_mut() {
+        root.incarnation += 1;
+    }
+    probed
+}
+
 fn above(format: FormatId) -> Probed {
     valid(format, session().get())
 }
@@ -196,6 +204,7 @@ fn pairs() -> Vec<(Probed, Probed)> {
             below(OWN),
             above(OWN),
             below(OTHER),
+            tied(OWN),
             invalid(),
             unsupported(),
             foreign(),
@@ -227,6 +236,12 @@ fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
 
 #[test]
 fn root_validation_s_refusals_stand_under_every_label() {
+    assert!(
+        pairs()
+            .iter()
+            .any(|(a, b)| decide(a, b, &session()) == refused(MetadataOutcome::TiedRoots)),
+        "premise: a tied pair stands among the pairs"
+    );
     let labels = [
         Labeled::Unlabeled,
         Labeled::Pending(OWN),
