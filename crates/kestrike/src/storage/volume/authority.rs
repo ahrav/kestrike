@@ -351,7 +351,7 @@ impl ServingAuthority {
     }
 
     /// One serving-clock reading, `None` when it fails or lies before the latest deadline sample.
-    fn reading(&self) -> Option<u64> {
+    pub(super) fn reading(&self) -> Option<u64> {
         self.clock.now_us().filter(|now| *now >= self.now)
     }
 

@@ -86,6 +86,8 @@ mod fence;
 #[cfg(test)]
 mod fenced_invalidation_tests;
 #[cfg(test)]
+mod gate_command_wait_tests;
+#[cfg(test)]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
