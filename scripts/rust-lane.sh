@@ -33,6 +33,11 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 # The process peaks at 2.2 to 2.4 GiB on aarch64 and at 2385 MiB in the lane's run on the x86-64 build runner; the
 # bound leaves a margin of about 1.7 over both and fails the lane well below a build runner's memory.
 LIBRARY_PEAK_MIB=4096
+# The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
+# The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
+# namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
+# body. The workspace lane runs the case outside the hold in a step of its own.
+MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -330,6 +335,53 @@ runner_variable() {
   RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
 }
 
+# Sets HELD to the variable that has the peak runner start each test binary in a Landlock domain where no file under
+# EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
+# such a domain. A test process then changes no file under EVIDENCE but the one it holds open from its start: run.txt
+# is the standard output and error each test binary inherits, and a held process writes and truncates it through
+# those streams. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
+# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
+# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
+# makes that directory first, private as `prepare_state_dir` makes a parent. Where the kernel refuses, or the probe
+# has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test binaries run as the
+# lane's own processes do, EVIDENCE theirs to write.
+suite_hold() {
+  HELD=()
+  if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
+    HELD=(PEAK_RSS_HOLD="$EVIDENCE")
+    [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
+    summary "- each test binary of the suite starts in a Landlock domain where it opens no file under $EVIDENCE"\
+" to change it, changes no name there and mounts nothing. It still writes and truncates run.txt there, the standard"\
+" output and error it inherits, and it writes the files outside $EVIDENCE that its user may write, this lane's"\
+" scripts among them"
+  fi
+}
+
+# Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
+# checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
+# passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
+# workspace receipt requires unheld.txt of every completed lane, and `scripts/verify-receipts.py credit` reads the
+# case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
+# command builds nothing: the listing runs built the workspace's library test binaries, and each but the library's
+# selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
+# The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
+# suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
+# unheld.txt stands under the hold from the suite's start. The listings stand by then: list.txt, ignored.txt and
+# selection.json, of which the credit reads the first two. The lane takes their digests ahead of the command and
+# fails where one differs behind it, so the run leaves the listings as the listing judge read them.
+unheld_case() {
+  local listed
+  listed=$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json) \
+    || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+  step unheld deadline 60s "${STABLE_CARGO[@]}" test --workspace --lib -- --exact "$MOUNT_CASE"
+  [ "$listed" = "$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json 2>&1)" ] \
+    || fail "the run of $MOUNT_CASE outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
+  grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
+    || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
+  summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
+}
+
 # Fails the lane when the library's test process, `kestrike-<hash>`, peaked above LIBRARY_PEAK_MIB of resident
 # memory, with a message that names the figure, and adds the figure to the summary.
 peak_bound() {
@@ -349,12 +401,14 @@ workspace() {
   step clippy deadline 25m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --workspace)
   listings --cfg ordinary
+  unheld_case
+  suite_hold
   # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
   # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
   # whitespace and then resolves a program path that holds a slash against its working directory, so the
   # checkout's own path is no part of the value and may hold whitespace.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"
+  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
