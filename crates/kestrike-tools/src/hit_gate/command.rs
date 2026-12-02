@@ -1,0 +1,449 @@
+//! One library entry serves the hit gate's commands `check`, `schedule` and `judge`. [`run`] parses its
+//! arguments before any read, reads the manifest and the catalog, then the command's own inputs, and
+//! writes the command's text once, after every read and check. [`run`] returns 0, 1, 2 or 120.
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::{Path, PathBuf};
+
+use super::binding::object;
+use super::cell::{member, section};
+use super::{
+    Counts, Form, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, campaign_id, campaign_seed, check,
+    declared_cells, judge, obligation_ids, parse, read_document, read_file, render, revisions,
+    schedule, write_receipt,
+};
+use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
+use crate::hardware_lane::judge_profile;
+use crate::json::{self, Integer, Object, Value};
+use crate::judges;
+use crate::python;
+use crate::stream::emit;
+use crate::text::{Text, text};
+
+const TOOL: &str = "hit-gate";
+const STREAM_FAILED: u8 = 120;
+
+const HELP: &str = concat!(
+    "usage: hit-gate [-h] {check,schedule,judge} ...\n\n",
+    "Judge the open-loop hit-latency qualification.\n\n",
+    "positional arguments:\n",
+    "  {check,schedule,judge}\n\n",
+    "optional arguments:\n",
+    "  -h, --help            show this help message and exit\n",
+);
+const CHECK_HELP: &str = concat!(
+    "usage: hit-gate check [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS]\n\n",
+    "optional arguments:\n",
+    "  -h, --help            show this help message and exit\n",
+    "  --manifest MANIFEST\n",
+    "  --obligations OBLIGATIONS\n",
+);
+const SCHEDULE_HELP: &str = concat!(
+    "usage: hit-gate schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] ",
+    "--main MAIN --candidate CANDIDATE --workload WORKLOAD --phase PHASE [--permille PERMILLE]\n\n",
+    "optional arguments:\n",
+    "  -h, --help            show this help message and exit\n",
+    "  --manifest MANIFEST\n",
+    "  --obligations OBLIGATIONS\n",
+    "  --main MAIN\n",
+    "  --candidate CANDIDATE\n",
+    "  --workload WORKLOAD\n",
+    "  --phase PHASE\n",
+    "  --permille PERMILLE\n",
+);
+const JUDGE_HELP: &str = concat!(
+    "usage: hit-gate judge [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] ",
+    "--campaign CAMPAIGN [--output OUTPUT]\n\n",
+    "optional arguments:\n",
+    "  -h, --help            show this help message and exit\n",
+    "  --manifest MANIFEST\n",
+    "  --obligations OBLIGATIONS\n",
+    "  --campaign CAMPAIGN\n",
+    "  --output OUTPUT\n",
+);
+
+const HELP_ROW: Opt = Opt {
+    names: &["-h", "--help"],
+    kind: Kind::Help,
+};
+const CHECK: [Opt; 3] = [
+    HELP_ROW,
+    value(&["--manifest"], false),
+    value(&["--obligations"], false),
+];
+const SCHEDULE: [Opt; 8] = [
+    HELP_ROW,
+    value(&["--manifest"], false),
+    value(&["--obligations"], false),
+    value(&["--main"], true),
+    value(&["--candidate"], true),
+    value(&["--workload"], true),
+    value(&["--phase"], true),
+    Opt {
+        names: &["--permille"],
+        kind: Kind::Value {
+            required: false,
+            check: share_check,
+        },
+    },
+];
+const JUDGE: [Opt; 5] = [
+    HELP_ROW,
+    value(&["--manifest"], false),
+    value(&["--obligations"], false),
+    value(&["--campaign"], true),
+    value(&["--output"], false),
+];
+
+const fn value(names: &'static [&'static str], required: bool) -> Opt {
+    Opt {
+        names,
+        kind: Kind::Value {
+            required,
+            check: any,
+        },
+    }
+}
+
+fn word(
+    word: &'static str,
+    tool: &'static str,
+    help: &'static str,
+    options: &'static [Opt],
+) -> Word<'static> {
+    Word {
+        word,
+        reader: Reader::new(tool, usage(help), help, Prefixes::Select, options),
+    }
+}
+
+fn usage(help: &str) -> &str {
+    help.split_once("\n\n").map_or(help, |(usage, _)| usage)
+}
+
+/// `run` parses `args`, the arguments behind the program's name, and runs the command with the process's
+/// standard output and standard error, each written through [`emit`]. A path an argument names is opened
+/// as given; the manifest and the catalog that no argument names stand under `top`. `judge` writes its
+/// receipt to the file an `--output` names that is neither empty nor exactly `--`, and `run` returns the
+/// command's exit.
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    command(
+        top,
+        args,
+        &mut Standard(stdout.as_fd()),
+        &mut Standard(stderr.as_fd()),
+    )
+}
+
+struct Standard<'fd>(BorrowedFd<'fd>);
+
+impl Write for Standard<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        emit(self.0, text).map(|()| bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `command` parses `args` and, for `Parsed::Run`, hands the command's word and values to
+/// `commanded`. Help goes to `out` with exit 0, and a usage text to `err` with the reader's code. The
+/// command's text reaches `out` by one call of `written` once `commanded` returns, and `command`
+/// returns the command's exit. A refusal from `commanded` is the refusal line on `err` with exit 2,
+/// and `out` stays untouched. A failed write to `out` puts its error on `err`; a failed write to either
+/// stream returns 120.
+fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let words = [
+        word("check", "hit-gate check", CHECK_HELP, &CHECK),
+        word("schedule", "hit-gate schedule", SCHEDULE_HELP, &SCHEDULE),
+        word("judge", "hit-gate judge", JUDGE_HELP, &JUDGE),
+    ];
+    let (printed, exit) = match Commands::new(TOOL, usage(HELP), HELP, &words).parse(args) {
+        Parsed::Help(text) => (text, 0),
+        Parsed::Refused { code, text } => {
+            return written(err, &text).map_or(STREAM_FAILED, |()| code);
+        }
+        Parsed::Run((word, values)) => match commanded(top, words[word].word, &values) {
+            Ok(done) => done,
+            Err(refusal) => return refused(err, &refusal),
+        },
+    };
+    if printed.is_empty() {
+        return exit;
+    }
+    match written(out, &printed) {
+        Ok(()) => exit,
+        Err(error) => {
+            let line = format!("{TOOL}: standard output: {error}\n");
+            let _ = written(err, &line);
+            STREAM_FAILED
+        }
+    }
+}
+
+/// `commanded` reads the manifest, then the catalog, at the paths `values` names or at the defaults
+/// under `top`, and returns the text for `out` and the exit of the command `word`.
+fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
+    let path = |name: &str, default: &str| {
+        values
+            .get(name)
+            .map_or_else(|| top.join(default), PathBuf::from)
+    };
+    let (document, digest) = read_document(&path("--manifest", MANIFEST), Form::Text)?;
+    let ids = obligation_ids(&path("--obligations", OBLIGATIONS), Form::Text)?;
+    match word {
+        "check" => Ok((checked(&document, &ids)?, 0)),
+        "schedule" => Ok((scheduled(values, &document, &Text::from(digest), &ids)?, 0)),
+        "judge" => judged(values, &document, &Text::from(digest), &ids),
+        other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
+    }
+}
+
+fn checked(document: &Value, ids: &ObligationIds) -> Result<String, Refusal> {
+    let open = check(document, ids)?;
+    let mut printed = Object::new();
+    printed.insert(
+        "open",
+        Value::Array(open.into_iter().map(Value::String).collect()),
+    );
+    Ok(format!(
+        "{}\n",
+        json::indented_by_nonfinite(&Value::Object(printed), 1)
+    ))
+}
+
+/// `scheduled` reads the qualification, runs the check with its open items dropped, and refuses an
+/// undeclared cell, then revisions that are not distinct, then a protocol with a null count, in that
+/// order. It returns the campaign line and one line per position of the cell's schedule.
+fn scheduled(
+    values: &Values,
+    document: &Value,
+    digest: &Text,
+    ids: &ObligationIds,
+) -> Result<String, Refusal> {
+    let given = |name: &str| Text::from_os(values.get(name).unwrap_or_default());
+    let q = qualification(document)?;
+    check(document, ids)?;
+    let (workload, phase) = (given("--workload"), given("--phase"));
+    let share = match values.get("--permille") {
+        Some(spelled) => {
+            share(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?
+        }
+        None => Integer::from(0_u64),
+    };
+    let declared = declared_cells(q)?;
+    if !declared.iter().any(|(name, at, permille)| {
+        *name == workload && *at == phase && Integer::from(*permille) == share
+    }) {
+        return Err(Refusal::refused(text!(
+            "the qualification declares no cell (",
+            workload.repr(),
+            ", ",
+            phase.repr(),
+            ", ",
+            share.to_string(),
+            ")"
+        )));
+    }
+    let (main, candidate) = (given("--main"), given("--candidate"));
+    if !revisions(
+        &Value::String(main.clone()),
+        &Value::String(candidate.clone()),
+    ) {
+        return Err(Refusal::refused(Text::from(
+            "the schedule needs distinct main and candidate revisions",
+        )));
+    }
+    let protocol = section(
+        object(q, "manifest.qualification")?,
+        "protocol",
+        "qualification",
+    )?;
+    let in_protocol = |key: &str| member(protocol, key, "qualification.protocol");
+    let null_blocks = in_protocol("null_blocks")?;
+    let blocks = in_protocol("blocks")?;
+    let repeats = in_protocol("repeats")?;
+    if [null_blocks, blocks, repeats]
+        .iter()
+        .any(|value| matches!(value, Value::Null))
+    {
+        return Err(Refusal::refused(Text::from(
+            "the protocol declares no block or repeat counts",
+        )));
+    }
+    let seed = campaign_seed(digest, &main, &candidate).ok_or_else(|| {
+        Refusal::fault(Text::from(
+            "the campaign seed's key holds a lone surrogate, which has no UTF-8 form",
+        ))
+    })?;
+    let counts = Counts {
+        null_blocks: count("null_blocks", null_blocks)?,
+        blocks: count("blocks", blocks)?,
+        repeats: count("repeats", repeats)?,
+    };
+    let digits = Text::from(share.to_string());
+    let positions = schedule(
+        &Text::from(seed.to_string()),
+        [&workload, &phase, &digits],
+        counts,
+    )
+    .ok_or_else(|| {
+        Refusal::fault(Text::from(
+            "the schedule's key of the cell holds a lone surrogate, which has no UTF-8 form",
+        ))
+    })?;
+    let mut head = Object::new();
+    head.insert("campaign", Value::String(Text::from(campaign_id(seed))));
+    head.insert("seed", Value::Integer(Integer::from(seed)));
+    let mut printed = format!("{}\n", json::line(&Value::Object(head)));
+    for position in positions {
+        let mut line = Object::new();
+        line.insert("block", Value::Integer(Integer::from(position.block)));
+        line.insert(
+            "slot",
+            Value::Integer(Integer::from(u64::from(position.slot))),
+        );
+        line.insert(
+            "repeat",
+            Value::Integer(Integer::from(u64::from(position.repeat))),
+        );
+        line.insert("arm", Value::String(Text::from(position.arm.name())));
+        line.insert("null", Value::Bool(position.null));
+        printed.push_str(&json::line(&Value::Object(line)));
+        printed.push('\n');
+    }
+    Ok(printed)
+}
+
+fn qualification(document: &Value) -> Result<&Value, Refusal> {
+    member(
+        object(document, "the manifest")?,
+        "qualification",
+        "manifest",
+    )
+}
+
+/// `count` reads the protocol's member `key`, `value`, as a count that a [`Counts`] field holds.
+fn count(key: &str, value: &Value) -> Result<u32, Refusal> {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse::<u32>().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        Refusal::fault(text!(
+            "qualification.protocol.",
+            key,
+            " is no count from 0 to ",
+            u32::MAX.to_string()
+        ))
+    })
+}
+
+/// `share` reads `text` as Python 3.9's `int` reads a text under its default limit of 4,300 digits,
+/// leading zeros counted, each non-ASCII decimal digit as its ASCII digit.
+fn share(text: &Text) -> Result<Integer, String> {
+    let digits = text.to_str().map_or_else(
+        || text.clone(),
+        |spelled| Text::from(python::ascii_digits(spelled)),
+    );
+    python::int(&Value::String(digits)).map_err(|_| format!("invalid int value: {}", text.repr()))
+}
+
+fn share_check(text: &Text) -> Result<(), String> {
+    share(text).map(drop)
+}
+
+/// `judged` reads and parses the campaign, judges it with [`lane`] and the hit gate's build-time digest,
+/// and returns `(text, exit)`, where [`verdict_exit`] supplies `exit`. `text` is empty after the
+/// receipt's write to the path `--output` names, and is the receipt's text where `--output` is absent,
+/// empty or exactly `--`.
+fn judged(
+    values: &Values,
+    document: &Value,
+    digest: &Text,
+    ids: &ObligationIds,
+) -> Result<(String, u8), Refusal> {
+    let path = PathBuf::from(values.get("--campaign").unwrap_or_default());
+    let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
+    let campaign = parse(&data, &text!("campaign ", path.as_path()))?;
+    let campaign_sha256 = Text::from(python::hexdigest(&data));
+    drop(data);
+    let judge_sha256 = judges::digest("hit_gate").ok_or_else(|| {
+        Refusal::fault(Text::from(
+            "the build holds no digest of the judge hit_gate",
+        ))
+    })?;
+    let receipt = judge(
+        document,
+        digest,
+        ids,
+        &campaign,
+        &lane,
+        Some(&campaign_sha256),
+        &Text::from(judge_sha256),
+    )?;
+    drop(campaign);
+    let text = render(&receipt);
+    let exit = verdict_exit(&receipt);
+    match values
+        .get("--output")
+        .filter(|output| !output.is_empty() && *output != "--")
+    {
+        Some(output) => {
+            write_receipt(Path::new(output), &text)?;
+            Ok((String::new(), exit))
+        }
+        None => Ok((text, exit)),
+    }
+}
+
+/// `lane` judges a profile's receipts with [`judge_profile`] under the revision the gate names.
+fn lane(
+    platforms: &Value,
+    profile_name: &Text,
+    profile: &Value,
+    receipts: &[Value],
+    manifest_sha256: &Text,
+    revision: &Text,
+) -> Result<Vec<Text>, Text> {
+    judge_profile(
+        platforms,
+        profile_name,
+        profile,
+        receipts,
+        manifest_sha256,
+        Some(revision),
+    )
+}
+
+fn verdict_exit(receipt: &Value) -> u8 {
+    match receipt {
+        Value::Object(members)
+            if members.get("verdict") == Some(&Value::String(Text::from("pass"))) =>
+        {
+            0
+        }
+        _ => 1,
+    }
+}
+
+fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
+    stream.write_all(text.as_bytes())?;
+    stream.flush()
+}
+
+/// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
+fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
+    let line = format!("{TOOL}: refused: {refusal}\n");
+    written(err, &line).map_or(STREAM_FAILED, |()| 2)
+}
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

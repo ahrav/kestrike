@@ -7,8 +7,9 @@ use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::Fresh;
 use crate::failover::poll::{Holder, Reads};
-use crate::failover::records::{Host, ShardRecord, VolumeRecord};
+use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::restart::Restart;
+use crate::failover::single_reach;
 use crate::failover::takeover::Takeover;
 use crate::net::ownership::Shard;
 use crate::storage::ReservationLimits;
@@ -56,7 +57,7 @@ impl Inputs {
 }
 
 /// The peers of the holder's volume: each host other than the holder's whose newest retained attach, ended or gone
-/// entry in `volume` is an attach or ended entry that binds no instance ([`VolumeRecord::bound_by_lookup`]),
+/// entry in `volume` is an attach or ended entry that binds no instance (`VolumeRecord::bound_by_lookup`),
 /// detached and force-detached format-2 hosts included, once and by first attach, each bound to the instance
 /// `instance` returns for it. `None` when `volume` is another volume's record; the caller treats that as a wiring
 /// fault and passes no empty slice in its place.
@@ -125,6 +126,35 @@ pub fn restart<'a>(inputs: &Inputs, peers: &'a [Peer]) -> Restart<'a> {
     }
 }
 
+pub fn single_restart<'a>(
+    inputs: &Inputs,
+    peers: &'a [Peer],
+    (reach, execution): (Reach, Execution),
+) -> single_reach::Restart<'a> {
+    single_reach::Restart {
+        shard: inputs.shard,
+        holder: inputs.holder,
+        reach,
+        execution,
+        peers,
+        intervals: inputs.intervals,
+    }
+}
+
+pub fn single_fresh(
+    inputs: &Inputs,
+    (reach, execution): (Reach, Execution),
+) -> single_reach::Fresh {
+    single_reach::Fresh {
+        shard: inputs.shard,
+        holder: inputs.holder,
+        reach,
+        execution,
+        bounds: inputs.bounds,
+        intervals: inputs.intervals,
+    }
+}
+
 /// `None` under each refusal of [`Takeover::nominated`]: a witness of another shard, or one that expired.
 pub fn takeover<'a>(
     inputs: &Inputs,
@@ -140,7 +170,7 @@ pub fn takeover<'a>(
 /// builder checks no order. With `volume` unread the poll admits a listed instance of every host in `peers` and of no
 /// entry, and a slice from [`peers`] holds no host whose entry binds its instance. A caller without the volume record
 /// therefore passes the binding of its last volume record read: that record's [`peers`] and, with its host, each
-/// instance an attach or ended entry of another host binds there ([`VolumeRecord::bound_beside`]), the set that
+/// instance an attach or ended entry of another host binds there (`VolumeRecord::bound_beside`), the set that
 /// record admitted. The owner's duties pass it for a listing they adopted before the view that read that record
 /// (READ-ORDER). For a later listing they pass no peer and a listing reduced to what no binding admits: the
 /// holder's records, the malformed records and the records listed more than once.
