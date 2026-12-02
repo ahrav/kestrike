@@ -394,8 +394,9 @@ fn entered(dir: &Path, ordinal: u64) -> Result<bool, String> {
 pub(crate) const DRAIN_US_PER_LIMIT_S: u64 = 250_000;
 
 /// When `requested()` returns true, `serve` stops accepting requests and drains operations already in flight within
-/// the drain budget measured by `clock`. A drain that ends with nothing in flight makes the clean stop; every other
-/// exit cuts the tenure behind `stop`'s outcome.
+/// the drain budget measured by `clock`. Where `rig.read_failure()` holds a failure after the drain, `serve` cuts the
+/// tenure with it. Otherwise a drain that ends with nothing in flight makes the clean stop, and every other exit cuts
+/// the tenure behind `stop`'s outcome.
 pub(crate) fn serve<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
