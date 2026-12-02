@@ -3,6 +3,7 @@
 
 import base64
 import json
+import math
 import os
 import re
 import subprocess
@@ -71,6 +72,149 @@ def split_rules(value):
         current += char
     rules.append(current.strip())
     return [rule for rule in rules if rule]
+
+
+DEFAULT_BRANCH = "main"
+LOWER_BRANCH = "stack/lower"
+# A run cancels the pending and running runs of its own group and of no other,
+# so a run in NOOP_GROUP leaves the review of the same pull request untouched.
+REVIEW_GROUP = f"claude-code-review-{NUMBER}"
+NOOP_GROUP = f"{REVIEW_GROUP}-noop"
+TITLE_EDIT = {"title": {"from": "an earlier title"}}
+
+
+def retarget_from(branch):
+    """Return the `changes` object of an `edited` event that moved the base off branch."""
+    return {"base": {"ref": {"from": branch}, "sha": {"from": BASE_SHA}}}
+
+
+def pull_request_event(action, base=DEFAULT_BRANCH, changes=None, draft=False, head_repo=REPO):
+    """Return the expression context of one `pull_request` event on pull request NUMBER.
+
+    `base` is the base branch once the event has happened. `changes` is the
+    payload's `changes` object, which GitHub sends with an `edited` event alone.
+    """
+    event = {
+        "action": action,
+        "pull_request": {
+            "number": int(NUMBER), "draft": draft,
+            "base": {"ref": base}, "head": {"repo": {"full_name": head_repo}},
+        },
+        "repository": {"default_branch": DEFAULT_BRANCH},
+    }
+    if changes is not None:
+        event["changes"] = changes
+    return {"github": {"repository": REPO, "event": event}}
+
+
+EXPRESSION_TOKEN = re.compile(r"\s*(&&|\|\||==|!=|[()]|'(?:[^']|'')*'|[A-Za-z_][\w.-]*)")
+EXPRESSION_LITERALS = {"null": None, "true": True, "false": False}
+
+
+def evaluate(expression, context):
+    """Return the value GitHub gives an Actions expression in a context of nested dicts.
+
+    Reads property paths, quoted strings, `null`, `true`, `false`, `==`, `!=`,
+    `&&`, `||` and parentheses, and refuses every other text. An absent
+    property is null, which `==` and a rendered `${{ }}` do not tell from the
+    empty string; `&&` and `||` return one of their operands; `==` follows `same`.
+    """
+    text, tokens, position = expression.strip(), [], 0
+    while position < len(text):
+        token = EXPRESSION_TOKEN.match(text, position)
+        if token is None:
+            raise AssertionError(f"the expression model cannot read {text[position:]!r}")
+        tokens.append(token.group(1))
+        position = token.end()
+    tokens.reverse()
+
+    def take(expected=None):
+        token = tokens.pop() if tokens else None
+        if token is None or expected not in (None, token):
+            raise AssertionError(f"the expression model cannot read {text!r}")
+        return token
+
+    def operand():
+        token = take()
+        if token == "(":
+            value = either()
+            take(")")
+            return value
+        if token.startswith("'"):
+            return token[1:-1].replace("''", "'")
+        if token in EXPRESSION_LITERALS:
+            return EXPRESSION_LITERALS[token]
+        if re.fullmatch(r"[A-Za-z_][\w.-]*", token) is None:
+            raise AssertionError(f"the expression model cannot read {text!r}")
+        value = context
+        for name in token.split("."):
+            value = value.get(name) if isinstance(value, dict) else None
+        return value
+
+    def equality():
+        value = operand()
+        while tokens and tokens[-1] in ("==", "!="):
+            equal = take() == "=="
+            value = same(value, operand()) == equal
+        return value
+
+    def both():
+        value = equality()
+        while tokens and tokens[-1] == "&&":
+            take()
+            right = equality()
+            value = right if truthy(value) else value
+        return value
+
+    def either():
+        value = both()
+        while tokens and tokens[-1] == "||":
+            take()
+            right = both()
+            value = value if truthy(value) else right
+        return value
+
+    value = either()
+    if tokens:
+        raise AssertionError(f"the expression model cannot read {text!r}")
+    return value
+
+
+def truthy(value):
+    """Return whether GitHub reads value as true: all but null, false, 0 and the empty string."""
+    return value is not None and value != 0 and value != ""
+
+
+def same(left, right):
+    """Return whether GitHub's `==` holds between two values.
+
+    Two strings compare without case. An object or array equals itself alone.
+    Every other pair compares as numbers, where null is 0, a string that is no
+    number is NaN, and NaN equals nothing.
+    """
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    if isinstance(left, (dict, list)) or isinstance(right, (dict, list)):
+        return left is right
+    return number(left) == number(right)
+
+
+def number(value):
+    """Return value as GitHub casts it for a comparison of unlike types."""
+    if not isinstance(value, str):
+        return float(value or 0)
+    try:
+        return float(value.strip() or 0)
+    except ValueError:
+        return math.nan
+
+
+def interpolate(template, context):
+    """Return template with each `${{ }}` expression replaced by its value; null renders empty."""
+    def value(match):
+        result = evaluate(match.group(1), context)
+        return "" if result is None else str(result)
+    return re.sub(r"\$\{\{(.*?)\}\}", value, template)
 
 
 class ReviewWorkflow(unittest.TestCase):
@@ -148,7 +292,9 @@ class ReviewWorkflow(unittest.TestCase):
         self.assertEqual(
             " ".join(self.block_after("if: >-").split()),
             "github.event.action != 'closed' && "
-            "(github.event.action != 'edited' || github.event.changes.base != null) && "
+            "(github.event.action != 'edited' || "
+            "(github.event.changes.base != null && "
+            "github.event.pull_request.base.ref != github.event.repository.default_branch)) && "
             "github.event.pull_request.draft == false && "
             "github.event.pull_request.head.repo.full_name == github.repository",
         )
@@ -351,18 +497,107 @@ class ReviewWorkflow(unittest.TestCase):
             self.assertIn(event, types)
         self.assertIn(
             "github.event.action != 'closed' && "
-            "(github.event.action != 'edited' || github.event.changes.base != null) && "
+            "(github.event.action != 'edited' || "
+            "(github.event.changes.base != null && "
+            "github.event.pull_request.base.ref != github.event.repository.default_branch)) && "
             "github.event.pull_request.draft == false",
             " ".join(self.block_after("if: >-").split()),
         )
         # A newer pending run cancels an older pending run in its group even when its own
-        # job is later skipped, so a title or body edit must not share the review's group.
+        # job is later skipped, so an event that starts no review and must cancel none,
+        # a title or body edit or a retarget to the default branch, takes another group.
         self.assertIn(
             "group: claude-code-review-${{ github.event.pull_request.number }}"
-            "${{ github.event.action == 'edited' && github.event.changes.base == null && '-noop' || '' }}",
+            "${{ github.event.action == 'edited' && (github.event.changes.base == null || "
+            "github.event.pull_request.base.ref == github.event.repository.default_branch) "
+            "&& '-noop' || '' }}",
             self.text,
         )
         self.assertIn("cancel-in-progress: true", self.text)
+
+    def review(self, context):
+        """Return whether an event starts the review job, and the concurrency group of its run."""
+        group = re.search(r"(?m)^concurrency:\n  group: (.+)\n  cancel-in-progress: true$", self.text)
+        assert group is not None, "workflow lacks a cancelling workflow-level concurrency group"
+        condition = " ".join(self.block_after("if: >-").split())
+        return truthy(evaluate(condition, context)), interpolate(group.group(1), context)
+
+    def test_a_retarget_to_the_default_branch_starts_no_review_and_cancels_none(self):
+        """When the branch below a pull request merges and is deleted, GitHub retargets the
+        pull request to the merged one's base, which in a stack on the default branch is
+        the default branch. The head is unchanged, so its review runs on or stands.
+        GitHub compares strings without case, so a base named as the default branch but
+        for case counts as it."""
+        for base in (DEFAULT_BRANCH, "Main"):
+            with self.subTest(base=base):
+                event = pull_request_event("edited", base=base, changes=retarget_from(LOWER_BRANCH))
+                self.assertEqual(self.review(event), (False, NOOP_GROUP))
+
+    def test_a_retarget_to_another_branch_starts_a_review_and_cancels_the_one_in_flight(self):
+        """Against a branch other than the default one the diff can gain commits that no
+        review has read, so a review against the new base supersedes the one in flight."""
+        for old, new in ((DEFAULT_BRANCH, LOWER_BRANCH), (LOWER_BRANCH, "stack/other")):
+            with self.subTest(old=old, new=new):
+                event = pull_request_event("edited", base=new, changes=retarget_from(old))
+                self.assertEqual(self.review(event), (True, REVIEW_GROUP))
+
+    def test_each_other_event_starts_and_cancels_a_review_as_its_kind_requires(self):
+        """An event other than `edited` keeps the review group whatever its base, and an
+        edit that leaves the base alone starts no review whatever its base."""
+        cases = {
+            "opened": (pull_request_event("opened"), True, REVIEW_GROUP),
+            "reopened": (pull_request_event("reopened"), True, REVIEW_GROUP),
+            "ready for review": (pull_request_event("ready_for_review"), True, REVIEW_GROUP),
+            "push": (pull_request_event("synchronize"), True, REVIEW_GROUP),
+            "push to a stacked pull request":
+                (pull_request_event("synchronize", base=LOWER_BRANCH), True, REVIEW_GROUP),
+            "push from a fork":
+                (pull_request_event("synchronize", head_repo="fork/blotter"), False, REVIEW_GROUP),
+            "converted to draft":
+                (pull_request_event("converted_to_draft", draft=True), False, REVIEW_GROUP),
+            "closed": (pull_request_event("closed"), False, REVIEW_GROUP),
+            "title edit": (pull_request_event("edited", changes=TITLE_EDIT), False, NOOP_GROUP),
+            "title edit of a stacked pull request":
+                (pull_request_event("edited", base=LOWER_BRANCH, changes=TITLE_EDIT), False, NOOP_GROUP),
+        }
+        for name, (event, starts, group) in cases.items():
+            with self.subTest(event=name):
+                self.assertEqual(self.review(event), (starts, group))
+
+    def test_expression_model_follows_the_rules_of_github_expressions(self):
+        """The event cases hold on GitHub only where the model reads an expression as GitHub does."""
+        context = {"github": {"event": {"changes": {"base": {}}, "number": 7, "draft": False}}}
+        for expression, value in (
+            ("github.event.changes.title == null", True),
+            ("github.event.changes.title.from == null", True),
+            ("github.event.changes.base != null", True),
+            ("github.event.changes.base == github.event.changes.base", True),
+            ("null == github.event.changes.base", False),
+            ("'Main' == 'main'", True),
+            ("'main' != 'stack/lower'", True),
+            ("'main' == null", False),
+            ("null != 'main'", True),
+            ("'' == null", True),
+            ("github.event.draft == false", True),
+            ("github.event.draft == null", True),
+            ("'it''s'", "it's"),
+            ("null == null && '-noop' || ''", "-noop"),
+            ("'a' == 'b' && '-noop' || ''", ""),
+            ("'c' == 'c' || 'a' == 'b' && 'x'", True),
+            ("('c' == 'c' || 'a' == 'b') && 'x'", "x"),
+            ("'a' == 'b' && ('c' == 'c' || 'x')", False),
+            ("github.event.changes.base && 'object'", "object"),
+            ("github.event.changes.title && 'present' || 'absent'", "absent"),
+            ("'' || 'empty'", "empty"),
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(evaluate(expression, context), value)
+        self.assertEqual(interpolate("n-${{ github.event.number }}${{ null }}-${{ 'x' }}", context), "n-7-x")
+        unread = ("!github.event.draft", "contains(github.ref, 'x')", "'a' < 'b'", "'a' ==", "'a' == &&", "('a'",
+                  "('a' 'b'", "'a' 'b'", "1 == 1")
+        for expression in unread:
+            with self.subTest(unread=expression), self.assertRaises(AssertionError):
+                evaluate(expression, context)
 
     def test_model_reachable_token_cannot_write_repository_contents(self):
         action = self.step("anthropics/claude-code-action@")

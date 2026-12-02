@@ -4,19 +4,31 @@ on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened, converted_to_draft, closed, edited]
 
-# A newer push, a close, a draft conversion, or a base retarget supersedes a
-# review still running on the same PR. A title or body edit gets its own group:
+# A newer push, a close, a draft conversion, or a retarget to a branch other
+# than the default one supersedes a review still running on the same PR. A
+# title or body edit and a retarget to the default branch get their own group:
 # a newer pending run cancels an older pending run in its group even when its
 # job is skipped, so sharing the group would drop the pending review of a push.
+# When the branch below a PR merges and is deleted, GitHub retargets the PR to
+# the base of the merged PR. In a stack on the default branch that base is the
+# default branch, the one retarget exempted here: the head is unchanged, so the
+# event starts no review, and the review of that head runs on or stands. A
+# stack on another base is retargeted to that base and gets a review, as any
+# retarget to a branch other than the default one does. A retarget to the
+# default branch made by hand before the branch below merged is the same event
+# to this workflow: the PR's diff gains that branch's commits, and no run
+# reviews them under this PR until its next push.
 concurrency:
-  group: claude-code-review-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-noop' || '' }}
+  group: claude-code-review-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && (github.event.changes.base == null || github.event.pull_request.base.ref == github.event.repository.default_branch) && '-noop' || '' }}
   cancel-in-progress: true
 
 jobs:
   review:
     if: >-
       github.event.action != 'closed' &&
-      (github.event.action != 'edited' || github.event.changes.base != null) &&
+      (github.event.action != 'edited' ||
+      (github.event.changes.base != null &&
+      github.event.pull_request.base.ref != github.event.repository.default_branch)) &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-review]
