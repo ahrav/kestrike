@@ -818,7 +818,23 @@ pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
 }
 
 fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_tests::Setup {
-    let setup = crate::bind::authority_tests::Setup::new();
+    recorded_in(crate::bind::authority_tests::Setup::new(), recorded, bdf)
+}
+
+pub(crate) fn recorded_owner_attach(row: usize, bdf: &str) -> crate::bind::authority_tests::Setup {
+    let recorded = RECORDED[row];
+    let setup = recorded_in(crate::bind::authority_tests::owner_setup(), &recorded, bdf);
+    SCRIPT.take();
+    script_recorded(bdf, &recorded, super::super::identify_fixture::SECTORS);
+    assert!(attached().remove(bdf));
+    setup
+}
+
+fn recorded_in(
+    setup: crate::bind::authority_tests::Setup,
+    recorded: &Recorded,
+    bdf: &str,
+) -> crate::bind::authority_tests::Setup {
     let mut mappings = setup.lock.mappings().unwrap();
     let nvme = mappings.nvme.as_mut().unwrap();
     nvme.bdf = bdf.into();

@@ -1398,6 +1398,82 @@ fn a_single_reach_restart_over_an_attached_device_reaches_fb_under_the_driver_s_
     finish(disk.expect("the driver comes back"), registration);
 }
 
+#[test]
+fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_native_connect_and_ready_step()
+ {
+    use super::connect::{admit_fresh, connect_single_fresh};
+    use crate::bind::authority_tests::Placement;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for, fresh_store, single};
+    use crate::host::fencer::{Admitted, Fencer, Kept, Release};
+    use crate::storage::store_tests::client;
+    let bdf = "0000:5e:12.7";
+    let setup = super::attach_tests::recorded_owner_attach(3, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let store = fresh_store(single(
+        crate::failover::fresh::tests::shard_record(0),
+        Reach::Attached,
+    ));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::registered(&env, &arena);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::storage::device::reach_of(entry.kind, entry.pci),
+        Reach::Attached
+    );
+    let gate = crate::host::HostGate::qualified();
+    let before = calls().len();
+    let connect = Admitted(|kept: Kept| {
+        let Kept::Admission(admitted) = kept else {
+            panic!("the fresh sequence runs its admission");
+        };
+        ready_reads(4);
+        connect_single_fresh::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            admitted,
+            Reach::Attached,
+            limits(),
+        )
+    });
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &entry,
+        (
+            connect,
+            Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)),
+        ),
+        &arena,
+    )
+    .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let run = fresh_for(Reach::Attached)
+        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .map(drop)
+        .map_err(|refused| refused.check);
+    let Release::Driver(disk) = fencer.release() else {
+        panic!("the fresh connect attached the driver: {run:?}");
+    };
+    assert_eq!(
+        run,
+        Ok(()),
+        "the driver states the attached reach and the sequence reaches the fencing boundary"
+    );
+    let log = calls()[before..].to_vec();
+    let connected = log
+        .iter()
+        .position(|call| *call == Call::Connect)
+        .expect("the native connect");
+    assert!(
+        log[connected..].contains(&Call::Registers),
+        "the ready read follows the connect: {log:?}"
+    );
+    assert_eq!(device_commands(&log), 0, "no device command");
+    assert_eq!(crate::failover::fresh::tests::shard_now(&store).attempts, 1);
+    finish(disk, registration);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rewrite {
     Nothing,
