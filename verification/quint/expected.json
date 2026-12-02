@@ -1855,7 +1855,7 @@
     "tenure-handoff-reach-witnessTransferRefusedThenRestart": {"outcome": "violation unreached"},
     "tenure-handoff-reach-witnessTransferUnknownThenRestart": {"outcome": "violation unreached"},
     "tenure-handoff-serving": {"outcome": "ok safety", "distinct": 2543745},
-    "tenure-handoff-targetBumped": {"outcome": "ok safety", "distinct": 197061},
+    "tenure-handoff-targetBumped": {"outcome": "ok safety", "distinct": 197067},
     "tenure-handoff-transferred": {"outcome": "ok safety", "distinct": 597572},
     "tenure-mutant-admitted-set-ignores-binding": {"outcome": "violation AttachOutsideDesiredStateRetires"},
     "tenure-mutant-admitted-set-ignores-events": {"outcome": "violation AttachOutsideDesiredStateRetires"},
