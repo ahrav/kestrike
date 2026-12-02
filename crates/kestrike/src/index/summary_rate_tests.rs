@@ -11,6 +11,8 @@
 //! member tags' admission is the control: it holds whatever bits the selectors read, so it separates a filter
 //! that admits too often from one that is unsound.
 
+use std::sync::OnceLock;
+
 use crate::storage::seeded::SplitMix64;
 
 use super::{SUMMARY_BITS, excludes, summary_bits};
@@ -56,7 +58,7 @@ impl Measured {
 }
 
 /// Runs the whole sample from [`SEED`].
-fn measure() -> Measured {
+fn sample() -> Measured {
     let mut rng = SplitMix64::new(SEED);
     let mut measured = Measured {
         probes: 0,
@@ -89,6 +91,13 @@ fn measure() -> Measured {
         "premise: every chain was asked its absent tags"
     );
     measured
+}
+
+/// The sample, run once a process; both tests read the one result. A premise that fails inside the sample
+/// leaves the cell empty, so each test that asks runs the sample and reports the failure itself.
+fn measure() -> &'static Measured {
+    static MEASURED: OnceLock<Measured> = OnceLock::new();
+    MEASURED.get_or_init(sample)
 }
 
 /// The summary of a chain of eleven distinct tags admits a tag that is not among them at a rate under 0.09,

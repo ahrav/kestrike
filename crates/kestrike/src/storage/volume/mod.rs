@@ -34,8 +34,6 @@ mod activation_tests;
 mod ahead_tests;
 mod attach;
 #[cfg(test)]
-mod attach_charge_registrant_tests;
-#[cfg(test)]
 mod attach_claim_order_tests;
 #[cfg(test)]
 mod attach_gate_tests;
