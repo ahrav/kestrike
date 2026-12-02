@@ -236,3 +236,96 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         );
     }
 }
+
+#[test]
+fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallback_drops_on_it() {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::bring_up;
+    use crate::host::serve::tests::turns;
+    let (store, media, _) = warm_volume_with(true);
+    let world = World::over(store);
+    let gate = HostGate::qualified();
+    let id = incarnation((&world, &media), Labeled::Shared, |held, _, _| {
+        owner(held)
+            .volume_format_id()
+            .expect("the roots' format ID")
+    })
+    .expect_err("the damaged load ends short of Live");
+    labeled(
+        &world,
+        Some(Label {
+            state: LabelState::Committed,
+            id,
+        }),
+    );
+    let before = shard_now(&world.store).1;
+    let mut dropped = None;
+    for cold in [false, true] {
+        let arena = arena_with(16, 9);
+        let (recovery, control) = recovered(&world.store, (&media, true), &arena);
+        let tenure = tenure(recovery);
+        let committed = tenure.named().cloned().expect("the restart's read");
+        assert_eq!(*committed.value(), shard_now(&world.store).1, "cold {cold}");
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let mut records = world.client();
+        let mut renewal = Renewal::new(&mut records);
+        let brought = inline(|| {
+            bring_up(
+                &gate,
+                tenure,
+                attachment(&storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                Some(&mut renewal),
+                turns(&control),
+            )
+        });
+        if cold {
+            let live = brought.unwrap_or_else(|held| panic!("the cold open ended {:?}", held.exit));
+            assert_eq!(live.readiness(), Readiness::Live);
+            assert_eq!(crate::storage::owner_fixture::residents(&storage), 0);
+            assert_eq!(
+                Some(*committed.value()),
+                dropped.map(|dropped| ShardRecord {
+                    attempts: before.attempts + 2,
+                    ..dropped
+                })
+            );
+            continue;
+        }
+        let Err(mut unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let target = Target::of(committed.value());
+        assert_eq!(unbrought.exit, Exit::Held { recovery: target });
+        assert_eq!(
+            owner(&unbrought).open_reason().to_string(),
+            "LoadRefusal::StaleWrite cause=Saved"
+        );
+        assert_eq!(
+            control.accepted(Operation::Write),
+            0,
+            "the refused load wrote nothing"
+        );
+        let fallen = fall_back(&gate, &mut unbrought, &mut client(&world.store));
+        let Fallback::Dropped(cleared) = fallen else {
+            panic!("the fallback ended {fallen:?}");
+        };
+        assert_eq!(cleared.version(), committed.version().next().unwrap());
+        let expected = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..*committed.value()
+        };
+        assert_eq!(
+            (*cleared.value(), shard_now(&world.store).1),
+            (expected, expected)
+        );
+        assert_eq!(expected.attempts, before.attempts + 1);
+        dropped = Some(expected);
+    }
+}
