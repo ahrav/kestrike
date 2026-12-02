@@ -100,6 +100,14 @@ pub fn superseded(
             _ => (checkpoint, pages),
         }
     };
+    let label = None;
+    #[cfg(test)]
+    let label = match crate::failover::loss::tests::planted(
+        crate::failover::loss::tests::Plant::KeepsLabel,
+    ) {
+        true => read.label,
+        false => label,
+    };
     Ok(ShardRecord {
         generation,
         active: volume,
@@ -111,7 +119,7 @@ pub fn superseded(
         pages,
         ancestry: Ancestry::default(),
         standby: None,
-        label: None,
+        label,
         binding: None,
         ..*read
     })

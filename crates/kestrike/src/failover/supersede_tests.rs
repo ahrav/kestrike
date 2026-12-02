@@ -166,19 +166,30 @@ fn successor_checks() -> Result<(), &'static str> {
 #[test]
 fn the_successor_write_commits_once_over_its_read_and_keeps_every_coverage_page() {
     assert_eq!(successor_checks(), Ok(()));
-    for (plant, check) in [
-        (Plant::KeepsCheckpoint, "the successor names no saved state"),
-        (
-            Plant::ChangesPages,
-            "the successor keeps the page count and cap",
-        ),
-        (
-            Plant::Unconditional,
-            "of two writers on one read version one commits",
-        ),
-    ] {
-        assert_eq!(with_plant(plant, successor_checks), Err(check), "{plant:?}");
-    }
+}
+
+#[test]
+fn negative_control_a_successor_write_that_keeps_the_checkpoint() {
+    assert_eq!(
+        with_plant(Plant::KeepsCheckpoint, successor_checks),
+        Err("the successor names no saved state")
+    );
+}
+
+#[test]
+fn negative_control_a_successor_write_that_changes_the_page_count() {
+    assert_eq!(
+        with_plant(Plant::ChangesPages, successor_checks),
+        Err("the successor keeps the page count and cap")
+    );
+}
+
+#[test]
+fn negative_control_a_successor_write_without_its_version_condition() {
+    assert_eq!(
+        with_plant(Plant::Unconditional, successor_checks),
+        Err("of two writers on one read version one commits")
+    );
 }
 
 #[test]

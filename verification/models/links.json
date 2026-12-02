@@ -2,7 +2,8 @@
   "models": [
     {"path": "tla/Lifecycle.tla", "kinds": ["action"]},
     {"path": "tla/Identity.tla", "kinds": ["action"]},
-    {"path": "tla/Recovery.tla", "kinds": ["action"]}
+    {"path": "tla/Recovery.tla", "kinds": ["action"]},
+    {"path": "tla/Device.tla", "kinds": ["action"]}
   ],
   "rows": [
     {
@@ -744,6 +745,127 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Finished",
       "abstraction": "the terminal stutter",
       "note": "`Finished` changes no variable and stands for no step of the code."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Attach",
+      "abstraction": "The attach of the device under the name is the driver's connect, whose controller reset ends every command of an earlier tenure; the model takes that reset as its premise, and the simulated disk carries it in the crate's tests. No label compare or successor write runs in this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Draw",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "5d5611babca923ea82e2ad98a6191769d46af1b203f8e600dc9d92b34241a26d"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+      ],
+      "note": "`decide_under` returns the format decision for two invalid roots under no label or a pending one, and `label_pending` computes the record that holds the freshly drawn ID pending, which `Client::label_pending` writes at the exact version of the tenure's read. The model draws IDs in order from a finite pool; the code draws 16 random bytes."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Resume",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+      ],
+      "note": "`decide_under` passes a pending label whose every valid root carries the label's ID on to the root decision, which resets over the generation's own interrupted enrollment. The code refuses `StaleSession` for such a root at or above the session; sessions are outside the model."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Format",
+      "abstraction": "The enrollment's two RESET root writes are the volume's format, which takes the pending label's ID from the bring-up. The model writes one slot a step; no compare runs in this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Commit",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "3808b37c7754ce9d3168fbee8e5927b848f7319846f48d831981f7f2ec5b7fe1"}
+      ],
+      "note": "`label_committed` computes the record whose label is committed under the pending ID, and refuses any other label state; `Client::label_commit` writes it at the exact version of the tenure's read, after both RESET roots persist."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Admit",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+      ],
+      "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision, today's path."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "RefuseOther",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+      ],
+      "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending or committed label."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "RefuseBlank",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "56c33ae25c9d809a1c24b72d79d33c873899b3a0cedd1059253c0b4c5c69adf0"}
+      ],
+      "note": "`decide_under` returns `BlankDevice` for two invalid roots under a committed label."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Save",
+      "abstraction": "Saved state stands for the checkpoints and suffix blocks a serving tenure writes; the model tags it with the device and the generation and names no codec.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Serve",
+      "abstraction": "A serve stands for a hit or a warm load of saved state. The model records where and under which generation the state was written and reads no lookup or payload path.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Stop",
+      "abstraction": "The owner process ends at any step. The code has one exit rule for each cause, and the model needs only that the next attempt decides from the record and the roots.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldFormat",
+      "abstraction": "A superseded enrollment's late RESET root stands for a command the old tenure issued that lands behind the successor write, until the attach of its device resets the controller.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldSave",
+      "abstraction": "An old tenure's late save stands for a write the old tenure issued that lands behind the successor write.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "OldServe",
+      "abstraction": "The step is enabled only where the provider's statement is false: the old owner serves until its next record read. The code has no check that excludes it under an ended instance or a lost volume, and the model's invariants are claimed with the statement true.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Substitute",
+      "abstraction": "Another device takes the name: an instance store after a stop and start, or a replaced volume. The environment takes this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Return",
+      "abstraction": "The first device returns under the name. The environment takes this step.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Decide",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "3651e2b610cac9ad5ad4f0d1882c6df0a8c7c22c4200e59acd69a3e8fc147123"},
+        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "e649558864df97cbabd513d96430d33d3ba4877aca0b25b64dd87d4e3e144cf2"}
+      ],
+      "note": "`Reconciler::supersede` reads the shard record and applies `single_reach` to it; a `Provision` is the model's read while a next generation exists, and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "ea2cccd90d03521be37705477f6074a927ed7946aa049c3cd3880b776ad42b1b"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "e58cb83d6d25b78f96cba95fc474730240bc26c8670ea41bfaf7cbe479d4230f"}
+      ],
+      "note": "`superseded` computes the record of the next generation with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Lose",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "3651e2b610cac9ad5ad4f0d1882c6df0a8c7c22c4200e59acd69a3e8fc147123"}
+      ],
+      "note": "A successor write that fails its version condition returns `Refused(Condition)`, and `Reconciler::supersede` reads the record again and applies the rule to the new read, which retains on a successor's or a bumped tenure's record."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "Done",
+      "abstraction": "A stutter at the last generation, where the rule holds and an open that ended held stays held.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     }
   ]
 }

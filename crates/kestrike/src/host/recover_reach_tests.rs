@@ -74,21 +74,23 @@ fn local_for(role: Role, store: &Shared, log: &fresh_tests::Log) -> fresh_tests:
 
 pub(crate) fn recovered<'a>(
     store: &Shared,
-    (device, stated): (&Media, bool),
+    device: (&Media, bool),
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl) {
-    let holder: Holder = *inputs().holder();
-    let (role, _, _) = survey(&mut client(store), shard(), &holder).unwrap();
     let log = fresh_tests::Log::default();
-    let mut local = local_for(role, store, &log);
-    recovered_as(store, (device, stated), arena, (&inputs(), &mut local))
+    recovered_as(
+        store,
+        device,
+        arena,
+        (&inputs(), |role| local_for(role, store, &log)),
+    )
 }
 
 pub(crate) fn recovered_as<'a, R>(
     store: &Shared,
     (device, stated): (&Media, bool),
     arena: &'a BufferArena<TestPlatform>,
-    (inputs, local): (&super::Inputs, &mut R),
+    (inputs, local): (&super::Inputs, impl FnOnce(Role) -> R),
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
 where
     R: crate::failover::restart::LocalSource + crate::failover::fresh::LocalRecords,
@@ -96,6 +98,7 @@ where
     let (role, _, record) = survey(&mut client(store), shard(), inputs.holder()).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
+    let mut local = local(role);
     let gate = HostGate::qualified();
     let _assumed = attached_s3();
     let fencer = Fencer::single_reach(
@@ -111,7 +114,7 @@ where
         (inputs, &[]),
         Sources {
             client: &mut client(store),
-            local,
+            local: &mut local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
         },

@@ -473,6 +473,8 @@ pub(crate) enum Plant {
     KeepsCheckpoint,
     /// The successor write raises the page count by one.
     ChangesPages,
+    /// The successor write keeps the read's label.
+    KeepsLabel,
     /// The successor write conditions on the record's current version in place of its decider's read.
     Unconditional,
 }
@@ -718,17 +720,21 @@ mod single_reach {
         Ok(())
     }
 
-    /// SINGLE-REACH-LOSS over the rule's table: each of the three forms provisions `g + 1` on its own reach, every
-    /// other row retains, and the two planted breaks fail the row they break: the rule that reads `Stopping` as
-    /// ended fails "stopping retains", and the rule that compares the instance alone fails "another incarnation
-    /// retains".
     #[test]
     fn the_single_reach_rule_provisions_only_its_three_evidence_forms() {
         assert_eq!(table(), Ok(()));
+    }
+
+    #[test]
+    fn negative_control_a_rule_that_provisions_on_stopping() {
         assert_eq!(
             with_plant(Plant::ProvisionsOnStopping, table),
             Err("stopping retains")
         );
+    }
+
+    #[test]
+    fn negative_control_a_rule_that_compares_the_instance_alone() {
         assert_eq!(
             with_plant(Plant::ComparesInstanceAlone, table),
             Err("another incarnation retains")

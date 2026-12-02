@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::super::{Tenure, World, start_up};
 use super::{Run, enrolled, held_short, rise_to_end};
@@ -28,8 +29,8 @@ use crate::storage::volume_fixture::MEDIA;
 use crate::storage::warm_sim::storage;
 use crate::storage::{CacheVersion, EngineBudget, FormatId, MetadataOutcome};
 
-#[derive(Default)]
-struct Locals(RefCell<Option<LocalRecord>>);
+#[derive(Default, Clone)]
+struct Locals(Rc<RefCell<Option<LocalRecord>>>);
 
 impl LocalRecords for Locals {
     fn persist(
@@ -185,7 +186,7 @@ fn lost(reach: Reach, arena: &crate::storage::BufferArena<TestPlatform>) -> Lost
     }
 }
 
-fn superseded(lost: &Lost) -> ShardRecord {
+fn superseded_record(lost: &Lost) -> ShardRecord {
     let held = lost.held;
     let tenure = crate::failover::retire::Target::of(&held);
     let evidence = Evidence::opened(lost.outcome, held.label, tenure).unwrap();
@@ -196,7 +197,12 @@ fn superseded(lost: &Lost) -> ShardRecord {
         "{started:?}"
     );
     assert_eq!(commits(&lost.store), before + 1, "one write starts g + 1");
-    let next = shard_now(&lost.store);
+    shard_now(&lost.store)
+}
+
+fn superseded(lost: &Lost) -> ShardRecord {
+    let held = lost.held;
+    let next = superseded_record(lost);
     assert_eq!(next.generation.get(), held.generation.get() + 1);
     assert_eq!((next.active, next.attempts), (successor_volume(), 0));
     assert_eq!(
@@ -218,7 +224,7 @@ fn successor_tenure<'a>(
         &lost.store,
         (device, true),
         arena,
-        (&successor_inputs(), local),
+        (&successor_inputs(), |_| local.clone()),
     );
     match recovery {
         Recovery::Tenure(tenure) => (*tenure, control),
@@ -277,21 +283,32 @@ fn a_stop_and_start_reads_blank_device_and_one_write_starts_a_generation_that_en
     }
 }
 
-#[test]
-fn an_invalidation_acknowledged_at_g_refuses_its_fill_at_g_plus_one() {
-    use crate::storage::page_coverage::{Fencing, Withdraw};
-    let arena = arena_with(16, 9);
-    let lost = lost(Reach::Instance, &arena);
+const LATE: [u64; 5] = [3, 4, 5, 20, 21];
+
+/// The old owner's fencing at `g`, the successor record, and whether a successor fencing built by `fence` refuses
+/// the fills of every version the old owner acknowledged, one of them between the successor write and the fence.
+fn late_invalidation(
+    lost: &Lost,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    planted: bool,
+) -> (
+    Result<(), &'static str>,
+    crate::storage::page_coverage::Fencing,
+    crate::storage::page_coverage::Fencing,
+) {
+    use crate::storage::page_coverage::Fencing;
     let generation = lost.held.generation.get();
     let old_session = crate::storage::session_at(generation, lost.held.attempts);
     let mut old_client = client(&lost.store);
     let mut old = Fencing::fenced(&mut old_client, &lost.held, &old_session, 4, 4).unwrap();
-    let next = superseded(&lost);
-    let mut control =
+    let next = superseded(lost);
+    let mut unfenced =
         Fencing::new(&next, &crate::storage::session_at(generation + 1, 0), 4).unwrap();
-    for at in 0..next.pages.get() {
-        let read = control.read_as_fenced(&mut client(&lost.store), at);
-        assert_eq!(read, Progress::Done);
+    if planted {
+        for at in 0..next.pages.get() {
+            let read = unfenced.read_as_fenced(&mut client(&lost.store), at);
+            assert_eq!(read, Progress::Done);
+        }
     }
     let late = entry(20, 21);
     assert_eq!(
@@ -303,23 +320,68 @@ fn an_invalidation_acknowledged_at_g_refuses_its_fill_at_g_plus_one() {
         Ok(Progress::Done),
         "the old owner's write commits ahead of the successor's fence"
     );
-    assert_eq!(
-        fill_refused(&control, &[3, 4, 5, 20, 21]),
-        Err("a fill of a version invalidated at g is admitted at g + 1"),
-        "a successor that answers from a page it read and did not fence loses the acknowledgment"
-    );
-    let mut local = Locals::default();
-    let (owned, _) = successor_tenure(&lost, &lost.blank, &mut local, &arena);
-    assert_eq!(fill_refused(&owned.fencing, &[3, 4, 5, 20, 21]), Ok(()));
-    let refused = old.cover_page(&mut old_client, &[entry(30, 30)]);
+    let fencing = match planted {
+        true => unfenced,
+        false => {
+            let mut local = Locals::default();
+            successor_tenure(lost, &lost.blank, &mut local, arena)
+                .0
+                .fencing
+        }
+    };
+    (fill_refused(&fencing, &LATE), fencing, old)
+}
+
+#[test]
+fn an_invalidation_acknowledged_at_g_refuses_its_fill_at_g_plus_one() {
+    use crate::storage::page_coverage::Withdraw;
+    let arena = arena_with(16, 9);
+    let lost = lost(Reach::Instance, &arena);
+    let (refused, fencing, mut old) = late_invalidation(&lost, &arena, false);
+    assert_eq!(refused, Ok(()));
+    let behind = old.cover_page(&mut client(&lost.store), &[entry(30, 30)]);
     assert!(
-        matches!(refused, Err(Withdraw::NewerFence { .. })),
-        "a write behind the successor's fence is refused and never acknowledged: {refused:?}"
+        matches!(behind, Err(Withdraw::NewerFence { .. })),
+        "a write behind the successor's fence is refused and never acknowledged: {behind:?}"
     );
-    assert!(owned.fencing.admits(&key_bytes(), CacheVersion(30)));
+    assert!(fencing.admits(&key_bytes(), CacheVersion(30)));
     assert!(
         !old.admits(&key_bytes(), CacheVersion(40)),
         "the old tenure admits nothing"
+    );
+}
+
+#[test]
+fn negative_control_a_successor_that_answers_coverage_from_a_page_it_did_not_fence() {
+    let arena = arena_with(16, 9);
+    let lost = lost(Reach::Instance, &arena);
+    let (refused, ..) = late_invalidation(&lost, &arena, true);
+    assert_eq!(
+        refused,
+        Err("a fill of a version invalidated at g is admitted at g + 1")
+    );
+}
+
+fn old_device_refused(reach: Reach) -> Result<(), &'static str> {
+    let arena = arena_with(16, 9);
+    let lost = lost(reach, &arena);
+    superseded_record(&lost);
+    let mut local = Locals::default();
+    let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
+    let run = live_from(owned, &control, &lost.store);
+    match run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
+        true => Ok(()),
+        false => Err("a device with roots of g is served at g + 1"),
+    }
+}
+
+#[test]
+fn negative_control_a_successor_write_that_keeps_the_label() {
+    use crate::failover::loss::tests::{Plant, with_plant};
+    assert_eq!(old_device_refused(Reach::Instance), Ok(()));
+    assert_eq!(
+        with_plant(Plant::KeepsLabel, || old_device_refused(Reach::Instance)),
+        Err("a device with roots of g is served at g + 1")
     );
 }
 
