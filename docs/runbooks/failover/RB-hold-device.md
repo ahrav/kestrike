@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -146,7 +146,7 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   holding pair, and every takeover refuses at its Report #1 while it does; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` or `ready` recurs on every rerun
   beside a shard record of single reach: first compare the record's reach with the device the holding host's
-  mappings name (its recorded kind and PCI identity, which `reach_of` classifies). The read of the host's
+  mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,

@@ -35,6 +35,7 @@ use super::changes::{Changes, Pass};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
+use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
@@ -70,6 +71,7 @@ pub(crate) struct IdentityRow {
     pub(crate) kind: DeviceKind,
     pub(crate) identity: ControllerIdentity,
     pub(crate) serial: SerialRule,
+    pub(crate) reach: Reach,
 }
 
 /// Resolution admits exactly the controller identities listed for each
@@ -83,6 +85,7 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
         kind: DeviceKind::Ebs,
         identity: ControllerIdentity::EBS,
         serial: SerialRule::VolumeId,
+        reach: Reach::Shared,
     },
     IdentityRow {
         kind: DeviceKind::Nvme,
@@ -91,11 +94,13 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
             pci: (0x1d0f, 0xcd01),
         },
         serial: SerialRule::Stated,
+        reach: Reach::Instance,
     },
     IdentityRow {
         kind: DeviceKind::Hdd,
         identity: ControllerIdentity::EBS,
         serial: SerialRule::VolumeId,
+        reach: Reach::Attached,
     },
     IdentityRow {
         kind: DeviceKind::Hdd,
@@ -104,8 +109,18 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
             pci: (0x1d0f, 0xcd02),
         },
         serial: SerialRule::Stated,
+        reach: Reach::Instance,
     },
 ];
+
+/// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
+/// hosts.
+pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    IDENTITIES
+        .iter()
+        .find(|row| row.kind == kind && row.identity.pci == pci)
+        .map_or(Reach::Shared, |row| row.reach)
+}
 
 /// Bytes per sector of a block device's `size` attribute.
 const SECTOR: u64 = 512;

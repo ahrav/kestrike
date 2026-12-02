@@ -1774,7 +1774,7 @@ fn an_admission_that_returns_another_entry_than_the_fencer_was_built_from_refuse
         ..built.clone()
     };
     assert_eq!(
-        crate::storage::device::reach_of(rewritten.kind, rewritten.pci),
+        crate::bind::identity_reach(rewritten.kind, rewritten.pci),
         Reach::Instance,
         "premise: the rewritten entry is another kind of the same reach"
     );
