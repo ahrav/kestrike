@@ -1532,3 +1532,110 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         assert_eq!(bound_unit(&volume_storage, &object_key(1)), None);
     }
 }
+
+/// `ebs_open_requests` returns the store requests of a blank-volume `ebs` open in issue order: first the recovery
+/// client's requests, then the requests of the bring-up's store handle, which `bring_up` receives when `handle` is
+/// true. A restart's volume is blank behind a fresh tenure whose Confirm reply was lost after its activation write.
+fn ebs_open_requests(restart: bool, handle: bool) -> Vec<(bool, crate::storage::store::Key)> {
+    use crate::failover::fresh::Refusals;
+    use crate::host::Rerun;
+    use crate::host::recover_tests::{ended, traced_recovery};
+    use crate::host::renewal::Renewal;
+    use crate::storage::device::sim::media;
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::{Arm, MemLog, Recorder};
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let blank = media(config_for(7).capacity);
+    let log = fresh_tests::Log::default();
+    let mut local = fresh_tests::records(&log);
+    let arena = arena_with(16, 9);
+    if restart {
+        let (disk, control) = host_over(&registry, &blank, fresh_own());
+        let driving = Driving::new(&control, []);
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass] {
+            store.schedule(arm);
+        }
+        store.schedule(Arm::Timeout { commit: true });
+        let fencer = fencer_of(disk, fresh_own(), &arena, &driving);
+        let (recovery, _) = traced_recovery(
+            Role::Fresh,
+            &store,
+            fencer,
+            (&mut local, &[], &mut Refusals::default()),
+        );
+        let (exit, device) = ended(recovery);
+        assert_eq!(exit, Exit::Rerun(Rerun::Unactivated), "premise");
+        drop(device);
+    }
+    let role = if restart { Role::Restart } else { Role::Fresh };
+    let (disk, control) = host_over(&registry, &blank, fresh_own());
+    let driving = Driving::new(&control, []);
+    let fencer = fencer_of(disk, fresh_own(), &arena, &driving);
+    let (recovery, mut requests) = traced_recovery(
+        role,
+        &store,
+        fencer,
+        (&mut local, &[], &mut Refusals::default()),
+    );
+    let acquired = tenure(recovery);
+    assert!(
+        acquired.enrolled.is_none(),
+        "{role:?}: a shared sequence enrolls nothing"
+    );
+    assert_eq!(
+        acquired.authority.label(),
+        crate::storage::Labeled::Shared,
+        "{role:?}"
+    );
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    let mut renewal = Renewal::new(&mut client);
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let owner = inline(|| {
+        bring_up(
+            &HostGate::qualified(),
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            handle.then_some(&mut renewal),
+            turns(&control),
+        )
+    })
+    .unwrap_or_else(|unbrought| panic!("{role:?}: the bring-up ended {:?}", unbrought.exit));
+    assert_eq!(
+        live(&owner),
+        (Readiness::Live, MetadataOutcome::Open),
+        "{role:?}"
+    );
+    assert!(
+        control.accepted(Operation::Write) > 0,
+        "{role:?}: the format's RESET writes"
+    );
+    drop(owner);
+    requests.extend(crate::host::wait_tests::keyed(&recorder));
+    requests
+}
+
+/// A shared first format and a shared restart on a blank volume, each brought up with a store handle, send the same
+/// sequence of store reads and writes as the corresponding open with `handle` set to `false`.
+#[test]
+fn an_ebs_first_format_and_a_blank_restart_send_the_baseline_s_store_requests_with_a_store_handle()
+{
+    for restart in [false, true] {
+        let baseline = ebs_open_requests(restart, false);
+        assert!(
+            baseline.iter().any(|(write, _)| *write),
+            "restart {restart}: premise: the recovery's bump is traced"
+        );
+        assert_eq!(
+            ebs_open_requests(restart, true),
+            baseline,
+            "restart {restart}: the handle adds no store request"
+        );
+    }
+}

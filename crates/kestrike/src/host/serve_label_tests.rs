@@ -658,10 +658,6 @@ fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
     let clock = crate::storage::gate_fixture::Ticking::default();
     let (store, _) = owned(false);
     let registry = own_holds();
-    let commits = |store: &crate::storage::store::sim::Shared| {
-        let held = store.0.borrow();
-        held.keys().map(|key| held.commit_count(key)).sum::<usize>()
-    };
     let restarted = tenure(recovered(
         Role::Restart,
         &store,
@@ -674,12 +670,6 @@ fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
         "a shared restart enrolls nothing"
     );
     assert_eq!(restarted.authority.label(), Labeled::Shared);
-    let before = commits(&store);
-    let mut client = crate::storage::store_tests::client(&store);
-    let mut renewal = Renewal::new(&mut client);
-    renewal.enroll(restarted.enrolled.clone());
-    assert!(renewal.enrolled().is_none());
-    assert_eq!(commits(&store), before, "no label write reaches the store");
 }
 
 fn warm_run(label: Labeled) -> (Run, usize) {
