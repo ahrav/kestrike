@@ -2190,15 +2190,18 @@ fn a_refused_bind_that_left_a_device_off_its_kernel_driver_is_handed_to_the_rele
 
 #[test]
 fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_first_open() {
-    use super::owner::{KEPT, recover_store};
+    use super::owner::{KEPT, keep_store, recover_store};
     let scratch = Scratch::new();
     let dir = scratch.path();
     let (store, kept) = (dir.join("soak-store"), dir.join(KEPT));
-    for (root, text) in [(&store, "the killed run\n"), (&kept, "the erased volume\n")] {
-        std::fs::create_dir(root).unwrap();
-        std::fs::write(root.join("watermark"), text).unwrap();
-        for (path, mode) in [(root.clone(), 0o700), (root.join("watermark"), 0o600)] {
+    for text in ["the erased volume\n", "the killed run\n"] {
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(store.join("watermark"), text).unwrap();
+        for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
             std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        if !kept.exists() {
+            assert_eq!(keep_store(dir), Ok(()));
         }
     }
     assert_eq!(recover_store(dir), Ok(()));

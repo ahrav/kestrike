@@ -5034,6 +5034,23 @@ fn store_at(root: &std::path::Path, mark: &[u8]) {
     put(&root.join("watermark"), mark).unwrap();
 }
 
+/// A store with the watermark `mark` at the kept name of `dir`, moved there from the live name by a keep, with the keep marker that keep published.
+fn kept_at(dir: &std::path::Path, mark: &[u8]) {
+    store_at(&dir.join(crate::soak::STORE_DIR), mark);
+    assert_eq!(owner::keep_store(dir), Ok(()));
+    assert!(!dir.join(crate::soak::STORE_DIR).exists());
+}
+
+fn identity_of(root: &std::path::Path) -> String {
+    owner::identity(&std::fs::File::open(root).unwrap())
+        .unwrap()
+        .1
+}
+
+fn keep_marker(dir: &std::path::Path) -> Option<String> {
+    state::read(dir, owner::KEEPING).unwrap()
+}
+
 /// Every entry of `dir` with its kind and mode: a directory with its entries' names and bytes, a file with its bytes, a link with its target.
 fn standing(dir: &std::path::Path) -> Vec<String> {
     use std::os::unix::fs::MetadataExt;
@@ -5181,12 +5198,16 @@ fn a_recovery_refuses_a_live_entry_that_is_no_store_and_leaves_the_kept_store() 
         let scratch = Scratch::new();
         let dir = scratch.path();
         let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        kept_at(dir, b"the kept store");
         plant(&store);
-        store_at(&kept, b"the kept store");
         let before = standing(dir);
         let cut = owner::recover_store_with(dir, &mount_at(&store, mounted)).unwrap_err();
         assert_eq!(cut.what, reason, "{what}");
         assert_eq!(standing(dir), before, "{what}");
+        assert_eq!(
+            std::fs::read(kept.join("watermark")).unwrap(),
+            b"the kept store"
+        );
     }
 }
 
@@ -5196,9 +5217,9 @@ fn a_store_is_kept_aside_only_where_the_admission_admits_the_live_and_the_kept_e
     for (what, plant, mounted, reason) in foreign() {
         let scratch = Scratch::new();
         let dir = scratch.path();
-        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        let store = dir.join(crate::soak::STORE_DIR);
+        kept_at(dir, b"the kept store");
         plant(&store);
-        store_at(&kept, b"the kept store");
         let before = standing(dir);
         let cut = owner::keep_store_with(dir, &mount_at(&store, mounted)).unwrap_err();
         assert_eq!(cut.what, reason, "{what} at the live name");
@@ -5218,13 +5239,114 @@ fn a_store_is_kept_aside_only_where_the_admission_admits_the_live_and_the_kept_e
     let scratch = Scratch::new();
     let dir = scratch.path();
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+    kept_at(dir, b"the kept store");
     store_at(&store, b"the live store");
-    store_at(&kept, b"the kept store");
     assert_eq!(owner::keep_store(dir), Ok(()));
     assert!(!store.exists());
     let mark = std::fs::read(kept.join("watermark")).unwrap();
     assert_eq!(mark, b"the live store");
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    assert_eq!(keep_marker(dir), Some(identity_of(&kept)));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
+}
+
+/// A recovery, a keep and the removal of a kept store take the store at the kept name only where the keep marker states that directory's identity. A well-shaped store that no keep moved there, beside a marker of another directory or beside none, is refused by name with every entry of the state directory as it stood, with a live store and with none.
+#[test]
+fn a_kept_store_that_no_keep_moved_aside_is_refused_and_every_entry_stands() {
+    let absent = "no keep marker stands, so no keep moved it aside";
+    let other = "the keep marker names another directory";
+    type Taken = fn(&std::path::Path) -> Result<(), Cut>;
+    let takers: [(&str, Taken); 3] = [
+        ("a recovery", owner::recover_store),
+        ("a keep", owner::keep_store),
+        ("a removal", owner::remove_kept_store),
+    ];
+    for (taker, take) in takers {
+        for (live, moved, empty) in [
+            (true, false, false),
+            (false, false, true),
+            (true, true, false),
+        ] {
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+            if moved {
+                kept_at(dir, b"a store a keep moved aside");
+                std::fs::rename(&kept, dir.join("elsewhere")).unwrap();
+            }
+            match empty {
+                true => private(&kept),
+                false => store_at(&kept, b"the store of another volume"),
+            }
+            if live || taker == "a keep" {
+                store_at(&store, b"the live store");
+            }
+            let before = standing(dir);
+            let reason = if moved { other } else { absent };
+            let refused = Cut::new(format!("{KEPT_REFUSED}: {reason}"));
+            assert_eq!(take(dir), Err(refused), "{taker} {live} {moved} {empty}");
+            assert_eq!(standing(dir), before, "{taker} {live} {moved} {empty}");
+        }
+    }
+}
+
+/// A keep publishes the identity of the store it moves aside as the keep marker, and reads no record of it: a store whose watermark does not decode is kept, and a recovery puts it back over the store that was drawn since. The marker stands while the store stands at the kept name and is gone behind the recovery, and behind the removal of a kept store.
+#[test]
+fn a_store_a_keep_moved_aside_is_installed_or_removed_and_the_keep_marker_goes_behind_it() {
+    let undecoded = b"\xff\xfe no watermark of a store";
+    for recovered in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, undecoded);
+        let line = identity_of(&store);
+        assert_eq!(owner::keep_store(dir), Ok(()));
+        assert_eq!(keep_marker(dir), Some(line.clone()));
+        assert_eq!(identity_of(&kept), line);
+        store_at(&store, b"the store drawn since");
+        if recovered {
+            assert_eq!(owner::recover_store(dir), Ok(()));
+            assert_eq!(std::fs::read(store.join("watermark")).unwrap(), undecoded);
+            assert_eq!(identity_of(&store), line);
+        } else {
+            assert_eq!(owner::settle_store(dir, true), Ok(()));
+            let drawn = std::fs::read(store.join("watermark")).unwrap();
+            assert_eq!(drawn, b"the store drawn since");
+        }
+        assert_eq!(keep_marker(dir), None);
+        assert!(!kept.exists());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+}
+
+/// A keep whose directory sync fails, behind the marker's rename or behind the store's, leaves the store's records at the live or the kept name with the marker of that store, and the recovery that follows leaves the store at the live name with no marker and no other entry.
+#[test]
+fn a_keep_cut_at_either_sync_leaves_a_store_the_next_recovery_puts_back() {
+    let sync = RecordStep::DirectorySync;
+    for passed in 0..2 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, b"the live store");
+        let line = identity_of(&store);
+        let mut script = vec![(sync, Scripted::Pass); passed];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let (cut, reached) = scripted(script, Box::new(|_| {}), || owner::keep_store(dir));
+        assert!(cut.is_err(), "{passed}");
+        assert!(reached.contains(&(sync, Some(Scripted::Errno(libc::EIO)))));
+        assert_eq!(keep_marker(dir), Some(line.clone()), "{passed}");
+        assert_eq!((store.exists(), kept.exists()), (passed == 0, passed == 1));
+        assert_eq!(owner::recover_store(dir), Ok(()), "{passed}");
+        assert_eq!(
+            std::fs::read(store.join("watermark")).unwrap(),
+            b"the live store"
+        );
+        assert_eq!(
+            (identity_of(&store), keep_marker(dir)),
+            (line, None),
+            "{passed}"
+        );
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "{passed}");
+    }
 }
 
 /// The first directory sync a recovery reaches behind `passed` of them fails. The case returns the recovery's result with whether the failure was reached.
@@ -5255,8 +5377,8 @@ fn a_recovery_cut_at_any_sync_keeps_the_live_records_until_the_kept_store_stands
     for (passed, again) in (0..8).flat_map(|passed| (0..8).map(move |again| (passed, again))) {
         let scratch = Scratch::new();
         let dir = scratch.path();
+        kept_at(dir, &kept);
         store_at(&dir.join(crate::soak::STORE_DIR), &live);
-        store_at(&dir.join(owner::KEPT), &kept);
         let (recovered, cut) = recovery_cut_behind(dir, passed);
         assert_eq!(recovered.is_err(), cut, "{passed}");
         held(dir, (passed, None));
