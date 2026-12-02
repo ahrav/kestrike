@@ -11,10 +11,12 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Probe, Reads, changes_ignore, comparison_base, destination_refs, git, holds_check, links,
-    null_id, sources,
+    Probe, Reads, changes_ignore, comparison_base, destination_refs, git, holds, holds_check,
+    links, null_id, sources,
 };
-use super::table::{JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own};
+use super::table::{
+    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
+};
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
 /// The note of a ref line with no comparison base; `Display` writes
@@ -283,17 +285,24 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
         .collect())
 }
 
-/// `unbased_checks` are the checks of a tip with no comparison base: every check, the links checks unless
-/// the tip holds neither the registry nor its check, and each check that asks for a file only where the tip
-/// holds it, the replay only beside the contract.
+/// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
+/// `Reconcile`. It includes `Links` when `links` is `None` or the tip holds `LINKS_REGISTRY` or the
+/// links tool, and each remaining check that asks for a file where the tip holds that file, the replay
+/// only beside the contract.
 fn unbased_checks(
     reads: Reads<'_>,
     local: &Text,
     links: Option<&Members>,
 ) -> Result<Vec<Check>, Failure> {
     let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
-    if links.is_none_or(|links| !links.is_empty()) {
-        checks.extend([Check::Links, Check::LinksSelfTest]);
+    if links.is_none()
+        || holds(reads, local, LINKS_REGISTRY)?
+        || holds_check(reads, local, Check::Links)?
+    {
+        checks.push(Check::Links);
+    }
+    if holds_check(reads, local, Check::LinksSelfTest)? {
+        checks.push(Check::LinksSelfTest);
     }
     if holds_check(reads, local, Check::Contract)? {
         checks.extend([Check::Contract, Check::Replay]);
