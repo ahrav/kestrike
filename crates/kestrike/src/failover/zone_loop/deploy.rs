@@ -24,17 +24,17 @@
 //! - SEQUENCE: request `n` of a phase opened at `started_s` carries `Sequence::of(started_s, n)`. `open_deploy`
 //!   refuses a `started_s` at or below the open phase's, so a reopened phase of one loop sends above every earlier
 //!   sequence of that loop; a caller that starts a new loop passes a `started_s` above every earlier loop's.
-//! - TRANSFER-HOLDS-RECORDS: [`held`] names each shard whose unreleased transfer's record still names the outgoing
+//! - TRANSFER-HOLDS-RECORDS: `held` names each shard whose unreleased transfer's record still names the outgoing
 //!   owner at the admitted tenure. `ZoneLoop::survey` hands those shards to the plan, which gives each no
 //!   reservation, designation, release or attach start and charges its start to none of the tick's admission
-//!   budgets (TRANSFER-HOLD in `zone_loop::plan`). [`withhold`] applies the gate's APART rule to the survey's
+//!   budgets (TRANSFER-HOLD in `zone_loop::plan`). `withhold` applies the gate's APART rule to the survey's
 //!   designations. It reads a host in flight by each form [`Gate::flight`] counts: the host holds an unreleased
 //!   action, reports an exit in progress or an active roll, or holds a slot of the installed wave
 //!   ([`Gate::slotted`]). It drops a designation for a shard whose owner host is in flight when the designated host
 //!   is in flight too or is the target of another owner's unreleased transfer. A designation for an owner that reads
 //!   lost goes ahead, so a fresh takeover's designation does. When a shard's owner is lost and its named standby is
-//!   absent, lost, or holds a live attach of the active volume with no enrolled pair, [`need_of`] returns
-//!   [`Need::Fresh`] and [`held`] leaves the shard out, so the fresh takeover's steps go ahead while the action
+//!   absent, lost, or holds a live attach of the active volume with no enrolled pair, `need_of` returns
+//!   [`Need::Fresh`] and `held` leaves the shard out, so the fresh takeover's steps go ahead while the action
 //!   stays in flight.
 //! - HOLD-DUE: the plan latches a replacing shard's correlated hold as a `Replace` step of the tick whose survey
 //!   read the shard `Replacing` with no blocker (`plan::hold_due`), and the phase runs after that step over the

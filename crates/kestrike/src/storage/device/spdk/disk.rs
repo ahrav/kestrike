@@ -1782,7 +1782,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// enabled reservations, and opens the gate an attach authority closed, when `gate` names the driver's own pair;
     /// a gate value for another pair, or a driver that never enabled reservations, keeps the gate closed. Attach
     /// refused a namespace formatted with metadata or protection information
-    /// ([`super::limits::NamespaceFacts::limits`], `Formatted`), so each transfer moves exactly its sector count.
+    /// (`super::limits::NamespaceFacts::limits`, `Formatted`), so each transfer moves exactly its sector count.
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
         if Some(gate.own()) != self.own {
             return;
