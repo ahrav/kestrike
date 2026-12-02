@@ -86,10 +86,16 @@ struct Seen {
 }
 
 impl Seen {
-    fn count(&mut self, bytes: &[u8], old: &[u8], new: &[u8], whole: bool) -> Result<(), String> {
+    fn count(
+        &mut self,
+        bytes: &[u8],
+        (old, old_decodes): (&[u8], bool),
+        new: &[u8],
+        whole: bool,
+    ) -> Result<(), String> {
         match (whole, bytes == new, bytes == old) {
             (true, true, _) => self.new += 1,
-            (_, false, true) => self.old += 1,
+            (whole, false, true) if whole == old_decodes => self.old += 1,
             (false, false, false) => self.row += 1,
             other => return Err(format!("a decode that matches no image: {other:?}")),
         }
@@ -149,7 +155,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
         Probe::Decoded(Err(Undecodable::Invalid)) => false,
         other => return Err(format!("the slot reads {other:?}")),
     };
-    seen.count(&bytes, &old, &new, whole)?;
+    seen.count(&bytes, (&old, true), &new, whole)?;
     let other = generations(&store)[slot.other().block() as usize];
     let kept = if second { expected } else { 5 };
     if other != Some(kept) {
@@ -239,7 +245,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     ];
     seen.count(
         &bytes,
-        &images[0].1[unit][..],
+        (&images[0].1[unit][..], true),
         &new,
         admitted.contains(&true),
     )?;
@@ -311,7 +317,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         Err(BlockHole::Header(_) | BlockHole::Chunk) => false,
         Err(other) => return Err(format!("the block reads {other:?}")),
     };
-    seen.count(&bytes, &old, &new, whole)?;
+    seen.count(&bytes, (&old, false), &new, whole)?;
     let roots = Layout {
         unit: 4096,
         metadata_units: PREFIX,
