@@ -131,9 +131,10 @@
     receipt of the table records it while pending.
 
   A receipt is pending while its request's generation is above its shard record's and that record states shared
-  reach (`Reach::Shared`), and the loop acts on a receipt's
-  created volume only then (`pending` in `failover/zone_loop/plan.rs`); at or below that generation the receipt is
-  superseded, and beside a record of single reach the loop acts on no receipt at any generation. A receipt whose shard record the scan does not show counts as pending.
+  reach (`Reach::Shared`), and the loop acts on a receipt's created volume only then (`pending` in
+  `failover/zone_loop/plan.rs`); at or below that generation the receipt is superseded, and beside a record of
+  single reach the loop acts on no receipt at any generation. A receipt whose shard record the scan does not show
+  counts as pending.
 - **Timeout:** none.
 - **Deviation:** by case. A stop is for the volume the case names, unless the case says otherwise.
   - The scan fails, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option

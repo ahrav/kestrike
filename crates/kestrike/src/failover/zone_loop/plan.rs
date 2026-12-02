@@ -16,8 +16,9 @@
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
 //!   enrollment, no takeover and no other step, and orders no rerun; `device_hold` reads the entry as no device hold.
-//! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. `Zone::protected` requires
-//!   a live attach between the named standby and the active volume. A census entry's host with no live attach whose
+//! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. For a `Shared` record,
+//!   `Zone::protected` requires a live attach between the named standby and the active volume. A census entry's
+//!   host with no live attach whose
 //!   own entries admit no new attach of the active volume (`standbys::own_entry_closed`: a retained ended attach, or
 //!   a latest detach or force-detach) loses its census slot to another candidate regardless of its host evidence,
 //!   while a census host whose entry is gone or absent keeps
