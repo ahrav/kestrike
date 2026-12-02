@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::channel::{Call, Desk, Remote, Replied, SOCKET, Server, parse_reply, request_line};
+use super::channel::{
+    Call, Desk, Remote, Replied, SOCKET, Server, Stamp, parse_reply, request_line,
+};
 use super::exercise::serve;
 use super::exercise_tests::{base, shape};
 use super::measure::clock_us;
@@ -119,7 +121,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
         (&base.run, base.cycle),
         tenure.unwrap(),
         || done.load(Ordering::Relaxed),
-        (clock_us, 60),
+        (clock_us, || true, 60),
     );
     assert_eq!(served.unwrap().session, session);
     client.join().unwrap();
@@ -127,10 +129,59 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
     assert!(state::read(&dir, state::OWNER).unwrap().is_some());
 }
 
+const STAMP: Stamp = Stamp {
+    at_us: 7,
+    host_time: true,
+};
+
+#[test]
+fn a_hit_s_reading_stands_only_where_the_owner_states_the_host_s_time_namespace() {
+    let hit = |stated: &str| {
+        format!(
+            r#"{{"form":1,"id":3,"session":9,"outcome":"hit","version":1,"at_us":7{stated},"bytes":"0aff"}}"#
+        )
+    };
+    let at_us = |line: &str| match parse_reply(line, 3).unwrap().replied {
+        Replied::Hit { at_us, .. } => at_us,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(at_us(&hit(r#","host_time":true"#)), Some(7));
+    assert_eq!(at_us(&hit(r#","host_time":false"#)), None);
+    assert_eq!(at_us(&hit("")), None, "a reading with no statement");
+    assert_eq!(at_us(&hit(r#","host_time":null"#)), None);
+    let unread = hit(r#","host_time":true"#).replace("\"at_us\":7", "\"at_us\":null");
+    assert!(
+        parse_reply(&unread, 3).is_err(),
+        "a statement with no reading"
+    );
+    let acked = r#"{"form":1,"id":3,"session":9,"outcome":"acked","version":null,"at_us":null,"host_time":true,"bytes":null}"#;
+    assert!(parse_reply(acked, 3).is_err(), "a statement on an ack");
+    let mut desk = Desk::new("run", 4, 9);
+    let read = request_line(3, "run", 4, asked(Op::Get, 1, 0));
+    for host_time in [true, false] {
+        assert_eq!(
+            desk.request(read.trim_end(), &mut Held(None, Vec::new())),
+            Ok(None)
+        );
+        let verified = Verified {
+            version: 1,
+            bytes: vec![0x0a, 0xff],
+        };
+        let stamp = Stamp {
+            at_us: 7,
+            host_time,
+        };
+        let told = desk.ended(Outcome::Hit, Some(verified), Some(stamp));
+        assert_eq!(
+            told,
+            format!("{}\n", hit(&format!(r#","host_time":{host_time}"#)))
+        );
+    }
+}
+
 #[test]
 fn a_reply_of_another_id_form_or_shape_is_refused() {
-    let hit =
-        r#"{"form":1,"id":3,"session":9,"outcome":"hit","version":1,"at_us":7,"bytes":"0aff"}"#;
+    let hit = r#"{"form":1,"id":3,"session":9,"outcome":"hit","version":1,"at_us":7,"host_time":true,"bytes":"0aff"}"#;
     let reply = parse_reply(hit, 3).unwrap();
     let bytes = vec![0x0a, 0xff];
     assert_eq!(
@@ -655,7 +706,7 @@ fn the_request_and_reply_lines_keep_their_bytes() {
     assert_eq!(request_line(3, "run", 4, filled()), format!("{line}\n"));
     let mut desk = Desk::new("run", 4, 9);
     let acked = desk.request(line, &mut Held(Some(Outcome::Acked), Vec::new()));
-    let told = r#"{"form":1,"id":3,"session":9,"outcome":"acked","version":null,"at_us":null,"bytes":null}"#;
+    let told = r#"{"form":1,"id":3,"session":9,"outcome":"acked","version":null,"at_us":null,"host_time":null,"bytes":null}"#;
     assert_eq!(acked, Ok(Some(format!("{told}\n"))));
     assert_eq!(parse_reply(told, 3).unwrap().replied, Replied::Acked);
     let read = line.replace("\"fill\"", "\"read\"");
@@ -664,10 +715,9 @@ fn the_request_and_reply_lines_keep_their_bytes() {
         version: 6,
         bytes: vec![0x01, 0xab],
     };
-    let hit =
-        r#"{"form":1,"id":3,"session":9,"outcome":"hit","version":6,"at_us":7,"bytes":"01ab"}"#;
+    let hit = r#"{"form":1,"id":3,"session":9,"outcome":"hit","version":6,"at_us":7,"host_time":true,"bytes":"01ab"}"#;
     assert_eq!(
-        desk.ended(Outcome::Hit, Some(verified), Some(7)),
+        desk.ended(Outcome::Hit, Some(verified), Some(STAMP)),
         format!("{hit}\n")
     );
     assert_eq!(SOCKET, "owner.sock");
@@ -683,7 +733,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
         bytes: vec![1, 2],
     };
     assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
-    let mismatched = desk.ended(Outcome::Error, Some(verified), Some(7));
+    let mismatched = desk.ended(Outcome::Error, Some(verified), Some(STAMP));
     let hit = Replied::Hit {
         version: 2,
         bytes: vec![1, 2],
@@ -691,7 +741,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
     };
     assert_eq!(parse_reply(mismatched.trim_end(), 3).unwrap().replied, hit);
     assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
-    let unverified = desk.ended(Outcome::Hit, None, Some(7));
+    let unverified = desk.ended(Outcome::Hit, None, Some(STAMP));
     assert_eq!(
         parse_reply(unverified.trim_end(), 3).unwrap().replied,
         Replied::Error

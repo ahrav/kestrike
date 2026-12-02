@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, SOCKET, Server};
+use super::channel::{Call, Desk, Replied, SOCKET, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -54,8 +54,12 @@ reads status 0; or no start of the cycle left an open record and stop ended no u
 IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
 and a proven stop removes. stop exits 1 otherwise.
 check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
-RESULT's first_hit_ms and refill_s are null where check runs under another boot than the start or outside the
-host's time namespace.";
+A span is printed where each reading it subtracts was taken in the host's time namespace of one boot: start
+records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
+reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
+refill_s, from the start's reading to check's, are null where a reading they subtract was taken under another boot
+than check's or outside the host's time namespace, or carries no such statement. A kernel with no time namespaces
+counts as the host's.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -214,6 +218,7 @@ pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
 pub(crate) struct Started {
     pub(crate) boot_id: String,
     pub(crate) monotonic_us: u64,
+    pub(crate) host_time: bool,
 }
 
 pub(crate) fn start_record(
@@ -221,6 +226,7 @@ pub(crate) fn start_record(
     ordinal: u64,
     boot_id: &str,
     (monotonic_us, boottime_us, wall_us): (u64, Option<u64>, Option<u64>),
+    host_time: bool,
 ) -> String {
     let value = json!({
         "form": FORM,
@@ -229,6 +235,7 @@ pub(crate) fn start_record(
         "ordinal": ordinal,
         "boot_id": boot_id,
         "monotonic_us": monotonic_us,
+        "host_time": host_time,
         "boottime_us": boottime_us,
         "wall_us": wall_us,
     });
@@ -320,13 +327,19 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
             .ok_or("the start record's boot id")?
             .to_owned(),
         monotonic_us: (value["monotonic_us"].as_u64()).ok_or("the start record's clock")?,
+        host_time: match value.get("host_time") {
+            None => false,
+            Some(stated) => stated
+                .as_bool()
+                .ok_or("the start record's time namespace")?,
+        },
     })
 }
 
-/// `start_reading` returns the start record's `CLOCK_MONOTONIC` reading where the reader shares its time base: the
-/// same boot and the host's time namespace (`host_time`).
+/// A span subtracts readings only when `boot` matches the start record's boot id and both `host_time` flags are `true`, placing both readings in the same boot and the host's time namespace.
 pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bool) -> Option<u64> {
-    (host_time && boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
+    let shared = host_time && started.host_time && boot == Some(started.boot_id.as_str());
+    shared.then_some(started.monotonic_us)
 }
 
 /// `in_host_time` reports whether this process reads the host's clocks. Each time namespace offsets
@@ -397,7 +410,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     (run, cycle): (&str, u64),
     mut tenure: Tenure<'_, 'a, R::Disk>,
     mut requested: impl FnMut() -> bool,
-    (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
+    (mut clock, mut timed, limit_s): (impl FnMut() -> Option<u64>, impl FnMut() -> bool, u64),
 ) -> Result<OwnerFile, Cut> {
     if dir != tenure.marks().dir() {
         let cut = Cut::new("the socket's directory is not the tenure's");
@@ -426,7 +439,12 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 let at_us = clock();
                 ops.settle(&mut ended);
                 for (_, outcome) in ended.drain(..) {
-                    server.ended(outcome, ops.verified.take(), at_us);
+                    let verified = ops.verified.take();
+                    let stamp = (at_us.filter(|_| verified.is_some())).map(|at_us| Stamp {
+                        at_us,
+                        host_time: timed(),
+                    });
+                    server.ended(outcome, verified, stamp);
                 }
             };
             while !requested() {

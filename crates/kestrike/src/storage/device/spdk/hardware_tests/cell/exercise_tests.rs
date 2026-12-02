@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
-use super::channel::{Call, Desk, Replied, Reply, parse_reply, request_line};
+use super::channel::{Call, Desk, Replied, Reply, Stamp, parse_reply, request_line};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
     last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
@@ -59,6 +59,7 @@ struct Direct<'d, 't, 's, 'a> {
     base: Base,
     next: u64,
     clock: Rc<Cell<u64>>,
+    ahead: Option<u64>,
 }
 
 impl Call for Direct<'_, '_, '_, '_> {
@@ -74,7 +75,11 @@ impl Call for Direct<'_, '_, '_, '_> {
                 if let Some((_, outcome)) = ended.pop() {
                     let verified = self.ops.verified.take();
                     self.clock.set(self.clock.get() + STEP_US);
-                    break self.desk.ended(outcome, verified, Some(self.clock.get()));
+                    let stamp = Stamp {
+                        at_us: self.clock.get() + self.ahead.unwrap_or(0),
+                        host_time: self.ahead.is_none(),
+                    };
+                    break self.desk.ended(outcome, verified, Some(stamp));
                 }
             },
         };
@@ -92,6 +97,7 @@ struct Cycle {
     scratch: Scratch,
     base: Base,
     clock: Rc<Cell<u64>>,
+    ahead: Cell<(Option<u64>, Option<u64>)>,
     pattern: super::pattern::Pattern,
     _quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
@@ -113,6 +119,7 @@ impl Cycle {
             scratch,
             base,
             clock: Rc::new(Cell::new(1_000_000)),
+            ahead: Cell::new((None, None)),
             pattern: pattern(),
             _quiet: None,
         }
@@ -141,12 +148,10 @@ impl Cycle {
     ) -> (Opening, T) {
         let (dir, shape) = (self.dir(), shape());
         let ordinal = last_start(dir).unwrap() + 1;
-        let clocks = (self.clock.get(), None, None);
-        self.publish(
-            "start",
-            ordinal,
-            &start_record(&self.base, ordinal, BOOT, clocks),
-        );
+        let (start_ahead, owner_ahead) = self.ahead.get();
+        let clocks = (self.clock.get() + start_ahead.unwrap_or(0), None, None);
+        let line = start_record(&self.base, ordinal, BOOT, clocks, start_ahead.is_none());
+        self.publish("start", ordinal, &line);
         let storages = Storages::default();
         let (record, tenure) = open(rig, dir, &shape, &storages, &mut || Ok(()));
         self.publish("open", ordinal, &open_record(&self.base, ordinal, &record));
@@ -164,6 +169,7 @@ impl Cycle {
             base: self.base.clone(),
             next: 0,
             clock: Rc::clone(&self.clock),
+            ahead: owner_ahead,
         };
         let out = body(Some(&mut direct));
         drop(ops);
@@ -792,9 +798,18 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
 }
 
 fn admitted_times(boot: Option<&str>, host_time: bool) -> Value {
+    admitted_times_of((None, None), boot, host_time)
+}
+
+fn admitted_times_of(
+    ahead: (Option<u64>, Option<u64>),
+    boot: Option<&str>,
+    host_time: bool,
+) -> Value {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
     dropped_then_admitted(&cycle, &mut rig);
+    cycle.ahead.set(ahead);
     let pattern = pattern();
     cycle.clock.set(10_000_000);
     let (_, value) = cycle.tenure(&mut rig, End::Clean, |call| {
@@ -845,6 +860,54 @@ fn a_start_of_another_boot_or_a_reader_outside_the_hosts_time_namespace_gives_nu
             "{boot:?} {host_time}: {value}"
         );
     }
+}
+
+#[test]
+fn a_start_or_an_owner_reading_of_another_time_namespace_nulls_the_spans_it_enters() {
+    let pattern = pattern();
+    let refilled = (0..KEYS)
+        .filter(|&key| pattern.fate(key) != Fate::Invalidated)
+        .count() as u64;
+    let (first, last) = (refilled + 1, 2 * refilled);
+    let times = |value: &Value| (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64());
+    let refill_s = Some((2_750_000 + 1_000 * last) as f64 / 1e6);
+    let control = admitted_times_of((None, None), Some(BOOT), true);
+    assert_eq!(times(&control), (Some(2250 + first), refill_s), "{control}");
+    let start = admitted_times_of((Some(500_000), None), Some(BOOT), true);
+    assert_eq!(times(&start), (None, None), "{start}");
+    let owner = admitted_times_of((None, Some(500_000)), Some(BOOT), true);
+    assert_eq!(times(&owner), (None, refill_s), "{owner}");
+}
+
+#[test]
+fn a_start_record_states_its_time_namespace_and_one_with_no_statement_gives_no_reading() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    for (ordinal, host_time) in [(1, true), (2, false)] {
+        cycle.publish(
+            "start",
+            ordinal,
+            &start_record(base, ordinal, BOOT, (5, None, None), host_time),
+        );
+        let start = started(dir, ordinal, base).unwrap();
+        assert_eq!(start.host_time, host_time);
+        let reading = host_time.then_some(5);
+        assert_eq!(start_reading(&start, Some(BOOT), true), reading);
+        assert_eq!(start_reading(&start, Some(BOOT), false), None);
+    }
+    let line = start_record(base, 3, BOOT, (5, None, None), true);
+    let unstated = line.replace(",\"host_time\":true", "");
+    assert_ne!(unstated, line);
+    cycle.publish("start", 3, &unstated);
+    let start = started(dir, 3, base).unwrap();
+    assert_eq!(start_reading(&start, Some(BOOT), true), None);
+    let worded = line.replace("\"host_time\":true", "\"host_time\":\"yes\"");
+    cycle.publish(
+        "start",
+        4,
+        &worded.replace("\"ordinal\":3", "\"ordinal\":4"),
+    );
+    assert!(started(dir, 4, base).is_err());
 }
 
 #[test]
@@ -1010,7 +1073,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
-        "under another boot than the start or outside the host's time namespace",
+        "under another boot than check's or outside the host's time namespace, or carries no such statement",
+        "the owner states the same of the reading in each hit reply",
+        "A kernel with no time namespaces counts as the host's",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
@@ -1155,7 +1220,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     assert!(clean(dir, 3, &third, base).is_err(), "a repeated key");
     std::fs::write(&path, "{\"form\":2,\"ordinal\":1,\"status\":0}\n").unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "another form");
-    let line = start_record(base, 9, BOOT, (5, None, Some(6)));
+    let line = start_record(base, 9, BOOT, (5, None, Some(6)), true);
     let mut partial: Value = serde_json::from_str(&line).unwrap();
     cycle.publish("start", 9, &line);
     assert_eq!(started(dir, 9, base).unwrap().monotonic_us, 5);
@@ -1192,7 +1257,11 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         0,
         "a staged name and another name"
     );
-    cycle.publish("start", 1, &start_record(base, 1, BOOT, (5, None, Some(6))));
+    cycle.publish(
+        "start",
+        1,
+        &start_record(base, 1, BOOT, (5, None, Some(6)), true),
+    );
     for name in [
         "cell-start.007",
         "cell-start.+7",
@@ -1392,7 +1461,7 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
         ("made-run-1", 4),
         tenure.unwrap(),
         || true,
-        (|| Some(0), 60),
+        (|| Some(0), || true, 60),
     );
     match served {
         Err(cut) => assert_eq!((cut.what.as_str(), cut.unproven), ("reader", false)),
@@ -1416,7 +1485,7 @@ fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
         ("made-run-1", 4),
         tenure.unwrap(),
         || true,
-        (|| Some(0), 60),
+        (|| Some(0), || true, 60),
     );
     match served {
         Err(cut) => assert_eq!(
@@ -1607,8 +1676,8 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
     let mut rig = rig(&arena);
     let first = cycle.filled(&mut rig, End::Clean);
     assert!(clean(cycle.dir(), 2, &first, &cycle.base).unwrap());
-    let start = start_record(&cycle.base, 2, BOOT, (cycle.clock.get(), None, None));
-    let other = start_record(&cycle.base, 4, BOOT, (cycle.clock.get(), None, None));
+    let start = start_record(&cycle.base, 2, BOOT, (cycle.clock.get(), None, None), true);
+    let other = start_record(&cycle.base, 4, BOOT, (cycle.clock.get(), None, None), true);
     for unread in [String::new(), other] {
         cycle.publish("start", 2, &unread);
         assert!(
@@ -1628,7 +1697,7 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
 fn a_start_or_open_record_of_another_run_cycle_form_or_ordinal_is_refused() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = start_record(&base, 1, BOOT, (5, None, None));
+    let start = start_record(&base, 1, BOOT, (5, None, None), true);
     let start: Value = serde_json::from_str(&start).unwrap();
     let open: Value = serde_json::from_str("{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}").unwrap();
     let write = |kind: &str, value: &Value| {
@@ -1741,7 +1810,7 @@ fn a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop() {
         ("made-run-1", 4),
         tenure.unwrap(),
         one_fill(dir, key),
-        (|| Some(0), 60),
+        (|| Some(0), || true, 60),
     );
     assert!(served.is_ok(), "{:?}", served.err().map(|cut| cut.what));
     let storages = Storages::default();
@@ -1792,7 +1861,7 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
         ("made-run-1", 4),
         tenure.unwrap(),
         requested,
-        (clock, 60),
+        (clock, || true, 60),
     );
     let cut = served.err().unwrap();
     assert_eq!(
@@ -1830,7 +1899,7 @@ fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_it
             ("made-run-1", 4),
             tenure.unwrap(),
             || true,
-            (|| Some(0), 60),
+            (|| Some(0), || true, 60),
         );
         let cut = served.err().unwrap();
         assert_eq!((cut.what.as_str(), cut.unproven), (what, false));
