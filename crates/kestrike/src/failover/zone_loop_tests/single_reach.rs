@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::loss::{Decision, Evidence, Phase, Receipt, single_reach};
+use crate::failover::loss::{Decision, Evidence, Health, Phase, Receipt, single_reach};
 use crate::failover::records::{Reach, Record, ShardRecord};
 use crate::failover::standbys::{Attach, Census, Entry, Population};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -119,11 +119,17 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
     );
     let made = (0..TICKS).find_map(|_| {
         let survey = cell.tick().0;
-        let neighbor = records(&survey, 2).record;
-        loss_evidence(&survey, ticks).map(|made| (made, neighbor))
+        let neighbor = records(&survey, 2);
+        loss_evidence(&survey, ticks).map(|made| (made, neighbor.record, neighbor.judgement))
     });
-    let ((record, evidence), neighbor) = made.expect("a complete isolated run gives evidence");
+    let ((record, evidence), neighbor, judged) =
+        made.expect("a complete isolated run gives evidence");
     assert_eq!(record.active, volume(1));
+    assert_eq!(
+        (judged.health, judged.complete),
+        (Some(Health::Available), true),
+        "the second shard of the observation reads healthy on a complete view: {judged:?}"
+    );
     assert_eq!(
         (neighbor.shard, neighbor.active, neighbor.reach),
         (id(2), volume(2), Reach::Attached)
