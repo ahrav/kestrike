@@ -94,8 +94,7 @@ pub(super) enum Site {
 
 #[derive(Default)]
 pub(super) struct Crash {
-    pub(super) effects: usize,
-    /// The site of each counted effect, by its index.
+    /// The site of each counted effect, by its index. Its length is the effect count.
     pub(super) sites: Vec<Site>,
     pub(super) at: Option<(usize, Arm)>,
     pub(super) dead: bool,
@@ -104,9 +103,12 @@ pub(super) struct Crash {
 }
 
 impl Crash {
+    pub(super) fn effects(&self) -> usize {
+        self.sites.len()
+    }
+
     fn effect(&mut self, site: Site) -> Option<Arm> {
-        let seen = self.effects;
-        self.effects += 1;
+        let seen = self.sites.len();
         self.sites.push(site);
         match self.at {
             Some((at, arm)) if at == seen => {
@@ -646,7 +648,7 @@ impl Cell {
     pub(super) fn fault_next(&mut self, arm: Arm) {
         let mut faults = self.faults.borrow_mut();
         faults.survives = true;
-        faults.at = Some((faults.effects, arm));
+        faults.at = Some((faults.effects(), arm));
     }
 
     /// Marks `host` draining in the directory the next survey reads.
@@ -1251,7 +1253,7 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
         baseline.tick();
     }
     converged(&baseline, &commits).unwrap();
-    let effects = baseline.faults.borrow().effects;
+    let effects = baseline.faults.borrow().effects();
     assert!(effects >= 10, "{effects} effects");
     let arms = [
         Arm::Pass,

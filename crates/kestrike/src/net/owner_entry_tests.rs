@@ -6,6 +6,7 @@ use super::owner_tests::key;
 use super::put_tests::{Scene, fenced_coverage, scene, versions};
 use crate::failover::attachments::Mismatch;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::report::tests::known;
 use crate::failover::report::{
     Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
     RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
@@ -603,7 +604,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
         assert_eq!(
             entry(&scene, now, &Observed::UNAVAILABLE).suffix,
             Backlog {
-                blocks: Gauge::known(0, 8),
+                blocks: known(0, 8),
                 flush_lag_us: Some(0),
             },
             "an idle log"
@@ -613,7 +614,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
         assert_eq!(
             entry(&scene, now, &Observed::UNAVAILABLE).suffix,
             Backlog {
-                blocks: Gauge::known(1, 8),
+                blocks: known(1, 8),
                 flush_lag_us: Some(2),
             },
             "a pending block aged 2500 ns"

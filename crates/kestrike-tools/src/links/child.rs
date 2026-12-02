@@ -861,16 +861,18 @@ fn above_two(fd: OwnedFd) -> io::Result<OwnedFd> {
 
 fn spawned(mut command: Command, answers: &OwnedFd) -> io::Result<Child> {
     let descriptor = answers.as_raw_fd();
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `fcntl`, which is
-    // async-signal-safe; the error path reads `errno` alone. `answers` is borrowed until `spawn`
-    // returns, so the number names its open descriptor in the forked child, and `command` is consumed,
-    // so only this `spawn` can run the hook.
+    let handled = crate::process::handled_set();
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `fcntl`, `sigaction` and
+    // `sigprocmask` through `child_defaults`, each async-signal-safe; the error paths read `errno`
+    // alone. `answers` is borrowed until `spawn` returns, so the number names its open descriptor in the
+    // forked child, `handled` is an initialized set the closure owns, and `command` is consumed, so only
+    // this `spawn` can run the hook.
     unsafe {
         command.pre_exec(move || {
             if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(())
+            crate::process::child_defaults(&handled)
         });
     }
     command.spawn()
