@@ -875,6 +875,20 @@ fn single_reach_check_release_on_a_failed_release() {
             RecoveryNext::Hold
         ))
     );
+
+    let store = restart_store(single(restart_fixture::shard_record(3), instance()));
+    let mut local = Locals::holding(restart_fixture::sample().0.unwrap(), false);
+    local.fail_release = true;
+    let mut script = restart_script();
+    let cold = restart_for(restart_holder(), instance())
+        .run(&mut client(&store), &local, &mut script)
+        .map(drop);
+    assert_eq!(
+        cold.map_err(|refused| refused.check),
+        Ok(()),
+        "a restart that read the hold as absent runs no release"
+    );
+    assert_eq!(shard_now(&store).attempts, 4);
 }
 
 /// The release's rule reads a record that names nothing: a checkpoint, ancestry or both keep the hold. The codec

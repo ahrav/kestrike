@@ -806,7 +806,7 @@ fn a_fresh_sequence_dispatched_as_shared_over_a_record_of_single_reach_refuses_i
 }
 
 #[test]
-fn a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm() {
+fn a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one() {
     use crate::failover::single_reach::tests::{Locals, Script, fresh_for, named_checkpoint};
     use std::sync::atomic::{AtomicBool, Ordering};
     let store = fresh_store(single(fresh_tests::shard_record(0), instance()));

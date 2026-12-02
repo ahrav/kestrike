@@ -33,7 +33,7 @@
 //!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). `Named` parks the incarnation at `E = 0` and at
 //!   `E = 1`
 //!   (`host::recover_reach_tests::a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write`,
-//!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one`).
 //!   At `E = 1` the next restart refuses the named checkpoint as `SingleReachCheck::Unconfirmed` while the hold
 //!   stands (HoldUntilConfirmed).
 //! - RereadJudges: the fresh sequence rereads the shard record.

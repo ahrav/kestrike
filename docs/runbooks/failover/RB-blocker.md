@@ -143,7 +143,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
   | any, with `entries.recovery.store` `unknown` | any | [RB-unknown-write](RB-unknown-write.md) |
-  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's removal of the hold's file failed behind its bump. The file stands where the removal failed at its unlink or its write-back restored the file, and is gone where the removal failed behind its own unlink and the write-back failed too. The next restart over a record that names nothing bumps again and removes the file where it stands; over a record that names a checkpoint it parks `named` while the file stands. |
+  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's release of the hold's file failed behind its bump. The file stands where the owner lock's check of the stored host-local record refused ahead of the removal, where the removal failed at its unlink, or where its write-back restored the file, and is gone where the removal failed behind its own unlink and the write-back failed ahead of its rename. The next restart over a record that names nothing bumps again and removes the file where it stands; over a record that names a checkpoint it parks `named` while the file stands. |
   | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
@@ -1219,8 +1219,10 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   Step 3 routes it by its check: `driver` and `ready` to
   [RB-hold-device](RB-hold-device.md#a-device-hold), a check with a store label to
   [the store hold](#a-restart-held-on-a-store-error) or [RB-unknown-write](RB-unknown-write.md), and `coverage`
-  to [a coverage fencing refusal](#a-coverage-fencing-refusal). `release` is a failed removal of the hold's
-  file behind the restart's own acknowledged bump: no page is fenced and nothing is served. A removal that
+  to [a coverage fencing refusal](#a-coverage-fencing-refusal). `release` is a failed release of the hold's
+  file behind the restart's own acknowledged bump: no page is fenced and nothing is served. Where the owner
+  lock's check ahead of the removal refused (the stored host-local record changed, is absent or cannot be
+  read, or the state directory fails its check), no removal ran and the file stands. A removal that
   failed at its unlink leaves the file, and one that failed behind its own unlink, at the directory's open or
   sync, writes the file back with the restart's host-local record. That write is no atomic rollback. It
   runs where a probe behind the failed removal reads the name absent or cannot read it, and it leaves an

@@ -242,7 +242,11 @@ fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
         let refusal = open_receipt(&path, &setup.state);
         BEFORE_REMOVAL.take();
         let refusal = refusal.expect_err("a receipt at an absent hold name is refused");
-        assert!(refusal.contains(name.as_str()), "{refusal}");
+        let named = path.file_name().unwrap().to_string_lossy();
+        assert_eq!(
+            refusal,
+            format!("KESTRIKE_SOAK_RECEIPT names the {named} record")
+        );
         assert!(
             !removed.get(),
             "{path:?}: the cleanup of a created entry ran, so the open created one"
