@@ -197,6 +197,8 @@ jobs:
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
       - name: Lint, workspace suite and protocol contract
+        env:
+          CARGO_BUILD_JOBS: "2"
         run: >-
           exec timeout --kill-after=60s 165m
           bash scripts/rust-lane.sh workspace
