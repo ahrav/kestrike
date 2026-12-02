@@ -377,14 +377,12 @@ where
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
-                    let (authority, fencing, lineage, named) = serving(inputs, clock, acquired.0);
-                    (
-                        enrolled(authority, &read),
-                        fencing,
-                        lineage,
-                        Some(read),
-                        named,
-                    )
+                    let taken = serving(inputs, clock, acquired.0);
+                    Taken {
+                        authority: enrolled(taken.authority, &read),
+                        enrolled: Some(read),
+                        ..taken
+                    }
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -394,17 +392,20 @@ where
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (enrolled(authority, &read), fencing, false, Some(read), None)
+                    Taken {
+                        authority: enrolled(authority, &read),
+                        fencing,
+                        lineage: false,
+                        enrolled: Some(read),
+                        named: None,
+                    }
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
-                .map(|restarted| {
-                    let (authority, fencing, lineage, named) = serving(inputs, clock, restarted);
-                    (authority, fencing, lineage, None, named)
-                })
+                .map(|restarted| serving(inputs, clock, restarted))
                 .map_err(|refused| {
                     (
                         restart_exit(&refused),
@@ -418,7 +419,13 @@ where
                 .map(|activated| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, activated);
-                    (authority, fencing, false, None, None)
+                    Taken {
+                        authority,
+                        fencing,
+                        lineage: false,
+                        enrolled: None,
+                        named: None,
+                    }
                 })
                 .map_err(|refused| {
                     let refusal = Some(RecoveryRefusal::from(&refused));
@@ -457,7 +464,13 @@ where
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
-        Ok((authority, fencing, lineage, enrolled, named)) => match fencer.release() {
+        Ok(Taken {
+            authority,
+            fencing,
+            lineage,
+            enrolled,
+            named,
+        }) => match fencer.release() {
             Release::Driver(disk) => {
                 return Ok(Box::new(Tenure {
                     authority,
@@ -731,10 +744,7 @@ where
         &mut wait,
         act,
     ) {
-        Ok(Ok(restarted)) => {
-            let (authority, fencing, lineage, named) = serving(inputs, clock, restarted);
-            Ok((authority, fencing, lineage, None, named))
-        }
+        Ok(Ok(restarted)) => Ok(serving(inputs, clock, restarted)),
         Ok(Err(refused)) => Err(refused),
         Err(exit) => Err((exit, None)),
     };
@@ -880,13 +890,13 @@ impl Publisher<'_> {
 
 /// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
 /// the restart's lineage arm ([`Restarted::lineage`]).
-type Taken = (
-    ServingAuthority,
-    Fencing,
-    bool,
-    Option<Read<ShardRecord>>,
-    Option<Read<ShardRecord>>,
-);
+struct Taken {
+    authority: ServingAuthority,
+    fencing: Fencing,
+    lineage: bool,
+    enrolled: Option<Read<ShardRecord>>,
+    named: Option<Read<ShardRecord>>,
+}
 
 fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
     let record = read.value();
@@ -899,15 +909,17 @@ fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAut
     authority.labeled(label)
 }
 
-fn serving(
-    inputs: &Inputs,
-    clock: Box<dyn ServingClock>,
-    restarted: restart::Restarted,
-) -> (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>) {
+fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Restarted) -> Taken {
     let lineage = restarted.lineage();
     let named = Some(restarted.read().clone());
     let (authority, fencing) = ServingAuthority::restarted(inputs.bounds(), clock, restarted);
-    (authority, fencing, lineage, named)
+    Taken {
+        authority,
+        fencing,
+        lineage,
+        enrolled: None,
+        named,
+    }
 }
 
 /// How a coverage refusal ends either sequence's incarnation.
