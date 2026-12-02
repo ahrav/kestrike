@@ -142,7 +142,8 @@ impl Write for Standard<'_> {
 /// `sources`. A command's text reaches `out` by one call of `written`, behind every read and check;
 /// `evaluate` with a non-empty `--output` writes its text to that path alone.
 /// `command` returns 0 behind help or the command's text, 2 behind a usage text or the refusal line on
-/// `err`, and 120 where a write fails.
+/// `err`, and 120 where a write fails. The checks can start Cargo, the lister, the Python command and
+/// Git's listing of the tracked files, each under the limit of `sources`.
 fn command(
     top: &Path,
     args: &[OsString],
