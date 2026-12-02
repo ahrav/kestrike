@@ -2643,7 +2643,7 @@ fn a_named_standby_whose_new_attach_does_not_land_returns_its_inflight_unit_at_t
     );
     assert_eq!(cell.shard(1).standby, Some(standby));
     assert_eq!(slot_host(&cell), standby);
-    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    clean(&cell);
 }
 
 #[test]
@@ -3275,5 +3275,5 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     assert_eq!(slot_host(&cell), standby);
     let (survey, _) = cell.tick();
     assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
-    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    cell.clean();
 }
