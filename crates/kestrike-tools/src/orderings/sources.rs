@@ -1928,8 +1928,8 @@ fn linked(tree: &Path) -> io::Result<Vec<String>> {
     let mut places = Vec::new();
     for path in walk(&directory)? {
         if path.is_symlink()
-            && path.exists()
             && let Ok(place) = reached(tree, &path)
+            && path.exists()
             && let Some(place) = place.to_str()
         {
             places.push(place.to_owned());
