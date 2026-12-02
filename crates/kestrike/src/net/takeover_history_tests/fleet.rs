@@ -1468,7 +1468,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v89-earlier-format-credit-and-spare-id";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v90-recorded-drops";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1762,6 +1762,19 @@ pub(crate) struct Evidence {
     pub(crate) retention: Vec<Retention>,
     pub(crate) settle: Vec<Settle>,
     pub(crate) host_use: Vec<HostUse>,
+    /// Each checkpoint drop the driver recorded, in commit order ([`Fleet::fall_back`]).
+    pub(crate) drops: Vec<Dropped>,
+}
+
+/// `version` identifies the store commit in which `tenure` cleared `checkpoint` from `shard`'s record, and `cause`
+/// identifies why the warm load was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    pub(crate) shard: crate::net::ownership::Shard,
+    pub(crate) tenure: Tenure,
+    pub(crate) checkpoint: crate::failover::records::NamedCheckpoint,
+    pub(crate) version: u64,
+    pub(crate) cause: crate::oracle::LoadCause,
 }
 
 impl Report {
@@ -3540,6 +3553,8 @@ struct Fleet<'c> {
     /// queued, and a fresh activation's retry that was refused again. The host loop runs on for a refusal outside
     /// this set until its next incarnation's turn, and ends over one inside it.
     recurred: std::collections::BTreeSet<(usize, usize)>,
+    /// The checkpoint drops the store committed, in commit order, which the report's evidence carries.
+    drops: Vec<Dropped>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -3805,6 +3820,7 @@ impl<'c> Fleet<'c> {
             held_returns: std::collections::BTreeSet::new(),
             rerun_starts: std::collections::BTreeMap::new(),
             recurred: std::collections::BTreeSet::new(),
+            drops: Vec::new(),
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             retaken: std::collections::BTreeMap::new(),
@@ -3937,7 +3953,7 @@ impl<'c> Fleet<'c> {
         if fleet.config.scenario.duty_faulted() {
             members.push(fleet.cells[hosts::DUTY_CELL].placement.owner);
         }
-        if fleet.config.scenario.falls_back() {
+        for _ in 0..fleet.config.scenario.fallback_slots() {
             members.push(fleet.cells[hosts::FAULTED].placement.owner);
         }
         if fleet.config.scenario.returns() {
@@ -4958,8 +4974,10 @@ impl<'c> Fleet<'c> {
     }
 
     /// The holder's owner process supplies the store client for a bring-up that ends with `Rising::Short(exit)`.
-    /// On `Fallback::Dropped` the cell's world records the drop under the tenure of the cleared record and the
-    /// checkpoint the tenure's warm source named.
+    /// The store's committed history decides whether the drop happened. A committed drop is the version directly
+    /// after the record the shard held at the call: it clears that record's checkpoint, cut and ancestry, keeps
+    /// every other field and names the refusing tenure. A `Dropped` reply leaves that version, and so does a
+    /// `Refused` reply whose write committed.
     fn fall_back(&mut self, live: &mut Live<'_>, at: usize, exit: &crate::host::Exit) {
         use crate::host::fallback::{Fallback, fall_back_owner};
         let member = self.cells[at].holder;
@@ -4967,27 +4985,60 @@ impl<'c> Fleet<'c> {
         let serving = live[at].as_mut().expect("the recovered tenure");
         let cause = serving.owner.recovery_report().warm.cause;
         let owner = &mut serving.owner;
+        let before = self.cells[at].history(&self.store);
         let fallback = match self.hosts.is_empty() {
             true => {
                 let mut client = crate::storage::store_tests::client(&self.store);
                 fall_back_owner(&gate, owner, exit, &mut client)
             }
             false => {
+                let arm = self.faults.restart_arms.remove(&member);
                 let mut client = self.owner_client(member, at);
+                self.faults
+                    .restart_arms
+                    .extend(arm.map(|arm| (member, arm)));
                 fall_back_owner(&gate, owner, exit, &mut client)
             }
         };
-        let Fallback::Dropped(read) = fallback else {
+        if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
+            return;
+        }
+        let cell = &mut self.cells[at];
+        let after = cell.history(&self.store);
+        let versions = cell.history_versions(&self.store);
+        let committed = (before.last().zip(after.get(before.len()))).filter(|(named, cleared)| {
+            let emptied = ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Default::default(),
+                ..**named
+            };
+            named.checkpoint.is_some() && **cleared == emptied
+        });
+        let Some((_, record)) = committed else {
+            assert!(
+                !matches!(fallback, Fallback::Dropped(_)),
+                "a drop the store answered left its version"
+            );
             return;
         };
-        let record = read.value();
-        let cell = &mut self.cells[at];
+        if let Fallback::Dropped(read) = &fallback {
+            assert_eq!(
+                (read.value(), read.version().get()),
+                (record, versions[before.len()]),
+                "the drop's reply is the committed version"
+            );
+        }
         assert_eq!(
             (record.shard, record.checkpoint),
             (cell.placement.shard, None),
             "the drop cleared the checkpoint of the cell's shard"
         );
         let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
+        assert_eq!(
+            tenure, serving.tenure,
+            "the drop cleared a record of the issuing owner's tenure"
+        );
         let named = serving
             .restores
             .expect("a warm source named the dropped checkpoint");
@@ -4998,6 +5049,13 @@ impl<'c> Fleet<'c> {
         };
         cell.world.record_drop(tenure, named, cause);
         cell.dropped = true;
+        self.drops.push(Dropped {
+            shard: record.shard,
+            tenure,
+            checkpoint: named,
+            version: versions[before.len()],
+            cause,
+        });
         self.refused.insert((at, member), (self.round, false));
         self.recurred.remove(&(at, member));
         self.rerun_starts.remove(&(at, member));
@@ -5670,6 +5728,7 @@ impl<'c> Fleet<'c> {
             retention,
             settle,
             host_use,
+            drops: self.drops.clone(),
         };
         // The read log is copied after the last `volume_now` call of the report, the reads above included.
         evidence.pair_reads = self.volume_reads.borrow().clone();

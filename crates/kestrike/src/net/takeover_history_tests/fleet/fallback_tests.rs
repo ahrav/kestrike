@@ -63,6 +63,14 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
             assert_eq!((record.owner, record.active), (bump.owner, bump.active));
         }
         let (refusing, serving) = (tenure_of(bump), tenure_of(&cold[0]));
+        let recorded = Dropped {
+            shard: shard.placement.shard,
+            tenure: refusing,
+            checkpoint: seed.checkpoint.expect("a seeded checkpoint"),
+            version: report.evidence.shard_versions[FAULTED].1[2],
+            cause: crate::oracle::LoadCause::Saved,
+        };
+        assert_eq!(report.evidence.drops, [recorded], "root {root}");
         let owner = shard.owner;
         assert_eq!(
             shard.activated,
@@ -126,6 +134,7 @@ fn an_intact_certified_suffix_block_restores_warm_and_the_record_keeps_its_check
             "root {root}: {:?}",
             shard.blockers
         );
+        assert_eq!(report.evidence.drops, [], "root {root}");
         let seed = versions(&report)[0];
         for record in versions(&report) {
             assert_eq!(record.checkpoint, seed.checkpoint, "root {root}");
@@ -197,7 +206,30 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             assert_eq!(rule, Some(checkpoint), "version {at}, capture {capture:+}");
         }
     }
+    let drop = |report: &mut Report, edit: &dyn Fn(&mut Dropped)| {
+        edit(&mut report.evidence.drops[0]);
+    };
+    let unrecorded: Edit<'_> = &|report| report.evidence.drops.clear();
+    let twice_recorded: Edit<'_> = &|report| {
+        let recorded = report.evidence.drops[0];
+        report.evidence.drops.push(recorded);
+    };
+    let other_version: Edit<'_> = &|report| drop(report, &|drop| drop.version += 1);
+    let other_tenure: Edit<'_> = &|report| drop(report, &|drop| drop.tenure.a += 2);
+    let other_capture: Edit<'_> = &|report| drop(report, &|drop| drop.checkpoint.capture += 1);
+    let other_shard: Edit<'_> = &|report| {
+        let shard = report.shards[(FAULTED + 1) % report.shards.len()]
+            .placement
+            .shard;
+        drop(report, &|drop| drop.shard = shard);
+    };
     let edits = [
+        ("a clear with no recorded drop", unrecorded),
+        ("a drop recorded twice", twice_recorded),
+        ("a drop recorded at another store version", other_version),
+        ("a drop recorded for another tenure", other_tenure),
+        ("a drop recorded for another checkpoint", other_capture),
+        ("a drop recorded for another shard", other_shard),
         ("no drop version", undropped),
         ("a drop at the next attempt", next_tenure),
         ("a drop that keeps the cut", kept_cut),
@@ -220,10 +252,21 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     }
     let reopened = Verdict::Unrun(hosts::COLD_REOPENED);
     let unrecovered: Edit<'_> = &|report| report.shards[FAULTED].recoveries.clear();
-    let warm: Edit<'_> = &|report| report.shards[FAULTED].recoveries[0].sweep = Some((1, 1));
+    let warm: Edit<'_> = &|report| report.shards[FAULTED].recoveries[0].sweep = Some((0, 1));
     let elsewhere: Edit<'_> = &|report| {
         report.shards[FAULTED].recoveries[0].host = report.shards[FAULTED].standby;
     };
+    let limit: Edit<'_> = &|report| {
+        drop(report, &|drop| drop.cause = crate::oracle::LoadCause::Limit);
+    };
+    assert_eq!(
+        hosts::situations(&altered(limit)),
+        [
+            (false, hosts::CHECKPOINT_DROPPED),
+            (false, hosts::COLD_REOPENED)
+        ],
+        "a drop recorded with another cause"
+    );
     for (name, edit) in [
         ("no recovery", unrecovered),
         ("a sweep that served an object", warm),
@@ -266,4 +309,125 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
             (false, hosts::COLD_REOPENED)
         ]
     );
+}
+
+fn hosted_drop(commit: bool, refilled: Option<u8>, passes: u32) -> Report {
+    use crate::storage::store::sim::Arm;
+    use crate::storage::warm_sim::{block_unit, region};
+    let config = Config::cold_fallback(1, false);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let fill = fleet.config.shape.objects + 1;
+        fleet.send(live, FAULTED, fill, Purpose::Sweep);
+        fleet.drain(live)?;
+        let member = fleet.cells[FAULTED].holder;
+        fleet.cells[FAULTED].world.corrupt(block_unit(region()));
+        {
+            let mut faults = fleet.faults.store.borrow_mut();
+            let actor = restarting::owner_actor(member);
+            for _ in 0..passes {
+                faults.arm_write(actor, Arm::Pass);
+            }
+            faults.arm_write(actor, Arm::Timeout { commit });
+        }
+        let serving = live[FAULTED].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.run_hosts(live, slots)?;
+        let Some(n) = refilled else {
+            return Ok(());
+        };
+        let serving = live[FAULTED].as_mut().expect("the cold tenure");
+        let tenure = serving.tenure;
+        assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
+        fleet.recovered(live, FAULTED, tenure, 0, (false, false))
+    });
+    ran.expect("a run that ends")
+}
+
+#[test]
+fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
+ {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let uncommitted: Vec<(u32, Report)> = (0..8)
+        .map(|passes| (passes, hosted_drop(false, None, passes)))
+        .filter(|(_, report)| {
+            let last = versions(report).last().expect("a seeded record");
+            last.checkpoint.is_some() && report.shards[FAULTED].blockers == [STALE]
+        })
+        .collect();
+    let [(passes, unanswered)] = &uncommitted[..] else {
+        panic!("one write of the owner's actor is the drop: {uncommitted:?}");
+    };
+    let boot = unanswered.shards[FAULTED].recoveries[0];
+    assert_eq!(unanswered.evidence.drops, []);
+    assert_eq!(unanswered.shards[FAULTED].recoveries, [boot]);
+    assert_eq!(
+        unanswered.evidence.retention[FAULTED].judged,
+        Judged::Violated(lost)
+    );
+    let report = hosted_drop(true, None, *passes);
+    let shard = &report.shards[FAULTED];
+    let records = versions(&report);
+    let stored = &report.evidence.shard_versions[FAULTED].1;
+    let at = (records.iter())
+        .position(|record| record.checkpoint.is_none())
+        .expect("a cleared version");
+    let (named, cleared) = (&records[at - 1], &records[at]);
+    let emptied = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        ..*named
+    };
+    assert_eq!(*cleared, emptied);
+    let refusing = tenure_of(cleared);
+    assert!(refusing.a > boot.tenure.a, "the hosts ran at the drop");
+    let recorded = Dropped {
+        shard: shard.placement.shard,
+        tenure: refusing,
+        checkpoint: named.checkpoint.expect("the seeded checkpoint"),
+        version: stored[at],
+        cause: crate::oracle::LoadCause::Saved,
+    };
+    assert_eq!(report.evidence.drops, [recorded]);
+    assert_eq!(shard.blockers, [STALE]);
+    assert_eq!(report.evidence.retention[FAULTED].judged, Judged::Passed);
+    let [warm, cold] = &shard.recoveries[..] else {
+        panic!("{:?}", shard.recoveries);
+    };
+    assert_eq!(*warm, boot);
+    let serving = Tenure {
+        g: refusing.g,
+        a: refusing.a + 2,
+    };
+    assert_eq!(
+        (cold.tenure, cold.host, cold.sweep),
+        (serving, shard.owner, Some((0, 0)))
+    );
+    assert_eq!(records.last().map(|last| last.checkpoint), Some(None));
+}
+
+const STALE: &str = "Unloadable(StaleWrite)";
+
+#[test]
+fn a_cold_sweep_of_a_dropped_cell_counts_an_object_the_cold_tenure_served() {
+    let unserved = hosted_drop(true, None, 3);
+    let last = unserved.shards[FAULTED].recoveries.last().copied();
+    assert_eq!(last.and_then(|last| last.sweep), Some((0, 0)));
+    let report = hosted_drop(true, Some(2), 3);
+    let [.., cold, again] = &report.shards[FAULTED].recoveries[..] else {
+        panic!("{:?}", report.shards[FAULTED].recoveries);
+    };
+    assert_eq!((cold.tenure, cold.sweep), (again.tenure, Some((0, 0))));
+    let Some((0, served)) = again.sweep else {
+        panic!("{:?}", again.sweep);
+    };
+    assert!(served > 0, "the sweep counts the served object");
 }

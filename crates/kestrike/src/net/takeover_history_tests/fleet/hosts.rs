@@ -606,7 +606,7 @@ impl Scenario {
             false => 0,
         };
         // The faulted boot tenure of a store-result scenario reruns on its host once its duties end at their exit.
-        let rerun = u32::from(self.duty_faulted() || self.falls_back());
+        let rerun = u32::from(self.duty_faulted()) + self.fallback_slots();
         // A returning host restarts each shard it held on a slot of its own, beside the tenure its crash dropped.
         let returned = if self.returns() { shape.shards } else { 0 };
         (shape.shards.saturating_mul(2))
@@ -615,8 +615,8 @@ impl Scenario {
             .saturating_add(returned)
     }
 
-    pub(crate) fn falls_back(self) -> bool {
-        self == Self::ColdFallback { damaged: true }
+    pub(crate) fn fallback_slots(self) -> u32 {
+        2 * u32::from(matches!(self, Self::ColdFallback { .. }))
     }
 
     /// Whether the scenario's crashed owner returns to restart its shards, which takes one more slot per shard.
@@ -2145,6 +2145,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         // checkpoint in (session, capture) order.
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
+        let stored = stored_versions(report, *shard, versions.len());
         let published = |record: &ShardRecord| {
             let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
             let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
@@ -2161,7 +2162,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
-            let dropped = (1..seeded.len()).find(|&at| drop_of(row, seeded[at - 1], seeded[at]));
+            let numbered: Vec<Option<u64>> = (versions.iter().enumerate())
+                .filter(|(_, r)| r.generation == seed.generation)
+                .map(|(at, _)| stored.and_then(|stored| stored.get(at).copied()))
+                .collect();
+            let drops = &report.evidence.drops;
+            let dropped = (1..seeded.len()).find(|&at| {
+                drop_of((row, drops), seeded[at - 1], seeded[at], numbered[at]).is_some()
+            });
             let earlier = (seeded.windows(2).enumerate()).any(|(before, pair)| {
                 Some(before + 1) != dropped
                     && pair[1].checkpoint != pair[0].checkpoint
@@ -2991,9 +2999,16 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
         record.checkpoint.is_some() && suffixes.into_iter().any(|s| s.certified > s.start)
     };
     let shard = &report.shards[FAULTED];
-    let drop = versions
-        .windows(2)
-        .find(|pair| certified(&pair[0]) && drop_of(Some(shard), &pair[0], &pair[1]));
+    let stored = stored_versions(report, id, versions.len());
+    let drops = &report.evidence.drops;
+    let recorded = |at: usize| {
+        let pair = &versions[at..at + 2];
+        let version = stored.and_then(|stored| stored.get(at + 1).copied());
+        let saved = drop_of((Some(shard), drops), &pair[0], &pair[1], version)
+            .is_some_and(|drop| drop.cause == crate::oracle::LoadCause::Saved);
+        (certified(&pair[0]) && saved).then_some(pair)
+    };
+    let drop = (0..versions.len().saturating_sub(1)).find_map(recorded);
     let last = shard
         .recoveries
         .last()
@@ -3025,7 +3040,12 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
 /// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
 /// shard's seeded generation. Later checkpoint-free versions skip the publication check, but a second drop violates
 /// checkpoint ordering.
-fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &ShardRecord) -> bool {
+fn drop_of<'d>(
+    (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
+    named: &ShardRecord,
+    cleared: &ShardRecord,
+    version: Option<u64>,
+) -> Option<&'d super::Dropped> {
     let tenure = Tenure {
         g: cleared.generation.get(),
         a: u64::from(cleared.attempts) * 2,
@@ -3036,6 +3056,9 @@ fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &Shar
         ancestry: Default::default(),
         ..*named
     };
+    if named.checkpoint.is_none() || *cleared != emptied {
+        return None;
+    }
     let refused = row.is_some_and(|row| {
         row.activated.contains(&(tenure, cleared.owner))
             && row
@@ -3043,7 +3066,25 @@ fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &Shar
                 .iter()
                 .all(|recovered| recovered.tenure != tenure)
     });
-    named.checkpoint.is_some() && *cleared == emptied && refused
+    let mut recorded =
+        (drops.iter()).filter(|drop| drop.shard == cleared.shard && Some(drop.version) == version);
+    let (Some(drop), None) = (recorded.next(), recorded.next()) else {
+        return None;
+    };
+    let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
+    (refused && matched).then_some(drop)
+}
+
+fn stored_versions(
+    report: &super::Report,
+    shard: crate::net::ownership::Shard,
+    records: usize,
+) -> Option<&[u64]> {
+    let mut rows = (report.evidence.shard_versions.iter()).filter(|(of, _)| *of == shard);
+    let (Some((_, stored)), None) = (rows.next(), rows.next()) else {
+        return None;
+    };
+    (stored.len() == records).then_some(&stored[..])
 }
 
 fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
@@ -5424,7 +5465,9 @@ impl<'c> Fleet<'c> {
                 if !counted {
                     let invalidated = self.cells[at].invalidated.contains(&n);
                     self.log.stale_hits += u32::from(invalidated && self.swept > before);
-                    self.swept = before;
+                    if !self.cells[at].dropped {
+                        self.swept = before;
+                    }
                 } else if self.swept == before {
                     self.cells[at].unserved.push((tenure, n));
                 }
