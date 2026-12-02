@@ -2355,12 +2355,19 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         cause: Cause::Evict,
     };
     let (tenure, later) = ((shard(), session), (shard(), session + 2));
+    let generation = (shard(), session + (1 << 32));
+    assert_eq!(
+        generation.1 as u32, session as u32,
+        "premise: equal low 32 bits"
+    );
     let pairs = [
         (tenure, (other, session)),
         ((other, session), tenure),
         ((other, session), (other, session)),
         (tenure, later),
         (later, tenure),
+        (tenure, generation),
+        (generation, tenure),
         (tenure, tenure),
     ];
     for (write, (attached, logged)) in [BlockWrite::Atomic, BlockWrite::Sealed]
