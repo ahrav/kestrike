@@ -19,7 +19,9 @@ use super::block::{
 use super::layout::{Slot, first_slot};
 use super::persisted::Area;
 use super::session::Session;
-use crate::failover::records::MAX_ROOT_UNIT;
+use crate::failover::records::{MAX_ROOT_UNIT, ROOT_UNITS};
+
+pub(crate) const ROOT_AREA: usize = (ROOT_UNITS * super::layout::UNIT_BYTES) as usize;
 
 const INCARNATION_AT: usize = PAYLOAD;
 const START_AT: usize = PAYLOAD + 8;
@@ -260,10 +262,44 @@ impl Wide {
 }
 
 /// The area blocks a sealed cold bootstrap reads as slot B candidates before it writes a RESET or returns `Unformatted`, in ascending order. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+/// On atomic areas, slot B candidates include every area block numbered 2 or higher whose starting byte offset is less than [`ROOT_AREA`].
 pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
-    let longer = 2..=MAX_ROOT_UNIT / u64::from(area.layout().unit);
+    let unit = u64::from(area.layout().unit);
+    let longer = match area.block_write() {
+        BlockWrite::Sealed => 2..=MAX_ROOT_UNIT / unit,
+        BlockWrite::Atomic => 2..=(ROOT_AREA as u64).div_ceil(unit) - 1,
+    };
     let older = torn.filter(|block| !longer.contains(block));
     longer.chain(older)
+}
+
+/// Checks alternate-layout root slots with end offsets in `(from, read.len()]`; `read` must start at root-area offset
+/// zero. Returns the first result of [`block::verified`] other than `Invalid`.
+pub(crate) fn elsewhere(
+    crc: Crc32c,
+    area: &Area,
+    read: &[u8],
+    from: usize,
+) -> Option<Result<FormatId, Undecodable>> {
+    let unit = super::layout::UNIT_BYTES;
+    let own = (area.layout().unit, area.block_write() == BlockWrite::Sealed);
+    let atomic = (1..=MAX_ROOT_UNIT / unit).map(|n| (n * unit, false));
+    std::iter::once((unit, true))
+        .chain(atomic)
+        .filter_map(|(len, sealed)| Some((u32::try_from(len).ok()?, sealed)))
+        .filter(|&layout| layout != own)
+        .flat_map(|(len, sealed)| [Slot::A, Slot::B].map(|slot| (slot, len as usize, sealed)))
+        .find_map(|(slot, len, sealed)| {
+            let at = slot.block() as usize * len;
+            let end = at + len;
+            if end <= from || end > read.len() {
+                return None;
+            }
+            match block::verified(crc, &read[at..end], sealed, slot.block()) {
+                Err(Undecodable::Invalid) => None,
+                found => Some(found),
+            }
+        })
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.

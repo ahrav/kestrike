@@ -650,6 +650,26 @@ fn root_writes(attempts: &[super::device::sim::Attempt], unit: u32) -> Vec<Optio
     writes
 }
 
+pub(crate) fn root_of_unit(
+    unit: u32,
+    format: super::recovery::FormatId,
+    generation: u64,
+    slot: super::recovery::Slot,
+) -> Vec<u8> {
+    let layout = super::recovery::Layout {
+        unit,
+        metadata_units: 96,
+    };
+    let root = super::recovery::Root::reset(
+        generation,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let mut block = vec![0; unit as usize];
+    super::recovery::encode(Crc32c::detect(), layout, format, &root, slot, &mut block);
+    block
+}
+
 /// Each root slot of `store` decoded under `layout`, or `None` for a slot that does not decode, whose block the
 /// store does not hold whole, or whose unit is below 4096 bytes or other than a power of two.
 pub(crate) fn decoded_roots(

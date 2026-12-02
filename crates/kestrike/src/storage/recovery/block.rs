@@ -231,6 +231,50 @@ pub(crate) fn open(
     fields(block, role, index)
 }
 
+/// Returns the format ID of a root of another layout. The caller reads slot `index` at that layout's offset and block
+/// length: the sealed layout when `sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix
+/// passes.
+///
+/// # Errors
+///
+/// For a version other than [`VERSION`] and [`SECTORED`] whose crc checks, `Foreign` when the role byte names the root
+/// and `Unsupported` otherwise. `Invalid` covers framing and root-field errors: a wrong magic, the other layout's
+/// version, a recorded unit other than `block.len()`, a failed crc, a sealed sector without the header's write
+/// identity, or a role, format ID, generation or self-index that `open` refuses.
+pub(crate) fn verified(
+    crc: Crc32c,
+    block: &[u8],
+    sealed: bool,
+    index: u64,
+) -> Result<FormatId, Undecodable> {
+    if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
+        return Err(Undecodable::Invalid);
+    }
+    let version = u16::from_le_bytes(field(block, VERSION_AT));
+    let whole = checks(crc, block);
+    if version != VERSION && version != SECTORED {
+        return Err(match (whole, block[ROLE_AT] == Role::Root as u8) {
+            (false, _) => Undecodable::Invalid,
+            (true, true) => Undecodable::Foreign { version },
+            (true, false) => Undecodable::Unsupported { version },
+        });
+    }
+    let own = match sealed {
+        true => SECTORED,
+        false => VERSION,
+    };
+    let recorded = u32::from_le_bytes(field(block, UNIT_AT));
+    let framed = version == own
+        && usize::try_from(recorded).is_ok_and(|unit| unit == block.len())
+        && whole
+        && (!sealed
+            || (block.len() == super::checkpoint::UNIT_LEN && stamped(block, identity(block))));
+    if !framed {
+        return Err(Undecodable::Invalid);
+    }
+    fields(block, Role::Root, index).map(|(format, _, _)| format)
+}
+
 /// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.
 #[derive(Debug)]
 pub(crate) struct Fold {

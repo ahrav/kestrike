@@ -21,8 +21,8 @@ use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, FormatId, IoClass, Labeled, MetadataOutcome, Persisted, Probe, Probed,
-    Recorded, Root, Slot, Undecodable, Wide, beside, candidates, decide, decide_under, encode_in,
-    probe, warm_gate_under,
+    ROOT_AREA, Recorded, Root, Slot, Undecodable, Wide, beside, candidates, decide, decide_under,
+    elsewhere, encode_in, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -57,6 +57,7 @@ pub(super) struct Metadata<'a> {
     pub(super) wide_a: Option<u64>,
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<Wide>,
+    pub(super) root_area: Option<Box<[u8]>>,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -229,6 +230,7 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             held: None,
+            root_area: None,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -611,9 +613,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe(slot)
         };
         let generation = written.map_or(0, |(_, session)| session);
+        let block = match metadata.phase {
+            Phase::Scan { block, .. } if metadata.area.block_write() == BlockWrite::Atomic => block,
+            _ => slot.block(),
+        };
         let command = match piece {
             Some((block, range)) => Command::unit(target, block, range, buffer),
-            None => Command::staged(&metadata.area, target, (slot.block(), generation), buffer),
+            None => Command::staged(&metadata.area, target, (block, generation), buffer),
         };
         metadata.stage(ROOT, command);
     }
@@ -659,7 +665,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.unit = Some(super::checkpoint::UnitDone::Failed { slot, unit });
             }
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
-                let block = &done.bytes()[..metadata.area.layout().unit as usize];
+                let unit = metadata.area.layout().unit as usize;
+                let block = &done.bytes()[..unit];
+                if self.authority.label != Labeled::Shared
+                    && metadata.area.block_write() == BlockWrite::Atomic
+                {
+                    let read = (metadata.root_area)
+                        .get_or_insert_with(|| vec![0; ROOT_AREA].into_boxed_slice());
+                    let at = usize::try_from(recorded.block)
+                        .ok()
+                        .and_then(|block| block.checked_mul(unit))
+                        .unwrap_or(ROOT_AREA);
+                    if let Some(into) = read.get_mut(at..) {
+                        let len = into.len().min(unit);
+                        into[..len].copy_from_slice(&block[..len]);
+                    }
+                }
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
                     None => probe(self.crc, &metadata.area, block, slot, !warm),
@@ -761,9 +782,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let label = self.authority.label;
         let sealed = self.metadata.area.block_write() == BlockWrite::Sealed;
+        #[cfg(test)]
+        let skips = !sealed && PLANT.with(std::cell::Cell::get) == Some(Plant::SkipsOtherRoots);
+        #[cfg(not(test))]
+        let skips = false;
+        let labeled = label != Labeled::Shared && !skips;
         if self.warm_rooting() {
             let gated = warm_gate_under(&a, &probed, label);
-            if sealed && label != Labeled::Shared && invalid(&a) && invalid(&probed) {
+            if labeled && invalid(&a) && invalid(&probed) {
                 if let Some(wide) = self.metadata.held.take() {
                     let unit = wide.unit().map_or(0, u64::from);
                     self.metadata.wide_a = Some(unit / u64::from(self.metadata.area.layout().unit));
@@ -788,7 +814,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             decide(&a, &probed, self.authority.session()),
             Decision::Refused(_)
         );
-        if sealed && writes {
+        if (sealed || labeled) && writes {
             return self.scan((a, probed), Slot::B.block(), None);
         }
         self.decided(&a, &probed);
@@ -796,15 +822,44 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Stages the read of the scan's next slot B candidate above area block `after`. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A. Once each candidate was read, the bootstrap ends the saved `warm` outcome if present and otherwise decides `pair`.
     fn scan(&mut self, pair: (Probed, Probed), after: u64, warm: Option<MetadataOutcome>) {
+        if self.metadata.area.block_write() == BlockWrite::Atomic
+            && let Some(outcome) = self.elsewhere(&pair, after)
+        {
+            return self.end(outcome);
+        }
         let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
         let next = candidates(&self.metadata.area, torn).find(|&block| block > after);
         match (next, warm) {
             (Some(block), _) => {
-                self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                if self.metadata.area.block_write() == BlockWrite::Sealed {
+                    self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                }
                 self.metadata.phase = Phase::Scan { pair, block, warm };
             }
             (None, Some(outcome)) => self.end(outcome),
             (None, None) => self.decided(&pair.0, &pair.1),
+        }
+    }
+
+    fn elsewhere(&self, pair: &(Probed, Probed), after: u64) -> Option<MetadataOutcome> {
+        let unit = self.metadata.area.layout().unit as usize;
+        let Some(read) = self.metadata.root_area.as_deref() else {
+            return Some(MetadataOutcome::SlotUnreadable { slot: Slot::B });
+        };
+        let last = usize::try_from(after).unwrap_or(usize::MAX);
+        let to = last.saturating_add(1).saturating_mul(unit).min(read.len());
+        let from = match after == Slot::B.block() {
+            true => 0,
+            false => last.saturating_mul(unit),
+        };
+        let own = match self.authority.label {
+            Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
+            Labeled::Shared | Labeled::Unlabeled => None,
+        };
+        match elsewhere(self.crc, &self.metadata.area, &read[..to], from)? {
+            Ok(format) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
+            Ok(_) => Some(MetadataOutcome::OtherDevice),
+            Err(whole) => Some(beside(&pair.0, &pair.1, whole)),
         }
     }
 
@@ -815,8 +870,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         else {
             unreachable!("a candidate's probe follows the scan's start")
         };
+        if self.metadata.area.block_write() == BlockWrite::Atomic && candidate.is_none() {
+            return self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B });
+        }
         if let Some(Err(whole)) = candidate
             && whole != Undecodable::Invalid
+            && self.metadata.area.block_write() == BlockWrite::Sealed
         {
             return self.end(beside(&pair.0, &pair.1, whole));
         }
@@ -1020,6 +1079,7 @@ pub(super) struct Assumed {
 pub(crate) enum Plant {
     /// The RESET writes the highest valid root generation in place of the tenure's session.
     GenerationReuse,
+    SkipsOtherRoots,
 }
 
 #[cfg(test)]

@@ -390,3 +390,6 @@ impl Drop for Reset {
         root::PLANT.with(|plant| plant.set(None));
     }
 }
+
+#[path = "label_position_tests.rs"]
+mod positions;

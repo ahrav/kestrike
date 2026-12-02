@@ -2575,7 +2575,7 @@ fn labeled_attach(
 }
 
 /// On an atomic area, a warm attach under a committed label classifies the root pair using a 4096-byte read at each of
-/// offsets 0 and 4096: the medium's own roots open; a zeroed root area ends `BlankDevice`; both slots with a damaged
+/// offsets 0 and 4096: the medium's own roots open; a zeroed root area ends `BlankDevice` after reading its eight blocks; both slots with a damaged
 /// version field end `Unsupported` at slot A; a whole `0x8003` root in slot A beside a zeroed slot B ends
 /// `ForeignFormat`. Each refusal confines its reads to the root area, leaves `resident(storage)` at zero, keeps the
 /// write count at zero and leaves the medium unchanged.
@@ -2609,12 +2609,27 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         bytes[..root_area() as usize].fill(0);
         bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
     };
+    let elsewhere = |bytes: &mut Vec<u8>| {
+        use super::super::super::recovery::FormatId;
+        use super::super::super::volume_fixture::root_of_unit;
+        bytes[..root_area() as usize].fill(0);
+        let root = root_of_unit(8192, FormatId([0x5a; 16]), 3, Slot::B);
+        bytes[8192..16_384].copy_from_slice(&root);
+    };
     let version = u16::from_le_bytes([clean[8] ^ 0x01, clean[9]]);
-    for (case, plant, ended) in [
+    let blocks = |count: u64| -> Vec<(u64, u32)> { (0..count).map(|n| (n * 4096, 4096)).collect() };
+    for (case, plant, ended, reads) in [
         (
             "blank",
             zeroed as fn(&mut Vec<u8>),
             MetadataOutcome::BlankDevice,
+            blocks(8),
+        ),
+        (
+            "a root at another layout's position",
+            elsewhere,
+            MetadataOutcome::OtherDevice,
+            blocks(4),
         ),
         (
             "damaged version",
@@ -2623,6 +2638,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
                 slot: Slot::A,
                 version,
             },
+            blocks(2),
         ),
         (
             "another version",
@@ -2631,6 +2647,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
                 slot: Slot::A,
                 version: 0x8003,
             },
+            blocks(2),
         ),
     ] {
         let mut bytes = clean.clone();
@@ -2639,10 +2656,17 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         let before = store.borrow().clone();
         assert_eq!(
             labeled_attach(&store, label, (named, layout), None),
-            (ended, nominal.clone()),
+            (ended, reads),
             "{case}"
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
+        if case == "blank" {
+            assert_eq!(
+                labeled_attach(&store, label, (named, layout), Some(12_288)).0,
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                "a failed read of another position is no blank device"
+            );
+        }
     }
 }
 

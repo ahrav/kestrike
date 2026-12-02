@@ -1068,7 +1068,11 @@ On a shard whose record states single reach (`Reach::Instance` or `Reach::Attach
 the format ID of the device's roots, recorded pending ahead of the device's first format and committed behind its
 two RESET roots and ahead of `Live`. Every open compares the label with both root slots after the root
 validation of the sections above and ahead of any device write (`decide_under` and `warm_gate_under` in
-`storage/recovery/root.rs`). Two outcomes end such an open, each with no write to the device and no retirement
+`storage/recovery/root.rs`). On an atomic metadata area, an open that would format or reset, and a warm open over
+two invalid slots, first reads the rest of the root area (the device's first 32,768 bytes) and verifies the root
+slots of every other layout and unit: the sealed layout's at bytes 0 and 4,096, and an atomic layout's at bytes 0
+and `u` for each unit `u` of 4,096, 8,192, 12,288 and 16,384 bytes (`elsewhere` in `storage/recovery/root.rs`).
+Two outcomes end such an open, each with no write to the device and no retirement
 request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
 
 - `entries.metadata` `other-device` (`MetadataOutcome::OtherDevice`): a valid root carries another format ID than
@@ -1078,7 +1082,15 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   pending one this is no loss evidence. On a cold open (the record names no checkpoint) under no label with a
   valid root, or under a pending label with a valid root of another format ID, the device holds roots of another
   enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll
-  the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). On a warm open under
+  the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). The same code ends a
+  cold open, under no label or any label, and a warm open under a committed label, where both nominal slots are
+  invalid and a root at another layout's position verifies with another format ID than the label's: the device
+  was enrolled under another unit or layout, and the two nominal slots alone look blank. The remedy there is to
+  clear the whole root area, the device's first 32,768 bytes, and not the two nominal slots alone:
+  `TBD - BLOCKS EXECUTION` (no tool of this build clears a root area). Where the root at the other position
+  carries the label's own ID the entry reads `format-mismatch`: the device is the recorded one and its unit or
+  layout changed, the change is refused, and the roots and the record are retained. A read of the root area that
+  fails ends the open `slot-unreadable` and proves neither. On a warm open under
   no label or a pending one, and under a committed label, retain both root slots and the record: clearing them
   does not make the next attempt cold, and under a committed label a cleared pair reads `blank-device`. A warm
   open under a pending label whose roots carry its ID retains the roots. In each case escalate to
@@ -1086,7 +1098,8 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
 - `entries.metadata` `blank-device` (`MetadataOutcome::BlankDevice`): the record holds a committed label and
   both slots decode invalid (a slot of another version or layout reads its own validation code; on a sealed area
   the warm and the cold open read each longer layout's slot B first, and a whole root there reads its own
-  validation code). The open observed two invalid root slots and proves no physical loss; it is the sign that the
+  validation code; on an atomic area they read the rest of the root area first, and a verified root at another
+  layout's position reads `other-device` or `format-mismatch` as above). The open observed two invalid root slots and proves no physical loss; it is the sign that the
   device that held the shard's saved state is gone or was wiped. Under a
   committed label `other-device` and `blank-device` are evidence for a new generation, which this build does not
   start: escalate to `{escalation_owner}` with the entry and the record's label, and retain the record.

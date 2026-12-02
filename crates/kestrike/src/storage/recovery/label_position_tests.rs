@@ -1,0 +1,195 @@
+//! These tests check whether [`verified`] recognizes a root of another layout at one slot and [`elsewhere`] finds it
+//! across the candidate atomic and sealed layouts.
+
+use super::super::super::device::identify_fixture::{EBS, Fields, facts_sized};
+use super::super::super::device::{BlockWrite, PersistenceProfile, TransferLimits};
+use super::super::super::record::Crc32c;
+use super::super::block::{Layout, Undecodable, verified};
+use super::super::persisted::Area;
+use super::super::root::{ROOT_AREA, Root, elsewhere, encode, encode_in};
+use super::super::{FormatId, Slot};
+use super::{OTHER, OWN};
+
+const UNITS: [u32; 4] = [4096, 8192, 12_288, 16_384];
+
+const PREFIX: u64 = 48;
+
+fn profile(unit: u32) -> PersistenceProfile {
+    let sectors = u16::try_from(unit / 512 - 1).expect("a unit of whole sectors");
+    let fields = Fields {
+        awupf: sectors,
+        nsfeat: 0,
+        nawupf: 0,
+        nabo: 0,
+        nabspf: 0,
+        vendor: (unit == 12_288).then_some((sectors, 2, 0)),
+        limits: TransferLimits {
+            namespace_max: 2 * unit,
+            boundary: 0,
+            command: 2 * unit,
+        },
+        ..EBS
+    };
+    PersistenceProfile::derive(&facts_sized(fields, (1 << 22) / 512)).expect("derives")
+}
+
+fn atomic_area(unit: u32) -> Area {
+    Area::new(profile(unit), PREFIX, BlockWrite::Atomic).expect("the area admits the prefix")
+}
+
+fn sealed_area() -> Area {
+    Area::new(profile(512), PREFIX, BlockWrite::Sealed).expect("the sealed area")
+}
+
+fn reset() -> Root {
+    Root::reset(
+        5,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    )
+}
+
+fn atomic_root(unit: u32, format: FormatId, slot: Slot) -> Vec<u8> {
+    let layout = Layout {
+        unit,
+        metadata_units: 2 * PREFIX,
+    };
+    let mut block = vec![0; unit as usize];
+    encode(Crc32c::detect(), layout, format, &reset(), slot, &mut block);
+    block
+}
+
+fn sealed_root(format: FormatId, slot: Slot) -> Vec<u8> {
+    let mut block = vec![0; 4096];
+    let area = sealed_area();
+    encode_in(Crc32c::detect(), &area, format, &reset(), slot, &mut block);
+    block
+}
+
+fn image(block: &[u8], slot: Slot) -> Vec<u8> {
+    let mut read = vec![0; ROOT_AREA];
+    let at = slot.block() as usize * block.len();
+    read[at..at + block.len()].copy_from_slice(block);
+    read
+}
+
+fn others(own: u32, format: FormatId, slot: Slot) -> Vec<(String, Vec<u8>)> {
+    let atomic = UNITS.into_iter().filter(|&unit| unit != own);
+    atomic
+        .map(|unit| (format!("atomic {unit}"), atomic_root(unit, format, slot)))
+        .chain([("sealed".to_owned(), sealed_root(format, slot))])
+        .collect()
+}
+
+#[test]
+fn a_root_of_each_other_layout_is_found_at_its_own_slot_under_every_unit() {
+    let crc = Crc32c::detect();
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        for slot in [Slot::A, Slot::B] {
+            for format in [OTHER, OWN] {
+                for (layout, root) in others(unit, format, slot) {
+                    let read = image(&root, slot);
+                    let end = (slot.block() as usize + 1) * root.len();
+                    let case = format!("unit {unit}, {layout} slot {slot:?}");
+                    assert_eq!(elsewhere(crc, &area, &read, 0), Some(Ok(format)), "{case}");
+                    assert_eq!(
+                        elsewhere(crc, &area, &read[..end - 1], 0),
+                        None,
+                        "{case}: short of its last byte"
+                    );
+                    assert_eq!(
+                        elsewhere(crc, &area, &read, end),
+                        None,
+                        "{case}: checked before"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_area_s_own_roots_and_a_blank_root_area_hold_no_other_root() {
+    let crc = Crc32c::detect();
+    let blank = vec![0; ROOT_AREA];
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        let mut own = image(&atomic_root(unit, OWN, Slot::A), Slot::A);
+        let b = unit as usize;
+        own[b..2 * b].copy_from_slice(&atomic_root(unit, OWN, Slot::B));
+        assert_eq!(elsewhere(crc, &area, &own, 0), None, "unit {unit}");
+        assert_eq!(elsewhere(crc, &area, &blank, 0), None, "unit {unit}");
+    }
+    let mut sealed = image(&sealed_root(OWN, Slot::A), Slot::A);
+    sealed[4096..8192].copy_from_slice(&sealed_root(OWN, Slot::B));
+    assert_eq!(elsewhere(crc, &sealed_area(), &sealed, 0), None);
+}
+
+fn resealed(mut block: Vec<u8>, edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    edit(&mut block);
+    super::super::sealed_tests::reseal(&mut block);
+    block
+}
+
+#[test]
+fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
+    let crc = Crc32c::detect();
+    let root = atomic_root(4096, OTHER, Slot::B);
+    let version = |block: &mut [u8]| block[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    let foreign = resealed(root.clone(), version);
+    let role = resealed(root.clone(), |block| {
+        version(block);
+        block[10] = 2;
+    });
+    assert_eq!(verified(crc, &root, false, 1), Ok(OTHER));
+    assert_eq!(
+        verified(crc, &foreign, false, 1),
+        Err(Undecodable::Foreign { version: 0x8003 })
+    );
+    assert_eq!(
+        verified(crc, &role, false, 1),
+        Err(Undecodable::Unsupported { version: 0x8003 })
+    );
+    let area = atomic_area(8192);
+    assert_eq!(
+        elsewhere(crc, &area, &image(&foreign, Slot::B), 0),
+        Some(Err(Undecodable::Foreign { version: 0x8003 }))
+    );
+    let flipped = |block: &[u8], at: usize| {
+        let mut block = block.to_vec();
+        block[at] ^= 1;
+        block
+    };
+    let torn = flipped(&root, 200);
+    let wide = atomic_root(8192, OTHER, Slot::A);
+    let sector = resealed(flipped(&sealed_root(OTHER, Slot::B), 512), |_| {});
+    let sealed = sealed_root(OTHER, Slot::B);
+    let invalid = [
+        ("a failed crc", verified(crc, &torn, false, 1)),
+        ("no magic", verified(crc, &flipped(&root, 0), false, 1)),
+        (
+            "another version, a failed crc",
+            verified(crc, &flipped(&foreign, 200), false, 1),
+        ),
+        (
+            "a longer recorded unit",
+            verified(crc, &wide[..4096], false, 0),
+        ),
+        ("another slot's index", verified(crc, &root, false, 0)),
+        (
+            "an atomic root read as sealed",
+            verified(crc, &root, true, 1),
+        ),
+        (
+            "a sealed root read as atomic",
+            verified(crc, &sealed, false, 1),
+        ),
+        ("a sector of another write", verified(crc, &sector, true, 1)),
+    ];
+    for (case, read) in invalid {
+        assert_eq!(read, Err(Undecodable::Invalid), "{case}");
+    }
+    assert_eq!(verified(crc, &sealed, true, 1), Ok(OTHER));
+    assert_eq!(elsewhere(crc, &area, &image(&torn, Slot::B), 0), None);
+}
