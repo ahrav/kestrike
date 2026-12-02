@@ -27,10 +27,11 @@ use super::super::fetch::Outcome;
 use super::super::frame::{Kind, Status};
 use super::super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::super::link::Landed;
-use super::super::observe::Failure;
+use super::super::observe::{Failure, Registry};
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
 use super::super::upload::{SupplyRefused, UploadOutcome};
+use super::narrate::rules::PREFIX_MISREAD;
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
 mod cancelled_reads;
@@ -809,7 +810,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 70] = [
+const CHECKS: [(&str, Obligation); 71] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -904,6 +905,10 @@ const CHECKS: [(&str, Obligation); 70] = [
     (
         "the deferred upload ended at its one deadline",
         Obligation::Resources,
+    ),
+    (
+        "the deferred upload ended at its one deadline",
+        Obligation::History,
     ),
     ("charges reconciled by peer", Obligation::Resources),
     ("B progressed beside A's capped share", Obligation::Progress),
@@ -1006,7 +1011,6 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&deferred_deadlines::CHECKS)
         .chain(&displaced_charges::CHECKS)
         .chain(&healed_pools::CHECKS)
-        .chain(&deferred_outcomes::CHECKS)
         .chain(&share_charges::CHECKS)
         .chain(&peer_charges::CHECKS)
         .chain(&rekeys::CHECKS)
@@ -4568,6 +4572,7 @@ const H5_PUT_RESET: [Step; 12] = replaced(
 const HANDED_OUT: &str = "a prefix was handed out with later reads held";
 const ENDED_AFTER_HANDOUT: &str = "the GET ended with no further fragment";
 const INCOMPLETE_OVER_PREFIX: &str = "the ended GET is Incomplete over its prefix";
+const HANDOUT_DRAINED: &str = "the owner's requests drained after the release";
 
 /// Marks `witness` when `formed`, and otherwise ends the run unsuccessful
 /// under it.
@@ -4649,6 +4654,24 @@ fn handout_misread(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]
     })
 }
 
+/// Judges `outcome` and `bytes` by the world's read check against the
+/// published replacement alone, and records a failure that check finds.
+/// Whether it found one. The world's registry holds every content of key 1,
+/// the resident object the replacement removed among them, so
+/// [`handout_misread`] accepts a failed read over bytes that start that
+/// object. The history's GET was issued after the replacement's
+/// publication, so the verified prefix of a read it failed is a prefix of
+/// the replacement.
+fn handout_stale(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) -> bool {
+    let mut published = Registry::new(1);
+    published.register(key(1), LABEL_B, 0, long_b());
+    let failure = super::misread(&published, &key(1), true, outcome, bytes);
+    failure.is_some_and(|failure| {
+        misread_failed(world, failure);
+        true
+    })
+}
+
 /// The ended GET's outcome and bytes are read and judged.
 fn ended_incomplete(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let Some((outcome, bytes)) = handout_ended(world) else {
@@ -4666,19 +4689,39 @@ fn ended_missing(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_incomplete(world, Outcome::Missing, &bytes)
 }
 
+/// A control: the judgment is handed the ended GET as `Incomplete` over the
+/// first half of the resident object the replacement removed, an ending the
+/// world's read check accepts against its registry of every content of the
+/// key.
+fn ended_stale(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if handout_ended(world).is_none() {
+        return STAY;
+    }
+    let stale = version_a();
+    judge_incomplete(
+        world,
+        Outcome::Incomplete(Status::Cancelled),
+        &stale[..stale.len() / 2],
+    )
+}
+
 /// The ended GET handed out bytes, so it is `Incomplete` and its bytes are
 /// a prefix of the published object; a miss, a pressure refusal or a
-/// failure with those bytes is the read check's violation.
+/// failure with those bytes is the read check's violation, and so is an
+/// `Incomplete` ending over bytes that differ from the published object's
+/// prefix. An ending other than `Incomplete`, and an `Incomplete` ending
+/// over zero bytes, is a hold that did not form.
 fn judge_incomplete(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) -> u64 {
     if handout_misread(world, outcome, bytes) {
         return 0;
     }
-    let incomplete = matches!(outcome, Outcome::Incomplete(_)) && long_b().starts_with(bytes);
-    premised(
-        world,
-        incomplete && !bytes.is_empty(),
-        INCOMPLETE_OVER_PREFIX,
-    )
+    let Outcome::Incomplete(_) = outcome else {
+        return premised(world, false, INCOMPLETE_OVER_PREFIX);
+    };
+    if handout_stale(world, outcome, bytes) {
+        return 0;
+    }
+    premised(world, !bytes.is_empty(), INCOMPLETE_OVER_PREFIX)
 }
 
 /// The released GET's outcome and bytes are read and judged.
@@ -4719,13 +4762,24 @@ fn judge_exact(world: &mut Mixed<'_, '_, '_>, outcome: Outcome, bytes: &[u8]) ->
     mark(world, "qualified exact read")
 }
 
+/// Ends a handout history. Its step waits until the owner holds no live
+/// request; the drain is marked from the owner's census, and then every
+/// declared witness must be marked.
+fn judge_drained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let drained = drained(world, now);
+    if premised(world, drained, HANDOUT_DRAINED) == 0 {
+        return 0;
+    }
+    judge(world, now)
+}
+
 /// H2 for a GET that handed bytes out: a three-fragment GET whose first
 /// read runs while every later one is held, so only a prefix reaches the
 /// client, which hands it to the application. The client then cancels the
 /// GET, which must end `Incomplete` over a prefix of the published object,
 /// never as a miss, a pressure refusal or a failure with bytes. The held
-/// reads are released before the history ends, so the owner's request
-/// drains.
+/// reads are then released, and the last step waits until the owner holds
+/// no live request, so the history ends with the owner's request drained.
 const H2_GET_HANDOUT: [Step; 8] = [
     step("fill-long", always, fill_long),
     step("publish-long", fill_written, publish_fill),
@@ -4734,7 +4788,7 @@ const H2_GET_HANDOUT: [Step; 8] = [
     step("end", always, cancel_after_handout),
     step("outcome", fresh_decided, ended_incomplete),
     step("release", always, release_reads),
-    JUDGE,
+    step("judge", drained, judge_drained),
 ];
 
 /// The sibling: the held reads are released in place of the cancel, the GET
@@ -4756,6 +4810,12 @@ const H2_GET_HANDOUT_MISSING: [Step; 8] = replaced(
     step("outcome-missing", fresh_decided, ended_missing),
 );
 
+const H2_GET_HANDOUT_STALE: [Step; 8] = replaced(
+    H2_GET_HANDOUT,
+    "outcome",
+    step("outcome-stale", fresh_decided, ended_stale),
+);
+
 const H2_GET_HANDOUT_SHORT: [Step; 8] = replaced(
     H2_GET_HANDOUT_RELEASED,
     "outcome",
@@ -4771,6 +4831,7 @@ const H2_HANDOUT_WITNESSES: &[&str] = &[
     ENDED_AFTER_HANDOUT,
     INCOMPLETE_OVER_PREFIX,
     "old read released",
+    HANDOUT_DRAINED,
 ];
 
 const H2_HANDOUT_RELEASED_WITNESSES: &[&str] = &[
@@ -4778,6 +4839,7 @@ const H2_HANDOUT_RELEASED_WITNESSES: &[&str] = &[
     HANDED_OUT,
     "old read released",
     "qualified exact read",
+    HANDOUT_DRAINED,
 ];
 
 /// What a history's run must end in.
@@ -5290,7 +5352,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 94] = [
+pub(crate) const HISTORIES: [History; 95] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -6260,6 +6322,16 @@ pub(crate) const HISTORIES: [History; 94] = [
     ),
     control(
         history(
+            "h2-get-handout-judged-stale",
+            &H2_GET_HANDOUT_STALE,
+            H2_HANDOUT_WITNESSES,
+            &[Obligation::Contain],
+            Expect::Violation(Obligation::Contain, PREFIX_MISREAD),
+        ),
+        H2_HANDOUT_PREMISE,
+    ),
+    control(
+        history(
             "h2-get-handout-judged-short",
             &H2_GET_HANDOUT_SHORT,
             H2_HANDOUT_RELEASED_WITNESSES,
@@ -6823,7 +6895,7 @@ mod tests {
 
     /// A GET that handed a prefix out ends `Incomplete` over it once
     /// cancelled and completes exactly once its reads are released, under
-    /// each pinned root, and each of the two judgments' controls ends in its
+    /// each pinned root, and each control of the two judgments ends in its
     /// violation there.
     #[test]
     fn a_get_that_handed_bytes_out_ends_as_declared_under_pinned_roots() {
@@ -6831,11 +6903,60 @@ mod tests {
             "h2-get-cancelled-after-handout",
             "h2-get-released-after-handout",
             "h2-get-handout-judged-missing",
+            "h2-get-handout-judged-stale",
             "h2-get-handout-judged-short",
         ] {
             let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
             for root in ROOTS {
                 ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    fn handout_as_complete(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        if super::handout_ended(world).is_none() {
+            return super::STAY;
+        }
+        super::judge_incomplete(world, super::Outcome::Complete, &super::long_b())
+    }
+
+    fn handout_without_bytes(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        if super::handout_ended(world).is_none() {
+            return super::STAY;
+        }
+        let cancelled = super::Outcome::Incomplete(super::Status::Cancelled);
+        super::judge_incomplete(world, cancelled, &[])
+    }
+
+    /// The premise `INCOMPLETE_OVER_PREFIX` forms only for an `Incomplete`
+    /// ending over bytes. The steps of `h2-get-cancelled-after-handout` end
+    /// unsuccessful under it, and record no violation, when the judgment is
+    /// handed the GET as complete with the published object and as
+    /// `Incomplete` over no bytes, two endings the world's read check
+    /// accepts, under each pinned root.
+    #[test]
+    fn a_handout_that_ended_complete_or_over_no_bytes_leaves_its_premise_unformed() {
+        const COMPLETE: [super::Step; 8] = super::replaced(
+            super::H2_GET_HANDOUT,
+            "outcome",
+            super::step("outcome", super::fresh_decided, handout_as_complete),
+        );
+        const EMPTY: [super::Step; 8] = super::replaced(
+            super::H2_GET_HANDOUT,
+            "outcome",
+            super::step("outcome", super::fresh_decided, handout_without_bytes),
+        );
+        let scripts: [&'static [super::Step]; 2] = [&COMPLETE, &EMPTY];
+        for (at, script) in scripts.into_iter().enumerate() {
+            for root in ROOTS {
+                let (profile, mut plan, goal) =
+                    super::named("h2-get-cancelled-after-handout", root).expect("the history");
+                plan.script = script;
+                assert_eq!(
+                    ended_of((profile, plan, goal)).1,
+                    Some(super::Failure::Unsuccessful(super::INCOMPLETE_OVER_PREFIX)),
+                    "script {at} at {root}"
+                );
             }
         }
     }
@@ -7636,6 +7757,11 @@ mod tests {
                 "a refused read exposed bytes",
             ),
             (
+                "h2-get-handout-judged-stale",
+                Contain,
+                "a failed read exposed bytes outside the verified prefix",
+            ),
+            (
                 "h2-get-handout-judged-short",
                 History,
                 "a qualified GET missed the visible version's exact bytes",
@@ -7859,9 +7985,24 @@ mod tests {
                 "an attempt that did not publish published",
             ),
             (
+                "so1-put-result-lost-as-published",
+                History,
+                "an upload claimed publication without a delivered RESULT",
+            ),
+            (
+                "so1-put-result-delivered-as-unknown",
+                History,
+                "the upload's result was other than published",
+            ),
+            (
                 "pg1-get-undecided-past-deadline",
                 Resources,
                 "a pressured request outlived its one deadline",
+            ),
+            (
+                "pg1-get-refusal-delivered-untyped",
+                Resources,
+                "a GET past the share ended without a typed pressure outcome",
             ),
             (
                 "lr1-put-late-as-published",
@@ -7872,6 +8013,16 @@ mod tests {
                 "lr1-put-late-as-no-effect",
                 History,
                 "a timed-out upload claimed no effect after its DATA reached the owner",
+            ),
+            (
+                "lr1-put-in-time-unpublished",
+                History,
+                "the upload's result was other than published",
+            ),
+            (
+                "lr1-put-in-time-uncounted",
+                History,
+                "an upload claimed publication without a delivered RESULT",
             ),
             (
                 "de1-publish-below-judged-reached",
@@ -8100,10 +8251,6 @@ mod tests {
             ),
         ];
         let unsuccessful = [
-            (
-                "lr1-put-in-time-unpublished",
-                "upload published by an accepted RESULT",
-            ),
             (
                 "ss1-get-beside-a-drained-share",
                 "saturating reads held at the peer's read",
