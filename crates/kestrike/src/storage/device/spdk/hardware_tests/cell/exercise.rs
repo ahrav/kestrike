@@ -29,10 +29,11 @@ Required variables:
   KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name>
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run
+  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run;
+                             its path with /owner.sock fits a Unix socket address, 107 bytes at most
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
-  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights
+  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
   KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset
@@ -53,7 +54,12 @@ stop ended the unit now and the last start's end record reads status 0; it found
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
 IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
 and a proven stop removes. stop exits 1 otherwise.
-check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
+check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
+last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
+or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
+reaches the limit; the owner answers another run or cycle, acknowledges a read or answers a refill with
+anything but an acknowledgment; the ledger's lines are not the pattern's; a ledger append fails; or standard
+output refuses RESULT or CLOCK.
 A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
 records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
 reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
