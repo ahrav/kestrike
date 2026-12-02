@@ -73,9 +73,9 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
 }
 
-fn ruled(base: &Base) -> Result<(), String> {
-    ruled_by(base, 0)?;
-    match rooted(&Host::system()) {
+pub(crate) fn ruled(base: &Base, owner: u32, (euid, host): (u32, &Host)) -> Result<(), String> {
+    ruled_by(base, owner)?;
+    match rooted(euid, host) {
         true => Ok(()),
         false => Err(ROOTED.to_owned()),
     }
@@ -84,7 +84,7 @@ fn ruled(base: &Base) -> Result<(), String> {
 /// `stated` requires the command to run as root in the host's PID namespace.
 pub(crate) fn stated(var: Var<'_>) -> Result<Exercise, String> {
     let exercise = Exercise::read(var)?;
-    ruled(&exercise.base)?;
+    ruled(&exercise.base, 0, (own_euid(), &Host::system()))?;
     Ok(exercise)
 }
 
@@ -130,14 +130,17 @@ pub(crate) fn blank(dir: &Path, header: &Header) -> Result<(), String> {
     }
 }
 
-fn rooted(host: &Host) -> bool {
+fn own_euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
-    let root = unsafe { libc::geteuid() } == 0;
-    root && host.in_initial_pid_namespace().is_ok_and(|own| own)
+    unsafe { libc::geteuid() }
+}
+
+fn rooted(euid: u32, host: &Host) -> bool {
+    euid == 0 && host.in_initial_pid_namespace().is_ok_and(|own| own)
 }
 
 fn held(base: &Base, host: &Host) -> Result<(), String> {
-    if !rooted(host) {
+    if !rooted(own_euid(), host) {
         return Err(ROOTED.to_owned());
     }
     prepared_by(base, 0)
@@ -820,17 +823,33 @@ fn start_command(var: Var<'_>) -> i32 {
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    let base = match Reader(var)
-        .base()
-        .and_then(|base| ruled(&base).map(|()| base))
-    {
+    let base = match Reader(var).base() {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
     };
     let mut units = Systemd::new(base.limit_s);
-    stop_run(&base, &mut units, &mut clock_us, |serial, limit| {
-        released(&base, serial, limit)
-    })
+    let caller = (own_euid(), &Host::system());
+    stop_as(
+        &base,
+        (0, caller),
+        &mut units,
+        &mut clock_us,
+        |serial, limit| released(&base, serial, limit),
+    )
+}
+
+/// `stop_as` returns exit 2 where `ruled` refuses the caller, ahead of any call of `units` or `release`.
+pub(crate) fn stop_as(
+    base: &Base,
+    (owner, caller): (u32, (u32, &Host)),
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(&str, u64) -> bool,
+) -> i32 {
+    if let Err(reason) = ruled(base, owner, caller) {
+        return usage(&reason);
+    }
+    stop_run(base, units, clock, release)
 }
 
 pub(crate) fn stop_run(

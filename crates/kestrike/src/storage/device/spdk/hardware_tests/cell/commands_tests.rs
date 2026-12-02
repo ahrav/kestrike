@@ -13,8 +13,8 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
     custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
     outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
-    ruled_by, settle_of, settle_step, settled_by, stated, stop_run, stopped, taken, unit_env,
-    within_state, yielded,
+    ruled, ruled_by, settle_of, settle_step, settled_by, stated, stop_as, stop_run, stopped, taken,
+    unit_env, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -357,6 +357,67 @@ fn a_state_directory_under_a_shared_ancestor_is_refused_there() {
     let refused = ruled_by(&base(&dir), euid()).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_STATE: "), "{refused}");
     assert!(refused.contains(shared.to_str().unwrap()), "{refused}");
+}
+
+struct Counted(u32);
+
+impl Units for Counted {
+    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+        self.0 += 1;
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, _: &str) -> Result<Stopped, String> {
+        self.0 += 1;
+        Ok(Stopped::Ended)
+    }
+}
+
+fn stopped_as(caller: (u32, &super::binding::Host)) -> (i32, u32, bool) {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    assert_eq!(ruled_by(&base, euid()), Ok(()), "a private state directory");
+    let line = super::record::identity(&base, "vol-held", "nvme1n1");
+    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    let (mut units, mut released) = (Counted(0), false);
+    let release = |_: &str, _| {
+        released = true;
+        true
+    };
+    let exit = stop_as(
+        &base,
+        (euid(), caller),
+        &mut units,
+        &mut counting(),
+        release,
+    );
+    (exit, units.0, released)
+}
+
+#[test]
+fn stop_by_a_caller_that_is_not_root_or_outside_the_host_s_pid_namespace_exits_2_ahead_of_any_unit_or_release()
+ {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let scratch = Scratch::new();
+    let foreign = super::binding::Host::rooted(scratch.path(), "i-0", BOOT);
+    std::fs::create_dir_all(foreign.proc().join("self/ns")).unwrap();
+    std::fs::write(foreign.proc().join("self/ns/pid"), "").unwrap();
+    assert_eq!(foreign.in_initial_pid_namespace().ok(), Some(false));
+    let refused = "the command runs as root in the host's PID namespace";
+    let base = base(scratch.path());
+    assert_eq!(ruled(&base, euid(), (1000, &host)), Err(refused.to_owned()));
+    assert_eq!(ruled(&base, euid(), (0, &foreign)), Err(refused.to_owned()));
+    assert_eq!(stopped_as((1000, &host)), (2, 0, false), "not root");
+    assert_eq!(
+        stopped_as((0, &foreign)),
+        (2, 0, false),
+        "another PID namespace"
+    );
+    if host.in_initial_pid_namespace().is_ok_and(|own| own) {
+        let (_, calls, released) = stopped_as((0, &host));
+        assert!(calls > 0 && released, "root in the host's PID namespace");
+    }
 }
 
 fn started(dir: &std::path::Path, ordinal: u64) {
@@ -823,7 +884,11 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         let lock = OwnerLock::acquire(dir).unwrap();
         let mut released = None;
         let release = || {
-            released = Some(OwnerLock::acquire(dir).map(drop).map_err(|error| error.kind()));
+            released = Some(
+                OwnerLock::acquire(dir)
+                    .map(drop)
+                    .map_err(|error| error.kind()),
+            );
             frees.then_some(()).ok_or("release: refused".to_owned())
         };
         assert_eq!(yielded(dir, (boot, true), stopped, lock, release), clean);
@@ -836,7 +901,11 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
     let dir = scratch.path();
     let mut released = None;
     let release = || {
-        released = Some(OwnerLock::acquire(dir).map(drop).map_err(|error| error.kind()));
+        released = Some(
+            OwnerLock::acquire(dir)
+                .map(drop)
+                .map_err(|error| error.kind()),
+        );
         Ok(())
     };
     let lock = OwnerLock::acquire(dir).unwrap();
@@ -848,7 +917,11 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
     let lock = OwnerLock::acquire(dir).unwrap();
     let mut released = None;
     let release = || {
-        released = Some(OwnerLock::acquire(dir).map(drop).map_err(|error| error.kind()));
+        released = Some(
+            OwnerLock::acquire(dir)
+                .map(drop)
+                .map_err(|error| error.kind()),
+        );
         Ok(())
     };
     assert!(yielded(dir, (boot(), false), Clean, lock, release));
