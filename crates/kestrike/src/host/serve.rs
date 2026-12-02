@@ -310,11 +310,11 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
 }
 
+const NO_STORE_HANDLE: &str = "renewal: a record-basis tenure with no store handle";
+
 /// When an enrollment exists, `labeled_format` binds the pending label and the volume format to the same
 /// `FormatId`: it writes the label pending first and formats only behind the write's acknowledgment. A refused or
 /// unanswered write returns [`Exit::Held`] at the tenure before any device write.
-const NO_STORE_HANDLE: &str = "renewal: a record-basis tenure with no store handle";
-
 fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     records: Option<&mut Renewal<'_>>,
