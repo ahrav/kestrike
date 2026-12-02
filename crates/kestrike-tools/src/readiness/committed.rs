@@ -47,9 +47,10 @@ pub struct Committed {
 /// the Quint manifest's bytes, `checked` for the acceptance check over the parsed acceptance record
 /// and the acceptance context, and `open` for the hit gate's check over the acceptance context's
 /// manifest and the ids of its catalog. A refusal of any of the five ends the call with that refusal.
-/// `root` becomes `context.root`. The caller's five functions read the checkout at `root`, and
-/// `accepted` takes its digests from the bytes it parsed; `context` compares those two digests with
-/// the SHA-256 of the hardware manifest from `files` and of the Quint manifest from `quint`.
+/// `root` becomes `context.root`. The caller's `files`, `accepted` and `quint` read the checkout at
+/// `root`, and `accepted` takes its digests from the bytes it parsed; `context` compares those two
+/// digests with the SHA-256 of the hardware manifest from `files` and of the Quint manifest from
+/// `quint`.
 pub fn context(
     root: &Path,
     files: impl FnOnce() -> Result<Vec<(&'static str, Option<Vec<u8>>)>, Refusal>,
