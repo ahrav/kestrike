@@ -136,8 +136,8 @@ pub struct ShardRecords {
     /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
     /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
     pub held: bool,
-    /// This shard's own volumes are its active volume and the volume its receipt of a later generation records as
-    /// created. `others` and `complete` assess every other volume a read record names before retirement, listed or
+    /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
+    /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
     /// short of retired (`ZoneLoop::judge`). A named volume the complete listing omits has no health value and
     /// leaves `complete` false without adding to `others`. [`VolumeJudgement::complete`] states the other inputs
