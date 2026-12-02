@@ -282,7 +282,7 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     assert_eq!(
         volume.serving_window(),
         (Some(10 + WINDOW), Some(10 + 2 * WINDOW), None),
-        "the naming read sent at the window's end renews it from its send sample"
+        "the naming read sent at the window's end opens [end, end + window)"
     );
 }
 
