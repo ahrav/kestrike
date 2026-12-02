@@ -14,13 +14,16 @@ use crate::storage::record::Crc32c;
 
 type Verdict = (Result<(), LoadRefusal>, Option<LoadCause>);
 
-fn landed(units: &[Box<[u8; UNIT_LEN]>], limits: LoadLimits) -> Verdict {
-    let mut fed = Fed::under(units.len(), limits, 4);
+fn fed(mut fed: Fed, units: &[Box<[u8; UNIT_LEN]>]) -> Verdict {
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }
     let load = fed.finish();
     (load.verdict, load.cause)
+}
+
+fn landed(units: &[Box<[u8; UNIT_LEN]>], limits: LoadLimits) -> Verdict {
+    fed(Fed::under(units.len(), limits, 4), units)
 }
 
 fn caused(entries: &[CaptureEntry], limits: LoadLimits) -> Verdict {
@@ -30,12 +33,8 @@ fn caused(entries: &[CaptureEntry], limits: LoadLimits) -> Verdict {
 
 fn suffixed(insert: CaptureEntry, limits: LoadLimits) -> Verdict {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(3), u32::MAX).unwrap();
-    let mut fed = Fed::with_suffix(units.len(), &[Record::Insert(insert)], limits);
-    for (at, unit) in units.iter().enumerate() {
-        fed.land(at, &unit[..]);
-    }
-    let load = fed.finish();
-    (load.verdict, load.cause)
+    let suffix = [Record::Insert(insert)];
+    fed(Fed::with_suffix(units.len(), &suffix, limits), &units)
 }
 
 fn at(start: u64, units: u32) -> u64 {

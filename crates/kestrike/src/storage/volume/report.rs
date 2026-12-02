@@ -92,6 +92,7 @@ pub struct WarmReport {
     pub suffix_unread: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
+    /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,

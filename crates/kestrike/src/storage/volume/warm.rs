@@ -419,6 +419,13 @@ pub(super) struct Converted {
     chunks: Vec<Chunk>,
 }
 
+impl Converted {
+    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
+        self.refusal = Some(MetadataOutcome::Unloadable(refusal));
+        self.cause = cause;
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Conversions this thread dispatches panic, for the containment tests.
@@ -486,7 +493,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
-                out.refusal = Some(MetadataOutcome::Unloadable(LoadRefusal::Bounds));
+                out.refuse(LoadRefusal::Bounds, None);
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
@@ -513,12 +520,12 @@ pub(super) fn convert(job: Convert) -> Converted {
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
-                out.refusal = Some(MetadataOutcome::Unloadable(LoadRefusal::Unrestorable));
-                out.cause = Some(match deadline {
+                let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
                     _ if extents.len() != 1 => LoadCause::Limit,
                     _ => LoadCause::Clock,
-                });
+                };
+                out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
             let locator = ExtentLocator::from_bits(bits);
@@ -529,11 +536,11 @@ pub(super) fn convert(job: Convert) -> Converted {
                 .flatten();
             let admitted = reads(&named, &named, job.writer);
             let (Some(payload), true) = (payload, admitted) else {
-                out.refusal = Some(MetadataOutcome::Unloadable(LoadRefusal::Unrestorable));
-                out.cause = Some(match admitted {
+                let cause = match admitted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
-                });
+                };
+                out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
