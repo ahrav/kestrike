@@ -1812,6 +1812,47 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
     }
 }
 
+/// `command` alone composes these steps, and it runs only on a cell. Its text hands the plan that `sized` returns for the staged tape to the tenures and to the five phases, reads the first plan nowhere else, checks the tools file behind each tool's run, and reads the limit behind the publication of the samples.
+#[test]
+fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_each_tool() {
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let sized = "let plan = workload.sized(&plan, tape)?;";
+    let order = [
+        "let tape = taped(",
+        "let tape = tape.and_then(|tape| tools.unchanged().map(|()| tape));",
+        "let ran = staged(tape, &mut now, limit_us, |tape| {",
+        sized,
+        "shape: &plan.shape,",
+        "limit_us: plan.limit_us,",
+        "five_phases(bench, &inputs.state, &plan, tape, clock_us)",
+        "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "published(&inputs.state, ran.samples.text(), custody)",
+        "provenance.limit_reached = !inside(clock_us(), limit_us);",
+        "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
+        "tools.unchanged().map(|()| lines)",
+    ];
+    let mut rest = command;
+    for step in order {
+        let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
+        rest = &rest[at + step.len()..];
+    }
+    let unsized_plan = &command[..command.find(sized).unwrap()];
+    assert!(!unsized_plan.contains("&plan") && !unsized_plan.contains("plan."));
+    for (call, count) in [
+        ("workload.sized(", 1),
+        ("tools.unchanged()", 2),
+        ("taped(", 1),
+        ("judged(", 1),
+        ("five_phases(", 1),
+        ("tenures(", 1),
+        ("limit_reached =", 1),
+    ] {
+        assert_eq!(command.matches(call).count(), count, "{call}");
+    }
+}
+
 #[test]
 fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     use super::binding::{BOOT, Binder, Check, mappings_path};
