@@ -297,96 +297,161 @@ fn a_commit_that_outlasts_the_record_window_reaches_live_only_behind_a_later_nam
     );
 }
 
+enum Handed {
+    Nothing,
+    Named,
+    Edited(Box<ShardRecord>),
+}
+
+struct HandedOver {
+    exit: Option<Exit>,
+    writes: usize,
+    unchanged: bool,
+    commits: usize,
+    label: Option<Label>,
+    enrolled: bool,
+}
+
+fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOver {
+    use crate::host::serve::tests::turns;
+    let world = World::new();
+    if held.is_some() {
+        crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+            label: held,
+            attempts: 1,
+            ..record
+        });
+    }
+    let arena = arena_with(16, 9);
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(device), facts(BUFFER));
+    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
+    let (_, named) = shard_now(&world.store);
+    tenure.authority = tenure
+        .authority
+        .labeled(crate::host::recover::labeled(&named));
+    tenure.enrolled = match handed {
+        Handed::Nothing => None,
+        Handed::Named => Some(
+            crate::storage::store_tests::client(&world.store)
+                .read::<ShardRecord>(key())
+                .expect("the bumped record"),
+        ),
+        Handed::Edited(edit) => {
+            let edited = ShardRecord {
+                attempts: named.attempts,
+                generation: named.generation,
+                owner: named.owner,
+                label: named.label,
+                ..*edit
+            };
+            let planted = crate::storage::store_tests::planted(&edited);
+            let key = crate::storage::store::Key::Shard(edited.shard);
+            Some(
+                crate::storage::store_tests::client(&planted)
+                    .read::<ShardRecord>(key)
+                    .expect("the edited read"),
+            )
+        }
+    };
+    let commits = world.store.0.borrow().commit_count(&super::key());
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let before = device.borrow().clone();
+    let ended = inline(|| {
+        crate::host::serve::bring_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+            turns(&control),
+        )
+    });
+    let exit = ended
+        .map(drop)
+        .err()
+        .map(|unbrought| unbrought.exit.clone());
+    HandedOver {
+        exit,
+        writes: control.accepted(Operation::Write),
+        unchanged: *device.borrow() == before,
+        commits: world.store.0.borrow().commit_count(&super::key()) - commits,
+        label: shard_now(&world.store).1.label,
+        enrolled: renewal.enrolled().is_some(),
+    }
+}
+
+fn held_unwritten(case: &str, run: &HandedOver, held: Option<Label>) {
+    assert!(
+        matches!(run.exit, Some(Exit::Held { .. })),
+        "{case}: {:?}",
+        run.exit
+    );
+    assert_eq!(run.writes, 0, "{case}: no device write");
+    assert!(run.unchanged, "{case}: the device is unchanged");
+    assert_eq!(run.commits, 0, "{case}: no label write reaches the store");
+    assert_eq!(run.label, held, "{case}");
+    assert!(!run.enrolled, "{case}: the read is not enrolled");
+}
+
 #[test]
 fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_write() {
     use crate::failover::records::VolumeId;
-    use crate::host::serve::tests::turns;
     let other = VolumeId::new("vol-0fedcba9876543210").unwrap();
-    for (case, edit) in [
+    let record = shard_now(&World::new().store).1;
+    let edits = [
         (
             "another active volume",
             ShardRecord {
                 active: other,
-                ..shard_now(&World::new().store).1
+                ..record
             },
         ),
         (
             "another shard",
             ShardRecord {
                 shard: crate::net::ownership::Shard::new(8).unwrap(),
-                ..shard_now(&World::new().store).1
+                ..record
             },
         ),
-    ] {
-        let world = World::new();
-        let device = media(MEDIA);
-        let arena = arena_with(16, 9);
-        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
-        let mut tenure: Tenure<'_, _, _> =
-            tenure_over(&world, &arena, disk, &control, own(), false);
-        let (_, named) = shard_now(&world.store);
-        let edited = ShardRecord {
-            attempts: named.attempts,
-            generation: named.generation,
-            owner: named.owner,
-            ..edit
-        };
-        let planted = crate::storage::store_tests::planted(&edited);
-        let key = crate::storage::store::Key::Shard(edited.shard);
-        let read = crate::storage::store_tests::client(&planted)
-            .read::<ShardRecord>(key)
-            .expect("the edited read");
-        tenure.authority = tenure
-            .authority
-            .labeled(crate::host::recover::labeled(&named));
-        tenure.enrolled = Some(read);
-        let commits = world.store.0.borrow().commit_count(&super::key());
-        let mut client = world.client();
-        let mut renewal = Renewal::new(&mut client);
-        let storage = storage(1);
-        let wire = Wire::new();
-        let receive = wire.pool();
-        let mut budget = EngineBudget::new(1 << 26);
-        let gate = HostGate::qualified();
-        let before = device.borrow().clone();
-        let ended = inline(|| {
-            crate::host::serve::bring_up(
-                &gate,
-                tenure,
-                attachment(&storage),
-                endpoint(&wire, &receive),
-                &mut budget,
-                Some(&mut renewal),
-                turns(&control),
-            )
-        });
-        let unbrought = ended.map(drop).expect_err(case);
-        assert!(
-            matches!(unbrought.exit, Exit::Held { .. }),
-            "{case}: {:?}",
-            unbrought.exit
-        );
-        assert_eq!(
-            control.accepted(Operation::Write),
-            0,
-            "{case}: no device write"
-        );
-        assert!(
-            *device.borrow() == before,
-            "{case}: the device is unchanged"
-        );
-        assert_eq!(
-            world.store.0.borrow().commit_count(&super::key()),
-            commits,
-            "{case}: no label write reaches the store"
-        );
-        assert_eq!(shard_now(&world.store).1.label, None, "{case}");
-        drop(unbrought);
-        assert!(
-            renewal.enrolled().is_none(),
-            "{case}: the read is not enrolled"
-        );
+    ];
+    for (case, edit) in edits {
+        let run = handed_over(&media(MEDIA), None, Handed::Edited(Box::new(edit)));
+        held_unwritten(case, &run, None);
     }
+    let (own_roots, id) = formatted();
+    for held in [
+        label(LabelState::Pending, id),
+        label(LabelState::Committed, id),
+    ] {
+        for (case, edit) in edits {
+            let device = cut_with(&own_roots, None);
+            let run = handed_over(&device, held, Handed::Edited(Box::new(edit)));
+            held_unwritten(&format!("{held:?}: {case}"), &run, held);
+        }
+    }
+    let pending = label(LabelState::Pending, id);
+    let device = cut_with(&own_roots, None);
+    let run = handed_over(&device, pending, Handed::Nothing);
+    held_unwritten("a pending label with no read", &run, pending);
+    let device = cut_with(&own_roots, None);
+    let run = handed_over(&device, pending, Handed::Named);
+    assert_eq!(
+        run.exit, None,
+        "control: the tenure's own read resets over and commits"
+    );
+    assert_eq!(run.label, label(LabelState::Committed, id));
+    let committed = label(LabelState::Committed, id);
+    let device = cut_with(&own_roots, None);
+    let run = handed_over(&device, committed, Handed::Nothing);
+    assert_eq!(run.exit, None, "a committed label needs no label write");
+    assert_eq!((run.commits, run.label), (0, committed));
 }
 
 struct Planted;
