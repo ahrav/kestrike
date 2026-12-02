@@ -117,7 +117,7 @@ fn refused(line: &str) -> u8 {
     written(io::stderr().as_fd(), &[format!("{PREFIX}{line}\n")], 2)
 }
 
-/// `written` writes `lines` in order to a duplicate of `stream`, so a descriptor opened read-only fails
+/// `written` writes `lines` in order to `stream`, so a descriptor opened read-only fails
 /// the write, and returns `code`. Each slice of at most [`SLICE`] bytes waits in [`writable`] until the
 /// stream becomes writable, and `emit` then writes it. A signal observed during that wait, after a line
 /// or at the final check returns its status; a write that fails returns that status or [`UNWRITTEN`].

@@ -1,5 +1,7 @@
 use super::placement::{PlacementRefusal, place};
 use crate::failover::records::{Layout, LayoutRefusal};
+use crate::storage::checkpoint::tests::SESSION;
+use crate::storage::store_tests::shard;
 
 /// The slots of `mask` in ascending order, in descending order, ascending with the first slot repeated at the
 /// end, and ascending followed by two slot numbers that are not slots of a layout of `slots` slots.
@@ -151,10 +153,13 @@ fn slot_range(layout: &Layout, slot: u32) -> std::ops::Range<u64> {
     first..first + u64::from(layout.slot_units) * unit
 }
 
-fn checkpoint(capture: u32) -> super::super::checkpoint::Checkpoint {
+fn checkpoint(
+    (shard, session): (crate::net::ownership::Shard, u64),
+    capture: u32,
+) -> super::super::checkpoint::Checkpoint {
     super::super::checkpoint::Checkpoint {
-        shard: crate::net::ownership::Shard::new(7).unwrap(),
-        session: 2,
+        shard,
+        session,
         capture,
     }
 }
@@ -165,13 +170,14 @@ fn staged_capture(
     capture: u32,
     entries: &[crate::storage::recovery::CaptureEntry],
 ) -> Result<super::super::checkpoint::StagedCheckpoint, super::super::checkpoint::StageRefusal> {
+    let pair = super::super::checkpoint::tests::tenure_of(possible);
     super::super::checkpoint::StagedCheckpoint::new(
         (
             super::super::record::Crc32c::detect(),
             crate::storage::device::BlockWrite::Atomic,
         ),
         possible,
-        (checkpoint(capture), entries),
+        (checkpoint(pair, capture), entries),
         &crate::storage::EngineBudget::unlimited(),
     )
 }
@@ -229,11 +235,7 @@ fn checkpoint_units_only_to_unnamed_slots() {
         capture: 1,
         units: 2,
     };
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        Some(named),
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), layout, Some(named));
     possible.submit(Some(2));
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
@@ -302,11 +304,7 @@ fn checkpoint_units_only_to_unnamed_slots() {
         })
     };
     assert!(!flagged(&writes, &protected(&possible)));
-    let mut incomplete = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        None,
-    );
+    let mut incomplete = PossiblyNamed::new(dev.pair(), layout, None);
     incomplete.submit(Some(0));
     let mut injected = staged_capture(&mut incomplete, 3, &entries).unwrap();
     assert_eq!(injected.slot(), 1, "a set that forgets the named slot");
@@ -367,11 +365,7 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), layout, None);
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
     let slot = stage.slot();
@@ -465,11 +459,7 @@ fn a_unit_write_whose_completion_is_lost_quarantines_its_slot() {
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), layout, None);
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
     let slot = stage.slot();
@@ -542,14 +532,10 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), layout, None);
     let mut stage = StagedCheckpoint::reserved_at(
         &mut possible,
-        checkpoint(2),
+        checkpoint(dev.pair(), 2),
         0,
         vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 5],
     );
@@ -632,7 +618,7 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     );
     let mut past = StagedCheckpoint::reserved_at(
         &mut possible,
-        checkpoint(3),
+        checkpoint(dev.pair(), 3),
         3,
         vec![Box::new([0; super::super::recovery::checkpoint::UNIT_LEN])],
     );
@@ -642,7 +628,7 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         "a slot past the layout"
     );
     let mut beyond = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        dev.pair(),
         Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 64,
             slot_units: 64,
@@ -653,7 +639,7 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     );
     let mut far = StagedCheckpoint::reserved_at(
         &mut beyond,
-        checkpoint(2),
+        checkpoint(dev.pair(), 2),
         2,
         vec![Box::new([0; super::super::recovery::checkpoint::UNIT_LEN])],
     );
@@ -682,14 +668,10 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
     use super::journal_tests::{poll, published};
 
     let layout = test_layout();
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        None,
-    );
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
     let mut stage = StagedCheckpoint::reserved_at(
         &mut possible,
-        checkpoint(2),
+        checkpoint((shard(), SESSION), 2),
         0,
         vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 5],
     );
@@ -697,7 +679,7 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
         for read in [false, true] {
             let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
             let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-            let mut dev = Device::new(&storage, &buffers);
+            let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
             published(&storage, &mut dev, 1..=3);
             let before = submitted(&dev.control, Operation::Write).len()
                 + submitted(&dev.control, Operation::Read).len();
@@ -773,21 +755,17 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
     use super::journal_tests::{poll, published};
 
     let layout = test_layout();
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
-        None,
-    );
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
     let mut stage = StagedCheckpoint::reserved_at(
         &mut possible,
-        checkpoint(2),
+        checkpoint((shard(), SESSION), 2),
         0,
         vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 5],
     );
     for read in [false, true] {
         let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
         let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-        let mut dev = Device::new(&storage, &buffers);
+        let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
         published(&storage, &mut dev, 1..=3);
         if read {
             dev.volume.stage_unit_read(&possible, (0, 0)).unwrap();
@@ -864,7 +842,7 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
     let store = super::super::store::sim::Shared::new();
@@ -1038,11 +1016,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = super::super::volume_fixture::Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        test_layout(),
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
     let slot = stage.slot();
@@ -1205,11 +1179,7 @@ fn a_unit_write_the_device_refuses_as_full_is_refunded_and_charged_once_when_acc
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        test_layout(),
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
     let slot = stage.slot();
@@ -1285,11 +1255,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
         let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
         let mut dev = super::super::volume_fixture::Device::new(&storage, &buffers);
         published(&storage, &mut dev, 1..=3);
-        let mut possible = PossiblyNamed::new(
-            (crate::net::ownership::Shard::new(7).unwrap(), 2),
-            test_layout(),
-            None,
-        );
+        let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
         let entries = fifty();
         let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
         let slot = stage.slot();
@@ -1392,11 +1358,7 @@ fn a_unit_command_with_no_buffer_charges_no_share() {
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = super::super::volume_fixture::Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        test_layout(),
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
     let held: Vec<_> = std::iter::from_fn(|| buffers.acquire(PoolKind::Maintenance).ok()).collect();
@@ -1442,11 +1404,7 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
     let buffers = super::bootstrap_tests::arena_maintaining(1, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
-    let mut possible = PossiblyNamed::new(
-        (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        test_layout(),
-        None,
-    );
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
     let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
     let slot = stage.slot();

@@ -554,6 +554,119 @@ fn a_sigterm_ahead_of_the_attach_makes_no_native_call_and_ends_with_status_2() {
     );
 }
 
+fn holds_sigterm(status: &str, field: &str) -> bool {
+    let set = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap_or_else(|| panic!("a status record holds its {field} line"));
+    u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (libc::SIGTERM - 1)) != 0
+}
+
+fn every_thread_blocks_sigterm() -> bool {
+    let me = std::fs::read_link("/proc/thread-self").unwrap();
+    let me = me.file_name().expect("the thread-self link names its task");
+    let mut read_me = false;
+    for task in std::fs::read_dir("/proc/self/task").unwrap() {
+        let task = task.unwrap();
+        let status = match std::fs::read_to_string(task.path().join("status")) {
+            Ok(status) => status,
+            Err(gone)
+                if gone.kind() == std::io::ErrorKind::NotFound
+                    || gone.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                continue;
+            }
+            Err(error) => panic!("a thread's status: {error}"),
+        };
+        if !holds_sigterm(&status, "SigBlk:") {
+            return false;
+        }
+        read_me |= task.file_name() == me;
+    }
+    read_me
+}
+
+/// `SigtermBlocked::new` blocks SIGTERM on the calling thread and saves its previous signal mask;
+/// the drop sets that mask again, also when the scope unwinds.
+struct SigtermBlocked(
+    MaybeUninit<libc::sigset_t>,
+    std::marker::PhantomData<*const ()>,
+);
+
+impl SigtermBlocked {
+    fn new() -> Self {
+        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one `sigset_t`.
+        let blocked = unsafe {
+            libc::pthread_sigmask(
+                libc::SIG_BLOCK,
+                &crate::net::serving::only(libc::SIGTERM),
+                kept.as_mut_ptr(),
+            )
+        };
+        assert_eq!(blocked, 0);
+        Self(kept, std::marker::PhantomData)
+    }
+}
+
+impl Drop for SigtermBlocked {
+    fn drop(&mut self) {
+        // SAFETY: the storage is the mask `pthread_sigmask` filled, and a null old mask is valid.
+        let restored = unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, self.0.as_ptr(), std::ptr::null_mut())
+        };
+        if !std::thread::panicking() {
+            assert_eq!(restored, 0);
+        }
+    }
+}
+
+#[test]
+fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status_2_and_no_native_call()
+ {
+    let name = "a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status_2_and_no_native_call";
+    let parent = !crate::exact_child::is_child(&format!("soak::acceptance_tests::{name}"));
+    let blocked = parent.then(SigtermBlocked::new);
+    child(name, || {
+        assert!(
+            every_thread_blocks_sigterm(),
+            "the premise: the child started with SIGTERM blocked in every thread"
+        );
+        // SAFETY: `getpid()` identifies the calling process, and `SIGTERM` is a valid signal. Every thread blocks
+        // SIGTERM, so the process-directed signal stays pending.
+        assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+        assert!(
+            holds_sigterm(
+                &std::fs::read_to_string("/proc/self/status").unwrap(),
+                "ShdPnd:"
+            ),
+            "the SIGTERM stands in the process's shared pending set ahead of the install"
+        );
+        let _serving = crate::net::serving::Serving::try_installed().unwrap();
+        assert!(
+            crate::net::serving::Serving::requested(),
+            "the process-pending SIGTERM set the request by the install's return"
+        );
+        assert!(
+            !holds_sigterm(
+                &std::fs::read_to_string("/proc/thread-self/status").unwrap(),
+                "SigBlk:"
+            ),
+            "the live guard opened SIGTERM on the installing thread"
+        );
+        let mut out = Vec::new();
+        let ran = run(0, Live::Recorded, "0000:5c:1a.3", &mut out);
+        assert!(
+            ran.calls.is_empty(),
+            "{:?}; the step printed {}",
+            ran.calls,
+            String::from_utf8_lossy(&out)
+        );
+        stopped_by_the_request(ran, &out);
+    });
+    drop(blocked);
+}
+
 #[test]
 fn a_sigterm_during_a_refused_attach_s_rollback_prints_nothing_and_ends_with_status_2() {
     child(

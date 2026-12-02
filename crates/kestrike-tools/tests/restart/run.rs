@@ -137,7 +137,7 @@ pub(super) struct Removed(pub(super) PathBuf);
 
 impl Removed {
     pub(super) fn new(label: &str) -> Self {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let parent = crate::scratch_support::scratch_root();
         let prefix = format!("kestrike-tools-restart-{label}-");
         Self(make_temp_dir(&prefix, parent).expect("the directory is made"))
     }
