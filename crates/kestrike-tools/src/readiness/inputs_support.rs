@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use super::Context;
 use super::record_support::{CONTEXT, CONTEXT_FILE, context, record};
+use super::{Cited, Context};
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::COMMIT;
@@ -107,28 +107,68 @@ static RECORD: LazyLock<Object> = LazyLock::new(|| {
     members(&record).clone()
 });
 
-fn passing_context() -> Context {
+pub(crate) fn passing_steps() -> &'static Object {
+    members(passing_member("context"))
+}
+
+/// `passing_context` returns the recorded context with each member's passing steps applied:
+/// `files`, `acceptance`, `acceptance_cited`, `catalog`, `fis` and `gamedays`. It panics on a step
+/// member outside those six.
+pub(crate) fn passing_context() -> Context {
     let mut ctx = context(top());
-    let steps = members(passing_member("context"));
-    let step = |name: &str| {
-        steps
-            .get(name)
-            .unwrap_or_else(|| panic!("the passing context's steps hold {name}"))
+    for (name, steps) in passing_steps().iter() {
+        match name.to_str() {
+            Some("files") => apply_to_files(&mut ctx.files, steps),
+            Some("acceptance") => apply(&mut ctx.acceptance, steps),
+            Some("acceptance_cited") => apply_to_cited(&mut ctx.acceptance_cited, steps),
+            Some("catalog") => {
+                let mut catalog = Value::Object(std::mem::take(&mut ctx.catalog));
+                apply(&mut catalog, steps);
+                ctx.catalog = members(&catalog).clone();
+            }
+            Some("fis") => apply(&mut ctx.fis, steps),
+            Some("gamedays") => {
+                let mut gamedays = ctx.gamedays.take().unwrap_or(Value::Null);
+                apply(&mut gamedays, steps);
+                ctx.gamedays = (!matches!(gamedays, Value::Null)).then_some(gamedays);
+            }
+            _ => panic!("the passing context's steps name no member {name:?}"),
+        }
+    }
+    ctx
+}
+
+fn apply_to_cited(cited: &mut Cited, steps: &Value) {
+    let listed =
+        |texts: &BTreeSet<Text>| Value::Array(texts.iter().cloned().map(Value::String).collect());
+    let mut value = Object::new();
+    value.insert("sources", listed(&cited.sources));
+    value.insert("cited", listed(&cited.ids));
+    let mut value = Value::Object(value);
+    apply(&mut value, steps);
+    let value = members(&value);
+    let texts = |key: &str| runbook_ids(value.get(key).expect("the cited index keeps its members"));
+    *cited = Cited {
+        sources: texts("sources"),
+        ids: texts("cited"),
     };
-    let mut files = Object::new();
-    for (key, data) in &ctx.files {
+}
+
+fn apply_to_files(files: &mut [(&'static str, Option<Vec<u8>>)], steps: &Value) {
+    let mut texts = Object::new();
+    for (key, data) in files.iter() {
         let data = data.as_ref().map_or(Value::Null, |data| {
             Value::String(Text::from(
                 String::from_utf8(data.clone()).expect("a pinned file is UTF-8"),
             ))
         });
-        files.insert(*key, data);
+        texts.insert(*key, data);
     }
-    let mut files = Value::Object(files);
-    apply(&mut files, step("files"));
-    let files = members(&files);
-    for (key, data) in &mut ctx.files {
-        *data = match files.get(key) {
+    let mut texts = Value::Object(texts);
+    apply(&mut texts, steps);
+    let texts = members(&texts);
+    for (key, data) in files.iter_mut() {
+        *data = match texts.get(key) {
             Some(Value::Null) => None,
             Some(Value::String(text)) => Some(
                 text.to_str()
@@ -139,13 +179,11 @@ fn passing_context() -> Context {
             other => panic!("a pinned file is a text or null, not {other:?}"),
         };
     }
-    apply(&mut ctx.fis, step("fis"));
-    ctx
 }
 
 /// `arranged` returns the `check_inputs` arguments in order: inputs, record, context, and runbook
-/// ids. Passing steps update `ctx.files` and `ctx.fis`. Row steps update inputs, record, and
-/// `ctx.fis` when their keys are present. `runbook_ids` defaults to the passing ids.
+/// ids. The context is [`passing_context`]. Row steps update inputs, record, and `ctx.fis` when
+/// their keys are present. `runbook_ids` defaults to the passing ids.
 pub(crate) fn arranged(row: &Value) -> (Value, Object, Context, BTreeSet<Text>) {
     let row = members(row);
     let mut inputs = passing_member("inputs").clone();

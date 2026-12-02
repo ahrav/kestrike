@@ -354,6 +354,42 @@ fn null_evidence_reads_as_absent_evidence() {
     assert!(matches!(acceptance_stop(None, &revision), Ok(Some(_))));
 }
 
+/// The test requires `trace-replay` in `acceptance.unrun` for the recorded context only, and each
+/// member whose passing steps are not empty differs from the recorded context while the others
+/// equal it.
+#[test]
+fn the_passing_context_holds_every_passing_step() {
+    use crate::hit_gate::test_support::top;
+    use crate::readiness::inputs_support::{passing_context, passing_steps};
+    use crate::readiness::record_support::context;
+    let (passing, recorded) = (passing_context(), context(top()));
+    let unrun = |ctx: &Context| {
+        members(members(&ctx.acceptance).get("unrun").expect("unrun"))
+            .get("trace-replay")
+            .is_some()
+    };
+    assert!(!unrun(&passing));
+    assert!(unrun(&recorded));
+    let steps = passing_steps();
+    assert_eq!(steps.len(), 6);
+    for (name, steps) in steps.iter() {
+        let stepped = !items(steps).is_empty();
+        let same = match name.to_str().expect("a member name") {
+            "files" => passing.files == recorded.files,
+            "acceptance" => passing.acceptance == recorded.acceptance,
+            "acceptance_cited" => {
+                passing.acceptance_cited.sources == recorded.acceptance_cited.sources
+                    && passing.acceptance_cited.ids == recorded.acceptance_cited.ids
+            }
+            "catalog" => passing.catalog == recorded.catalog,
+            "fis" => passing.fis == recorded.fis,
+            "gamedays" => passing.gamedays == recorded.gamedays,
+            other => panic!("no member {other}"),
+        };
+        assert_eq!(same, !stepped, "{name}");
+    }
+}
+
 #[test]
 fn the_passing_index_holds_the_recorded_runbook_ids() {
     let (_, _, ctx, ids) = arranged(row("the passing inputs"));
