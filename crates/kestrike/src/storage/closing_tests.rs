@@ -1091,6 +1091,15 @@ fn the_attached_pair_reads_and_sets_only_while_live() {
         Err(super::CaptureError::Closed)
     );
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    assert_eq!(storage.attached_pair(), None);
+    assert_eq!(
+        storage.set_attached_pair((shard, 11)),
+        Err(super::CaptureError::Closed)
+    );
+    assert_eq!(
+        storage.set_block_write(atomic),
+        Err(super::CaptureError::Closed)
+    );
 }
 
 /// A busy shard gate during the index stage: the position is not decided,
