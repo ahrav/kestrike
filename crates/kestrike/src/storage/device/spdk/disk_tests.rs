@@ -119,6 +119,8 @@ pub(super) struct Script {
     pub(super) detach: VecDeque<i32>,
     /// The next detach runs the callback before taking its result.
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
+    /// The next connect runs the callback once it has recorded its options, before it answers.
+    connecting: Option<Box<dyn FnOnce()>>,
     /// Raw NVMe status words for the next completions; an empty queue answers success.
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
@@ -432,6 +434,13 @@ pub(super) const ABORTED_BY_REQUEST: u16 = 0x8000 | (0x0007 << 1);
 
 pub(crate) struct Scripted;
 
+impl Scripted {
+    /// `hook` runs on this thread's next scripted connect, before the connect answers.
+    pub(crate) fn on_connect(hook: Box<dyn FnOnce()>) {
+        SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
+    }
+}
+
 // SAFETY: accepted submits queue their callback; completion polls, admin
 // polls, submits, qpair frees and detaches run queued or replayed callbacks
 // with the scripted status on the calling thread. A replayed callback, or a
@@ -485,6 +494,9 @@ unsafe impl Native for Scripted {
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
             script.connected_host_id = Some(opts.host_id);
         });
+        if let Some(connecting) = SCRIPT.with_borrow_mut(|script| script.connecting.take()) {
+            connecting();
+        }
         if SCRIPT.with_borrow(|script| script.controller.is_some()) {
             let connect = CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let address = 0x10_0000 + (connect << 12);
