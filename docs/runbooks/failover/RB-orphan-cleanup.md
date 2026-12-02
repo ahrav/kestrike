@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -133,8 +133,8 @@
   A receipt is pending while its request's generation is above its shard record's and that record states shared
   reach (`Reach::Shared`), and the loop acts on a receipt's created volume only then (`pending` in
   `failover/zone_loop/plan.rs`); at or below that generation the receipt is superseded, and beside a record of
-  single reach the loop acts on no receipt at any generation. A receipt whose shard record the scan does not show
-  counts as pending.
+  single reach the loop plans no replacement from a receipt at any generation, while the status still counts such
+  a receipt by its phase. A receipt whose shard record the scan does not show counts as pending.
 - **Timeout:** none.
 - **Deviation:** by case. A stop is for the volume the case names, unless the case says otherwise.
   - The scan fails, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option
@@ -178,6 +178,12 @@
     volume: `Reconciler::abandon` and the create step (`create_at`) refuse it, `Stale` or under a hold `Held`, and
     it stands until the shard's next replacement starts a receipt over it (`prior` reads a recorded volume that is
     retired as settled).
+  - A candidate that a receipt of a later generation than its shard record records as created, where that record
+    states single reach (`Reach::Instance` or `Reach::Attached`): the receipt is neither pending nor superseded,
+    and no step of the loop settles it. Stop for that volume, leave it and its records as they are, and escalate
+    to `{escalation_owner}` with the receipt, the shard record and the volume record, as
+    [RB-volume-unnamed](RB-volume-unnamed.md) step 1 does. The repeated scan of step 4 and of step 5 stops on the
+    same case.
 - **Retry or reconcile:** reread right before step 4 and right before step 5.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records with their versions.

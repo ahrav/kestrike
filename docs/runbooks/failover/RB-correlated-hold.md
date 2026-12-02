@@ -272,14 +272,17 @@ rehearse the release on a volume whose contents matter.
 ## A volume lost alone
 
 `volume-lost` (page, from the device guide): the loop reads an active volume lost, EC2 state `error` on
-`loss_ticks` (2) complete observations in a row (`failover/zone_loop/evidence.rs`). With no other impaired or lost
+`loss_ticks` (2) complete observations in a row (`failover/zone_loop/evidence.rs`). The row reads
+`RetirementRequested` first where the owner's entry requests retirement, and `LossUnconfirmed` while the zone's
+evidence leaves the loss undecided (`assess` in `failover/zone_loop/plan.rs`). With no other impaired or lost
 volume in the zone, `loss::decide` provisions a replacement for a shard record of shared reach without an
-operator (LOSS-NEEDS-EVIDENCE) and retains every record of single reach: such a shard's row then reads
+operator (LOSS-NEEDS-EVIDENCE) and retains every record of single reach, whatever the other volumes and the
+generation read: such a shard's row then reads
 `Protected`, with a blocker only where the owner's side gives one (`RestartHeld`, `RecordedHolderHold` or
 `DeviceFailureHold`), or `Initial` at `E = 0`, while `volume-lost` keeps counting its volume, so the absence of a loss row does not end the
 incident; escalate to `{escalation_owner}` with the row and the volume. Beside
-another, it holds, and this runbook's step 1 applies. At the last generation a replacement can activate it
-provisions none: the row reads `ReplacementExhausted`, the alarm still counts the volume, and
+another, a record of shared reach holds, and this runbook's step 1 applies. At the last generation a replacement can activate it
+provisions none for such a record: the row reads `ReplacementExhausted`, the alarm still counts the volume, and
 [an exhausted generation](#an-exhausted-generation) applies in place of step A1.
 
 ### Step A1: Watch the replacement
@@ -293,7 +296,8 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
   such volume make the pair plain, and with several the step does not say which volume each shard lost. The step
   acts on no volume, so it needs the shard alone.
 - **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
-  with its `phase`, or `ReplacementHeld` (go to step 1).
+  with its `phase`, or `ReplacementHeld` (go to step 1). A shard of single reach goes from `LossUnconfirmed` to
+  `Protected`, or `Initial` at `E = 0`: escalate as [a volume lost alone](#a-volume-lost-alone) says.
 - **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
 - **Timeout:** `{replacement_wait}`.
