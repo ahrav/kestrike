@@ -4977,44 +4977,29 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
 }
 
 #[test]
-fn a_composition_s_declared_write_range_bounds_its_creates() {
+fn a_format_4_create_is_refused_under_the_declared_write_range() {
     use crate::failover::records::Reach;
-    let record = single_reach(Reach::Instance);
+    use crate::failover::rollout::{Family, FormatSet};
+    let declared = FormatSet::current().versions(Family::ShardRecord).writes;
+    assert_eq!(
+        declared,
+        (2, 3),
+        "premise: the rollout gate declares shard writes 2 to 3"
+    );
+    assert_eq!(
+        declared.1,
+        u32::from(crate::failover::records::SHARD_CREATE_MAX),
+        "the client's create ceiling is the one the rollout gate declares"
+    );
     let store = Shared::new();
     store.schedule(Arm::Unavailable);
-    let mut shipped = client(&store);
     assert_eq!(
-        shipped.create_shard(record).map(drop),
+        client(&store)
+            .create_shard(single_reach(Reach::Instance))
+            .map(drop),
         Err(StoreError::Codec(CodecError::Version)),
         "a format-4 create is refused under the range 2 to 3"
     );
     unused_arm(&store);
-    let store = Shared::new();
-    let mut declared = client(&store)
-        .with_shard_writes(2..=4)
-        .expect("a readable range");
-    assert_eq!(
-        declared.create_shard(record).map(Read::into_value),
-        Ok(record),
-        "a composition that declares 2 to 4 creates a single-reach record"
-    );
-    let store = Shared::new();
-    let mut narrow = client(&store)
-        .with_shard_writes(4..=4)
-        .expect("a readable range");
-    assert_eq!(
-        narrow.create_shard(single_reach(Reach::Shared)).map(drop),
-        Err(StoreError::Codec(CodecError::Version)),
-        "a create below the declared range is refused"
-    );
-    let (high, low) = (3, 2);
-    for range in [1..=3, 2..=5, high..=low] {
-        assert_eq!(
-            client(&Shared::new())
-                .with_shard_writes(range.clone())
-                .map(drop),
-            Err(CodecError::Version),
-            "{range:?}"
-        );
-    }
+    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
 }

@@ -28,7 +28,6 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};
 
 use super::watermark::{Regression, Watermark, WatermarkLog};
@@ -40,8 +39,8 @@ use crate::failover::flip::{
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, SHARD_READS, SHARD_WRITES, ShardRecord,
-    SuccessorRule, TenureBinding, VolumeRecord,
+    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
+    VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -436,7 +435,7 @@ pub trait Tracked: Record + sealed::Sealed {
     }
 
     /// Record kinds can override `creation` to restrict which formats a create writes.
-    fn creation(&self, key: &Key, _writes: &RangeInclusive<u16>) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
@@ -491,11 +490,11 @@ impl Tracked for ShardRecord {
         }
     }
 
-    /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable_within`] rejects the
+    /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
     /// record.
-    fn creation(&self, key: &Key, writes: &RangeInclusive<u16>) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
-        match self.creatable_within(writes) {
+        match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
         }
@@ -625,7 +624,6 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    shard_writes: RangeInclusive<u16>,
 }
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
@@ -645,25 +643,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            shard_writes: SHARD_WRITES,
-        })
-    }
-
-    /// The client with `writes` as the shard formats its creates write, in place of the shipped range 2 to 3.
-    ///
-    /// # Errors
-    ///
-    /// [`CodecError::Version`] for a range that is empty or reaches outside the formats this build reads.
-    pub fn with_shard_writes(self, writes: RangeInclusive<u16>) -> Result<Self, CodecError> {
-        if writes.is_empty()
-            || !SHARD_READS.contains(writes.start())
-            || !SHARD_READS.contains(writes.end())
-        {
-            return Err(CodecError::Version);
-        }
-        Ok(Self {
-            shard_writes: writes,
-            ..self
         })
     }
 
@@ -807,9 +786,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = value
-            .creation(&key, &self.shard_writes)
-            .map_err(StoreError::Codec)?;
+        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -834,7 +811,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         self.namespaced(&record)?;
         record
-            .creation(&Key::Shard(record.shard), &self.shard_writes)
+            .creation(&Key::Shard(record.shard))
             .map_err(StoreError::Codec)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
