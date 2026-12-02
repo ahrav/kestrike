@@ -1,5 +1,6 @@
 //! The rules that hold the failover readiness record to its pins, class rows, items, floors, launch plan, game-day catalog and runbook index.
 
+mod checkout;
 mod citations;
 mod classes;
 mod committed;
@@ -8,21 +9,26 @@ mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
 mod effect;
+mod entry;
+mod fis_grade;
 mod gamedays;
 mod inputs;
 #[cfg(test)]
 pub(crate) mod inputs_support;
 mod items;
 mod marks;
+mod pin;
 mod reads;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
 mod rerun;
+mod runbooks;
 mod scan;
 mod sections;
 mod sources;
 
+pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
     source_files,
@@ -37,6 +43,8 @@ pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
     readings, routed, shown, stated_effect, unlived,
 };
+pub use entry::{check_entry, check_rehearsal, read_index};
+pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
@@ -48,6 +56,7 @@ pub use items::{check_item, check_items, check_launch, item_source};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
+pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
@@ -62,6 +71,7 @@ pub use record::{
     pin_digests, runbook_slug, same_person,
 };
 pub use rerun::{ended, judged_record, rerun};
+pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
