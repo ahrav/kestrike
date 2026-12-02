@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -122,9 +122,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   that a shard record names active stops the return before step 3, before the first batch and in each repetition,
   whatever its shard's row reads. The row gives the way on: a row in another state than the six by the list
   below, as `VolumeImpaired` to [an impaired volume](RB-hold-device.md#an-impaired-volume) and
-  `RetirementRequested` to [RB-retirement](RB-retirement.md); a row that reads `Protected` or `Initial` to
-  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies to a record of
-  `Instance` or `Attached` reach. The active volume of a record of `Attached` reach that the full listing leaves
+  `RetirementRequested` to [RB-retirement](RB-retirement.md); every other row, as `Protected`, `Initial`,
+  `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or `OwnerUnknown`, to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the volume, whose escalation
+  applies to a record of `Instance` or `Attached` reach. The active volume of a record of `Attached` reach that the full listing leaves
   out, or whose status check is missing or reads `insufficient-data`, stops the return the same way and by the
   same routes: the loop gives such a volume no health value (`volume_health` in
   `failover/zone_loop/evidence.rs`), so no row and no count shows it. A listing that fails or is cut short, the

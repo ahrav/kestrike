@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -305,16 +305,21 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
 - **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record, and the
   command that decodes a record reads `TBD - BLOCKS EXECUTION`
   ([reading a store record](README.md#reading-a-store-record)); a `Replacing` row's `volume` names the
-  replacement. So the zone's volumes in state `error`, listed in step 1, are read as a set: one such row and one
-  such volume make the pair plain, and with several the step does not say which volume each shard lost. The step
+  replacement. So the zone's volumes in state `error`, listed in step 1, are read as a set, and the set does not
+  say which volume each shard lost. One such row beside one such volume is a pair only where the row's shard
+  record names that volume active or spare; the row can belong to another shard. While that match is unread, say
+  so in the record and take the volume by the order of
+  [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series): the row's procedure first,
+  the volume as unmatched second. The step
   acts on no volume, so it needs the shard alone.
 - **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
   with its `phase`, or `ReplacementHeld` (go to step 1). A shard of single reach goes from `LossUnconfirmed` to
   `Protected`, or `Initial` at `E = 0`, behind a confirmed loss, which the decision retains, and behind a volume
   that reads healthy again, and the row does not tell the two apart. List the zone's volumes again as step 1
   does: with a volume still in state `error`, escalate as [a volume lost alone](#a-volume-lost-alone) says; with
-  none, and the status checks of the zone's volumes reading `ok`, record that the volume returned, and the page
-  ends by [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series).
+  none, take both listings to
+  [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series), which records the end or
+  keeps the page open for a volume the full listing no longer shows or whose status reads no value.
 - **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
 - **Timeout:** `{replacement_wait}`.
