@@ -6393,3 +6393,80 @@ fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_commit
         assert_eq!(broken(end), (report.clone(), code), "{end:?}");
     }
 }
+
+/// The check requires `files` to list `leaf.rs` when a bare declaration inside an inline module of
+/// `scope_parent/mod.rs` loads it, even if a test-only path attribute in the root names it too. With
+/// only the test-only declaration, the check exits 0 and lists the file as excluded.
+#[test]
+fn a_file_an_inline_module_of_a_module_file_above_declares_is_production() {
+    let parent = "crates/kestrike/src/scope_parent/mod.rs";
+    let leaf = "crates/kestrike/src/scope_parent/ab/leaf.rs";
+    let root = format!(
+        "{}mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n",
+        committed(TREE)
+    );
+    let plants = |held: &str| vec![(TREE, text(root.clone())), (parent, text(held.to_owned()))];
+    let scratch = planted_package(&[leaf], None);
+    let report = refused_at(
+        &root_of(&scratch),
+        plants("mod ab { mod leaf; }\n"),
+        "scope file",
+        &lacks(leaf),
+    );
+    assert_eq!(messages_of(&report, "scope file"), [lacks(leaf)]);
+    let (report, code) = checked_at(&root_of(&scratch), plants("// no declaration\n"), EXTERNAL);
+    assert_eq!(
+        (code, member(&report, "refusals")),
+        (0, &Value::Array(Vec::new())),
+        "{report:?}"
+    );
+    assert_eq!(*member(&report, "excluded"), names(&[leaf, STEPS]));
+}
+
+/// The check requires `files` to list `real.rs` when a live path attribute reaches it through
+/// `alias.rs`, even if a test-only attribute names `real.rs` directly. With only the test-only
+/// attribute, the check exits 0 and lists the file as excluded.
+#[test]
+fn a_file_a_live_path_attribute_reaches_through_a_link_is_production() {
+    let real = "crates/kestrike/src/storage/real.rs";
+    let scratch = planted_package(&[real], None);
+    let storage = root_of(&scratch).join("crates/kestrike/src/storage");
+    fs::create_dir_all(&storage).expect("the crate directory is made");
+    create(&storage.join("real.rs"), "// real\n");
+    std::os::unix::fs::symlink("real.rs", storage.join("alias.rs")).expect("the link is made");
+    let tested = "#[cfg(test)]\n#[path = \"real.rs\"]\nmod helper;\n";
+    let plants = |live: &str| {
+        vec![(
+            STORAGE,
+            text(format!("{}{live}{tested}", committed(STORAGE))),
+        )]
+    };
+    let linked = plants("#[path = \"alias.rs\"]\nmod alias;\n");
+    let report = refused_at(&root_of(&scratch), linked, "scope file", &lacks(real));
+    assert_eq!(messages_of(&report, "scope file"), [lacks(real)]);
+    let (report, code) = checked_at(&root_of(&scratch), plants(""), EXTERNAL);
+    assert_eq!(
+        (code, member(&report, "refusals")),
+        (0, &Value::Array(Vec::new())),
+        "{report:?}"
+    );
+    assert_eq!(*member(&report, "excluded"), names(&[STEPS, real]));
+}
+
+/// The check exits 1 with a `reference` refusal when a loom test's module path traverses
+/// `missing/..` and `storage/missing` does not exist. With `../storage`, whose `..` cancels the
+/// directory `storage`, the check exits 0.
+#[test]
+fn a_model_source_behind_a_parent_step_across_no_directory_cannot_be_read() {
+    let moved = |target: &str| {
+        let attribute = format!("\n#[path = \"{target}\"]\nmod fill_model;\n");
+        with_source(STORAGE, "\nmod fill_model;\n", &attribute)
+    };
+    let report = refused(
+        moved("missing/../fill_model.rs"),
+        "reference",
+        &format!("no model source of {FILL_MODEL}two_owners_on_one_key_and_a_servicer can be read"),
+    );
+    assert_eq!(messages_of(&report, "scope file"), Vec::<String>::new());
+    accepted(moved("../storage/fill_model.rs"));
+}

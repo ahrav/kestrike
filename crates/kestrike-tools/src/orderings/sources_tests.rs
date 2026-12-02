@@ -62,7 +62,9 @@ pub(crate) fn top() -> PathBuf {
 }
 
 pub(crate) fn committed(path: &str) -> String {
-    read_decoded(&top(), path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    read_decoded(&top(), path)
+        .unwrap_or_else(|error| panic!("{path}: {error}"))
+        .replace("\r\n", "\n")
 }
 
 /// The committed text of `path` with its one `old` replaced by `new`.
@@ -5228,7 +5230,6 @@ fn the_lookup_counts_each_place_of_a_module() {
     assert_eq!(found, Ok(Some(model.to_owned())));
     assert!(asked.iter().any(|path| path == model), "{asked:?}");
     let (_scratch, root, crate_dir) = scratch_crate("sources-climbing");
-    fs::create_dir(crate_dir.join("group")).expect("the directory is made");
     written(&root, &[("model.rs", "")]);
     let climbing = |steps: usize| {
         let target = format!("{}model.rs", "../".repeat(steps));
@@ -5240,17 +5241,24 @@ fn the_lookup_counts_each_place_of_a_module() {
             .map_err(|unread| unread.to_string());
         (target, found, asked.take())
     };
+    let leaves = |target: &str| {
+        Err(format!(
+            "{TREE}:1: the target ../model.rs of the path attribute '{target}' holds a .. component"
+        ))
+    };
+    let (_, found, asked) = climbing(4);
+    assert_eq!(found, Ok(None), "no directory stands at group");
+    assert_eq!(asked, [TREE, LIB]);
+    let (target, found, asked) = climbing(5);
+    assert_eq!(found, leaves(&target), "no directory stands at group");
+    assert_eq!(asked, [TREE, LIB]);
+    fs::create_dir(crate_dir.join("group")).expect("the directory is made");
     let (target, found, asked) = climbing(4);
     let inside = format!("crates/kestrike/src/group/{target}");
     assert_eq!(found, Ok(Some(inside)));
     assert!(asked.iter().any(|path| path == "model.rs"), "{asked:?}");
     let (target, found, asked) = climbing(5);
-    assert_eq!(
-        found,
-        Err(format!(
-            "{TREE}:1: the target ../model.rs of the path attribute '{target}' holds a .. component"
-        ))
-    );
+    assert_eq!(found, leaves(&target));
     assert_eq!(asked, [TREE, LIB]);
 }
 
@@ -7202,7 +7210,8 @@ fn a_path_attribute_that_names_a_link_declares_the_file_the_link_leads_to() {
     let bare = "#[cfg(test)]\nmod real {\n    mod target;\n}\n";
     let live = "#[path = \"alias.rs\"]\nmod live;\n";
     let one: &[(&str, &str)] = &[("alias.rs", "real/target.rs")];
-    let rows: [(&str, String, &[(&str, &str)], bool); 8] = [
+    type Row<'r> = (&'r str, String, &'r [(&'r str, &'r str)], bool);
+    let rows: [Row<'_>; 8] = [
         ("the link alone", live.to_owned(), one, true),
         (
             "the link beside a test-only path attribute",
@@ -7361,4 +7370,194 @@ fn path_in_the_predicate_of_a_cfg_attr_is_a_configuration_option() {
         standing(include, vec![(STORAGE, text(declared))]),
         ((true, false), vec![])
     );
+}
+
+/// The classification refuses a root file, a module file or a path holder that holds a lone `\r`
+/// at the line of that `\r`, ahead of the token reader's own refusal, where it reads the file's
+/// tokens. Each row holds a label, the included file, the crate's files with `\r` at the line end
+/// under test, and the `(production, excluded, refusals)` for `\r` and for `\n` or `\r\n`.
+#[test]
+fn the_classification_refuses_a_lone_carriage_return_where_it_reads_tokens() {
+    let held = "crates/kestrike/src/held.rs";
+    let below = "crates/kestrike/src/sub/held.rs";
+    let holder = "crates/kestrike/src/other/h.rs";
+    let nbsp = "fn f() {\u{a0}}\n";
+    let reason = rust_tokens::read(nbsp)
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    let lone = |file: &str, line: usize| vec![format!("{file}:{line}: {LONE}")];
+    let elsewhere = format!(
+        "{held} is declared only by a path attribute outside its module files and the crate root, in \
+         a file whose place in the crate the scope rule does not read"
+    );
+    let decoy = "// a\rb\n#[path = \"../held.rs\"]\nmod decoy;\n";
+    let lender = format!("// a\rb\n#[path = \"junk.rs\"]\nmod junk;\n{nbsp}");
+    let production = |file: &str, refusals: Vec<String>| (vec![file.to_owned()], vec![], refusals);
+    type Outcome = (Vec<String>, Vec<String>, Vec<String>);
+    type Row<'r> = (&'r str, &'r str, Vec<(&'r str, String)>, Outcome, Outcome);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "the root module file",
+            held,
+            vec![("mod.rs", "// a\rb\nmod held;\n".to_owned())],
+            (vec![], vec![], lone(TREE, 1)),
+            production(held, vec![]),
+        ),
+        (
+            "the root wrapper",
+            held,
+            vec![
+                ("mod.rs", "mod held;\n".to_owned()),
+                ("lib.rs", format!("{SPLICE}// a\rb\n")),
+            ],
+            production(held, lone(LIB, 2)),
+            production(held, vec![]),
+        ),
+        (
+            "a path holder the classification parses",
+            held,
+            vec![("mod.rs", String::new()), ("other/h.rs", decoy.to_owned())],
+            (vec![], vec![], lone(holder, 1)),
+            (vec![], vec![], vec![elsewhere.clone()]),
+        ),
+        (
+            "a path holder the classification parses, with a token the reader refuses",
+            held,
+            vec![
+                ("mod.rs", String::new()),
+                ("other/h.rs", format!("{decoy}{nbsp}")),
+            ],
+            (vec![], vec![], lone(holder, 1)),
+            (vec![], vec![], vec![format!("{holder}:5: {reason}")]),
+        ),
+        (
+            "a module file with a token the reader refuses",
+            below,
+            vec![
+                ("mod.rs", "mod sub;\n".to_owned()),
+                ("sub/mod.rs", format!("// a\rb\nmod held;\n{nbsp}")),
+            ],
+            (vec![], vec![], lone("crates/kestrike/src/sub/mod.rs", 1)),
+            (
+                vec![],
+                vec![],
+                vec![format!("crates/kestrike/src/sub/mod.rs:4: {reason}")],
+            ),
+        ),
+        (
+            "a path holder that lends a name, with a token the reader refuses",
+            held,
+            vec![
+                ("mod.rs", "mod held;\n".to_owned()),
+                ("junk.rs", String::new()),
+                ("other/h.rs", lender.clone()),
+            ],
+            production(held, lone(holder, 1)),
+            production(held, vec![format!("{holder}:5: {reason}")]),
+        ),
+    ];
+    for (label, included, files, returned, fed) in rows {
+        for (end, expected) in [("\r", &returned), ("\n", &fed), ("\r\n", &fed)] {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-lone-classified");
+            for (path, text) in &files {
+                written(&crate_dir, &[(path, &text.replace('\r', end))]);
+            }
+            written(&crate_dir, &[("held.rs", ""), ("sub/held.rs", "")]);
+            assert_eq!(&classified(&root, included), expected, "{label}: {end:?}");
+        }
+    }
+}
+
+/// A path attribute whose literal holds `\n` or `\r\n` loads the file named with `\n`, which is
+/// production. If the literal contains a lone `\r`, the classifier refuses the module file at that
+/// line.
+#[test]
+fn a_path_literal_split_by_a_line_end_loads_the_file_its_bytes_name() {
+    let split = "crates/kestrike/src/held\n.rs";
+    for (end, expected) in [
+        ("\n", (vec![split.to_owned()], vec![], vec![])),
+        ("\r\n", (vec![split.to_owned()], vec![], vec![])),
+        ("\r", (vec![], vec![], vec![format!("{TREE}:1: {LONE}")])),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-split-literal");
+        let module = format!("#[path = \"held{end}.rs\"]\nmod held;\n");
+        written(&crate_dir, &[("mod.rs", &module), ("held\n.rs", "")]);
+        assert_eq!(classified(&root, split), expected, "{end:?}");
+    }
+}
+
+/// The search for path holders lists `split.rs`, whose `cfg_attr` holds `\n`, `\r\n` or a lone `\r`
+/// between `path` and `=`, and passes over `plain.rs`, which holds `path =` behind the same line
+/// end in a line comment. For a source with a non-UTF-8 filename, the result depends on its
+/// contents: with the text of `plain.rs` the search lists `split.rs` alone, and with the text of
+/// `split.rs` it returns an error of kind `InvalidData`.
+#[test]
+fn the_search_for_path_holders_reads_an_attribute_across_each_line_end() {
+    use std::os::unix::ffi::OsStrExt;
+    let split = format!("{}/split.rs", super::CRATE);
+    for end in ["\n", "\r\n", "\r"] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-holder-line-end");
+        let attribute = format!("#[cfg_attr(loom, path{end}= \"x.rs\")]\nmod x;\n");
+        let plain = format!("mod plain;{end}// path = \"x.rs\"\n");
+        written(
+            &crate_dir,
+            &[("split.rs", &attribute), ("plain.rs", &plain)],
+        );
+        let read = |path: &str| read_decoded(&root, path);
+        let holders = |unnamed: Option<&str>| {
+            let file = crate_dir.join(std::ffi::OsStr::from_bytes(b"\xff.rs"));
+            match unnamed {
+                Some(text) => fs::write(&file, text).expect("the source is written"),
+                None => fs::remove_file(&file).expect("the source is removed"),
+            }
+            super::path_holders(&root, &read).map_err(|error| error.kind())
+        };
+        assert_eq!(holders(Some(&plain)), Ok(vec![split.clone()]), "{end:?}");
+        assert_eq!(
+            holders(Some(&attribute)),
+            Err(io::ErrorKind::InvalidData),
+            "{end:?}"
+        );
+        assert_eq!(holders(None), Ok(vec![split.clone()]), "{end:?}");
+    }
+}
+
+/// The search reads at most `2 * text.len()` bytes behind the `cfg_attr` heads of a text, with and
+/// without the predicates passed over: each row repeats one head 4,000 times, and the last holds
+/// one `path =` before the one `]`, which the first head takes as its attribute.
+#[test]
+fn the_search_for_path_attributes_reads_a_bounded_count_of_bytes() {
+    let heads = 4_000;
+    let nested = format!("{} path = \"x\"]", "#[cfg_attr(a, ".repeat(heads));
+    let rows = [
+        (
+            "heads that no bracket closes",
+            "#[cfg_attr(".repeat(heads),
+            0,
+        ),
+        (
+            "heads that no bracket closes behind a lone carriage return",
+            format!("// a\rb\n{}", "#[cfg_attr(loom, ".repeat(heads)),
+            0,
+        ),
+        (
+            "heads before one distant bracket",
+            format!("{}]", "#[cfg_attr(any(a, b), c ".repeat(heads)),
+            0,
+        ),
+        ("heads before one path and one bracket", nested, 1),
+    ];
+    for (label, text, attributes) in rows {
+        for predicates in [false, true] {
+            let (found, read) = super::scanned(&text, predicates);
+            assert_eq!(found.len(), attributes, "{label}, predicates {predicates}");
+            assert!(
+                read <= 2 * text.len(),
+                "{label}, predicates {predicates}: {read} bytes read of {}",
+                text.len()
+            );
+        }
+        assert_eq!(super::path_attributes(&text).len(), attributes, "{label}");
+    }
 }

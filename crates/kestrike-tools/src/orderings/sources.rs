@@ -9,7 +9,10 @@
 //! directory its module file's declarations load from: the crate's source directory for a root, `D` for
 //! `D/mod.rs` and for the sibling `D.rs`, and its own directory for a file a path attribute loads. A
 //! `#[path = "..."]` on a `mod` item loads that path from the module file's own directory, and inside
-//! inline `mod` blocks both load from the declaring directory extended by the blocks' names. A path
+//! inline `mod` blocks both load from the declaring directory extended by the blocks' names. A bare
+//! declaration inside inline modules loads its file from a directory above the file's own, so the
+//! classifier searches the module files that load from each such directory until it finds a
+//! production standing. A path
 //! attribute counts in a root, in a module file whose bare declarations load from the included file's
 //! directory, and nowhere else. Among a macro's tokens a path attribute or a `mod` keyword loads
 //! nothing and is refused.
@@ -17,7 +20,11 @@
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. A path attribute's target
 //! names its file by the place its walk reaches, each link followed before the `..` after it, as the
-//! compiler opens the target.
+//! compiler opens the target where the entry before each `..` is a directory once its links are
+//! followed. Where that entry is missing, a regular file or a link to either, the compiler opens no
+//! file: the lookup returns no model source and the classifier finds no declaration. For the
+//! classification a path attribute also declares the file that a link at the target's own name
+//! leads to.
 //! Paths sort component by component, and the include defects by their file's path as text. A
 //! refusal is the catalog check's `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
 //! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share. A
@@ -27,8 +34,9 @@
 //! Each function trusts the directories its caller names, the kernel package, the checkout root and
 //! the crate tree. A source it reads stands under the checkout root: [`kernel_texts`], the walk of the
 //! crate's path holders and the declared package ask [`crate::paths::within`] or
-//! [`crate::paths::confined`] before a read, and the model source lookup and the classification ask
-//! [`confined_text`] before each read through their [`Reader`]. Build state under a `target` component
+//! [`crate::paths::confined`] before a read, the classification asks [`crate::paths::confined`] before
+//! each read through its [`Reader`], and the model source lookup asks
+//! [`confined_text`] before each read through its own. Build state under a `target` component
 //! of the kernel package is set aside and neither read nor held to the root. A [`Reader`] that itself
 //! refuses a path outside the checkout gives the error of [`Outside::into_error`], which no function
 //! here reads as a missing file.
@@ -2223,7 +2231,8 @@ impl Classifier<'_> {
 /// `package_walk` lists the sources that the scope rule classifies. The path holders are the crate
 /// sources under `tree` whose text holds a path attribute. Each crate source is listed under `tree`
 /// and read through `read` by its path relative to `tree`, and each module file is read through
-/// `read`, both where [`confined_text`] finds the path under `root`. When a crate source's path
+/// `read`, both where [`confined`] finds the path under `root` and with the line ends `read` returns:
+/// the classifier reads each `\r\n` as `\n` itself. When a crate source's path
 /// contains invalid UTF-8, the scan reads the file directly under `tree`. A source of the package
 /// that resolves inside it is passed over, one outside `root` is refused, and each other is
 /// production, excluded, refused as declared only by a path attribute elsewhere, refused as declared
@@ -2232,7 +2241,11 @@ impl Classifier<'_> {
 /// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
 /// source as having no path attributes. A read refused as outside the checkout ends the
 /// classification at once, as does a crate source, a module file or a holder that leaves `tree` or
-/// the checkout through a link. Where the classification reads the tokens of a root, a module file or
+/// the checkout through a link. One read is exempt: a candidate module file that path holders alone
+/// name is read before its holders are vouched for, and where the token reader refuses each of
+/// them, or each holds a lone `\r`, the classifier passes over the candidate with the result of its
+/// read, a refusal as outside the checkout included. Where the classification reads the tokens of a
+/// root, a module file or
 /// a path holder that holds a lone `\r`, it refuses that file with the line of the `\r`.
 ///
 /// # Errors
@@ -2241,8 +2254,8 @@ impl Classifier<'_> {
 /// for a source, the package or `root`, an error of kind [`io::ErrorKind::InvalidData`] for a path that is no
 /// UTF-8, an error for an included file at the top of the checkout whose standing depends on a
 /// sibling named after the top's own empty name, and the error of [`Outside::into_error`] for the first
-/// source outside the checkout, including any crate source that [`confined_text`] or `read` refuses
-/// as outside.
+/// source outside the checkout, including any crate source that [`confined`] or `read` refuses
+/// as outside, the exempt candidate above aside.
 pub fn scope_files(
     package: &Path,
     root: &Path,

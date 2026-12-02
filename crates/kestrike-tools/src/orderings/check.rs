@@ -1339,7 +1339,9 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
 /// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a
 /// scoped file, a root file, a module file, a path holder or a model source whose tokens it reads and
-/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading. A kernel
+/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading of its
+/// tokens. The search for path holders reads each crate source's text with the line ends `read`
+/// returns. A kernel
 /// source that the token reader accepts and that holds a lone `\r` draws the same refusal; the token
 /// comparison reads a kernel source's `\r\n` as it stands and the include scan reads it as `\n`.
 ///

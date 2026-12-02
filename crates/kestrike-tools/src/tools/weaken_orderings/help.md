@@ -284,8 +284,11 @@ source, returned with its declarations unread. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
 one loads from. Each link is followed before
-the `..` after it, as the compiler opens the path, and the module's
-children load beside that path. The
+the `..` after it, as the compiler opens the path where each component
+that a `..` cancels is a directory once its links are followed, and the
+module's children load beside that path. Where a `..` follows a missing
+component, a regular file, a dangling link or a link to a file, the
+compiler opens no file and the module has no model source. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
@@ -301,8 +304,17 @@ source directory for a root, `D` for `D/mod.rs`, `D` for the sibling
 `D.rs` that a bare `mod D;` loads, and its own directory for a file a path
 attribute loads. A `#[path = "..."]` on a `mod` item loads that path from
 the module file's own directory, each link followed before the `..` after
-it. Inside inline `mod` blocks both load from
-the declaring directory extended by the blocks' names. A module file's
+it, and loads nothing where a `..` follows a component that is no
+directory once its links are followed. A path attribute that names a
+link loads the file the link leads to, and the module's children load
+beside the link's name. Inside inline `mod` blocks both load from
+the declaring directory extended by the blocks' names. Such a
+declaration can stand in a module file of any directory above the
+included file's own: the module files that load from the file's
+directory, the roots and the path holders are read first, and until they
+give a production standing the module files that load from each
+directory above it, up to the crate's source directory, are read for a
+bare declaration inside inline modules. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
@@ -314,7 +326,10 @@ are those whose committed text holds one. A module file of the
 directory that the token reader refuses names no file to search; a path
 holder is read by the token reader where one of its names leads to a
 file the classification reads or to one outside the checkout, and a
-holder it refuses there names nothing. The file is production when a
+holder it refuses there names nothing. A carriage return with no line
+feed behind it stands for the token reader's refusal in both: such a
+module file names no file to search, and such a holder names nothing.
+The file is production when a
 chain of live declarations from a root loads it, and excluded when every
 chain that loads it passes a test-only item. Declarations are read from
 a module file's tokens as the compiler's lexer yields them: outer
@@ -325,7 +340,12 @@ inside blocks of code as well, and never among an attribute's arguments.
 A path attribute of a `mod name;` is `path = "..."` with a cooked or raw
 string literal that carries no suffix, or such an item behind the first
 comma of `cfg_attr`, at any depth of `cfg_attr`; `path` and `cfg_attr`
-may be raw identifiers. A cooked target with a backslash is refused as an
+may be raw identifiers. A `path` before the first comma of a `cfg_attr`
+stands in its predicate and is a configuration option: the declaration
+under it is a bare one. The classification reads the predicate of the
+outermost `cfg_attr` so, and refuses a module file that holds `path`
+and `=` in the predicate of a `cfg_attr` inside another. A cooked target
+with a backslash is refused as an
 escape. A `mod name;` that a direct
 path attribute names loads no bare file; one whose path attributes all
 stand under `cfg_attr` loads its bare file as well. For the
