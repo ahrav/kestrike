@@ -481,8 +481,12 @@ fn a_pin_held_twice_in_the_files_is_a_fault_beside_a_pin_held_once() {
     let mut ctx = context(row, Path::new("."));
     assert_eq!(check_alarms(&ctx), Ok(None));
     ctx.files.push(("alarms_sha256", None));
-    let got = check_alarms(&ctx).map_err(|refusal| refusal.kind());
-    assert_eq!(got, Err(Kind::Fault));
+    let refusal = check_alarms(&ctx).expect_err("a pin held twice");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(
+        refusal.sentence().contains(&Text::from("alarms_sha256")),
+        "{refusal:?}"
+    );
 }
 
 #[test]
@@ -760,7 +764,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 435);
+    assert_eq!(rows.len(), 437);
     assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 5);
 }
 
@@ -768,7 +772,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 151);
+    assert_eq!(held.len(), 153);
     checked(&held);
 }
 
@@ -785,7 +789,7 @@ fn each_row_holds_another_outcome_than_its_control() {
         assert_ne!(row.result, named(&rows, pair).result, "{}", row.name);
         pairs += 1;
     }
-    assert_eq!(pairs, 113);
+    assert_eq!(pairs, 115);
 }
 
 const SITES: [(&str, &str); 7] = [
