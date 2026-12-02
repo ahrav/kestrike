@@ -511,10 +511,7 @@ fn formatted() -> (Media, FormatId) {
 
 fn cut_with(own: &Media, substituted: Option<Media>) -> Media {
     let device = media(MEDIA);
-    substitute(&device, own);
-    if let Some(with) = substituted {
-        substitute(&device, &with);
-    }
+    substitute(&device, substituted.as_ref().unwrap_or(own));
     device
 }
 
