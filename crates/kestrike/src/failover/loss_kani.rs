@@ -35,16 +35,17 @@ mod verification {
         Decision, Evidence, Health, Phase, Receipt, Request, decide, single_reach,
     };
     use super::super::records::{
-        Label, LabelState, Layout, Reach, Record, ShardRecord, SuccessorRule, TenureBinding,
-        VolumeId,
+        CreationSource, Label, LabelState, Layout, Lineage, Reach, Record, ShardRecord,
+        SuccessorRule, TenureBinding, VolumeId, VolumeRecord, VolumeState,
     };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
         binding_of_either_instance, generation, namespace, shard, shard_record, target, volume,
     };
     use super::super::zone_loop::evidence::{InstanceState, VolumeJudgement};
+    use super::super::zone_loop::observe::ShardRecords;
     use crate::net::ownership::ShardGeneration;
-    use crate::storage::{FormatId, MetadataOutcome};
+    use crate::storage::{FormatId, GateRefusal, LoadRefusal, MetadataOutcome, Slot};
 
     fn health() -> Health {
         let health = match kani::any::<u8>() % 3 {
@@ -130,7 +131,75 @@ mod verification {
         }
     }
 
-    fn evidence(record: &ShardRecord) -> (Made, Evidence) {
+    fn outcome() -> MetadataOutcome {
+        let slot = if kani::any() { Slot::A } else { Slot::B };
+        let version: u16 = kani::any();
+        match kani::any::<u8>() % 16 {
+            0 => MetadataOutcome::Bootstrapping,
+            1 => MetadataOutcome::Unformatted,
+            2 => MetadataOutcome::Open,
+            3 => MetadataOutcome::SlotUnreadable { slot },
+            4 => MetadataOutcome::Unsupported { slot, version },
+            5 => MetadataOutcome::FormatMismatch,
+            6 => MetadataOutcome::TiedRoots,
+            7 => MetadataOutcome::StaleSession,
+            8 => MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            9 => MetadataOutcome::EntropyUnavailable,
+            10 => MetadataOutcome::MetadataFailed,
+            11 => MetadataOutcome::Collided,
+            12 => MetadataOutcome::ForeignFormat { slot, version },
+            13 => MetadataOutcome::Unloadable(LoadRefusal::Memory),
+            14 => MetadataOutcome::OtherDevice,
+            _ => MetadataOutcome::BlankDevice,
+        }
+    }
+
+    fn judged() -> VolumeJudgement {
+        VolumeJudgement {
+            health: if kani::any() { Some(health()) } else { None },
+            others: kani::any(),
+            complete: kani::any(),
+            streak: kani::any(),
+            confirmed: kani::any(),
+        }
+    }
+
+    fn observed(record: &ShardRecord, lost: VolumeId, judgement: VolumeJudgement) -> ShardRecords {
+        let layout = Layout {
+            units: 0,
+            slots: 0,
+            slot_units: 0,
+            entries: 0,
+        };
+        ShardRecords {
+            record: ShardRecord {
+                active: lost,
+                ..*record
+            },
+            active: VolumeRecord {
+                volume: lost,
+                state: VolumeState::Active,
+                source: CreationSource::Provisioned,
+                lineage: Lineage::None,
+                modification: None,
+                layout,
+                next: 0,
+                forced: false,
+                fence: 0,
+                pairs: Vec::new(),
+                events: Vec::new(),
+                shard: None,
+            },
+            spare: None,
+            receipt: None,
+            replacement: None,
+            entries: Vec::new(),
+            held: false,
+            judgement,
+        }
+    }
+
+    fn evidence(record: &ShardRecord) -> Option<(Made, Evidence)> {
         match kani::any::<u8>() % 3 {
             0 => {
                 let label = match kani::any::<u8>() % 3 {
@@ -150,13 +219,15 @@ mod verification {
                 } else {
                     target()
                 };
-                let outcome = if kani::any() {
-                    MetadataOutcome::OtherDevice
-                } else {
-                    MetadataOutcome::BlankDevice
-                };
+                let outcome = outcome();
                 let made = Evidence::opened(outcome, label, tenure);
-                (Made::Opened(label, tenure), made.unwrap())
+                let loss = matches!(
+                    outcome,
+                    MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+                );
+                assert_eq!(made.is_some(), loss);
+                kani::cover!(outcome == MetadataOutcome::FormatMismatch && made.is_none());
+                made.map(|made| (Made::Opened(label, tenure), made))
             }
             1 => {
                 let binding = match record.binding {
@@ -164,24 +235,24 @@ mod verification {
                     _ => binding_of_either_instance(),
                 };
                 let state = instance_state();
-                (
+                Some((
                     Made::Instance(binding, state),
                     Evidence::instance(binding, state),
-                )
+                ))
             }
             _ => {
                 let lost = if kani::any() { record.active } else { volume() };
-                let judged = VolumeJudgement {
-                    health: Some(Health::Lost),
-                    others: kani::any(),
-                    complete: true,
-                    streak: kani::any(),
-                    confirmed: kani::any(),
-                };
+                let judged = judged();
                 let ticks: u32 = kani::any();
-                kani::assume(judged.streak >= ticks && judged.streak >= 2);
-                let made = Evidence::volume(lost, &judged, ticks, 0);
-                (Made::Volume(lost, judged.others), made.unwrap())
+                let unread: usize = kani::any();
+                let made = Evidence::volume(&observed(record, lost, judged), ticks, unread);
+                let run = judged.streak >= ticks && judged.streak >= 2;
+                let whole = judged.health == Some(Health::Lost) && judged.complete;
+                assert_eq!(made.is_some(), whole && run && unread == 0);
+                kani::cover!(whole && run && unread != 0);
+                kani::cover!(whole && unread == 0 && judged.streak >= 2 && judged.streak < ticks);
+                kani::cover!(run && unread == 0 && judged.complete && !whole);
+                made.map(|made| (Made::Volume(lost, judged.others), made))
             }
         }
     }
@@ -189,7 +260,9 @@ mod verification {
     #[kani::proof]
     fn a_single_reach_generation_follows_only_its_three_evidence_forms() {
         let record = shard_record();
-        let (made, evidence) = evidence(&record);
+        let Some((made, evidence)) = evidence(&record) else {
+            return;
+        };
         let decision = single_reach(&record, &evidence);
         let single = record.reach != Reach::Shared;
         let lost = match made {
@@ -229,8 +302,19 @@ mod verification {
         kani::cover!(decision == Decision::Hold(None));
         kani::cover!(
             decision == Decision::Retain
-                && matches!(made, Made::Instance(_, InstanceState::Stopping))
+                && matches!(made, Made::Instance(binding, InstanceState::Stopping) if record.binding == Some(binding))
                 && record.reach == Reach::Instance
+        );
+        kani::cover!(
+            decision == Decision::Retain
+                && record.reach == Reach::Instance
+                && matches!(
+                    made,
+                    Made::Instance(binding, InstanceState::Stopped | InstanceState::Terminated)
+                        if record.binding.is_some_and(|held| {
+                            held.instance == binding.instance && held.execution != binding.execution
+                        })
+                )
         );
         kani::cover!(decision == Decision::Retain && record.reach == Reach::Shared);
         if provisions {

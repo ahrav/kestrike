@@ -497,6 +497,7 @@ pub(crate) mod single_reach {
     use crate::failover::attachments::InstanceId;
     use crate::failover::records::{Execution, LabelState, Reach};
     use crate::failover::zone_loop::evidence::VolumeJudgement;
+    use crate::failover::zone_loop::observe::ShardRecords;
     use crate::storage::{FormatId, MetadataOutcome};
 
     pub(crate) fn binding() -> TenureBinding {
@@ -548,12 +549,28 @@ pub(crate) mod single_reach {
         Evidence::instance(binding(), state)
     }
 
-    pub(crate) fn lost_alone(volume: VolumeId) -> Evidence {
-        Evidence::volume(volume, &judged(Health::Lost, 0, 2), 2, 0).unwrap()
+    pub(crate) fn observed(record: &ShardRecord, judgement: VolumeJudgement) -> ShardRecords {
+        ShardRecords {
+            record: *record,
+            active: crate::failover::records::VolumeRecord {
+                volume: record.active,
+                ..crate::failover::fresh::tests::volume_record()
+            },
+            spare: None,
+            receipt: None,
+            replacement: None,
+            entries: Vec::new(),
+            held: false,
+            judgement,
+        }
+    }
+
+    pub(crate) fn lost_alone(record: &ShardRecord) -> Evidence {
+        lost(record, 0)
     }
 
     fn lost(record: &ShardRecord, others: usize) -> Evidence {
-        Evidence::volume(record.active, &judged(Health::Lost, others, 2), 2, 0).unwrap()
+        Evidence::volume(&observed(record, judged(Health::Lost, others, 2)), 2, 0).unwrap()
     }
 
     type Row = (&'static str, ShardRecord, Evidence, bool);
@@ -707,7 +724,10 @@ pub(crate) mod single_reach {
             (
                 "another volume's loss retains",
                 attached,
-                lost_alone(VolumeId::new("vol-0f").unwrap()),
+                lost_alone(&ShardRecord {
+                    active: VolumeId::new("vol-0f").unwrap(),
+                    ..attached
+                }),
                 false,
             ),
             (
@@ -787,25 +807,76 @@ pub(crate) mod single_reach {
 
     #[test]
     fn a_lost_volume_is_evidence_only_after_a_complete_loss_run_with_no_shard_unread() {
-        let volume = record().active;
+        let held = single(Reach::Attached);
+        let made =
+            |judgement, ticks, unread| Evidence::volume(&observed(&held, judgement), ticks, unread);
         let complete = judged(Health::Lost, 0, 3);
-        assert!(Evidence::volume(volume, &complete, 3, 0).is_some());
+        assert!(made(complete, 3, 0).is_some());
         let incomplete = VolumeJudgement {
             complete: false,
             ..complete
         };
-        assert!(Evidence::volume(volume, &incomplete, 3, 0).is_none());
-        assert!(Evidence::volume(volume, &complete, 3, 1).is_none());
-        assert!(Evidence::volume(volume, &judged(Health::Lost, 0, 0), 3, 0).is_none());
-        assert!(Evidence::volume(volume, &judged(Health::Impaired, 0, 3), 3, 0).is_none());
+        assert!(made(incomplete, 3, 0).is_none());
+        assert!(made(complete, 3, 1).is_none());
+        assert!(made(judged(Health::Lost, 0, 0), 3, 0).is_none());
+        assert!(made(judged(Health::Impaired, 0, 3), 3, 0).is_none());
         assert!(
-            Evidence::volume(volume, &judged(Health::Lost, 0, 1), 0, 0).is_none(),
+            made(judged(Health::Lost, 0, 1), 0, 0).is_none(),
             "a run below the floor of two views is no evidence"
         );
-        for outcome in [MetadataOutcome::Open, MetadataOutcome::Unformatted] {
-            let instance = single(Reach::Instance);
+        assert!(
+            made(judged(Health::Lost, 0, 4), 5, 0).is_none(),
+            "a run one view short of a configured run above the floor is no evidence"
+        );
+        assert!(made(judged(Health::Lost, 0, 5), 5, 0).is_some());
+    }
+
+    #[test]
+    fn an_open_outcome_is_evidence_only_as_other_device_or_blank_device() {
+        use crate::storage::{GateRefusal, LoadRefusal, Slot};
+        let loss = |outcome| match outcome {
+            MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice => true,
+            MetadataOutcome::Bootstrapping
+            | MetadataOutcome::Unformatted
+            | MetadataOutcome::Open
+            | MetadataOutcome::SlotUnreadable { .. }
+            | MetadataOutcome::Unsupported { .. }
+            | MetadataOutcome::FormatMismatch
+            | MetadataOutcome::TiedRoots
+            | MetadataOutcome::StaleSession
+            | MetadataOutcome::Unfenced(_)
+            | MetadataOutcome::EntropyUnavailable
+            | MetadataOutcome::MetadataFailed
+            | MetadataOutcome::Collided
+            | MetadataOutcome::ForeignFormat { .. }
+            | MetadataOutcome::Unloadable(_) => false,
+        };
+        let (slot, version) = (Slot::A, 9);
+        let outcomes = [
+            MetadataOutcome::Bootstrapping,
+            MetadataOutcome::Unformatted,
+            MetadataOutcome::Open,
+            MetadataOutcome::SlotUnreadable { slot },
+            MetadataOutcome::Unsupported { slot, version },
+            MetadataOutcome::FormatMismatch,
+            MetadataOutcome::TiedRoots,
+            MetadataOutcome::StaleSession,
+            MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            MetadataOutcome::EntropyUnavailable,
+            MetadataOutcome::MetadataFailed,
+            MetadataOutcome::Collided,
+            MetadataOutcome::ForeignFormat { slot, version },
+            MetadataOutcome::Unloadable(LoadRefusal::Memory),
+            MetadataOutcome::OtherDevice,
+            MetadataOutcome::BlankDevice,
+        ];
+        let instance = single(Reach::Instance);
+        let mut evidence = 0;
+        for outcome in outcomes {
             let made = Evidence::opened(outcome, instance.label, Target::of(&instance));
-            assert!(made.is_none(), "{outcome:?} is no loss evidence");
+            assert_eq!(made.is_some(), loss(outcome), "{outcome:?}");
+            evidence += usize::from(made.is_some());
         }
+        assert_eq!(evidence, 2);
     }
 }

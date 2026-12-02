@@ -404,7 +404,7 @@ fn a_shared_record_retains_under_every_evidence_form_and_writes_nothing() {
         )
         .unwrap(),
         ended(b"incarn-7"),
-        lost_alone(record.active),
+        lost_alone(&record),
     ] {
         assert_eq!(
             reconciler(&store).supersede(shard(), evidence, successor("vol-0c")),
@@ -416,7 +416,7 @@ fn a_shared_record_retains_under_every_evidence_form_and_writes_nothing() {
         ..successor("vol-0c")
     };
     assert_eq!(
-        reconciler(&store).supersede(shard(), lost_alone(record.active), own),
+        reconciler(&store).supersede(shard(), lost_alone(&record), own),
         Ok(Supersession::Retained),
         "a Shared record that names the caller's volume and host resumes no creation"
     );
@@ -430,7 +430,7 @@ fn a_lost_volume_starts_the_next_generation_on_attached_reach_and_a_decider_behi
     let read = populated(Reach::Attached);
     let store = store_of(read);
     let next = successor("vol-0c");
-    let started = reconciler(&store).supersede(shard(), lost_alone(read.active), next);
+    let started = reconciler(&store).supersede(shard(), lost_alone(&read), next);
     assert!(
         matches!(started, Ok(Supersession::Started(_))),
         "{started:?}"
@@ -446,7 +446,7 @@ fn a_lost_volume_starts_the_next_generation_on_attached_reach_and_a_decider_behi
     });
     let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
     assert_eq!(
-        decider.supersede(shard(), lost_alone(read.active), next),
+        decider.supersede(shard(), lost_alone(&read), next),
         Err(ReconcileError::Retry),
         "the losing decider commits nothing and judges its evidence again"
     );

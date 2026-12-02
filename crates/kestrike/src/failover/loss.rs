@@ -202,19 +202,19 @@ impl Evidence {
         Self::of(Form::Instance { binding, state })
     }
 
-    /// `judged` is the zone loop's judgement of `volume` on a tick with `unread` unread shards.
+    /// `records` describes one shard; `unread` counts unread shards on the same zone-loop tick.
     #[cfg(any(test, kani))]
     pub fn volume(
-        volume: VolumeId,
-        judged: &crate::failover::zone_loop::evidence::VolumeJudgement,
+        records: &crate::failover::zone_loop::observe::ShardRecords,
         loss_ticks: u32,
         unread: usize,
     ) -> Option<Self> {
+        let judged = &records.judgement;
         let run = crate::failover::zone_loop::evidence::loss_run(loss_ticks);
         let complete = crate::failover::zone_loop::plan::complete_loss(judged, run);
         (complete && unread == 0).then(|| {
             Self::of(Form::Volume {
-                volume,
+                volume: records.record.active,
                 others: judged.others,
             })
         })

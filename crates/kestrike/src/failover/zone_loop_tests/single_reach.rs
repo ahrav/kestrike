@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::loss::{Phase, Receipt};
+use crate::failover::loss::{Decision, Evidence, Phase, Receipt, single_reach};
 use crate::failover::records::{Reach, Record, ShardRecord};
 use crate::failover::standbys::{Attach, Census, Entry, Population};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -80,6 +80,51 @@ fn judgement(survey: &Survey) -> VolumeJudgement {
     let shards = &survey.observation.zone.as_ref().unwrap().shards;
     let view = shards.iter().find(|view| view.shard == id(1)).unwrap();
     view.records.as_ref().unwrap().as_ref().unwrap().judgement
+}
+
+fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)> {
+    let zone = survey.observation.zone.as_ref().unwrap();
+    let census = zone.census.as_ref().unwrap();
+    let unread = (zone.shards.iter())
+        .filter(|view| view.unread(census))
+        .count();
+    let view = zone.shards.iter().find(|view| view.shard == id(1)).unwrap();
+    let records = view.records.as_ref().unwrap().as_ref().unwrap();
+    Evidence::volume(records, ticks, unread).map(|evidence| (records.record, evidence))
+}
+
+#[test]
+fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_for_that_shard_alone()
+ {
+    let mut cell = lost_owner(Reach::Attached, false);
+    let ticks = cell.bounds.config().loss_ticks;
+    let first = cell.tick().0;
+    assert!(
+        loss_evidence(&first, ticks).is_none(),
+        "one view is no complete run: {:?}",
+        judgement(&first)
+    );
+    let made = (0..TICKS).find_map(|_| loss_evidence(&cell.tick().0, ticks));
+    let (record, evidence) = made.expect("a complete isolated run gives evidence");
+    assert_eq!(record.active, volume(1));
+    let neighbor = ShardRecord {
+        shard: id(2),
+        active: volume(2),
+        ..record
+    };
+    assert_eq!(single_reach(&neighbor, &evidence), Decision::Retain);
+    assert!(matches!(
+        single_reach(&record, &evidence),
+        Decision::Provision(request) if request.generation.get() == record.generation.get() + 1
+    ));
+    cell.restart();
+    let restarted = cell.tick().0;
+    assert!(
+        loss_evidence(&restarted, ticks).is_none(),
+        "a restarted loop begins its run again: {:?}",
+        judgement(&restarted)
+    );
+    cell.clean();
 }
 
 fn lost_owner(reach: Reach, unlisted: bool) -> Cell {
