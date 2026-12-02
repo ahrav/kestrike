@@ -9,7 +9,7 @@ use super::channel::{Call, Desk, Replied, Reply, Stamp, parse_reply, request_lin
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
     last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
-    started,
+    started, tenure_record,
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
@@ -157,7 +157,11 @@ impl Cycle {
         self.publish("open", ordinal, &open_record(&self.base, ordinal, &record));
         let (noted, _) = opening(dir, ordinal, &self.base).unwrap().unwrap();
         let Some(mut tenure) = tenure else {
-            self.publish("end", ordinal, &end_record(ordinal, Ended::Failed));
+            self.publish(
+                "end",
+                ordinal,
+                &end_record(&self.base, ordinal, Ended::Failed),
+            );
             return (noted, body(None));
         };
         let desk = Desk::new(&self.base.run, self.base.cycle, tenure.volume().session());
@@ -176,7 +180,11 @@ impl Cycle {
         match end {
             End::Clean => {
                 clean_stop(rig, tenure, &mut || Ok(())).unwrap();
-                self.publish("end", ordinal, &end_record(ordinal, Ended::Clean));
+                self.publish(
+                    "end",
+                    ordinal,
+                    &end_record(&self.base, ordinal, Ended::Clean),
+                );
             }
             End::Dropped => stop(rig, tenure).unwrap(),
         }
@@ -557,13 +565,13 @@ fn rule_3_holds_a_clean_stop_to_a_warm_open_and_admits_a_cold_open_behind_a_drop
     state::remove(cycle.dir(), state::OWNER).unwrap();
     let (cold, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
     assert_eq!((cold.open, cold.owner_file), (Opened::Cold, false));
-    assert_eq!(end_status(cycle.dir(), 2).unwrap(), Some(0));
+    assert_eq!(end_status(cycle.dir(), 2, &cycle.base).unwrap(), Some(0));
     assert_eq!(verdict(&result), (false, "check:3".to_owned()));
 
     let (dropped, ()) = cycle.tenure(&mut rig, End::Dropped, |_| ());
     assert_eq!(dropped.open, Opened::Warm);
     state::remove(cycle.dir(), state::OWNER).unwrap();
-    assert_eq!(end_status(cycle.dir(), 4).unwrap(), None);
+    assert_eq!(end_status(cycle.dir(), 4, &cycle.base).unwrap(), None);
     cycle.clock.set(10_000_000);
     let before = cycle.ledger().0;
     let lines = before.lines.len();
@@ -698,7 +706,7 @@ fn a_refused_open_passes_only_as_a_returned_device_refused_as_superseded() {
         (Opened::Refused, "store")
     );
     assert_eq!(verdict(&result), (false, "check:open".to_owned()));
-    assert_eq!(end_status(cycle.dir(), 3).unwrap(), Some(1));
+    assert_eq!(end_status(cycle.dir(), 3, &cycle.base).unwrap(), Some(1));
     let (_, result) = cycle.checked(&mut rig, Event::Return, None, plain);
     assert_eq!(verdict(&result), (false, "check:5".to_owned()));
 
@@ -1255,7 +1263,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     };
     let first = noted(1, Opened::Cold, false);
     assert_eq!(clean(dir, 1, &first, base), Ok(false));
-    cycle.publish("end", 1, &end_record(1, Ended::Failed));
+    cycle.publish("end", 1, &end_record(base, 1, Ended::Failed));
     let second = noted(2, Opened::Cold, true);
     assert_eq!(
         clean(dir, 2, &second, base),
@@ -1264,16 +1272,36 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     let second = noted(2, Opened::Cold, false);
     assert_eq!(clean(dir, 2, &second, base), Ok(false));
+    let clean_line = end_record(base, 1, Ended::Clean);
     for status in [2, -1] {
-        let line = format!("{{\"form\":1,\"ordinal\":1,\"status\":{status}}}\n");
+        let line = clean_line.replace("\"status\":0", &format!("\"status\":{status}"));
         cycle.publish("end", 1, &line);
-        assert!(end_status(dir, 1).is_err(), "status {status}");
+        assert!(end_status(dir, 1, base).is_err(), "status {status}");
         assert!(clean(dir, 2, &second, base).is_err(), "status {status}");
     }
-    cycle.publish("end", 1, &end_record(1, Ended::Clean));
+    let (mut other_cycle, mut other_run) = (base.clone(), base.clone());
+    other_cycle.cycle += 1;
+    other_run.run = "made-run-2".to_owned();
+    for (what, line) in [
+        ("another cycle", end_record(&other_cycle, 1, Ended::Clean)),
+        ("another run", end_record(&other_run, 1, Ended::Clean)),
+        ("another ordinal", end_record(base, 2, Ended::Clean)),
+        (
+            "no run and cycle",
+            "{\"form\":1,\"ordinal\":1,\"status\":0}\n".to_owned(),
+        ),
+    ] {
+        cycle.publish("end", 1, &line);
+        assert!(end_status(dir, 1, base).is_err(), "an end record of {what}");
+        assert!(
+            clean(dir, 2, &second, base).is_err(),
+            "an end record of {what}"
+        );
+    }
+    cycle.publish("end", 1, &clean_line);
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
     noted(2, Opened::Refused, false);
-    cycle.publish("end", 2, &end_record(2, Ended::Failed));
+    cycle.publish("end", 2, &end_record(base, 2, Ended::Failed));
     let third = noted(3, Opened::Cold, false);
     assert_eq!(
         clean(dir, 3, &third, base),
@@ -1281,13 +1309,10 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "a refused start is no tenure"
     );
     let path = dir.join(record_name("end", 1));
-    std::fs::write(
-        &path,
-        "{\"form\":1,\"ordinal\":1,\"status\":0,\"status\":1}\n",
-    )
-    .unwrap();
+    let repeated = clean_line.replace("\"status\":0", "\"status\":0,\"status\":1");
+    std::fs::write(&path, repeated).unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "a repeated key");
-    std::fs::write(&path, "{\"form\":2,\"ordinal\":1,\"status\":0}\n").unwrap();
+    std::fs::write(&path, clean_line.replace("\"form\":1", "\"form\":2")).unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "another form");
     let line = start_record(base, 9, BOOT, (5, None, Some(6)), true);
     let mut partial: Value = serde_json::from_str(&line).unwrap();
@@ -1833,9 +1858,9 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
         cut: None,
     };
     cycle.publish("open", 2, &open_record(base, 2, &record(Opened::Cold)));
-    cycle.publish("end", 2, &end_record(2, Ended::Clean));
+    cycle.publish("end", 2, &end_record(base, 2, Ended::Clean));
     cycle.publish("open", 5, &open_record(base, 5, &record(Opened::Refused)));
-    cycle.publish("end", 5, &end_record(5, Ended::Failed));
+    cycle.publish("end", 5, &end_record(base, 5, Ended::Failed));
     let (last, _) = opening(dir, 2, base).unwrap().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let (dir, base) = (dir.to_owned(), base.clone());
@@ -1864,9 +1889,20 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
     }
     cycle.publish("start", 2, &start);
     assert!(clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
-    cycle.publish("tenure", 2, "3\n");
-    assert!(clean(cycle.dir(), 3, &first, &cycle.base).is_err());
-    cycle.publish("tenure", 2, "2\n");
+    let (mut other_cycle, mut other_run) = (cycle.base.clone(), cycle.base.clone());
+    other_cycle.cycle += 1;
+    other_run.run = "made-run-2".to_owned();
+    for (what, line) in [
+        ("another ordinal", tenure_record(&cycle.base, 3)),
+        ("another cycle", tenure_record(&other_cycle, 2)),
+        ("another run", tenure_record(&other_run, 2)),
+        ("no run and cycle", "2\n".to_owned()),
+    ] {
+        cycle.publish("tenure", 2, &line);
+        let read = clean(cycle.dir(), 3, &first, &cycle.base);
+        assert!(read.is_err(), "a tenure record of {what}: {read:?}");
+    }
+    cycle.publish("tenure", 2, &tenure_record(&cycle.base, 2));
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
 }
 

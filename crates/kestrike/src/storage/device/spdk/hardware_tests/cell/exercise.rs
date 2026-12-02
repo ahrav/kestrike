@@ -264,23 +264,32 @@ pub(crate) enum Ended {
     Failed,
 }
 
-pub(crate) fn end_record(ordinal: u64, ended: Ended) -> String {
+pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
     let status = match ended {
         Ended::Clean => 0,
         Ended::Failed => 1,
     };
-    format!(
-        "{}\n",
-        json!({"form": FORM, "ordinal": ordinal, "status": status})
-    )
+    let value = json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "status": status,
+    });
+    format!("{value}\n")
 }
 
-fn held(
-    dir: &Path,
-    kind: &str,
-    ordinal: u64,
-    base: Option<&Base>,
-) -> Result<Option<Value>, String> {
+pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
+    let value = json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+    });
+    format!("{value}\n")
+}
+
+fn held(dir: &Path, kind: &str, ordinal: u64, base: &Base) -> Result<Option<Value>, String> {
     let name = record_name(kind, ordinal);
     let Some(text) =
         state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?
@@ -293,21 +302,30 @@ fn held(
         .ok_or(format!("{name} is no record"))?;
     let own = value["form"].as_u64() == Some(FORM)
         && value["ordinal"].as_u64() == Some(ordinal)
-        && base.is_none_or(|base| {
-            value["run"].as_str() == Some(&base.run) && value["cycle"].as_u64() == Some(base.cycle)
-        });
+        && value["run"].as_str() == Some(&base.run)
+        && value["cycle"].as_u64() == Some(base.cycle);
     own.then_some(Some(value))
         .ok_or(format!("{name} is of another form, run, cycle or ordinal"))
 }
 
-pub(crate) fn end_status(dir: &Path, ordinal: u64) -> Result<Option<i64>, String> {
-    match held(dir, "end", ordinal, None)? {
-        None => Ok(None),
-        Some(value) => (value["status"].as_i64())
-            .filter(|status| matches!(status, 0 | 1))
-            .map(Some)
-            .ok_or("the end record's status".to_owned()),
-    }
+/// `one_of` returns the index of the line of `lines` that the record `name` holds byte for byte, `None` for a missing record, and an error for any other content.
+fn one_of(dir: &Path, name: &str, lines: &[String]) -> Result<Option<usize>, String> {
+    let read = state::read(dir, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let Some(text) = read else {
+        return Ok(None);
+    };
+    (lines.iter().position(|line| *line == text))
+        .map(Some)
+        .ok_or(format!(
+            "{name} is no record of this run, cycle and ordinal"
+        ))
+}
+
+/// `end_status` accepts only the two lines `end_record` writes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
+pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
+    let lines = [Ended::Clean, Ended::Failed].map(|ended| end_record(base, ordinal, ended));
+    let status = one_of(dir, &record_name("end", ordinal), &lines)?;
+    Ok(status.map(|status| status as i64))
 }
 
 pub(crate) fn opening(
@@ -315,7 +333,7 @@ pub(crate) fn opening(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<(Opening, String)>, String> {
-    let Some(value) = held(dir, "open", ordinal, Some(base))? else {
+    let Some(value) = held(dir, "open", ordinal, base)? else {
         return Ok(None);
     };
     let line = format!("{value}\n");
@@ -324,7 +342,7 @@ pub(crate) fn opening(
 }
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
-    let value = held(dir, "start", ordinal, Some(base))?.ok_or("no start record stands")?;
+    let value = held(dir, "start", ordinal, base)?.ok_or("no start record stands")?;
     let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
     if !reading("boottime_us") || !reading("wall_us") {
         return Err("the start record's clocks".to_owned());
@@ -396,10 +414,10 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     for before in before {
         match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => {}
-            Some(_) => return Ok(end_status(dir, before)? == Some(0)),
+            Some(_) => return Ok(end_status(dir, before, base)? == Some(0)),
             None => {
                 started(dir, before, base)?;
-                if entered(dir, before)? {
+                if entered(dir, before, base)? {
                     return Ok(false);
                 }
             }
@@ -408,13 +426,9 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     Ok(false)
 }
 
-fn entered(dir: &Path, ordinal: u64) -> Result<bool, String> {
+fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
     let name = record_name("tenure", ordinal);
-    match state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))? {
-        None => Ok(false),
-        Some(text) if text == format!("{ordinal}\n") => Ok(true),
-        Some(_) => Err(format!("{name} is no record")),
-    }
+    Ok(one_of(dir, &name, &[tenure_record(base, ordinal)])?.is_some())
 }
 
 /// The drain budget is one quarter of the command limit.
