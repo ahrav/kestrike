@@ -40,11 +40,11 @@ and JOBFILE is the path of the file that holds the fio-job text. That path stand
 it, or as an absolute path without the ./, so that fio reads no option and no standard input in it.
 The quotes are a shell's single quotes: fio receives each quoted word byte for byte, a backslash of
 DEVICE included, and a word that holds a single quote takes another quoting of the shell's. DEVICE
-is the word fio takes as its file name, and it names one path: a colon of the path is written with
-a backslash right before it, which fio takes out, so a path that itself holds a backslash right
-before a colon cannot be named. The word holds no colon without that backslash, no ';', '#' or
-control byte, no white space at either end, and is not '-'; measure-judge fio refuses an output
-that names another. It checks that one name alone and no identity of the device
+is the word fio takes as its file name, and it names one path: each colon of the path takes one
+added backslash right before it, also where the path already holds a backslash there, and fio takes
+out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
+byte, no white space at either end, and is not '-'; measure-judge fio refuses an output that names
+another. It checks that one name alone and no identity of the device
 behind it. DEVICE is a block device or an existing regular file: the job file makes no file at an
 absent path, and the prefill extends a regular file that is shorter than the span. measure-judge fio
 judges the output of fio 3.32 alone: its fio version reads exactly fio-3.32. DEVICE and every

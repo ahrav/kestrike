@@ -807,9 +807,9 @@ fn a_usage_fault_exits_2_with_no_output() {
          input in it. The quotes are a shell's single quotes: fio receives each quoted word \
          byte for byte, a backslash of DEVICE included, and a word that holds a single quote \
          takes another quoting of the shell's. DEVICE is the word fio takes as its file name, \
-         and it names one path: a colon of the path is written with a backslash right before \
-         it, which fio takes out, so a path that itself holds a backslash right before a colon \
-         cannot be named. The word holds no colon without that backslash, no ';', '#' or \
+         and it names one path: each colon of the path takes one added backslash right before \
+         it, also where the path already holds a backslash there, and fio takes out the added \
+         one alone. The word holds no colon without that backslash, no ';', '#' or \
          control byte, no white space at either end, and is not '-'; measure-judge fio refuses \
          an output that names another. It checks that one \
          name alone and no identity of the device behind it. DEVICE is a block device or an \
@@ -823,7 +823,10 @@ fn a_usage_fault_exits_2_with_no_output() {
     );
     assert!(joined.contains(&device), "{text}");
     let whole = |line: &str| line.strip_prefix("  ") == Some(command);
-    assert!(text.lines().any(whole), "one line holds {command}: {text}");
+    assert!(
+        text.split('\n').any(whole),
+        "one line holds {command}: {text}"
+    );
     let run = tool(&["fio", "--workload", workload]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("unknown word \"fio\""), "{text}");

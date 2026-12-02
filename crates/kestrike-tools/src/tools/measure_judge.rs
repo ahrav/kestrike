@@ -96,11 +96,11 @@ truncates the file it is given under --output. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
 measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
 with the workload file its job file was printed from. DEVICE
-is the word fio takes as its file name, and it names one path: a colon of the path is written with
-a backslash right before it, which fio takes out, so a path that itself holds a backslash right
-before a colon cannot be named. The word holds no colon without that backslash, no ';', '#' or
-control byte, no white space at either end, and is not '-'; measure-judge fio refuses an output
-that names another.
+is the word fio takes as its file name, and it names one path: each colon of the path takes one
+added backslash right before it, also where the path already holds a backslash there, and fio takes
+out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
+byte, no white space at either end, and is not '-'; measure-judge fio refuses an output that names
+another.
 It checks that one name alone and no identity of the device behind it. DEVICE is a block device or
 an existing regular file: the job file makes no file at an absent path, and the prefill extends a
 regular file that is shorter than the span. DEVICE and every directory of its path exist before fio

@@ -249,7 +249,16 @@ const ROW: &str = "the row of crates/kestrike-tools/src/plants/suspects.rs under
                    in docs/agents/tools.md names both files";
 const PANICKED: &str = "Some(Run::Panicked(_))";
 const VIOLATION: &str = "Outcome::Violation";
-const REPLAYED: [&str; 2] = ["Some(replayed)", "None"];
+const REPLAYED: [(&str, &str); 2] = [
+    ("Some(replayed)", "replayed"),
+    ("None", "Block { code: Some(code), ..Block::default() }"),
+];
+
+fn spelled(text: &str) -> Vec<&str> {
+    let tokens = rust_tokens::read(text).expect("the text lexes");
+    let source = Source { text, tokens };
+    source.words(&source.inside(None))
+}
 
 /// Each range of `tokens` indexes `text`.
 struct Source<'a> {
@@ -279,12 +288,6 @@ impl<'a> Source<'a> {
             parts.pop();
         }
         parts
-    }
-
-    /// `stays` returns false when `group` contains `return` or `?` at any depth.
-    fn stays(&self, group: usize) -> bool {
-        let exits = |word: &&str| matches!(*word, "return" | "?");
-        !self.words(&[group]).iter().any(exits)
     }
 
     /// `words` emits each group's opening bracket, contents, and closing bracket in order, with each
@@ -392,12 +395,7 @@ impl<'a> Source<'a> {
     fn returned(&self, function: &str, pattern: &str) -> Result<(usize, Vec<usize>), String> {
         let entries = self.tokens.entries();
         let body = self.body(function)?;
-        let tokens = rust_tokens::read(pattern).expect("the pattern lexes");
-        let wanted = Source {
-            text: pattern,
-            tokens,
-        };
-        let shape = wanted.words(&wanted.inside(None));
+        let shape = spelled(pattern);
         let end = entries[body].range().end;
         let mut arms = Vec::new();
         for arrow in (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end) {
@@ -469,17 +467,17 @@ impl<'a> Source<'a> {
         })
     }
 
-    fn replay(&self, pattern: &str) -> Result<&'a str, String> {
+    fn replay(&self, pattern: &str, payload: &str) -> Result<&'a str, String> {
         let (line, result) = self.returned("compared", pattern)?;
         let class = match &result[..] {
             [some, call] if self.word(*some) == "Some" && self.word(*call).starts_with('(') => {
                 match &self.listed(*call)[..] {
                     [tuple] if self.word(*tuple).starts_with('(') => match &self.listed(*tuple)[..]
                     {
-                        [head, comma, inner, payload]
+                        [head, comma, inner, held]
                             if self.words(&[*comma, *inner]) == [",", "Some"]
-                                && self.word(*payload).starts_with('(')
-                                && self.stays(*payload) =>
+                                && self.word(*held).starts_with('(')
+                                && self.words(&self.inside(Some(*held))) == spelled(payload) =>
                         {
                             self.literal(&[*head])
                         }
@@ -493,8 +491,8 @@ impl<'a> Source<'a> {
         class.ok_or_else(|| {
             format!(
                 "line {line} of {SEEDS}: the arm {pattern} of fn compared returns another form \
-                 than Some((\"..\", Some(..))), the form in which {SUSPECTS} reads its class word; \
-                 {ROW}"
+                 than Some((\"..\", Some({payload}))), the form in which {SUSPECTS} reads its class \
+                 word; {ROW}"
             )
         })
     }
@@ -541,8 +539,8 @@ fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Resu
             return Err(differs(class, arm, "ending", held));
         }
     }
-    for arm in REPLAYED {
-        let class = source.replay(arm)?;
+    for (arm, payload) in REPLAYED {
+        let class = source.replay(arm, payload)?;
         if class != replay {
             let held = format!("{replay:?} as REPLAY_DIFFERS");
             return Err(differs(class, arm, "compared", held));
@@ -647,7 +645,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 26] = [
+    let refused: [(&[(&str, &str)], &str); 28] = [
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
@@ -798,6 +796,28 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         (
             &[("code: Some(code),", "code: Some((!left).then_some(code)?),")],
             "the arm None of fn compared returns another form",
+        ),
+        (
+            &[
+                (
+                    "match self::block(&mut rest, seed, listing) {",
+                    "'out: { match self::block(&mut rest, seed, listing) {",
+                ),
+                (
+                    SOME_ARM,
+                    "Some(replayed) => Some((\"replay differs\", Some({ if left { break 'out None; } \
+                     replayed }))),",
+                ),
+                (
+                    "..Block::default()\n            }),\n        )),\n    }",
+                    "..Block::default()\n            }),\n        )),\n    } }",
+                ),
+            ],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[("(\"left a process\", None)", "(\"violation\", None)")],
+            "writes the literal \"violation\" 1 time in fn compared",
         ),
         (
             &[("\"malformed summary\"", "\"pan\\x69c\"")],
