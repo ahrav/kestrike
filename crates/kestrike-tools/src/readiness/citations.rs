@@ -697,7 +697,10 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s; a match of [`QUOTING`]
 /// that is a bare `<!--` holds no line end, so the line-end test passes over it. For each match
 /// containing a line end whose opening line has a nonblank prefix and whose line number is absent
-/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order.
+/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order. It passes
+/// over a [`QUOTING`] match with the same range as a [`SPANNING`] match because the first scan
+/// already considered that range: it skipped the range, returned a fault, added the line to
+/// `unread`, or found no source named in texts that a second read would build again.
 ///
 /// For a text of `n` bytes the scans, the line starts and the [`Stops`] cost O(n), and each match
 /// with a line end costs O(log n) for its searches of them. Each order reads a `<` once, with at most
@@ -713,8 +716,15 @@ fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let last = content.rfind("-->");
     let mut tails = READINGS.map(|readings| Tails::new(content, readings, last));
     let spanning = matched(content, &SPANNING, &SPANNING_TAG);
-    let quoting = QUOTING.find_iter(content).map(|found| found.range());
-    for found in spanning.into_iter().chain(quoting) {
+    let quoting = QUOTING
+        .find_iter(content)
+        .map(|found| found.range())
+        .filter(|found| {
+            spanning
+                .binary_search_by_key(&found.start, |range| range.start)
+                .map_or(true, |at| spanning[at].end != found.end)
+        });
+    for found in spanning.iter().cloned().chain(quoting) {
         if !content[found.clone()].contains(['\n', '\r']) {
             continue;
         }
