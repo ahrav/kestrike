@@ -468,7 +468,7 @@ fn degraded(hosts: &BTreeMap<&Text, &Value>, names: &[&Text]) -> Result<bool, Re
     Ok(false)
 }
 
-fn list<'a>(value: &'a Value, of: &str) -> Result<&'a [Value], Refusal> {
+pub(super) fn list<'a>(value: &'a Value, of: &str) -> Result<&'a [Value], Refusal> {
     match value {
         Value::Array(items) => Ok(items),
         other => Err(fault(text!("the ", of, " ", repr(other), " are no list"))),
@@ -498,7 +498,7 @@ fn digest_of(position: &Value) -> Result<&Text, Refusal> {
     )
 }
 
-fn word<'a>(value: &'a Value, of: &str) -> Result<&'a Text, Refusal> {
+pub(super) fn word<'a>(value: &'a Value, of: &str) -> Result<&'a Text, Refusal> {
     match value {
         Value::String(text) => Ok(text),
         other => Err(fault(text!("the ", of, " ", repr(other), " is no text"))),
