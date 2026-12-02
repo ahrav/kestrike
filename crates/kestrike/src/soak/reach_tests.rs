@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::bound::{store_opened, tenure};
+use super::bound::tenure;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
 use super::store::{Opened, open};
@@ -587,73 +587,6 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
         drop((again, lock));
         remove(&state);
     }
-}
-
-/// The first read of the mappings names a single-reach kind and the read under the lock names `ebs`: the run ends
-/// with the reach refusal ahead of the store's bump, and the unrewritten file opens the store on single reach.
-#[test]
-fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ahead_of_the_store() {
-    use super::bound::{OperatorInputError, operator_inputs, recorded_exclusion};
-    let mut setup = crate::bind::authority_tests::Setup::new();
-    let path = setup.state.join("mappings");
-    let shared = setup.lock.mappings().unwrap();
-    let recorded = shared.nvme.clone().unwrap();
-    let mut single = shared.clone();
-    single.nvme = Some(NvmeBinding {
-        kind: DeviceKind::Nvme,
-        pci: (0x1d0f, 0xcd01),
-        serial: "AWS1F2E3D4C5B6A7980".into(),
-        ..recorded
-    });
-    let given = |name| match name {
-        "KESTRIKE_N_REG" => Ok("3".to_owned()),
-        "KESTRIKE_T_REPORT" => Ok("10".to_owned()),
-        name => Err(OperatorInputError::Missing(name)),
-    };
-    let host = setup.host().clone();
-    let store = setup.state.join(super::STORE_DIR);
-    single.write(&path).unwrap();
-    assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
-        Ok(None),
-        "the first read names a single-reach kind"
-    );
-    shared.write(&path).unwrap();
-    let refused = store_opened(&host, &mut setup.lock, None)
-        .map(drop)
-        .unwrap_err();
-    assert!(
-        refused.contains("SingleReachCheck::Reach reach=Shared"),
-        "{refused}"
-    );
-    assert!(!store.exists(), "the refusal precedes the soak store");
-    assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
-        Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
-        "the same inputs over the ebs file end with the baseline's refusal"
-    );
-    single.write(&path).unwrap();
-    let (nvme, reach, opened) = store_opened(&host, &mut setup.lock, None).unwrap();
-    assert_eq!((nvme.kind, reach), (DeviceKind::Nvme, Reach::Instance));
-    assert_eq!(opened.read.value().reach, Reach::Instance);
-    let mut unowned = single.clone();
-    unowned.nvme = single.nvme.clone().map(|nvme| NvmeBinding {
-        kind: DeviceKind::Hdd,
-        pci: (0x1d0f, 0x8061),
-        ..nvme
-    });
-    unowned.write(&path).unwrap();
-    let refused = store_opened(&host, &mut setup.lock, None)
-        .map(drop)
-        .unwrap_err();
-    assert!(refused.contains("does not attach"), "{refused}");
-    assert!(!refused.contains("Shared"), "{refused}");
-    std::fs::write(&path, b"no mappings file").unwrap();
-    assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
-        Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
-        "a file that records no kind ends with the baseline's refusal"
-    );
 }
 
 /// The shipped loop hands its store handle to each step: a run of the loop over a blank single-reach disk serves

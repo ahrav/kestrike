@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::bound::store_opened;
 use super::bound::{
     BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, storage,
     storage_config,
@@ -1014,33 +1015,53 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
 /// follows the first `ebs` run's.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    let unattachable = [binding(DeviceKind::Hdd, 0x8061, "vol0a")];
-    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
-    let state = state("unattachable-kind");
-    let mut lock = OwnerLock::acquire(&state).unwrap();
-    assert_eq!(store_files(&state), None, "premise: no soak store");
-    let mut wrong = Vec::new();
-    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
-        let before = store_files(&state);
-        for nvme in &unattachable {
-            let refused = session(lock, nvme).map(|session| session.epoch().get());
-            let named = refused
-                .as_ref()
-                .is_err_and(|error| error.contains(&format!("kind {}", nvme.kind)));
-            if !named || store_files(&state) != before {
-                wrong.push(format!(
-                    "{stage}, {} on {:04x}: {refused:?}",
-                    nvme.kind, nvme.pci.1
-                ));
-            }
-        }
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let unattachable = [
+        (DeviceKind::Nvme, 0xcd01, Some(Reach::Instance)),
+        (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
+        (DeviceKind::Hdd, 0x8061, None),
+    ];
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let mut open = |setup: &mut Setup| {
+        store_opened(&host, &mut setup.lock, Some(limits))
+            .map(|(_, _, opened)| opened.session.epoch().get())
     };
-    refuse_each(&mut lock, "no store");
-    let first = session(&mut lock, &ebs).unwrap().epoch().get();
-    refuse_each(&mut lock, "a store of one run");
-    let second = session(&mut lock, &ebs).unwrap().epoch().get();
-    drop(lock);
-    remove(&state);
+    assert_eq!(store_files(&setup.state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each =
+        |setup: &mut Setup, open: &mut dyn FnMut(&mut Setup) -> _, stage: &str| {
+            let before = store_files(&setup.state);
+            for (kind, device, reach) in unattachable {
+                mapped(setup, kind, (0x1d0f, device));
+                let refused: Result<u32, String> = open(setup);
+                let expected = match reach {
+                    Some(reach) => Refused {
+                        kind,
+                        code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+                    }
+                    .to_string(),
+                    None => {
+                        format!("the mappings record kind {kind}, which the driver does not attach")
+                    }
+                };
+                if refused.as_ref() != Err(&expected) || store_files(&setup.state) != before {
+                    wrong.push(format!("{stage}, {kind} on {device:04x}: {refused:?}"));
+                }
+            }
+        };
+    refuse_each(&mut setup, &mut open, "no store");
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let first = open(&mut setup).unwrap();
+    refuse_each(&mut setup, &mut open, "a store of one run");
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let second = open(&mut setup).unwrap();
     assert_eq!(wrong, Vec::<String>::new());
     assert_eq!((first, second), (2, 4));
 }

@@ -34,6 +34,7 @@ mod acceptance_tests;
 mod bound;
 mod monitor;
 mod open;
+mod policy;
 
 use monitor::{Publication, Read};
 #[cfg(test)]

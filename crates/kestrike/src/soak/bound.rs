@@ -11,17 +11,16 @@ use crate::bind::{
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
-use crate::failover::single_reach::SingleReachCheck;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
+use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, hold, stop};
-use crate::storage::device::{Exclusion, ReservationLimits, exclusion};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
     BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, Disk, EngineBudget,
-    FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform, Native, NodeMask, OpenReason,
+    FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform, Native, NodeMask,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released, SegmentV2,
     ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, TickConfig,
     ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
@@ -69,21 +68,21 @@ impl std::fmt::Display for OperatorInputError {
 
 /// The Extended Report must fit one arena hugepage, which bounds
 /// `KESTRIKE_N_REG`.
-const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
+pub(super) const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
 
-type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
+pub(super) type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
 
-fn number(read: Read<'_>, name: &'static str) -> Result<u64, OperatorInputError> {
+pub(super) fn number(read: Read<'_>, name: &'static str) -> Result<u64, OperatorInputError> {
     read(name)?
         .parse::<u64>()
         .map_err(|_| OperatorInputError::Invalid(name))
 }
 
-fn count(read: Read<'_>, name: &'static str) -> Result<u32, OperatorInputError> {
+pub(super) fn count(read: Read<'_>, name: &'static str) -> Result<u32, OperatorInputError> {
     u32::try_from(number(read, name)?).map_err(|_| OperatorInputError::Invalid(name))
 }
 
-fn operator_reservations(
+pub(super) fn operator_reservations(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<ReservationLimits, OperatorInputError> {
     let read: Read<'_> = &read;
@@ -111,55 +110,7 @@ fn operator_reservations(
     Ok(limits)
 }
 
-/// `operator_inputs` calls `recorded` only when `operator_reservations` fails and either `commands_pass` or
-/// `deadline_passes` returns false.
-pub(super) fn operator_inputs(
-    read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
-    recorded: impl FnOnce() -> Option<Exclusion>,
-) -> Result<Option<ReservationLimits>, OperatorInputError> {
-    let baseline = operator_reservations(&read);
-    let read: Read<'_> = &read;
-    if baseline.is_ok()
-        || (commands_pass(read) && deadline_passes(read))
-        || !matches!(recorded(), Some(Exclusion::SingleReach(_)))
-    {
-        return baseline.map(Some);
-    }
-    single_reach_inputs(read).map(|()| None)
-}
-
-const COMMANDS: u32 = 2;
-
-fn commands_pass(read: Read<'_>) -> bool {
-    count(read, "KESTRIKE_N_RESV").is_ok_and(|commands| commands == COMMANDS)
-}
-
-fn deadline_passes(read: Read<'_>) -> bool {
-    number(read, "KESTRIKE_T_PA").is_ok_and(|timeout| timeout > 0)
-}
-
-fn single_reach_inputs(read: Read<'_>) -> Result<(), OperatorInputError> {
-    let registrants = count(read, "KESTRIKE_N_REG")?;
-    let report = number(read, "KESTRIKE_T_REPORT")?;
-    let limits = ReservationLimits::new(registrants, COMMANDS, report, 1).map_err(|error| {
-        OperatorInputError::Invalid(match error {
-            crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
-            crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
-            crate::storage::ReservationLimitsError::Deadline => "KESTRIKE_T_REPORT",
-        })
-    })?;
-    match limits.report_bytes() as usize > HUGEPAGE.bytes() {
-        true => Err(OperatorInputError::Invalid("KESTRIKE_N_REG")),
-        false => Ok(()),
-    }
-}
-
-/// `recorded_exclusion` reads the exclusion from a regular file and returns `None` if the file is unreadable or the
-/// mapping lacks a kind.
-pub(super) fn recorded_exclusion(mappings: &Path) -> Option<Exclusion> {
-    let nvme = crate::bind::Mappings::read_regular(mappings).ok()?.nvme?;
-    exclusion(nvme.kind.name(), nvme.pci)
-}
+pub(super) const COMMANDS: u32 = 2;
 
 /// The serving bounds, in microseconds of the serving clock. They repeat
 /// `KESTRIKE_N_REG` and `KESTRIKE_T_REPORT`, the values attach requires
@@ -518,9 +469,9 @@ pub fn soak_bound<W: Write>(
     bound: BoundConfig,
     receipt: impl FnOnce(&Path) -> Result<W, String>,
 ) -> Result<Option<SoakFailure>, String> {
-    let reservations = operator_inputs(
+    let reservations = super::policy::reservation_inputs(
         |name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)),
-        || recorded_exclusion(mappings),
+        mappings,
     )
     .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
@@ -609,14 +560,7 @@ pub(super) fn store_opened(
 ) -> Result<(NvmeBinding, Reach, Opened), String> {
     let Recorded { nvme, .. } = recorded(host, lock)?;
     let reach = super::store::reach(&nvme);
-    let reserves = exclusion(nvme.kind.name(), nvme.pci) == Some(Exclusion::Reservations);
-    if reservations.is_none() && reserves {
-        let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
-        return Err(format!(
-            "the mappings record kind {} of {reach:?} reach, read as single reach outside the owner lock: {code}",
-            nvme.kind
-        ));
-    }
+    super::policy::admitted(&nvme, reach, reservations).map_err(|refused| refused.to_string())?;
     let opened = super::store::open(lock, &nvme)?;
     Ok((nvme, reach, opened))
 }
@@ -986,10 +930,7 @@ pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String>
 
 #[cfg(test)]
 mod operator_input_tests {
-    use super::{
-        Exclusion, OperatorInputError, operator_inputs, operator_reservations, operator_serving,
-    };
-    use crate::failover::records::Reach;
+    use super::{OperatorInputError, operator_reservations, operator_serving};
 
     fn fixture(name: &'static str) -> Result<String, OperatorInputError> {
         Ok(match name {
@@ -1107,148 +1048,6 @@ mod operator_input_tests {
                         name
                     }
                 ))
-            );
-        }
-    }
-
-    fn without(
-        absent: &'static [&'static str],
-    ) -> impl Fn(&'static str) -> Result<String, OperatorInputError> {
-        move |name| match absent.contains(&name) {
-            true => Err(OperatorInputError::Missing(name)),
-            false => fixture(name),
-        }
-    }
-
-    const KINDS: [Option<Exclusion>; 4] = [
-        Some(Exclusion::Reservations),
-        Some(Exclusion::SingleReach(Reach::Instance)),
-        Some(Exclusion::SingleReach(Reach::Attached)),
-        None,
-    ];
-
-    #[test]
-    fn both_reservation_inputs_present_give_the_baseline_s_limits_on_every_kind_with_no_mappings_read()
-     {
-        let baseline = operator_reservations(fixture).unwrap();
-        for kind in KINDS {
-            let read = std::cell::Cell::new(false);
-            let limits = operator_inputs(fixture, || {
-                read.set(true);
-                kind
-            });
-            assert_eq!(limits, Ok(Some(baseline)), "{kind:?}");
-            assert!(!read.get(), "{kind:?}: the mappings stay unread");
-        }
-        for (name, value, refused) in [
-            ("KESTRIKE_N_REG", "0", "KESTRIKE_N_REG"),
-            ("KESTRIKE_N_REG", "32768", "KESTRIKE_N_REG"),
-            (
-                "KESTRIKE_T_REPORT",
-                "0",
-                "KESTRIKE_T_REPORT or KESTRIKE_T_PA",
-            ),
-        ] {
-            let given = |field| match field == name {
-                true => Ok(value.to_owned()),
-                false => fixture(field),
-            };
-            assert_eq!(
-                operator_inputs(given, || panic!("no mappings read")),
-                Err(OperatorInputError::Invalid(refused)),
-                "{name}={value}"
-            );
-        }
-    }
-
-    #[test]
-    fn one_reservation_input_absent_or_refused_goes_on_without_limits_on_single_reach_alone() {
-        type Given = Box<dyn Fn(&'static str) -> Result<String, OperatorInputError>>;
-        let set = |name: &'static str, value: &'static str| -> Given {
-            Box::new(move |field| match field == name {
-                true => Ok(value.to_owned()),
-                false => fixture(field),
-            })
-        };
-        let cases: [(&str, Given); 7] = [
-            (
-                "no KESTRIKE_N_RESV",
-                Box::new(without(&["KESTRIKE_N_RESV"])),
-            ),
-            ("no KESTRIKE_T_PA", Box::new(without(&["KESTRIKE_T_PA"]))),
-            (
-                "neither",
-                Box::new(without(&["KESTRIKE_N_RESV", "KESTRIKE_T_PA"])),
-            ),
-            ("KESTRIKE_N_RESV=3", set("KESTRIKE_N_RESV", "3")),
-            ("KESTRIKE_N_RESV=x", set("KESTRIKE_N_RESV", "x")),
-            ("KESTRIKE_T_PA=0", set("KESTRIKE_T_PA", "0")),
-            ("KESTRIKE_T_PA=y", set("KESTRIKE_T_PA", "y")),
-        ];
-        for (name, given) in &cases {
-            for kind in KINDS {
-                let limits = operator_inputs(given, || kind);
-                let expected = match kind {
-                    Some(Exclusion::SingleReach(_)) => Ok(None),
-                    Some(Exclusion::Reservations) | None => {
-                        Err(operator_reservations(given).unwrap_err())
-                    }
-                };
-                assert_eq!(limits, expected, "{name} on {kind:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_single_reach_run_keeps_both_baseline_rules_over_the_registrants_and_the_report_deadline() {
-        let single = || Some(Exclusion::SingleReach(Reach::Instance));
-        for (name, value, refused) in [
-            (
-                "KESTRIKE_N_REG",
-                Some("0"),
-                OperatorInputError::Invalid("KESTRIKE_N_REG"),
-            ),
-            (
-                "KESTRIKE_N_REG",
-                Some("32768"),
-                OperatorInputError::Invalid("KESTRIKE_N_REG"),
-            ),
-            (
-                "KESTRIKE_N_REG",
-                Some("65536"),
-                OperatorInputError::Invalid("KESTRIKE_N_REG"),
-            ),
-            (
-                "KESTRIKE_N_REG",
-                None,
-                OperatorInputError::Missing("KESTRIKE_N_REG"),
-            ),
-            (
-                "KESTRIKE_T_REPORT",
-                Some("0"),
-                OperatorInputError::Invalid("KESTRIKE_T_REPORT"),
-            ),
-            (
-                "KESTRIKE_T_REPORT",
-                Some("x"),
-                OperatorInputError::Invalid("KESTRIKE_T_REPORT"),
-            ),
-            (
-                "KESTRIKE_T_REPORT",
-                None,
-                OperatorInputError::Missing("KESTRIKE_T_REPORT"),
-            ),
-        ] {
-            let given = |field| match (field == name, value) {
-                (true, Some(value)) => Ok(value.to_owned()),
-                (true, None) => Err(OperatorInputError::Missing(field)),
-                (false, _) if field == "KESTRIKE_T_PA" => Err(OperatorInputError::Missing(field)),
-                (false, _) => fixture(field),
-            };
-            assert_eq!(
-                operator_inputs(given, single),
-                Err(refused),
-                "{name}={value:?}"
             );
         }
     }
