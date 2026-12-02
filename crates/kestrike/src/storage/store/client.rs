@@ -1115,10 +1115,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         id: FormatId,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        if read.value.shard != shard {
-            return Err(StoreError::Stale(Stale::Target));
-        }
-        let next = label_pending(&read.value, target, id)?;
+        let next = label_pending(&read.value, (shard, target), id)?;
         self.shard_write(read, &next)
     }
 
@@ -1135,10 +1132,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         id: FormatId,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        if read.value.shard != shard {
-            return Err(StoreError::Stale(Stale::Target));
-        }
-        let next = label_committed(&read.value, target, id)?;
+        let next = label_committed(&read.value, (shard, target), id)?;
         self.shard_write(read, &next)
     }
 

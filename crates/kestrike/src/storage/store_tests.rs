@@ -3813,6 +3813,86 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
     }
 }
 
+#[test]
+fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version_refuses_its_condition()
+ {
+    use crate::failover::records::{Label, LabelState};
+    use crate::failover::retire::{Stale, Target};
+    use crate::storage::FormatId;
+    let own = FormatId([1; 16]);
+    let key = Key::Shard(shard());
+    let label = |state| Some(Label { state, id: own });
+    let single = |attempts: u32, label: Option<Label>| ShardRecord {
+        attempts,
+        label,
+        ..instance_reach(record())
+    };
+    let shared = ShardRecord {
+        attempts: 1,
+        ..record()
+    };
+    for (case, planted_record, commit) in [
+        ("a pending write at E = 0", single(0, None), false),
+        ("a pending write on a shared record", shared, false),
+        (
+            "a commit of the same ID over its committed label",
+            single(1, label(LabelState::Committed)),
+            true,
+        ),
+    ] {
+        let store = planted(&planted_record);
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let own_target = (shard(), Target::of(read.value()));
+        let commits = store.0.borrow().commit_count(&key);
+        store.schedule(Arm::Unavailable);
+        let result = match commit {
+            false => writer.label_pending(&read, own_target, own),
+            true => writer.label_commit(&read, own_target, own),
+        };
+        assert_eq!(
+            result.map(drop),
+            Err(StoreError::Stale(Stale::Target)),
+            "{case}"
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits, "{case}");
+    }
+    let store = planted(&single(1, None));
+    let mut writer = client(&store);
+    let first = writer.read::<ShardRecord>(key).unwrap();
+    let own_target = (shard(), Target::of(first.value()));
+    let marked = writer.label_pending(&first, own_target, own).unwrap();
+    assert_eq!(
+        *marked.value(),
+        single(1, label(LabelState::Pending)),
+        "the pending write changes only the label"
+    );
+    let commits = store.0.borrow().commit_count(&key);
+    assert_eq!(
+        writer.label_pending(&first, own_target, own).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a pending write over a read whose version moved"
+    );
+    let committed = writer.label_commit(&marked, own_target, own).unwrap();
+    assert_eq!(
+        *committed.value(),
+        single(1, label(LabelState::Committed)),
+        "the commit changes only the label"
+    );
+    assert_eq!(
+        writer.label_commit(&marked, own_target, own).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a commit over a read whose version moved"
+    );
+    assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
+    assert_eq!(
+        *writer.read::<ShardRecord>(key).unwrap().value(),
+        single(1, label(LabelState::Committed)),
+        "the stored record is the commit's"
+    );
+}
+
 /// A takeover whose nomination target or standby the read does not hold refuses `Stale(Target)` before any
 /// request: another `E`, owner or `g`, a record without a standby and one naming another standby. A read at
 /// `ATTEMPTS_MAX` refuses `AttemptsExhausted`, for a record created at the limit and for one a committed bump
