@@ -1141,7 +1141,7 @@ fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_c
     }
 }
 
-fn other_encoding_volume() -> (Shared, Media) {
+pub(super) fn other_encoding_volume() -> (Shared, Media) {
     other_encoding_block().0
 }
 

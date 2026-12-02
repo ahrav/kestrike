@@ -751,3 +751,73 @@ fn a_takeover_returns_the_read_of_its_last_tenure_check() {
         "the takeover returns the read behind the move, one version past its own commit"
     );
 }
+
+#[test]
+fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds_beside_a_longer_root()
+ {
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for wide in [true, false] {
+        let (store, media, _) = warm_volume_with(true);
+        if wide {
+            let candidate = 2 * IO_UNIT;
+            let whole = crate::storage::wide_root(candidate as u32, false);
+            media.borrow_mut()[candidate..2 * candidate].copy_from_slice(&whole);
+        }
+        let world = World::over(store);
+        assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+        let id = format_id(&world, &media);
+        labeled(&world, committed(id));
+        let before = shard_now(&world.store).1;
+        let fallen = incarnation((&world, &media), |owner, exit, read, writes| {
+            let target = Target::of(read.value());
+            assert_eq!(*exit, Exit::Held { recovery: target });
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::StaleWrite cause=Saved",
+                "a longer root {wide}"
+            );
+            let warm = owner.recovery_report().warm;
+            assert_eq!(warm.cold_root, !wide, "a longer root {wide}");
+            assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
+            assert_eq!(writes, 0, "the refused load wrote nothing");
+            fall_back_owner(&gate, owner, exit, &mut client(&world.store))
+        });
+        let now = shard_now(&world.store).1;
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            binding: now.binding,
+            ..before
+        };
+        if wide {
+            assert_eq!(fallen, Err(Fallback::Held(fallback::Held::Root)));
+            assert_eq!(now, bumped);
+            continue;
+        }
+        let cleared = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..bumped
+        };
+        assert!(matches!(fallen, Err(Fallback::Dropped(_))), "{fallen:?}");
+        assert_eq!(now, cleared);
+        let cold = incarnation((&world, &media), |owner, exit, _, _| {
+            panic!(
+                "the cold incarnation ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        });
+        let Ok((readiness, residents, writes)) = cold;
+        assert_eq!((readiness, residents), (Readiness::Live, 0));
+        assert!(writes > 0, "a cold open writes its roots");
+        let reopened = ShardRecord {
+            attempts: before.attempts + 2,
+            ..cleared
+        };
+        assert_eq!(shard_now(&world.store).1, reopened);
+    }
+}

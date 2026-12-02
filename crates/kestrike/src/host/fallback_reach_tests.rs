@@ -552,7 +552,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
             let hold = Exit::Held {
                 recovery: Target::of(read.value()),
             };
-            let (exit, owner) = held(unbrought);
+            let (exit, owner) = (&unbrought.exit, owner(unbrought));
             assert_eq!(*exit, hold, "row {at}");
             let outcome = MetadataOutcome::Unloadable(refusal);
             assert_eq!(owner.volume_metadata_outcome(), outcome, "row {at}");
@@ -701,7 +701,7 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
                 }
                 Err(unbrought) => unbrought,
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             assert_eq!(
                 owner.open_reason().to_string(),
                 "LoadRefusal::Unrestorable cause=Clock"
