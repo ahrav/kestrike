@@ -103,13 +103,22 @@ thread_local! {
     /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_COPIED` counts the tails
     /// whose kept range [`Tails::continued`] copies, and `TAIL_BYTES` counts the bytes it returns.
     /// `COMMENT_SEARCHES` counts the searches of [`matched`] and of [`Reading::at`] with a pattern
-    /// that holds the comment alternative, and `PATHS_COMPARED` counts the listed paths each call
-    /// of [`fits`] and of [`suffixed`] takes. The cases that bound this module's work read them.
+    /// that holds the comment alternative, and `CLOSER_SEARCHES` counts the calls of
+    /// [`last_closer`]. `PATHS_TAKEN` counts the listed paths each call of [`fits`] and of
+    /// [`suffixed`] takes. `PARTS_WALKED` counts the components of a citation that [`fits`] walks
+    /// for its width and for its literal text and that [`suffixed`] walks for an offset.
+    /// `PATH_BYTES` counts the bytes of the literal text [`fits`] builds and the bytes of each
+    /// listed path that [`fits`] or [`suffixed`] compares or matches after its length, range and
+    /// boundary tests, an upper bound on the bytes that comparison reads. The cases that bound
+    /// this module's work read these counters.
     static MARKS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAILS_COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAIL_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static COMMENT_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static PATHS_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CLOSER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATHS_TAKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PARTS_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATH_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -186,6 +195,12 @@ fn matched(
     ranges
 }
 
+fn last_closer(text: &str) -> Option<usize> {
+    #[cfg(test)]
+    counted(&CLOSER_SEARCHES, 1);
+    text.rfind("-->")
+}
+
 /// `untagged` preserves every line feed and removes the [`TAG`] matches that [`matched`] finds within
 /// each line.
 fn untagged(text: &str) -> String {
@@ -195,7 +210,7 @@ fn untagged(text: &str) -> String {
             kept.push('\n');
         }
         let mut from = 0;
-        for range in matched(part, &TAG, &TAG_ONLY, part.rfind("-->")) {
+        for range in matched(part, &TAG, &TAG_ONLY, last_closer(part)) {
             kept.push_str(&part[from..range.start]);
             from = range.end;
         }
@@ -335,7 +350,7 @@ impl Stops {
 /// next `<` or line end, or, where no reading matches at the `<`, the text from the `<` to the line
 /// end. `next` is the index of the tail at the `<` that ends `kept`, and `None` where `kept` ends the
 /// logical line. `solid` is the index of the first tail, from this one on along `next`, whose `kept`
-/// is not empty.
+/// is not empty, and `None` where each of them is empty.
 struct Tail {
     kept: Range<usize>,
     next: Option<usize>,
@@ -503,8 +518,8 @@ fn components(path: &Text) -> Vec<Text> {
 /// `production` returns `true` when both conditions hold: [`test_code`] returns `false` for the
 /// components of `path`, and if `path` ends in `.rs`, [`parent_gates`] returns `false` at the root of
 /// `sources` joined with `path`. `path` is a path of the repository's tracked listing, and
-/// `production` joins it to the root as given. A call can start Git's listing of the tracked files
-/// and, for a `.rs` path that [`parent_gates`] places, the Cargo build of the lister and the lister,
+/// `production` joins it to the root as given. For a `.rs` path outside test code, a call can start
+/// Git's listing of the tracked files, the Cargo build of the lister and the lister,
 /// each under the limit of `sources` and under the runner's conditions: the call is each child's only
 /// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
@@ -549,14 +564,22 @@ fn width(tail: &[&str]) -> usize {
 /// directly. For a `tail` containing `...`, `fits` lifts the pattern size limit during compilation.
 fn fits(listed: &[Text], tail: &[&str], below: bool) -> Vec<Text> {
     #[cfg(test)]
-    counted(&PATHS_COMPARED, listed.len());
+    counted(&PATHS_TAKEN, listed.len());
+    #[cfg(test)]
+    counted(&PARTS_WALKED, tail.len());
     let fewest = width(tail) + if below { 2 } else { 0 };
     let candidates = listed.iter().filter(|path| path.as_bytes().len() >= fewest);
     if !tail.contains(&"...") {
         let literal = tail.join("/");
+        #[cfg(test)]
+        counted(&PARTS_WALKED, tail.len());
+        #[cfg(test)]
+        counted(&PATH_BYTES, literal.len());
         return candidates
             .filter(|path| {
                 let bytes = path.as_bytes();
+                #[cfg(test)]
+                counted(&PATH_BYTES, bytes.len());
                 if !below {
                     return bytes == literal.as_bytes();
                 }
@@ -593,7 +616,11 @@ fn fits(listed: &[Text], tail: &[&str], below: bool) -> Vec<Text> {
         .unwrap_or_else(|error| panic!("the shape of a citation compiles: {error}"));
     candidates
         .into_iter()
-        .filter(|path| shape.is_match(path.as_bytes()))
+        .filter(|path| {
+            #[cfg(test)]
+            counted(&PATH_BYTES, path.as_bytes().len());
+            shape.is_match(path.as_bytes())
+        })
         .cloned()
         .collect()
 }
@@ -666,12 +693,15 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
 /// `rest[ats.end - 1]` and follows a `/`, which is where a component in `ats` starts.
 fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> Vec<Text> {
     #[cfg(test)]
-    counted(&PATHS_COMPARED, listed.len());
+    counted(&PATHS_TAKEN, listed.len());
     if ats.is_empty() {
         return Vec::new();
     }
-    let offset =
-        |at: usize| normal.len() + 1 - rest[at..].iter().map(|part| part.len() + 1).sum::<usize>();
+    let offset = |at: usize| {
+        #[cfg(test)]
+        counted(&PARTS_WALKED, rest.len() - at);
+        normal.len() + 1 - rest[at..].iter().map(|part| part.len() + 1).sum::<usize>()
+    };
     let (first, last) = (offset(ats.start), offset(ats.end - 1));
     let (mut least, mut kept) = (usize::MAX, Vec::new());
     for path in listed {
@@ -682,8 +712,12 @@ fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> 
         if start < first
             || start > last.min(least)
             || start > 0 && normal.as_bytes()[start - 1] != b'/'
-            || bytes != &normal.as_bytes()[start..]
         {
+            continue;
+        }
+        #[cfg(test)]
+        counted(&PATH_BYTES, bytes.len());
+        if bytes != &normal.as_bytes()[start..] {
             continue;
         }
         if start < least {
@@ -724,7 +758,9 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s; a match of [`QUOTING`]
 /// that is a bare `<!--` holds no line end, so the line-end test passes over it. For each match
 /// containing a line end whose opening line has a nonblank prefix and whose line number is absent
-/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order. It passes
+/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order. It tries the
+/// distinct suffixes in code point order, each joined text as written and then as decoded, stops at
+/// the first that names a source file, and returns the first fault of [`decoded`]. It passes
 /// over a [`QUOTING`] match with the same range as a [`SPANNING`] match because the first scan
 /// already considered that range: it skipped the range, returned a fault, added the line to
 /// `unread`, or found no source named in texts that a second read would build again.
@@ -735,19 +771,18 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// that fails reads to the next `<` or `>` outside a quoted value, or to the end of the text where
 /// none follows. Searches at different `<` can read the same bytes: each comment opener that a suffix
 /// resumes at inside one comment reads through that comment's `-->`, so `c` such openers in a comment
-/// of `m` bytes read O(c·m) bytes. For `k` such matches on one logical line of `m` bytes, copying,
-/// joining, and testing
-/// can scan a match's suffix whole: the copy [`Tails::continued`] returns, the joined text, and the
-/// test of the joined text by [`named`]. If that test fails, `hidden` calls [`decoded`] and tests
-/// its output with [`named`]. Together they read O(k·m) bytes: quadratic in `k` where the suffixes
-/// grow in proportion to `k`, as in `x<\n>` repeated, and O(k) beside the searches where each prefix
-/// and suffix has a bounded length. `hidden` holds the `Stops`, the two `Tails`, up to two suffixes
-/// and one joined
-/// text at a time, O(n) bytes.
+/// of `m` bytes read O(c·m) bytes. For `k` matches with a line end on one logical line of `m` bytes,
+/// copying, joining, and testing can scan a match's suffix whole: the copy [`Tails::continued`]
+/// returns, the joined text, and the test of the joined text by [`named`]. If that test fails,
+/// `hidden` calls [`decoded`] and tests its output with [`named`]. Together they read O(k·m) bytes:
+/// quadratic in `k` where the suffixes grow in proportion to `k`, as in `x<\n>` repeated, and O(k)
+/// beside the searches where each prefix and suffix has a bounded length. `hidden` holds the ranges
+/// of the [`SPANNING`] matches, the line starts, the `Stops`, the two `Tails`, up to two suffixes, and
+/// one joined text with its decoding at a time, O(n) bytes.
 fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let mut starts: Option<Vec<usize>> = None;
     let mut stops: Option<Stops> = None;
-    let last = content.rfind("-->");
+    let last = last_closer(content);
     let mut tails = READINGS.map(|readings| Tails::new(content, readings, last));
     let spanning = matched(content, &SPANNING, &SPANNING_TAG, last);
     let quoting = QUOTING
