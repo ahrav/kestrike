@@ -2,14 +2,18 @@
 //!
 //! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted.
 
-use std::fs::{self, DirBuilder};
+use std::ffi::CStr;
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::owner::Refused;
+use super::measure::marked;
+use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
@@ -24,7 +28,7 @@ pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
-const HANDOFF_ENTRIES: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
+const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -176,6 +180,9 @@ fn standing(
         return Err("the mappings file records an ENI".to_owned());
     }
     let nvme = (mappings.nvme.as_ref()).ok_or("the mappings file records no volume")?;
+    if nvme.original_driver != KERNEL_DRIVER {
+        return Err("the mappings file records another original driver than nvme".to_owned());
+    }
     if nvme.kind != DeviceKind::Ebs {
         return Err("the mappings file records a device of another kind".to_owned());
     }
@@ -229,22 +236,57 @@ pub(crate) fn admitted_volume(
     admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
 }
 
-/// `handoff_cleared` removes the handoff directory at `dir` with the entries a handoff makes in it, and returns an error for an entry that is no directory or holds another name.
+/// `handoff_cleared` validates the opened directory and all entries before the first unlink. Validation requires mode 0700, ownership by the effective UID, and a directory distinct from any mount root. Each entry must have a name in `HANDOFF_ENTRIES` and a type other than directory. A validation error leaves every entry in place.
 fn handoff_cleared(dir: &Path) -> io::Result<()> {
-    let absent = |removed: io::Result<()>| match removed {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    };
-    match fs::symlink_metadata(dir) {
+    handoff_cleared_with(dir, &mount_root)
+}
+
+pub(crate) fn handoff_cleared_with(
+    dir: &Path,
+    mounted: &dyn Fn(&File) -> io::Result<bool>,
+) -> io::Result<()> {
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let opened = OpenOptions::new().read(true).custom_flags(flags).open(dir);
+    let root = match opened {
+        Ok(root) => root,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         Err(error) => return Err(error),
-        Ok(meta) if !meta.is_dir() => return Err(io::ErrorKind::NotADirectory.into()),
-        Ok(_) => {}
+    };
+    let meta = root.metadata()?;
+    // SAFETY: The `geteuid` contract permits an unconditional call.
+    let user = unsafe { libc::geteuid() };
+    if meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    for name in HANDOFF_ENTRIES {
-        absent(fs::remove_file(dir.join(name)))?;
+    if mounted(&root)? {
+        return Err(io::ErrorKind::ResourceBusy.into());
     }
-    absent(fs::remove_dir(dir))
+    let mut names = Vec::new();
+    for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", root.as_raw_fd()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let own = |own: &&&CStr| own.to_bytes() == name.as_bytes();
+        let Some(own) = HANDOFF_ENTRIES.iter().find(own) else {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        };
+        if entry.file_type()?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        names.push(*own);
+    }
+    for name in names {
+        // SAFETY: `name` is a NUL-terminated constant, and `root` holds the directory's descriptor open across the call.
+        if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    match fs::remove_dir(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// `discarded` removes the mappings file of the state directory `lock` holds when it still reads as `record`. A file that reads as another record, or that is unread, stays in place and is refused by that state.
@@ -388,11 +430,11 @@ impl Binder {
         }
     }
 
-    /// `release` admits the mappings file's record for `serial`, and for `whole` when given, under the state directory's owner lock, runs the product's release on a copy of that record in the handoff directory, and removes the cell's record when it still reads as the admitted one. The caller holds no owner lock of the state directory.
+    /// `release` acquires the state directory's owner lock internally, checks the stop mark through `marked`, and admits the mappings record for `serial` and, when supplied, `whole`. It runs the product's release on a handoff copy and removes the cell's record only if it still matches the admitted record.
     ///
     /// # Errors
     ///
-    /// A refusal ahead of the product's release leaves the record and every device as they stood. A refusal by the product's release keeps the record, except behind the restore of every recorded device, where `release` removes it. A record that reads as another one behind the restore stays in place and is refused as `mappings-replaced`. Every return removes the handoff directory or names the failed removal.
+    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark or admission refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release keeps the cell's record while the handoff copy exists, including when the product restored a device and failed to unlink the copy. `release` removes the cell's record when the product's release returned `Ok` or the copy is gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -402,6 +444,7 @@ impl Binder {
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
+        marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let dir = handed(&lock, &record)
@@ -594,6 +637,14 @@ impl Record {
     pub(crate) fn without_volume(&self) -> Self {
         let mut other = self.0.clone();
         other.nvme = None;
+        Self(other)
+    }
+
+    pub(crate) fn restored_to(&self, driver: &str) -> Self {
+        let mut other = self.0.clone();
+        if let Some(nvme) = other.nvme.as_mut() {
+            nvme.original_driver = driver.to_owned();
+        }
         Self(other)
     }
 

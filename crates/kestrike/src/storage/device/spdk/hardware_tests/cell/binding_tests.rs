@@ -1,10 +1,12 @@
-use std::os::unix::fs::symlink;
+use std::io;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use super::binding::{
-    BOOT, Binder, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded, SCRIPT,
-    Scripted, admitted_volume, attached, boot_id, controller_of, held, mappings_path, moved,
-    output_quiet, requests_a_volume_alone, reusable, spawn_quiet, without_eni,
+    BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded, SCRIPT,
+    Scripted, admitted_volume, attached, boot_id, controller_of, handoff_cleared_with, held,
+    mappings_path, moved, output_quiet, requests_a_volume_alone, reusable, spawn_quiet,
+    without_eni,
 };
 use super::inputs::Inputs;
 use super::measure::{
@@ -841,7 +843,8 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
         "release: the handoff directory: PermissionDenied, and its removal: DirectoryNotEmpty";
     assert_eq!(released, Err(standing.to_owned()));
     assert_eq!(foreign.record(), before.0);
-    assert_eq!(listing(&foreign.state.join(HANDOFF)), names(&["kept"]));
+    let left = names(&["kept", "mappings.tmp"]);
+    assert_eq!(listing(&foreign.state.join(HANDOFF)), left);
     assert_eq!(foreign.overrides(), overrides(UNRESTORED, UNRESTORED));
 
     let (refused, left, devices) = failing(vec![(RecordStep::Unlink, denied)]);
@@ -894,17 +897,53 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
 
     let bound = Bound::on("nvme");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
-    written(handoff.join("kept"), "");
+    std::fs::create_dir(&handoff).unwrap();
+    let mode = |mode| std::fs::set_permissions(&handoff, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o700);
+    let foreign = bound.other_at(&handoff);
+    let others = ["bind.lock", "kept", "mappings.tmp"];
+    for name in others {
+        written(handoff.join(name), name);
+    }
     let before = (bound.record(), listing(&bound.state));
-    let refused = freed(|| binder.release(SERIAL, None));
-    let foreign = "release: the handoff directory: DirectoryNotEmpty".to_owned();
-    assert_eq!(refused, Err(foreign));
-    assert_eq!((bound.record(), listing(&bound.state)), before);
-    assert_eq!(listing(&handoff), names(&["kept"]));
-    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
-    drop(locked(&bound.state));
+    let stands = |refusal: &str, entries: &[&str]| {
+        let refused = freed(|| binder.release(SERIAL, None));
+        assert_eq!(
+            refused,
+            Err(format!("release: the handoff directory: {refusal}"))
+        );
+        assert_eq!((bound.record(), listing(&bound.state)), before);
+        assert_eq!(listing(&handoff), names(entries), "{refusal}");
+        assert_eq!(std::fs::read(mappings_path(&handoff)).unwrap(), foreign);
+        let lock = std::fs::read(handoff.join("bind.lock")).unwrap();
+        assert_eq!(lock, b"bind.lock", "{refusal}");
+        assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+        drop(locked(&bound.state));
+    };
+    let all = ["bind.lock", "kept", "mappings", "mappings.tmp"];
+    stands("DirectoryNotEmpty", &all);
+    std::fs::remove_file(handoff.join("kept")).unwrap();
+    std::fs::remove_file(handoff.join("mappings.tmp")).unwrap();
+    std::fs::create_dir(handoff.join("mappings.tmp")).unwrap();
+    let own = ["bind.lock", "mappings", "mappings.tmp"];
+    stands("IsADirectory", &own);
+    std::fs::remove_dir(handoff.join("mappings.tmp")).unwrap();
+    written(handoff.join("mappings.tmp"), "");
+    mode(0o750);
+    stands("PermissionDenied", &own);
+    mode(0o700);
+    let cleared = |mounted: Result<bool, io::ErrorKind>| {
+        let mounted = |_: &std::fs::File| mounted.map_err(io::Error::from);
+        let kind = handoff_cleared_with(&handoff, &mounted).map_err(|error| error.kind());
+        assert_eq!(listing(&handoff), names(&own), "{kind:?}");
+        kind
+    };
+    assert_eq!(cleared(Ok(true)), Err(io::ErrorKind::ResourceBusy));
+    let unread = io::ErrorKind::Unsupported;
+    assert_eq!(cleared(Err(unread)), Err(unread));
+    let unmounted = handoff_cleared_with(&handoff, &|_| Ok(false));
+    assert!(unmounted.is_ok() && !handoff.exists(), "{unmounted:?}");
 
-    std::fs::remove_dir_all(&handoff).unwrap();
     let aside = bound.scratch.path().join("aside");
     let other = bound.other_at(&aside);
     symlink(&aside, &handoff).unwrap();
@@ -930,7 +969,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
         "release: the handoff directory behind the product's release: DirectoryNotEmpty".to_owned();
     assert_eq!(released, Err(standing));
     assert_eq!(bound.record(), None);
-    assert_eq!(listing(&handoff), names(&["kept"]));
+    assert_eq!(listing(&handoff), names(&["bind.lock", "kept"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     drop(locked(&bound.state));
 }
@@ -954,6 +993,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
+        "marked(&self.state_dir, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let dir = handed(&lock, &record)",
         "self.product_at(dir.clone()).release(&[])",
@@ -984,6 +1024,12 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             assert_eq!(helpers.matches(writer).count(), 1, "{writer}");
         }
         assert!(helpers.contains("lock.0.state_dir().join(HANDOFF)"));
+        assert_eq!(
+            source
+                .matches("nvme.original_driver != KERNEL_DRIVER")
+                .count(),
+            1
+        );
         assert!(helpers.contains("Ok(standing) if standing == *record => {}"));
         assert!(helpers.contains("Ok(_) => return Err("));
     }
@@ -1071,6 +1117,7 @@ fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_t
     bound.mappings.write(&bound.state);
     let handoff = bound.state.join(HANDOFF);
     std::fs::create_dir(&handoff).unwrap();
+    std::fs::set_permissions(&handoff, PermissionsExt::from_mode(0o700)).unwrap();
     let name = mappings_path(&handoff)
         .into_os_string()
         .into_encoded_bytes();
@@ -1082,5 +1129,68 @@ fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_t
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     assert_eq!(bound.record(), None);
     assert!(!handoff.exists());
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn a_record_that_restores_to_another_driver_than_the_kernel_s_is_refused_and_stands_unreleased() {
+    let _quiet = spawn_quiet();
+    let refusal = "the mappings file records another original driver than nvme".to_owned();
+    for check in [Check::Current, Check::Boot] {
+        let forged = Record::sample().restored_to("vfio-pci");
+        assert_eq!(forged.standing(check), Err(refusal.clone()));
+    }
+    let bound = Bound::on("vfio-pci");
+    bound.mappings.restored_to("vfio-pci").write(&bound.state);
+    let before = (bound.record(), listing(&bound.state));
+    let lock = locked(&bound.state);
+    assert_eq!(held(&lock, bound.mappings.pair()), Err(refusal));
+    drop(lock);
+    let refused = freed(|| bound.binder().release(SERIAL, None));
+    assert_eq!(
+        refused,
+        Err("release: the mappings file: mappings".to_owned())
+    );
+    assert_eq!((bound.record(), listing(&bound.state)), before);
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_and_the_device_as_they_stood()
+ {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let binder = bound.binder();
+    let (_, boot) = bound.mappings.pair();
+    let marker = bound.state.join("cell-unstopped");
+    let rows = [
+        (boot, "release: a driver's stop was unproven in this boot"),
+        (
+            "a mark of no boot",
+            "release: cell-unstopped holds no boot's id",
+        ),
+    ];
+    for (mark, refusal) in rows {
+        std::fs::write(&marker, mark).unwrap();
+        let before = (bound.record(), listing(&bound.state));
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        assert!(refused.starts_with(refusal), "{refused}");
+        assert!(refused.contains("reboot the host before the next bind"));
+        assert_eq!((bound.record(), listing(&bound.state)), before, "{mark}");
+        assert_eq!(std::fs::read(&marker).unwrap(), mark.as_bytes());
+        assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+        drop(locked(&bound.state));
+    }
+    assert_ne!(boot, BOOT);
+    std::fs::write(&marker, BOOT).unwrap();
+    let released = freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(std::fs::read(&marker).unwrap(), BOOT.as_bytes());
+    assert_eq!(
+        listing(&bound.state),
+        names(&["bind.lock", "cell-unstopped"])
+    );
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     drop(locked(&bound.state));
 }
