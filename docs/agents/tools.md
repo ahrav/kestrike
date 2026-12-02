@@ -220,8 +220,8 @@ that is a directory, a link to one, or named `*.rs`; the directory's own root (`
 still reruns the build script and rebuilds the binary, so build output and links into it stand outside
 both directories. In a judge's directory the build script passes over a name that begins with `.` and a regular file
 named other than `*.rs` or `*.json`, so a backup `x.rs~`, a merge's `x.rs.orig`, an editor's swap file and
-a note change no digest; a stray `*.rs` or `*.json` file there is hashed, changes that judge's constant
-and fails the case `judge_digests::the_hashed_set_is_the_production_set` by name. A checked entry is a regular file `<id>.rs` or a directory `<id>/` that holds a regular
+a note change no digest; a stray `*.rs` or `*.json` file there without a left-out name fails the case
+`judge_digests::the_hashed_set_is_the_production_set` by name. A checked entry is a regular file `<id>.rs` or a directory `<id>/` that holds a regular
 file `mod.rs`, with `<id>` matching `[a-z][a-z0-9_]*`. Any other checked entry stops the build with its
 path: a directory without `mod.rs`, a link, a `*.rs` entry of another file type (a fifo, a socket, a
 device), `<id>.rs` beside `<id>/`, a name outside the pattern, a Rust keyword, or a name the build
@@ -235,7 +235,10 @@ through `include!`. The `rust-format` job and the rustfmt over every tracked Rus
 names format them.
 
 A change under either directory reruns the build script, so the next call of `scripts/tool.sh`
-rebuilds the binary. Cargo compares the times of the directories and their entries with its last run,
+rebuilds the binary. A change of a file the build script hashes reruns it too and changes that judge's
+constant, and an edit of a judge's test file compiles nothing beyond the test targets: a file becomes a
+judge's production code only through a `mod` line, a `#[path]` or an include in a file the script hashes
+already, or through `build.rs`. Cargo compares the times of the directories and their entries with its last run,
 so an entry is missed when the directory and its entries all carry older times, as when an archive
 that holds the directory is unpacked with its times: a missed tool's call exits 2 with the binary's
 refusal, and a missed case fails `every_entry_of_tests_is_a_case` in
@@ -243,7 +246,7 @@ refusal, and a missed case fails `every_entry_of_tests_is_a_case` in
 test run's own build directory (Cargo's `build.build-dir`, the target directory unless it is set apart)
 repairs a missed case. The generated declarations name each file by its
 absolute path, and rustc's diagnostics and a panic's location name a tool or case file by it. The build
-script watches the two directories, each judge's directory and each file it hashes by their absolute paths, so a checkout moved or copied with its
+script watches the two directories and each file of a judge it hashes by their absolute paths, so a checkout moved or copied with its
 build directory reruns it at the next build, and each generated list asserts at compile time that
 `CARGO_MANIFEST_DIR` is the package path it was written for: a list left from another place stops the
 build with `the package moved after its build script ran; remove the build directory`.
@@ -429,15 +432,16 @@ found.
 
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
-host for one commit's files and changes only when one of those files does; it covers neither another
+host for one commit's files and changes only when one of those files, or the set the build script
+hashes, does; it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
 the toolchain nor the built image. The judges are `acceptance`, `hardware_lane`, `hit_gate`,
 `measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
-prints it again. A file of a judge's directory that test code alone reads carries one of four left-out
+prints it again, followed by two spaces and `-`. A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
-`recorded`) or stands on the build script's list `TEST_ONLY`; a production file with such a name, or
+`recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
 with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case
 `judge_digests::the_hashed_set_is_the_production_set` names a file that stands on the wrong side. The
 build stops with the path on a link or another entry of a judge's directory that is neither a regular

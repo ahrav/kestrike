@@ -19,7 +19,6 @@
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -132,19 +131,20 @@ fn judges(package: &Path) -> Result<String, String> {
             let named = path.to_str();
             met.extend(named.map(str::to_owned));
             let on = |list: &[&str]| named.is_some_and(|named| list.contains(&named));
+            let (test_only, production) = (on(TEST_ONLY), on(PRODUCTION));
             let name = path.file_name().unwrap_or_default().as_encoded_bytes();
             let by_name = (name.ends_with(b".rs") || name.ends_with(b".json")) && !test_named(name);
-            if on(TEST_ONLY) && !by_name {
+            if test_only && !by_name {
                 return Err(format!(
                     "{shown}: TEST_ONLY names a file the name rule leaves out"
                 ));
             }
-            if on(PRODUCTION) && by_name {
+            if production && by_name {
                 return Err(format!(
                     "{shown}: PRODUCTION names a file the name rule hashes"
                 ));
             }
-            if !(by_name && !on(TEST_ONLY) || on(PRODUCTION)) {
+            if !(production || (by_name && !test_only)) {
                 continue;
             }
             match named {
@@ -167,11 +167,16 @@ fn judges(package: &Path) -> Result<String, String> {
         for path in &hashed {
             let absolute = package.join(path);
             println!("cargo::rerun-if-changed={}", absolute.display());
-            let bytes = read_regular(&absolute)
-                .map_err(|error| format!("{}: {error}", absolute.display()))?
-                .ok_or_else(|| {
-                    format!("{}: the hashed file is no regular file", absolute.display())
-                })?;
+            let failed = |error: io::Error| format!("{}: {error}", absolute.display());
+            let mut file = fs::File::open(&absolute).map_err(failed)?;
+            if !file.metadata().map_err(failed)?.is_file() {
+                return Err(format!(
+                    "{}: the hashed file is no regular file",
+                    absolute.display()
+                ));
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(failed)?;
             lines.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(&bytes))));
         }
         text.push_str(&format!(
@@ -189,18 +194,18 @@ fn judges(package: &Path) -> Result<String, String> {
             ));
         }
     }
-    text.push_str("];\n");
+    text.push_str(&format!(
+        "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\n"
+    ));
     Ok(text)
 }
 
 /// `walk` pushes onto `files` the path under `package` of each regular file of `directory` at every
 /// depth, listing each directory in ascending order of its names' bytes and passing over names that
-/// begin with `.`. It prints `cargo::rerun-if-changed` for each directory it lists, so an added or removed
-/// file reruns the build script.
+/// begin with `.`.
 fn walk(package: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let absolute = package.join(directory);
     let failed = |error: io::Error| format!("{}: {error}", absolute.display());
-    println!("cargo::rerun-if-changed={}", absolute.display());
     let mut names = Vec::new();
     for entry in fs::read_dir(&absolute).map_err(failed)? {
         names.push(entry.map_err(failed)?.file_name());
@@ -212,16 +217,18 @@ fn walk(package: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<()
         }
         let path = directory.join(&name);
         let at = package.join(&path);
-        let kind = fs::symlink_metadata(&at)
-            .map_err(|error| format!("{}: {error}", at.display()))?
-            .file_type();
+        let kind = match fs::symlink_metadata(&at) {
+            Ok(metadata) => metadata.file_type(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", at.display())),
+        };
         if kind.is_dir() {
             walk(package, &path, files)?;
         } else if kind.is_file() {
             files.push(path);
         } else {
             return Err(format!(
-                "{}: an entry of a judge's directory is a regular file or a directory",
+                "{}: the entry of a judge's directory is neither a regular file nor a directory",
                 at.display()
             ));
         }
@@ -231,27 +238,6 @@ fn walk(package: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<()
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// `read_regular` opens `path` once and reads it through that descriptor where the opened file is regular.
-/// It returns `None` where `path` is a link, which `O_NOFOLLOW` refuses to open, or where the file is of
-/// another type; `O_NONBLOCK` opens a FIFO without waiting for a writer.
-fn read_regular(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
 }
 
 /// The strict and reserved keywords of edition 2024 that match `[a-z][a-z0-9_]*`; `list` refuses each as
@@ -381,12 +367,7 @@ fn variable(name: &str) -> Result<String, String> {
 /// `write` writes `text` to a new file beside `path`, under the first free name of `.NAME.PID-N`, and
 /// renames it over `path`, so an entry at `path` that is no regular file, a link included, is replaced or
 /// refused and never written through.
-/// A regular file at `path` that holds `text` already keeps its time, so Cargo finds no change in the
-/// generated file and the crate that includes it stays compiled.
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    if read_regular(path).is_ok_and(|old| old.as_deref() == Some(text.as_bytes())) {
-        return Ok(());
-    }
     let failed = |at: &Path, error: std::io::Error| format!("{}: {error}", at.display());
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let parent = path.parent().unwrap_or(Path::new("."));

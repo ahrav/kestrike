@@ -69,11 +69,12 @@ impl fmt::Display for Refusal {
 }
 
 /// A module or an include that a walked file declares at `line`; the first of `paths` that names a file is
-/// its file.
+/// its file. A module that `#[path]` names declares its own modules beside its file, as a `mod.rs` does.
 struct Target {
     line: usize,
     paths: Vec<String>,
     module: bool,
+    beside: bool,
 }
 
 /// `production` walks the judge's module tree from `src/<judge>/mod.rs` through `read`, which gives a
@@ -85,8 +86,9 @@ fn production(
 ) -> Result<BTreeSet<String>, Refusal> {
     let root = format!("src/{judge}/mod.rs");
     let mut found = BTreeSet::from([root.clone()]);
-    let mut queue = vec![root];
-    while let Some(file) = queue.pop() {
+    let mut walked = found.clone();
+    let mut queue = vec![(root, true)];
+    while let Some((file, beside)) = queue.pop() {
         let refusal = |line, form| Refusal {
             file: file.clone(),
             line,
@@ -96,15 +98,16 @@ fn production(
         let text = String::from_utf8(bytes).map_err(|_| refusal(0, Form::Unread))?;
         let tokens =
             rust_tokens::read(&text).map_err(|refused| refusal(refused.line(), Form::Unread))?;
-        let targets = Walk::new(&file, &text, &tokens)
+        let targets = Walk::new(&file, beside, &text, &tokens)
             .targets()
             .map_err(|(line, form)| refusal(line, form))?;
         for target in targets {
             let Some(path) = target.paths.into_iter().find(|path| read(path).is_some()) else {
                 return Err(refusal(target.line, Form::Absent));
             };
-            if found.insert(path.clone()) && target.module {
-                queue.push(path);
+            found.insert(path.clone());
+            if target.module && walked.insert(path.clone()) {
+                queue.push((path, target.beside));
             }
         }
     }
@@ -115,19 +118,21 @@ fn production(
 /// under `None`, in source order, so an entry's `place` indexes its group's list.
 struct Walk<'a> {
     file: &'a str,
+    beside: bool,
     text: &'a str,
     tokens: &'a Tokens,
     siblings: HashMap<Option<usize>, Vec<usize>>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(file: &'a str, text: &'a str, tokens: &'a Tokens) -> Self {
+    fn new(file: &'a str, beside: bool, text: &'a str, tokens: &'a Tokens) -> Self {
         let mut siblings: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
         for (index, entry) in tokens.entries().iter().enumerate() {
             siblings.entry(entry.group()).or_default().push(index);
         }
         Walk {
             file,
+            beside,
             text,
             tokens,
             siblings,
@@ -211,7 +216,8 @@ impl<'a> Walk<'a> {
     }
 
     /// `item_end` gives the end of the item or statement whose attributes start at `at` in `group`: its
-    /// first `;`, its first braced group where no `=` stands ahead of that group, or the end of `group`.
+    /// first `;`, its first braced group where no `=` outside angle brackets stands ahead of that group,
+    /// or the end of `group`.
     fn item_end(&self, group: &[usize], mut at: usize) -> usize {
         while at < group.len() {
             if self.outer(group, at) {
@@ -222,12 +228,17 @@ impl<'a> Walk<'a> {
                 break;
             }
         }
-        let mut assigned = false;
+        let (mut assigned, mut angles) = (false, 0usize);
         for &index in &group[at.min(group.len())..] {
             if self.is(index, ";") || (!assigned && self.bracket(index) == Some(Bracket::Brace)) {
                 return self.range(index).end;
             }
-            assigned |= self.is(index, "=");
+            if self.is(index, "<") {
+                angles += 1;
+            } else if self.is(index, ">") {
+                angles = angles.saturating_sub(1);
+            }
+            assigned |= angles == 0 && self.is(index, "=");
         }
         group
             .last()
@@ -325,11 +336,13 @@ impl<'a> Walk<'a> {
         }
         let name = self.spelled(name).trim_start_matches("r#");
         let directory = parent(self.file);
+        let beside = path.is_some();
         let paths = match path {
             Some(path) => vec![joined(directory, path)],
             None => {
                 let base = match self.file.strip_suffix("/mod.rs") {
                     Some(_) => directory,
+                    None if self.beside => directory,
                     None => self.file.strip_suffix(".rs").unwrap_or(self.file),
                 };
                 vec![format!("{base}/{name}.rs"), format!("{base}/{name}/mod.rs")]
@@ -339,6 +352,7 @@ impl<'a> Walk<'a> {
             line,
             paths,
             module: true,
+            beside,
         }))
     }
 
@@ -369,6 +383,7 @@ impl<'a> Walk<'a> {
             line,
             paths: vec![joined(parent(self.file), argument)],
             module: false,
+            beside: false,
         }))
     }
 }
@@ -421,9 +436,81 @@ fn hashed_by_name(path: &str) -> bool {
         && !(name.starts_with("recorded") && name.ends_with(".json"))
 }
 
+/// `listed` pushes onto `files` the path under `prefix` of each regular file named `*.rs` or `*.json` of
+/// `directory` at every depth, passing over names that begin with `.` as the build script does.
+fn listed(directory: &Path, prefix: &str, files: &mut Vec<String>) {
+    let entries = fs::read_dir(directory).unwrap_or_else(|error| panic!("{prefix}: {error}"));
+    let mut names: Vec<String> = entries
+        .map(|entry| {
+            let name = entry
+                .unwrap_or_else(|error| panic!("{prefix}: {error}"))
+                .file_name();
+            name.into_string()
+                .unwrap_or_else(|name| panic!("{prefix}/{name:?} is no UTF-8"))
+        })
+        .collect();
+    names.sort_unstable();
+    for name in names.into_iter().filter(|name| !name.starts_with('.')) {
+        let (at, path) = (directory.join(&name), format!("{prefix}/{name}"));
+        let kind = fs::symlink_metadata(&at)
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
+            .file_type();
+        if kind.is_dir() {
+            listed(&at, &path, files);
+        } else if kind.is_file() && (name.ends_with(".rs") || name.ends_with(".json")) {
+            files.push(path);
+        }
+    }
+}
+
+/// `faults` names each path that one of `walked` and `hashed` holds alone, and each file of `listed` that
+/// `hashed` leaves out though its name and `test_only` leave it hashed, as a build that ran before the
+/// file was added gives; each fault ends with the change that puts it right.
+fn faults(
+    judge: &str,
+    walked: &BTreeSet<String>,
+    hashed: &BTreeSet<String>,
+    listed: &[String],
+    test_only: &[&str],
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for path in walked.difference(hashed) {
+        let fix = if !path.starts_with(&format!("src/{judge}/")) {
+            "move it into the judge's directory"
+        } else if hashed_by_name(path) {
+            "take it off TEST_ONLY"
+        } else {
+            "put it on PRODUCTION"
+        };
+        faults.push(format!(
+            "{path}: the declarations reach it and the build script leaves it out; {fix}"
+        ));
+    }
+    for path in hashed.difference(walked) {
+        let fix = if hashed_by_name(path) {
+            "put it on TEST_ONLY"
+        } else {
+            "take it off PRODUCTION"
+        };
+        faults.push(format!(
+            "{path}: the build script hashes it and no production declaration reaches it; {fix}"
+        ));
+    }
+    for path in listed {
+        if !hashed.contains(path) && hashed_by_name(path) && !test_only.contains(&path.as_str()) {
+            faults.push(format!(
+                "{path}: the build script hashes it at its next run and no production declaration \
+                 reaches it; put it on TEST_ONLY"
+            ));
+        }
+    }
+    faults
+}
+
 #[test]
 fn the_hashed_set_is_the_production_set() {
-    let mut faults = Vec::new();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
     for judge in NAMES {
         let walked = production(judge, &checkout).unwrap_or_else(|refusal| panic!("{refusal}"));
         let hashed: BTreeSet<String> = judges::files(judge)
@@ -431,46 +518,96 @@ fn the_hashed_set_is_the_production_set() {
             .iter()
             .map(|path| (*path).to_owned())
             .collect();
-        for path in walked.difference(&hashed) {
-            let fix = if hashed_by_name(path) {
-                "take it off TEST_ONLY"
-            } else {
-                "put it on PRODUCTION"
-            };
-            faults.push(format!(
-                "{path}: the declarations reach it and the build script leaves it out; {fix}"
-            ));
-        }
-        for path in hashed.difference(&walked) {
-            let fix = if hashed_by_name(path) {
-                "put it on TEST_ONLY"
-            } else {
-                "take it off PRODUCTION"
-            };
-            faults.push(format!(
-                "{path}: the build script hashes it and no production declaration reaches it; {fix}"
-            ));
-        }
+        let mut files = Vec::new();
+        let directory = format!("src/{judge}");
+        listed(&package.join(&directory), &directory, &mut files);
+        found.extend(faults(judge, &walked, &hashed, &files, judges::TEST_ONLY));
     }
-    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// Each digest is the SHA-256 of the lines `sha256sum` prints for `judges::files` in the package's
-/// directory.
+#[test]
+fn each_fault_names_the_change_that_puts_it_right() {
+    let set = |paths: &[&str]| -> BTreeSet<String> {
+        paths.iter().map(|path| (*path).to_owned()).collect()
+    };
+    let walked = set(&[
+        "src/j/mod.rs",
+        "src/j/moved.rs",
+        "src/j/recorded_rows.json",
+        "src/other/x.rs",
+    ]);
+    let hashed = set(&[
+        "src/j/mod.rs",
+        "src/j/helper.rs",
+        "src/j/rows_recorded.json",
+    ]);
+    let listed: Vec<String> = [
+        "src/j/mod.rs",
+        "src/j/copy.rs",
+        "src/j/fixture.json",
+        "src/j/keep_tests.rs",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let reached = "the declarations reach it and the build script leaves it out";
+    let unreached = "the build script hashes it and no production declaration reaches it";
+    assert_eq!(
+        faults("j", &walked, &hashed, &listed, &["src/j/fixture.json"]),
+        [
+            format!("src/j/moved.rs: {reached}; take it off TEST_ONLY"),
+            format!("src/j/recorded_rows.json: {reached}; put it on PRODUCTION"),
+            format!("src/other/x.rs: {reached}; move it into the judge's directory"),
+            format!("src/j/helper.rs: {unreached}; put it on TEST_ONLY"),
+            format!("src/j/rows_recorded.json: {unreached}; take it off PRODUCTION"),
+            "src/j/copy.rs: the build script hashes it at its next run and no production \
+             declaration reaches it; put it on TEST_ONLY"
+                .to_owned(),
+        ]
+    );
+    let same = set(&["src/j/mod.rs", "src/j/copy.rs"]);
+    assert_eq!(
+        faults("j", &same, &same, &listed, &["src/j/fixture.json"]),
+        Vec::<String>::new()
+    );
+}
+
+fn digest_of(files: &[(&str, Vec<u8>)]) -> String {
+    let lines: String = files
+        .iter()
+        .map(|(path, bytes)| format!("{}  {path}\n", hexdigest(bytes)))
+        .collect();
+    hexdigest(lines.as_bytes())
+}
+
+#[test]
+fn the_digest_of_two_files_is_what_sha256sum_printed() {
+    let files = [
+        ("src/j/a.rs", b"a\n".to_vec()),
+        ("src/j/b.json", b"{}".to_vec()),
+    ];
+    assert_eq!(
+        digest_of(&files),
+        "7ac10900ed47b97725770e13ffa79a627df7b8083174982546755fdb6efd92d9"
+    );
+}
+
 #[test]
 fn each_digest_is_derived_again_from_the_checkout() {
     for judge in NAMES {
-        let lines: String = judges::files(judge)
+        let files: Vec<(&str, Vec<u8>)> = judges::files(judge)
             .expect("each name of NAMES has files")
             .iter()
             .map(|path| {
-                let bytes = checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
-                format!("{}  {path}\n", hexdigest(&bytes))
+                (
+                    *path,
+                    checkout(path).unwrap_or_else(|| panic!("{path} is a file")),
+                )
             })
             .collect();
         assert_eq!(
             judges::digest(judge),
-            Some(hexdigest(lines.as_bytes()).as_str()),
+            Some(digest_of(&files).as_str()),
             "{judge}"
         );
     }
@@ -567,8 +704,74 @@ const ROWS: &[Row] = &[
             ("f.rs", b"#[path = \"g.rs\"]\nmod x;\n/// y\n#[path = r\"./sub/../h.rs\"]\npub mod y;\n"),
             ("g.rs", b""),
             ("h.rs", b""),
+            ("sub/kept.rs", b""),
         ],
         outcome: Ok(&["mod.rs", "f.rs", "g.rs", "h.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a file that #[path] names declares its modules beside itself",
+        files: &[
+            ("mod.rs", b"#[path = \"g.rs\"]\nmod x;\n"),
+            ("g.rs", b"mod y;\n"),
+            ("y.rs", b""),
+            ("g/y.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "g.rs", "y.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a mod.rs and a file below the root resolve against their own directory",
+        files: &[
+            ("mod.rs", b"mod b;\n"),
+            ("b/mod.rs", b"mod c;\nmod x;\n"),
+            ("b/c.rs", b""),
+            ("b/x.rs", b"const D: &str = include_str!(\"d.json\");\n"),
+            ("b/d.json", b""),
+            ("c.rs", b""),
+            ("d.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "b/mod.rs", "b/c.rs", "b/x.rs", "b/d.json"]),
+        control: None,
+    },
+    Row {
+        name: "a file reached by an include first is walked as the module it is declared as",
+        files: &[
+            ("mod.rs", b"const A: &str = include_str!(\"a.rs\");\nmod a;\n"),
+            ("a.rs", b"mod b;\n"),
+            ("a/b.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs", "a/b.rs"]),
+        control: None,
+    },
+    Row {
+        name: "an = inside angle brackets ends no item under cfg(test) early",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn t() -> impl Iterator<Item = u8> {}\nmod a;\n"),
+            ("a.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "attributes around cfg(test), a restricted visibility and a path back to the root",
+        files: &[
+            ("mod.rs", b"#[path = \"t.rs\"]\n#[cfg(test)]\nmod t;\n#[cfg(test)]\n/// u\nmod u;\npub(in crate::x) mod a;\n#[path = \"mod.rs\"]\nmod again;\n"),
+            ("a.rs", b""),
+            ("t.rs", b""),
+            ("u.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "the same modules without cfg(test) are walked",
+        files: &[
+            ("mod.rs", b"#[path = \"t.rs\"]\nmod tests;\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs", "t.rs"]),
         control: None,
     },
     Row {
@@ -615,7 +818,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         name: "an empty root",
-        files: &[("mod.rs", b"")],
+        files: &[("mod.rs", b""), ("a.rs", b"")],
         outcome: Ok(&["mod.rs"]),
         control: None,
     },
@@ -627,7 +830,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         name: "a root of no UTF-8",
-        files: &[("mod.rs", b"\xff")],
+        files: &[("mod.rs", b"\xff"), ("a.rs", b"")],
         outcome: Err(("mod.rs", 0, Form::Unread)),
         control: Some("an empty root"),
     },
@@ -710,10 +913,28 @@ const ROWS: &[Row] = &[
         control: Some("include_str of a file"),
     },
     Row {
+        name: "include_bytes of a file",
+        files: &[("mod.rs", b"static A: &[u8] = include_bytes!(\"a.rs\");\n"), ("a.rs", b"")],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
         name: "include_bytes whose argument is a byte string",
         files: &[("mod.rs", b"static A: &[u8] = include_bytes!(b\"a.rs\");\n"), ("a.rs", b"")],
         outcome: Err(("mod.rs", 1, Form::Argument)),
-        control: Some("include_str of a file"),
+        control: Some("include_bytes of a file"),
+    },
+    Row {
+        name: "include_str of a.json",
+        files: &[("mod.rs", b"const A: &str = include_str!(\"a.json\");\n"), ("a.json", b"")],
+        outcome: Ok(&["mod.rs", "a.json"]),
+        control: None,
+    },
+    Row {
+        name: "an escape in an include's literal is read as it is written",
+        files: &[("mod.rs", b"const A: &str = include_str!(\"a\\x2ejson\");\n"), ("a.json", b"")],
+        outcome: Err(("mod.rs", 1, Form::Absent)),
+        control: Some("include_str of a.json"),
     },
     Row {
         name: "an include of an absent file",
