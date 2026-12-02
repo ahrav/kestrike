@@ -1,10 +1,17 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
-use super::attach_tests::{CONFIG, bind_driver};
+use super::super::identify_tests::SERIAL;
+use super::attach_tests::{CONFIG, bind_driver, configure, script};
+use super::checks::IdentityPart;
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
+use super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, ready_masks};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, OwnerLock};
-use crate::native::{ArenaRegistration, Environment, registration_tests};
+use crate::native::{
+    ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
+};
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, RefusalReason};
 use crate::storage::device::{Live, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
@@ -17,6 +24,13 @@ const LOCAL: [(usize, DeviceKind); 3] = [
     (1, DeviceKind::Nvme),
     (2, DeviceKind::Hdd),
     (3, DeviceKind::Hdd),
+];
+
+/// `KINDS` selects one recorded row per `DeviceKind`.
+const KINDS: [(usize, DeviceKind); 3] = [
+    (0, DeviceKind::Ebs),
+    (1, DeviceKind::Nvme),
+    (2, DeviceKind::Hdd),
 ];
 
 fn limits() -> ReservationLimits {
@@ -887,9 +901,14 @@ fn an_inspection_s_driver_states_no_single_reach_under_an_accepted_single_reach_
 
 #[test]
 fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
-    for (index, rollback) in [false, true].into_iter().enumerate() {
-        let bdf = format!("0000:5d:1f.{}", index + 4);
-        let setup = recorded_attach(1, Live::Recorded, &bdf);
+    let arms = KINDS
+        .into_iter()
+        .flat_map(|row| [(row, false), (row, true)]);
+    for (index, ((row, kind), rollback)) in arms.enumerate() {
+        let bdf = format!("0000:5d:19.{index}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let recorded = setup.lock.mappings().unwrap().nvme.map(|nvme| nvme.kind);
+        assert_eq!(recorded, Some(kind), "row {row}");
         SCRIPT.with_borrow_mut(|script| {
             if rollback {
                 script.namespace_data = None;
@@ -900,6 +919,7 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
         });
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
+        let before = registration.devices();
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             attach(&setup, &setup.lock, &mut registration).map(drop)
         }));
@@ -916,6 +936,24 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
             Err(std::io::ErrorKind::WouldBlock),
             "an unwind with the controller attached keeps the device lock, rollback {rollback}"
         );
+        assert_eq!(
+            registration.devices(),
+            before + 1,
+            "an unwind with the controller attached keeps its device counted, {kind:?}, rollback {rollback}"
+        );
+        let watchdog = Watchdog::arm(
+            Duration::from_secs(60),
+            Arc::new(registration_tests::Recorder::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            registration
+                .unregister(&watchdog)
+                .err()
+                .map(|retained| (retained.error.step, retained.error.retained)),
+            Some((RegistrationStep::DeviceStop, true)),
+            "the registration undid under the controller the unwind left attached, {kind:?}, rollback {rollback}"
+        );
     }
 }
 
@@ -926,8 +964,14 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let before = registration.devices();
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
     drop(disk);
+    assert_eq!(
+        registration.devices(),
+        before + 1,
+        "a dropped running driver keeps its device counted"
+    );
     assert!(attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
@@ -943,26 +987,88 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let seed = registration.device_attached();
+    let before = registration.devices();
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert_eq!(
+        registration.devices(),
+        before + 1,
+        "a refused rollback detach keeps its device counted"
+    );
     assert!(attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
         Err(std::io::ErrorKind::WouldBlock),
         "a refused rollback detach keeps the device lock"
     );
+    drop(seed);
 
     let bdf = "0000:5d:1f.2";
     let setup = recorded_attach(1, Live::Recorded, bdf);
     SCRIPT.with_borrow_mut(|script| script.namespace_data = None);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let seed = registration.device_attached();
+    let before = registration.devices();
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert_eq!(
+        registration.devices(),
+        before,
+        "a rollback that detaches gives its device back"
+    );
     assert!(!attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
         Ok(()),
         "a rollback that detaches releases the device lock"
     );
+    drop(seed);
+}
+
+#[test]
+fn a_refused_configure_keeps_its_device_counted_only_behind_a_detach_that_failed() {
+    type Refusal = (&'static str, fn(&mut Script), SpdkAttachError);
+    let refusals: [Refusal; 3] = [
+        (
+            "namespace",
+            |script| script.no_namespace = true,
+            SpdkAttachError::Identity(IdentityPart::Namespace),
+        ),
+        (
+            "host-id",
+            |script| script.feature_host_id = *b"another-host-id!",
+            SpdkAttachError::HostIdMismatch,
+        ),
+        (
+            "qpair",
+            |script| script.no_qpair = true,
+            SpdkAttachError::Qpair,
+        ),
+    ];
+    for (name, refuse, error) in refusals {
+        for detach in [0, -libc::EBUSY] {
+            let kept = detach != 0;
+            let bdf = format!("scripted:count-{name}-{kept}");
+            SCRIPT.take();
+            script(&bdf, SERIAL, 9);
+            SCRIPT.with_borrow_mut(|script| {
+                refuse(script);
+                script.detach.push_back(detach);
+            });
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let seed = registration.device_attached();
+            let before = registration.devices();
+            let refused = configure(&bdf, &mut registration).err();
+            assert_eq!(refused, Some(error.clone()), "{bdf}");
+            assert_eq!(
+                (registration.devices(), attached().contains(&bdf)),
+                (before + u32::from(kept), kept),
+                "{bdf}: the count and the address stay only behind a detach that failed"
+            );
+            drop(seed);
+        }
+    }
 }
