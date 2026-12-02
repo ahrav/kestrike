@@ -438,6 +438,7 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
         *dropped.value()
     });
     assert_eq!(shard_now(&store), dropped);
+    let ahead = page_commits(&store);
     let reason = incarnation((&store, &registry, &media), |brought, read, cold| {
         let read = read.expect("a restart returns its committed read");
         assert_eq!(read.value().checkpoint, None);
@@ -454,6 +455,12 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
         );
         assert_eq!(owner.recovery_report().warm.installed, 0);
         assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
+        let session = owner.tenure().get();
+        let fencing = owner.coverage_mut().expect("the installed fencing");
+        assert_eq!(
+            each_page_holds_the_tenures_own_acknowledged_fence(fencing, session, (&store, &ahead)),
+            Ok(())
+        );
         assert!(
             owner.covered(),
             "the cold tenure fenced before its first fill"
@@ -1400,12 +1407,20 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drop
         if !dropped {
             continue;
         }
+        let ahead = page_commits(&store);
         incarnation((&store, &registry, &media), |brought, _, cold| {
             let Ok(owner) = brought else {
                 panic!("the cold incarnation ended short of Live");
             };
             assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
+            let session = owner.tenure().get();
             let fencing = owner.coverage_mut().expect("the installed fencing");
+            let fenced = each_page_holds_the_tenures_own_acknowledged_fence(
+                fencing,
+                session,
+                (&store, &ahead),
+            );
+            assert_eq!(fenced, Ok(()));
             assert!(
                 !fencing.admits(&object_key(1), CacheVersion(0)),
                 "the invalidation acknowledged before the drop blocks a later fill"
