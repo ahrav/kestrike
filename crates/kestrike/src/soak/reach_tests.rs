@@ -1772,3 +1772,80 @@ fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_write() {
+    use crate::failover::records::VolumeId;
+    use crate::net::ownership::Shard;
+    let (state, mut lock) = scratch("reach-label-boundary");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        assert!(scene.soak.volume.record_window_open());
+        let control = scene.soak.device.clone().unwrap();
+        let (writes, label) = (write_tokens(&control).len(), shard_now(lock).label);
+        let session = scene.soak.volume.tenure();
+        let (target, active) = (session.target(), session.active());
+        let naming = ShardRecord {
+            shard: session.shard(),
+            generation: target.generation,
+            owner: target.owner,
+            attempts: target.attempts,
+            active,
+            ..crate::storage::store_tests::record()
+        };
+        let rows = [
+            (
+                "another shard",
+                ShardRecord {
+                    shard: Shard::new(session.shard().get() + 1).unwrap(),
+                    ..naming.clone()
+                },
+            ),
+            (
+                "another active volume",
+                ShardRecord {
+                    active: VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                    ..naming.clone()
+                },
+            ),
+            (
+                "another attempt",
+                ShardRecord {
+                    attempts: target.attempts + 1,
+                    ..naming
+                },
+            ),
+        ];
+        let refusals = |scene: &mut Scene<'_, '_, '_, '_>, handle: Option<&mut Renewal<'_>>| {
+            let mut handle = handle;
+            let formatted = super::open::format(&mut scene.soak.volume, handle.as_deref_mut());
+            let replayed = super::open::begin_replay(&mut scene.soak.volume, handle);
+            (formatted, replayed.map(drop))
+        };
+        let label_err = (Err(SoakFailure::Label), Err(SoakFailure::Label));
+        assert_eq!(refusals(scene, None), label_err, "no handle");
+        let store = crate::storage::store::sim::Shared::new();
+        let mut client = crate::storage::store_tests::client(&store);
+        let mut unenrolled = Renewal::new(&mut client);
+        assert_eq!(
+            refusals(scene, Some(&mut unenrolled)),
+            label_err,
+            "an unenrolled handle"
+        );
+        for (name, record) in rows {
+            let store = crate::storage::store::sim::Shared::new();
+            let mut client = crate::storage::store_tests::client(&store);
+            let read = client.create_shard(record).unwrap();
+            let mut foreign = Renewal::new(&mut client);
+            foreign.enroll(Some(read));
+            assert_eq!(refusals(scene, Some(&mut foreign)), label_err, "{name}");
+        }
+        assert_eq!(write_tokens(&control).len(), writes, "no device write");
+        assert_eq!(shard_now(lock).label, label, "the run's label stands");
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
