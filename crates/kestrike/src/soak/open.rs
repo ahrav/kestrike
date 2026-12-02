@@ -111,14 +111,13 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<Option<bool>, SoakFailure> {
-    if volume.readiness() != Readiness::Loaded {
-        return Ok(Some(false));
-    }
     if !window_open(volume) {
         return Ok(None);
     }
     if let Some(records) = labeled(volume, records)? {
-        commit(volume, records)?;
+        if !commit(volume, records)? {
+            return Ok(Some(false));
+        }
         #[cfg(test)]
         AT_COMMIT.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
         if !window_open(volume) {
@@ -188,13 +187,16 @@ fn unlabeled<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> Result<(), 
 fn commit<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
-) -> Result<(), SoakFailure> {
+) -> Result<bool, SoakFailure> {
+    if volume.readiness() != Readiness::Loaded {
+        return Ok(false);
+    }
     let pending = records
         .enrolled()
         .and_then(|read| read.value().label)
         .filter(|label| label.state == LabelState::Pending);
     let Some(Label { id, .. }) = pending else {
-        return Ok(());
+        return Ok(true);
     };
     if volume.format_id() != Some(id) {
         return Err(SoakFailure::Label);
@@ -202,5 +204,6 @@ fn commit<P: Platform, D: Disk>(
     let target = volume.tenure().target();
     records
         .write_label(target, id, LabelState::Committed)
+        .map(|()| true)
         .map_err(|error| self::records(&error))
 }
