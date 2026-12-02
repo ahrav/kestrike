@@ -1081,7 +1081,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         return (Ok(read), None);
     };
     if suffix.session == 0 {
-        return (Ok(read), Some(due));
+        return (Ok(read), held.then_some(due));
     }
     let step = || -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
@@ -1117,7 +1117,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), Some(due))
+    (step(), held.then_some(due))
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling

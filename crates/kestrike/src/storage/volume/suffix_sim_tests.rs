@@ -2220,7 +2220,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             &storage,
             bounds,
         );
-        assert!(quiet.is_ok() && due.is_some(), "{write:?}: no write is due");
+        assert!(quiet.is_ok() && due.is_none(), "{write:?}: no write is due");
         assert_eq!(state(), before, "{write:?}: the flag and the capacity stay");
         assert_eq!(requests(), sent, "{write:?}: no store request");
         let remove = Record::Remove {
@@ -2244,7 +2244,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
                 );
             })
             .unwrap();
-        let (refused, _) = suffix_step(
+        let (refused, due) = suffix_step(
             &mut host,
             &mut possible,
             (read.clone(), other),
@@ -2252,6 +2252,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             bounds,
         );
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(due, None, "{write:?}: the refused step returns no signal");
         assert_eq!(state(), before, "{write:?}: the flag and the capacity stay");
         assert_eq!(requests(), sent, "{write:?}: no store request");
         let (stepped, _) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
@@ -2300,7 +2301,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             wide,
         );
         assert!(
-            quiet.is_ok() && due.is_some(),
+            quiet.is_ok() && due.is_none(),
             "{write:?}: no write is due at the capacity that stays: {quiet:?}"
         );
         assert_eq!(state(), before, "{write:?}: the flag and the capacity stay");
