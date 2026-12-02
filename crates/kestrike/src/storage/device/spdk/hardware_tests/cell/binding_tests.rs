@@ -3,15 +3,15 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use super::binding::{
-    BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded, SCRIPT,
-    Scripted, admitted_volume, attached, boot_id, controller_of, handoff_cleared_with, held,
-    mappings_path, moved, output_quiet, requests_a_volume_alone, reusable, spawn_quiet,
-    without_eni,
+    BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded,
+    Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
+    handoff_cleared_with, held, mappings_path, moved, output_quiet, requests_a_volume_alone,
+    reusable, spawn_quiet, without_eni,
 };
 use super::inputs::Inputs;
 use super::measure::{
     Device, Standing, approved, as_admitted, bind, device as probed, finished, handed_back,
-    held_to, release,
+    held_to, release, returned,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
@@ -22,6 +22,8 @@ use super::tools::sha256_of;
 
 const SERIAL: &str = "vol0123456789abcdef0";
 const OTHER_SERIAL: &str = "vol0123456789abcdef1";
+const THIRD_SERIAL: &str = "vol0123456789abcdef2";
+pub(crate) const BDF: &str = "0000:00:1f.0";
 const OTHER_BDF: &str = "0000:00:1e.0";
 const HANDOFF: &str = "cell-release";
 pub(crate) const EBS: (&str, &str) = ("Amazon Elastic Block Store", "0x8061");
@@ -54,6 +56,11 @@ pub(crate) fn planted(
     );
     written(namespace.join("queue/logical_block_size"), "512\n");
     node(host, &format!("{name}n1"), serial);
+}
+
+fn stated(host: &Host, name: &str, serial: &str) {
+    let class = host.sys().join("class/nvme").join(name);
+    written(class.join("serial"), &format!("{serial:<20}\n"));
 }
 
 fn node(host: &Host, namespace: &str, serial: &str) {
@@ -133,6 +140,8 @@ fn a_mappings_file_swapped_behind_the_admission_is_refused_at_the_bind_and_the_a
     mappings.write(&state);
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
+    on_driver(&host, BDF, "vfio-pci");
+    on_driver(&host, OTHER_BDF, "vfio-pci");
     let lock = locked(&state);
     let device = probed(&inputs, &host, &lock).unwrap();
     assert_eq!(
@@ -280,7 +289,7 @@ const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
 
 /// The replacements that turn `binding.rs` into `binding_start.rs`, in the files' order: the word of the difference, the head form's text and the start form's. `adapter` is the start commit's `bind` module seen through the file, `attach` the driver's attach, and `forward` the capped driver's single-reach forward with its case. Each head text holds whole lines and at least one.
-const REPLACEMENTS: [(&str, &str, &str); 25] = [
+const REPLACEMENTS: [(&str, &str, &str); 26] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -289,12 +298,12 @@ const REPLACEMENTS: [(&str, &str, &str); 25] = [
     (
         ADAPTER,
         concat!(
-            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Mappings, MappingsError,\n",
-            "    NvmeBinding, SysfsKernel, VfioPosture, WcManifest,\n",
+            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Kernel, Mappings,\n",
+            "    MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
         concat!(
-            "    self, BindError, BindRequest, Controller, Mappings, MappingsError, NvmeBinding, SysfsKernel,\n",
-            "    VfioPosture, WcManifest, serial_of,\n",
+            "    self, BindError, BindRequest, Controller, Kernel, Mappings, MappingsError, NvmeBinding,\n",
+            "    Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
     (
@@ -361,6 +370,9 @@ const REPLACEMENTS: [(&str, &str, &str); 25] = [
         concat!(
             "    if nvme.kind != DeviceKind::Ebs {\n",
             "        return Err(\"the mappings file records a device of another kind\".to_owned());\n",
+            "    }\n",
+            "    if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {\n",
+            "        return Err(\"the mappings file records a serial of another volume ID\".to_owned());\n",
             "    }\n",
         ),
         concat!(
@@ -446,6 +458,15 @@ const REPLACEMENTS: [(&str, &str, &str); 25] = [
             "        Some(Self(other))\n",
         ),
         "        None\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let mut other = self.0.clone();\n",
+            "        other.nvme.as_mut()?.serial = serial.to_owned();\n",
+            "        Some(Self(other))\n",
+        ),
+        concat!("        let _ = serial;\n", "        None\n"),
     ),
     (
         ADAPTER,
@@ -662,6 +683,7 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
     mappings.write(&state);
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
+    on_driver(&host, BDF, "vfio-pci");
     let lock = locked(&state);
     let other = mappings.of_another_manifest().manifest();
     assert_eq!(
@@ -702,6 +724,7 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     let mappings = sample.approved_on(&host);
     let path = mappings_path(&state);
     mappings.write(&state);
+    on_driver(&host, BDF, "vfio-pci");
     let manifest = mappings.manifest();
     let lock = locked(&state);
     assert_eq!(reusable(&lock, &host, &manifest), Ok(()));
@@ -916,10 +939,11 @@ struct Bound {
     untouched: PathBuf,
 }
 
-fn on_kernel(host: &Host, bdf: &str, driver: &str) -> PathBuf {
+pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
     let pci = host.sys().join("bus/pci/devices").join(bdf);
     let bound = host.sys().join("bus/pci/drivers").join(driver);
     std::fs::create_dir_all(&bound).unwrap();
+    std::fs::create_dir_all(&pci).unwrap();
     symlink(&bound, pci.join("driver")).unwrap();
     let attribute = pci.join("driver_override");
     written(attribute.clone(), "(null)\n");
@@ -942,8 +966,8 @@ impl Bound {
         drop(lock);
         planted(&host, "nvme1", recorded.bdf(), SERIAL, EBS);
         planted(&host, "nvme2", OTHER_BDF, OTHER_SERIAL, EBS);
-        let restored = on_kernel(&host, recorded.bdf(), driver);
-        let untouched = on_kernel(&host, OTHER_BDF, "nvme");
+        let restored = on_driver(&host, recorded.bdf(), driver);
+        let untouched = on_driver(&host, OTHER_BDF, "nvme");
         Self {
             scratch,
             state,
@@ -1285,7 +1309,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "marked(&self.state_dir, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let dir = handed(&lock, &record)",
-        "self.product_at(dir.clone()).release(&[])",
+        "let restoring = Restoring::of(&self.host, &admitted)",
+        "self.product_at(dir.clone(), restoring).release(&[])",
         "discarded(&lock, &record)",
         "handoff_cleared(&dir)",
     ];
@@ -1300,10 +1325,11 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         assert_eq!(release.matches("drop(").count(), 0);
         assert_eq!(source.matches(".release(&[])").count(), 1);
         assert_eq!(source.matches("bind::Binder {").count(), 1);
-        assert_eq!(source.matches("product_at(").count(), 3);
+        assert_eq!(source.matches("product_at(").count(), 2);
+        assert_eq!(source.matches("fn product_at<K: Kernel>(").count(), 1);
         assert_eq!(
             source
-                .matches("product_at(self.state_dir.clone()).bind(")
+                .matches("product_at(self.state_dir.clone(), SysfsKernel)).bind(")
                 .count(),
             1
         );
@@ -1368,7 +1394,7 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
         label(freed(|| binder.release(SERIAL, whole)))
     };
     planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
-    let third = on_kernel(&bound.host, "0000:00:1d.0", "nvme");
+    let third = on_driver(&bound.host, "0000:00:1d.0", "nvme");
     bound
         .mappings
         .swapped(SERIAL, "0000:00:1d.0")
@@ -1383,6 +1409,11 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     drop(locked(&bound.state));
 
     bound.mappings.write(&bound.state);
+    let twice = handed_back(standing.clone(), cleanup).unwrap_err();
+    assert!(twice.starts_with("release: override failed: "), "{twice}");
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+    drop(locked(&bound.state));
+    stated(&bound.host, "nvme3", THIRD_SERIAL);
     let by_wrote = handed_back(standing, cleanup);
     assert_eq!(by_wrote, Ok("released".to_owned()));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -1423,6 +1454,15 @@ fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_remo
     drop(lock);
     let live = "nvme1n1 is a live node beside the bound volume";
     assert_eq!(refused, Err(live.to_owned()));
+    let renumbered = named(&inputs, "nvme7n1");
+    let lock = locked(&bound.state);
+    let refused = probed(&renumbered, &bound.host, &lock);
+    drop(lock);
+    let off = format!(
+        "the recorded controller {} is off vfio-pci beside the bound volume",
+        bound.recorded.bdf()
+    );
+    assert_eq!(refused, Err(off));
     assert_eq!((bound.record(), listing(&bound.state)), (admitted, before));
 
     let released = freed(|| binder.release(SERIAL, None));
@@ -1560,4 +1600,163 @@ fn a_handoff_copy_that_vanishes_ahead_of_the_product_s_read_keeps_the_record_and
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
         drop(locked(&bound.state));
     }
+}
+
+#[test]
+fn a_record_whose_serial_names_another_volume_than_its_volume_id_is_refused_at_every_step() {
+    let _quiet = spawn_quiet();
+    let Some(forged) = Record::sample().restated(OTHER_SERIAL) else {
+        return;
+    };
+    let refusal = "the mappings file records a serial of another volume ID".to_owned();
+    for check in [Check::Current, Check::Boot] {
+        assert_eq!(forged.standing(check), Err(refusal.clone()));
+    }
+    let bound = Bound::on("nvme");
+    let forged = bound.mappings.restated(OTHER_SERIAL).unwrap();
+    forged.write(&bound.state);
+    let before = (bound.record(), listing(&bound.state));
+    let inputs = named(&inputs(&bound.state), "nvme2n1");
+    let lock = locked(&bound.state);
+    assert_eq!(held(&lock, forged.pair()), Err(refusal.clone()));
+    let unattached = admitted_volume(&lock, forged.pair(), OTHER_SERIAL, None);
+    assert_eq!(unattached, Err(Refused::new("mappings")));
+    assert_eq!(probed(&inputs, &bound.host, &lock), Err(refusal.clone()));
+    drop(lock);
+    let binder = bound.binder();
+    for serial in [SERIAL, OTHER_SERIAL] {
+        let unreleased = freed(|| binder.release(serial, None));
+        let unadmitted = "release: the mappings file: mappings".to_owned();
+        assert_eq!(unreleased, Err(unadmitted), "{serial}");
+    }
+    assert_eq!((bound.record(), listing(&bound.state)), before);
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+
+    let later = made_host(bound.scratch.path(), forged.pair().0, BOOT);
+    assert_ne!(forged.pair().1, BOOT);
+    let lock = locked(&bound.state);
+    assert_eq!(probed(&inputs, &later, &lock), Err(refusal));
+    drop(lock);
+    assert_eq!((bound.record(), listing(&bound.state)), before);
+}
+
+#[test]
+fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_not_the_recorded_volume()
+ {
+    let _quiet = spawn_quiet();
+    let padded = |serial: &str| format!("{serial:<20}\n");
+    let (first, second) = ("class/nvme/nvme1/serial", "class/nvme/nvme2/serial");
+    let rows = [
+        ("another volume", vec![(first, padded(THIRD_SERIAL))]),
+        (
+            "the volume elsewhere",
+            vec![(first, padded(OTHER_SERIAL)), (second, padded(SERIAL))],
+        ),
+        ("two controllers", vec![(second, padded(SERIAL))]),
+        (
+            "another number",
+            vec![("class/nvme/nvme1/nvme1n1/nsid", "2\n".to_owned())],
+        ),
+        (
+            "another size",
+            vec![("class/nvme/nvme1/nvme1n1/size", "8\n".to_owned())],
+        ),
+    ];
+    for (row, attributes) in rows {
+        let bound = Bound::on("nvme");
+        let binder = bound.binder();
+        let sys = bound.host.sys();
+        let kept: Vec<(PathBuf, String)> = (attributes.iter())
+            .map(|(path, _)| {
+                let path = sys.join(path);
+                let text = std::fs::read_to_string(&path).unwrap();
+                (path, text)
+            })
+            .collect();
+        for (path, text) in &attributes {
+            std::fs::write(sys.join(path), text).unwrap();
+        }
+        let before = (bound.record(), listing(&bound.state));
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let held_back = "release: override failed: the recorded address holds another volume";
+        assert!(refused.starts_with(held_back), "{row}: {refused}");
+        assert_eq!((bound.record(), listing(&bound.state)), before, "{row}");
+        let unwritten = overrides(UNRESTORED, UNRESTORED);
+        assert_eq!(bound.overrides(), unwritten, "{row}");
+        drop(locked(&bound.state));
+
+        for (path, text) in kept {
+            std::fs::write(path, text).unwrap();
+        }
+        let released = freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+        assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
+        assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+        assert_eq!(bound.record(), None, "{row}");
+    }
+}
+
+#[test]
+fn the_release_s_writes_pass_the_override_of_a_controller_the_release_bound_or_found_off_the_kernel_driver()
+ {
+    let bound = Bound::on("nvme");
+    let bdf = bound.recorded.bdf();
+    let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+    stated(&bound.host, "nvme1", THIRD_SERIAL);
+
+    let found = Restoring::of(&bound.host, &bound.recorded);
+    let refused = found.written(&bound.restored, "\n").unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    found.written(&bound.untouched, RESTORED).unwrap();
+    found.written(&bind, OTHER_BDF).unwrap();
+    assert!(found.written(&bound.restored, RESTORED).is_err());
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, RESTORED));
+    found.written(&bind, bdf).unwrap();
+    assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
+    found.written(&bound.restored, RESTORED).unwrap();
+    assert_eq!(bound.overrides(), overrides(RESTORED, RESTORED));
+
+    let driver = bound.restored.with_file_name("driver");
+    for standing in [None, Some("vfio-pci")] {
+        std::fs::write(&bound.restored, UNRESTORED).unwrap();
+        std::fs::remove_file(&driver).unwrap();
+        if let Some(name) = standing {
+            std::fs::create_dir_all(bound.host.sys().join("bus/pci/drivers").join(name)).unwrap();
+            symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
+        }
+        let fresh = Restoring::of(&bound.host, &bound.recorded);
+        fresh.written(&bound.restored, "nvme").unwrap();
+        let read = std::fs::read_to_string(&bound.restored).unwrap();
+        assert_eq!(read, "nvme", "{standing:?}");
+        if standing.is_none() {
+            symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
+        }
+    }
+    std::fs::remove_file(&driver).unwrap();
+    symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
+    let fresh = Restoring::of(&bound.host, &bound.recorded);
+    assert!(fresh.written(&bound.restored, RESTORED).is_err());
+    stated(&bound.host, "nvme1", SERIAL);
+    fresh.written(&bound.restored, RESTORED).unwrap();
+    assert_eq!(std::fs::read_to_string(&bound.restored).unwrap(), RESTORED);
+}
+
+#[test]
+fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespace_alone() {
+    let bound = Bound::on("nvme");
+    let at = returned(&bound.host, SERIAL, &bound.recorded).unwrap();
+    assert_eq!(
+        (at.bdf(), at.namespace()),
+        (bound.recorded.bdf(), "nvme1n1")
+    );
+    let elsewhere = moved(&bound.recorded, OTHER_BDF);
+    assert_eq!(returned(&bound.host, SERIAL, &elsewhere), None);
+    assert_eq!(returned(&bound.host, OTHER_SERIAL, &bound.recorded), None);
+    assert_eq!(returned(&bound.host, THIRD_SERIAL, &bound.recorded), None);
+    let size = bound.host.sys().join("class/nvme/nvme1/nvme1n1/size");
+    std::fs::write(size, "8\n").unwrap();
+    assert_eq!(returned(&bound.host, SERIAL, &bound.recorded), None);
+    let source = include_str!("measure.rs");
+    let read =
+        "    let controller = returned(host, serial, whole)?;\n    let file = OpenOptions::new()";
+    assert_eq!(source.matches(read).count(), 1);
 }

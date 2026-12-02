@@ -59,6 +59,18 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let host = made_host(scratch.path(), pair.0, pair.1);
     let lock = OwnerLock::acquire(&state).unwrap();
     let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    let driver = super::binding_tests::on_driver(&host, nvme.bdf(), "nvme");
+    let driver = driver.with_file_name("driver");
+    let renumbered = probed(&inputs, &host, &lock).unwrap_err();
+    let off = format!(
+        "the recorded controller {} is off vfio-pci beside the bound volume",
+        nvme.bdf()
+    );
+    assert_eq!(renumbered, off);
+    std::fs::remove_file(&driver).unwrap();
+    assert_eq!(probed(&inputs, &host, &lock), Err(off));
+    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/vfio-pci")).unwrap();
+    symlink("../../../../bus/pci/drivers/vfio-pci", &driver).unwrap();
     let reused = probed(&inputs, &host, &lock).unwrap();
     assert_eq!(reused.step, Binding::Reuse);
     assert_eq!(

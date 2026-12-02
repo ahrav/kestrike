@@ -255,6 +255,12 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             }
             Err(error) => return Err(format!("{namespace}: {:?}", error.kind())),
         }
+        if !host.on_vfio(nvme.bdf()) {
+            return Err(format!(
+                "the recorded controller {} is off vfio-pci beside the bound volume",
+                nvme.bdf()
+            ));
+        }
         return Ok(Device {
             serial: nvme.serial().to_owned(),
             namespace,
@@ -586,11 +592,7 @@ pub(crate) fn as_admitted(
     device: &Device,
     bound: Recorded,
 ) -> Result<Recorded, (String, Standing)> {
-    let same = |admitted: &Resolved| {
-        bound.serial() == device.serial
-            && admitted.bdf() == bound.bdf()
-            && admitted.same_namespace(&bound)
-    };
+    let same = |admitted: &Resolved| bound.serial() == device.serial && admitted.sits_at(&bound);
     match device.resolved.as_ref().is_some_and(same) {
         true => Ok(bound),
         false => {
@@ -957,12 +959,14 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
 }
 
+pub(crate) fn returned(host: &Host, serial: &str, whole: &Recorded) -> Option<Resolved> {
+    let controller = host.resolved(serial).ok()?;
+    controller.sits_at(whole).then_some(controller)
+}
+
 /// `kernel_read` reads only after verifying that the opened block node matches `whole`.
 fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
-    let controller = host.resolved(serial).ok()?;
-    if !controller.same_namespace(whole) {
-        return None;
-    }
+    let controller = returned(host, serial, whole)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)

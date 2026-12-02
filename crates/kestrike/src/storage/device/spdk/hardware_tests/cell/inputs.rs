@@ -88,8 +88,9 @@ owner lock, the device, the device's size, the identity record) leaves that dire
 of its size or of the identity record leaves its bind.lock too.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
-(`<name> is a live node beside the bound volume`), until the cell's pass that empties the state directory, or
-a reboot, ends it.";
+(`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
+the bound volume` where the node has another name), until the cell's pass that empties the state directory,
+or a reboot, ends it.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
