@@ -1367,3 +1367,44 @@ fn a_deferred_draw_taken_behind_a_rewrite_of_the_mappings_refuses_before_the_sto
         "the store stays absent"
     );
 }
+
+#[test]
+fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-pause-renew-held");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.hold(token);
+        let key = scene.soak.filling.as_ref().unwrap().key;
+        close_by_an_unavailable_read(scene, lock);
+        assert!(
+            scene
+                .soak
+                .filling
+                .as_ref()
+                .is_some_and(|filling| filling.paused),
+            "premise: the pause holds the fill for its write"
+        );
+        scene.now.set(2 * PERIOD);
+        scene.step();
+        assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+        control.release(token);
+        for _ in 0..20 {
+            scene.step();
+        }
+        assert!(scene.soak.aborted_fill, "the held fill was aborted");
+        assert!(
+            scene.soak.published[usize::from(key)].is_none(),
+            "the held fill did not publish"
+        );
+        assert_eq!(scene.soak.failure(), None);
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}

@@ -763,9 +763,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         #[cfg(test)]
         AT_ADVANCE.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
         let progress = filling.fill.progress(&self.volume);
-        if progress.failed
-            && !filling.fill.terminal_failed(&self.volume)
-            && (filling.paused || self.paused())
+        if filling.paused
+            || (progress.failed && !filling.fill.terminal_failed(&self.volume) && self.paused())
         {
             self.filling = Some(filling);
             self.pause();
