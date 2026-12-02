@@ -443,8 +443,11 @@ impl<'a> Tails<'a> {
 
 /// `source_files` maps the name of each tracked file that ends in `.rs` or `.py` to its sorted
 /// repository paths. [`tracked`] keeps the first successful listing of a `Sources` instance and runs
-/// Git again after a failed listing. Each run uses the limit from `sources`.
-/// [`tracked`] refuses a listing when its runner stops at that limit.
+/// Git again after a failed listing. Each run uses the limit from `sources`: [`tracked`] refuses a
+/// listing where Git's exit and the end of both of its output streams have not come within that
+/// limit, which includes a Git that has exited while a descendant still holds a stream open. Until
+/// the call returns, the caller is the one waiter of the Git child and keeps SIGCHLD at its default
+/// disposition or at a handler without `SA_NOCLDWAIT`.
 ///
 /// # Errors
 ///
@@ -498,7 +501,8 @@ fn components(path: &Text) -> Vec<Text> {
 /// `production` returns `true` when both conditions hold: [`test_code`] returns `false` for the
 /// components of `path`, and if `path` ends in `.rs`, [`parent_gates`] returns `false` at the root of
 /// `sources` joined with `path`. `path` is a path of the repository's tracked listing, and
-/// `production` joins it to the root as given.
+/// `production` joins it to the root as given. [`parent_gates`] lists the tracked files through
+/// [`tracked`], so the caller keeps the conditions [`source_files`] states for that listing.
 ///
 /// # Errors
 ///
@@ -722,10 +726,13 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 ///
 /// For a text of `n` bytes the scans, the line starts and the [`Stops`] cost O(n), and each match
 /// with a line end costs O(log n) for its searches of them. Each order reads a `<` once, with at most
-/// two searches, each as long as the match it finds or the bytes it reads before it fails, however
-/// many suffixes pass that `<`. For `k` such matches on one logical line of `m` bytes, the suffixes
-/// and the joined texts that [`named`] and [`decoded`] read hold O(k·m) bytes in total: quadratic in
-/// `k` where the suffixes grow in proportion to `k`, and O(k) where each prefix and suffix has a
+/// two searches, however many suffixes pass that `<`. A search reads the match it finds; a search
+/// that fails reads to the next `<` or `>` outside a quoted value, or to the end of the text where
+/// none follows. For `k` such matches on one logical line of `m` bytes, copying, joining, and testing
+/// can scan a match's suffix whole: the copy [`Tails::continued`] returns, the joined text, and the
+/// test of the joined text by [`named`]. If that test fails, `hidden` calls [`decoded`] and tests
+/// its output with [`named`]. Together they read O(k·m) bytes: quadratic in `k` where the suffixes
+/// grow in proportion to `k`, as in `x<\n>` repeated, and O(k) where each prefix and suffix has a
 /// bounded length. `hidden` holds the `Stops`, the two `Tails`, up to two suffixes and one joined
 /// text at a time, O(n) bytes.
 fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
@@ -864,7 +871,9 @@ fn built(
 /// # Errors
 ///
 /// `source_citations` propagates the refusal and the fault of [`source_files`], the fault of [`decoded`] and of
-/// [`linked_source`], and each fault of [`production`].
+/// [`linked_source`], and each fault of [`production`]. It lists the tracked files through
+/// [`source_files`] and [`production`], so the caller keeps the conditions [`source_files`] states
+/// for that listing.
 pub fn source_citations(
     content: &str,
     anchored: &[Text],
@@ -999,7 +1008,9 @@ pub fn source_citations(
 }
 
 /// `cited_sources` returns two values: the sorted keys from `found` whose paths are absent from
-/// `anchored`, and the unchanged [`Citations`] from [`source_citations`].
+/// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. Until the call returns,
+/// the caller is the one waiter of the Git child that lists the tracked files and keeps SIGCHLD at
+/// its default disposition or at a handler without `SA_NOCLDWAIT`.
 ///
 /// # Errors
 ///
