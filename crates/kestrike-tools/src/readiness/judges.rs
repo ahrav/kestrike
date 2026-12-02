@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::{Committed, PINS, dated, rerun};
@@ -67,8 +67,9 @@ pub trait Judges {
 /// `Adapters` holds the `hit_gate`, `rehearsal`, `gameday` and `rerun` calls of [`Judges`] with
 /// `seen` and `forget`. `seen` holds the reads since construction or the last `forget`, so a caller
 /// that wants one call's reads calls `forget` ahead of that call; `opened` and `trees` grow over the
-/// whole run, and `trees` grows through [`Adapters::tree`] alone. The adapters open the files and
-/// resolve the trees their caller names with the caller's authority, whoever owns them.
+/// whole run, each path held by its exact bytes, and `trees` grows through [`Adapters::tree`] alone.
+/// The adapters open the files and resolve the trees their caller names with the caller's authority,
+/// whoever owns them.
 pub struct Adapters<'a> {
     ctx: &'a Committed,
     lane: &'a Lane<'a>,
@@ -78,8 +79,8 @@ pub struct Adapters<'a> {
     target: &'a Path,
     environ: &'a Environ,
     seen: Object,
-    opened: BTreeSet<PathBuf>,
-    trees: BTreeSet<PathBuf>,
+    opened: BTreeSet<OsString>,
+    trees: BTreeSet<OsString>,
 }
 
 impl<'a> Adapters<'a> {
@@ -122,12 +123,12 @@ impl<'a> Adapters<'a> {
     }
 
     /// `opened` holds each file path the adapters resolved after reading it, across the whole run.
-    pub fn opened(&self) -> &BTreeSet<PathBuf> {
+    pub fn opened(&self) -> &BTreeSet<OsString> {
         &self.opened
     }
 
     /// `trees` holds every evidence tree [`Adapters::tree`] resolved over the run.
-    pub fn trees(&self) -> &BTreeSet<PathBuf> {
+    pub fn trees(&self) -> &BTreeSet<OsString> {
         &self.trees
     }
 
@@ -188,7 +189,7 @@ impl<'a> Adapters<'a> {
                 error.to_string()
             ))
         })?;
-        self.opened.insert(resolved);
+        self.opened.insert(resolved.into_os_string());
         Ok((data, digest))
     }
 
@@ -197,19 +198,21 @@ impl<'a> Adapters<'a> {
     /// The refusal of [`resolved`] under the subject `lane evidence`, with `trees` unchanged.
     pub fn tree(&mut self, evidence: &Text) -> Result<PathBuf, Refusal> {
         let root = resolved(evidence, "lane evidence")?;
-        self.trees.insert(root.clone());
+        self.trees.insert(root.clone().into_os_string());
         Ok(root)
     }
 
     /// `evidence` records in `opened` the path of a file another judge reads, as [`resolved`] gives
-    /// it under the subject `what`, so [`guard_output`] refuses an output at that file.
+    /// it under the subject `what`, so [`guard_output`] refuses an output at that file. It resolves
+    /// whatever text it is given, the empty text to the working directory, so its caller passes over
+    /// a file that is no text or an empty text.
     ///
     /// # Errors
     ///
     /// If [`resolved`] fails, `evidence` returns its refusal and leaves `opened` unchanged.
     pub fn evidence(&mut self, path: &Text, what: &str) -> Result<PathBuf, Refusal> {
         let file = resolved(path, what)?;
-        self.opened.insert(file.clone());
+        self.opened.insert(file.clone().into_os_string());
         Ok(file)
     }
 
@@ -350,15 +353,17 @@ fn pair(name: &str, value: Value, identity: Object) -> Value {
 ///
 /// `resolved` refuses with `<what> <repr> does not resolve: <reason>`, where `<repr>` is
 /// [`Text::repr`] of `path`. It finds the first component that holds a NUL or a surrogate
-/// `path.to_os()` gives no bytes for and checks the prefix ahead of it with `paths::walks_whole`.
+/// `path.to_os()` gives no bytes for and checks the prefix ahead of it, its empty and `.` components
+/// dropped, with `paths::walks_whole`.
 /// If the prefix walk is whole, that component gives `the path holds a surrogate that names no
 /// file` where it holds such a surrogate and `embedded null byte` otherwise. If the prefix walk
 /// stops at a link loop, `resolved` appends the remaining components to the walked prefix and
 /// normalizes the combined path lexically: a surviving component with such a surrogate gives the
 /// surrogate reason, else one with a NUL the NUL reason. With neither, `resolved` returns the
 /// normalized path unless its lookup reports a loop, which it refuses with
-/// `symlink loop from <path>`. For a path with neither kind of component, `resolved` returns the
-/// path from [`paths::resolve`] on success and uses its error text as `<reason>` on failure.
+/// `symlink loop from <path>`, `<path>` being the [`Text`] of the normalized path's bytes. For a
+/// path with neither kind of component, `resolved` returns the path from [`paths::resolve`] on
+/// success and uses its error text as `<reason>` on failure.
 pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
     let refused = |reason: &str| {
         Refusal::refused(text!(what, " ", path.repr(), " does not resolve: ", reason))
@@ -369,7 +374,7 @@ pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
         let name = path.to_os().ok_or_else(|| refused(UNENCODED))?;
         return paths::resolve(Path::new(&name)).map_err(failed);
     };
-    let ahead = encoded(&codes[..start]);
+    let ahead = OsString::from_vec(paths::pure_bytes(encoded(&codes[..start]).as_bytes()));
     if paths::walks_whole(ahead.as_bytes()).map_err(failed)? {
         return Err(refused(reason_of(&codes[start..end])));
     }
@@ -388,9 +393,13 @@ pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
     joined.extend_from_slice(&names.join(&u32::from(b'/')));
     let joined = PathBuf::from(encoded(&joined));
     match fs::metadata(&joined) {
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            Err(refused(&format!("symlink loop from {}", joined.display())))
-        }
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(Refusal::refused(text!(
+            what,
+            " ",
+            path.repr(),
+            " does not resolve: symlink loop from ",
+            Text::from_os(joined.as_os_str())
+        ))),
         _ => Ok(joined),
     }
 }
@@ -477,8 +486,8 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
 /// `guard_output` returns the first error that applies: the refusal of [`resolved`] of `path` with
 /// the subject `--output`; a [`Refusal::fault`] where a path of `named` or a pinned path under the
 /// context's root holds a NUL or does not resolve; `--output <repr> names evidence this run read`
-/// where the resolved `path` equals one of those paths resolved or a member of `opened`, or
-/// starts with a member of `trees` by whole components; and
+/// where the resolved `path` equals one of those paths resolved or a member of `opened`, or is a
+/// member of `trees` or lies under one by whole components, each path compared by its exact bytes; and
 /// `--output <repr> names an existing entry: the judge creates its receipt and replaces no file`
 /// where `fs::symlink_metadata` of `path` succeeds, a dangling link included.
 ///
@@ -486,18 +495,21 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
 /// misses an entry that is no directory, a regular file and a dangling link included;
 /// `hit_gate::write_receipt` drops that ending, replaces the regular file and refuses the link.
 pub fn guard_output(path: &Text, judges: &Adapters<'_>, named: &[PathBuf]) -> Result<(), Refusal> {
-    let target = resolved(path, "--output")?;
+    let target = resolved(path, "--output")?.into_os_string();
     let root = &judges.ctx.context.root;
     let pinned = PINS.iter().map(|(_, file, _)| root.join(file));
     let mut read = BTreeSet::new();
     for file in named.iter().cloned().chain(pinned) {
         let file = resolved(&Text::from_os(file.as_os_str()), "the evidence path")
             .map_err(|refusal| Refusal::fault(refusal.sentence().clone()))?;
-        read.insert(file);
+        read.insert(file.into_os_string());
     }
     if read.contains(&target)
         || judges.opened.contains(&target)
-        || judges.trees.iter().any(|tree| target.starts_with(tree))
+        || judges
+            .trees
+            .iter()
+            .any(|tree| inside(target.as_bytes(), tree.as_bytes()))
     {
         return Err(Refusal::refused(text!(
             "--output ",
@@ -516,6 +528,18 @@ pub fn guard_output(path: &Text, judges: &Adapters<'_>, named: &[PathBuf]) -> Re
         )));
     }
     Ok(())
+}
+
+/// `inside` is whether `path` is `tree` or lies under it by whole components, byte for byte. Both are
+/// absolute and lexically normalized, so `tree` ends in `/` only where it is a root.
+fn inside(path: &[u8], tree: &[u8]) -> bool {
+    path.strip_prefix(tree).is_some_and(|rest| {
+        if tree.ends_with(b"/") {
+            !rest.starts_with(b"/")
+        } else {
+            rest.is_empty() || rest.starts_with(b"/")
+        }
+    })
 }
 
 #[cfg(test)]
