@@ -213,6 +213,76 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
 }
 
 #[test]
+fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_admits_it_behind_a_naming_read()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+    use crate::failover::records::ShardRecord;
+    use crate::failover::serving::Machine;
+    use crate::host::renewal::Renewal;
+    const WINDOW: u64 = 1_000;
+    let _gated = gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = single_reach();
+    let now = Rc::new(Cell::new(0));
+    let strategy = Strategy::Honest {
+        offset_us: 0,
+        error_us: 0,
+    };
+    let clock = OwnerClock {
+        strategy,
+        now: Rc::clone(&now),
+    };
+    let (session, bounds) = (
+        crate::storage::next_session(),
+        bounds_with(limits(), WINDOW, 0),
+    );
+    let machine = Machine::issued(bounds, &session, own());
+    let authority = ServingAuthority::new(bounds, machine, Box::new(clock), session);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    ticks(&mut volume, &control, 32);
+    assert_eq!(
+        volume.window_basis(),
+        Some(super::Basis::Record),
+        "premise: the gate passed"
+    );
+    let tenure = volume.tenure();
+    let naming = crate::storage::store_tests::instance_reach(ShardRecord {
+        shard: tenure.shard(),
+        generation: tenure.target().generation,
+        owner: tenure.target().owner,
+        attempts: tenure.target().attempts,
+        active: tenure.active(),
+        ..crate::storage::store_tests::record()
+    });
+    let store = crate::storage::store_tests::planted(&naming);
+    let mut client = crate::storage::store_tests::client(&store);
+    let mut renewal = Renewal::new(&mut client);
+    now.set(10);
+    assert!(
+        !volume.record_window_open(),
+        "no admission before a naming read"
+    );
+    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    now.set(10 + WINDOW - 1);
+    assert!(volume.record_window_open(), "admitted inside the window");
+    now.set(10 + WINDOW);
+    assert!(!volume.record_window_open(), "refused at the window's end");
+    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    assert!(
+        volume.record_window_open(),
+        "admitted behind the naming read"
+    );
+    assert_eq!(
+        volume.serving_window(),
+        (Some(10 + WINDOW), Some(10 + 2 * WINDOW), None),
+        "the read renews by the later start and the later end"
+    );
+}
+
+#[test]
 fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver() {
     let own = super::gate_fixture::own();
     let single = || {
