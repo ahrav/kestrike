@@ -46,8 +46,8 @@ pub struct ExistingJudges<'j> {
     counts: &'j [&'j str],
 }
 
-/// The digests of the four owning judges, each the lowercase hexadecimal SHA-256 text the caller
-/// gives, which the adapters pass on as text.
+/// The digests of the three owning judges and of the hit gate's judge, each the lowercase
+/// hexadecimal SHA-256 text the caller gives, which the adapters pass on as text.
 #[derive(Clone, Debug)]
 pub struct Digests {
     /// The recovery packages' judge, which the package receipt writes as `judge_sha256`.
@@ -56,8 +56,8 @@ pub struct Digests {
     /// sizing evaluation compares it with the `judge_sha256` of the receipt a sizing inputs file
     /// cites.
     pub frame: Text,
-    /// The hit gate's judge, which the gate's receipt under the comparison receipt's `hit_gate`
-    /// writes as `judge_sha256`.
+    /// The hit gate's judge: where a comparison campaign's `hit_gate` file is judged, the gate's
+    /// receipt under the comparison receipt's `hit_gate` writes it as `judge_sha256`.
     pub hit_gate: Text,
     /// The sizing worksheet's judge, which the sizing output writes as `judge_sha256`, apart from
     /// the context's `sizing_sha256`, the digest of the worksheet's bytes.
