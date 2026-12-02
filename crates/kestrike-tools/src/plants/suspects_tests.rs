@@ -2,6 +2,7 @@
 //! `*_tests` directories anywhere in the path, checkout ancestors included, and the file names `tests.rs`
 //! and `*_tests.rs`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -248,45 +249,72 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
     const SEEDS: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
     const ROW: &str = "the row of crates/kestrike-tools/src/plants/suspects.rs under \"Rules held \
                        twice\" in docs/agents/tools.md names both files";
+    const ARMS: [&str; 2] = ["Some(Run::Panicked(_))", "Outcome::Violation"];
+    const REPLAY_SITES: usize = 2;
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = fs::read_to_string(top.join(SEEDS))
         .unwrap_or_else(|error| panic!("{SEEDS} does not read: {error}; {ROW}"));
     let tokens = crate::rust_tokens::read(&text)
         .unwrap_or_else(|refusal| panic!("{SEEDS} does not lex at line {}; {ROW}", refusal.line()));
     let entries = tokens.entries();
-    let word = |at: usize| entries.get(at).map_or("", |entry| &text[entry.range()]);
-    let (mut suspects, mut replays) = (Vec::new(), Vec::new());
+    let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
     for (at, entry) in entries.iter().enumerate() {
-        let Kind::Literal {
-            kind: LiteralKind::Str,
+        children.entry(entry.group()).or_default().push(at);
+    }
+    let text_at = |at: usize| -> String {
+        let piece = &text[entries[at].range()];
+        piece.split_whitespace().collect()
+    };
+    let literal = |at: usize| match entries[at].kind() {
+        Kind::Literal {
+            kind: LiteralKind::Str | LiteralKind::RawStr,
             content: Some(content),
-        } = entry.kind()
-        else {
-            continue;
-        };
-        let class = &text[content.clone()];
-        let head = entry.place() == 0 && [word(at + 1), word(at + 2)] == [",", "Some"];
-        let tuple = entry.group().is_some_and(|group| {
-            let outer = group.checked_sub(1);
-            entries[group].group() == outer
-                && outer.and_then(|at| at.checked_sub(1)).map(word) == Some("Some")
-        });
-        if head && tuple {
-            replays.push((entry.line(), class));
-        }
-        let made = entry
-            .group()
-            .filter(|_| entry.place() == 0)
-            .is_some_and(|group| {
-                let before = |back: usize| group.checked_sub(back).map_or("", word);
-                [before(3), before(2), before(1)] == ["Ending", "::", "Suspect"]
-                    && [word(at + 1), word(at + 2)] == [".", "into"]
-                    && entries
-                        .get(at + 3)
-                        .is_some_and(|call| call.group() == entry.group())
-            });
-        if made {
-            suspects.push(class);
+        } => Some(&text[content.clone()]),
+        _ => None,
+    };
+    let inside = |at: usize| children.get(&Some(at)).map_or(&[][..], Vec::as_slice);
+    let (mut suspects, mut replays) = (Vec::new(), Vec::new());
+    for siblings in children.values() {
+        let words: Vec<String> = siblings.iter().map(|&at| text_at(at)).collect();
+        for (place, &at) in siblings.iter().enumerate() {
+            let made =
+                words[place..].starts_with(&["Ending".into(), "::".into(), "Suspect".into()]);
+            if let Some(&call) = siblings.get(place + 3).filter(|_| made) {
+                let argument = inside(call);
+                let class = argument.first().and_then(|&first| literal(first));
+                let into = argument.len() == 4
+                    && [text_at(argument[1]), text_at(argument[2])] == [".", "into"];
+                let mut back = place;
+                if back > 0 && words[back - 1] == "return" {
+                    back -= 1;
+                }
+                if let Some(class) = class.filter(|_| into && back > 0 && words[back - 1] == "=>") {
+                    let start = words[..back - 1]
+                        .iter()
+                        .rposition(|word| word == ",")
+                        .map_or(0, |comma| comma + 1);
+                    suspects.push((entries[at].line(), words[start..back - 1].concat(), class));
+                }
+            }
+            let outer = (words[place] == "Some")
+                .then(|| siblings.get(place + 1))
+                .flatten();
+            let Some(&tuple) = outer.and_then(|&outer| inside(outer).first()) else {
+                continue;
+            };
+            let mut parts = inside(tuple);
+            if parts.last().is_some_and(|&last| text_at(last) == ",") {
+                parts = &parts[..parts.len() - 1];
+            }
+            let tail: Vec<String> = parts.iter().rev().take(3).map(|&at| text_at(at)).collect();
+            if parts.len() >= 4 && tail[1] == "Some" && tail[2] == "," && tail[0].starts_with('(') {
+                let head = &parts[..parts.len() - 3];
+                let class = match head {
+                    [only] => literal(*only),
+                    _ => None,
+                };
+                replays.push((entries[at].line(), class));
+            }
         }
     }
     let alone = |word: &str, form: &str| {
@@ -295,13 +323,46 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
              class {form}; {ROW}"
         )
     };
+    let mut made = Vec::new();
+    for arm in ARMS {
+        let sites: Vec<_> = suspects.iter().filter(|(_, at, _)| at == arm).collect();
+        assert_eq!(
+            sites.len(),
+            1,
+            "{SEEDS} makes a suspect class as Ending::Suspect(\"..\".into()) at the arm {arm} \
+             {} times where crates/kestrike-tools/src/plants/suspects.rs reads it once: {sites:?}; \
+             {ROW}",
+            sites.len()
+        );
+        made.push(sites[0].2);
+    }
     for class in CATCH_CLASSES {
-        let form = format!("as Ending::Suspect({class:?}.into())");
-        assert!(suspects.contains(&class), "{}", alone(class, &form));
+        let form = format!("as Ending::Suspect({class:?}.into()) at the arm {ARMS:?}");
+        assert!(made.contains(&class), "{}", alone(class, &form));
+    }
+    for (class, arm) in made.iter().zip(ARMS) {
+        assert!(
+            CATCH_CLASSES.contains(class),
+            "{SEEDS} makes the class {class:?} at the arm {arm} and \
+             crates/kestrike-tools/src/plants/suspects.rs holds no such word in CATCH_CLASSES; {ROW}"
+        );
     }
     let form = format!("as Some(({REPLAY_DIFFERS:?}, Some(..)))");
-    assert!(!replays.is_empty(), "{}", alone(REPLAY_DIFFERS, &form));
+    assert_eq!(
+        replays.len(),
+        REPLAY_SITES,
+        "{SEEDS} holds {} tuples Some((.., Some(..))) where the case reads {REPLAY_SITES}: \
+         {replays:?}; {}",
+        replays.len(),
+        alone(REPLAY_DIFFERS, &form)
+    );
     for (line, class) in replays {
+        let class = class.unwrap_or_else(|| {
+            panic!(
+                "line {line} of {SEEDS} heads a tuple Some((.., Some(..))) with no string literal \
+                 where crates/kestrike-tools/src/plants/suspects.rs reads {REPLAY_DIFFERS:?}; {ROW}"
+            )
+        });
         assert_eq!(
             class, REPLAY_DIFFERS,
             "line {line} of {SEEDS} makes the class {class:?} as Some(({class:?}, Some(..))) where \
