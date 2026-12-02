@@ -899,46 +899,64 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let _ = child.wait();
 }
 
-/// Stage growth while the caller waits inside the clock callback demonstrates that the reader can stage output independently of the caller. The stand-in prints `second` only after the callback writes `go`, at its second reading that finds the stage at the length of `first`.
+/// `received` marks the next `read` call after `Output::Staged`. A further `Output::Quiet` during `time` shows the reader can poll while the callback waits; stage growth beyond the five bytes of `first` after `time` writes `go` shows the reader can also stage bytes from `second` before the callback returns.
 #[test]
 fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
-    let go = scratch.path().join("go");
+    let (go, staged) = (scratch.path().join("go"), scratch.path().join("stage"));
     let body = format!(
         "printf first; while [ ! -e {} ]; do sleep 0.01; done; printf second",
         go.display()
     );
-    stand_in(&inputs, &body);
-    let (mut turns, mut kept, mut sightings, mut grew) = (0, None, 0, false);
-    let mut clock = || {
-        turns += 1;
-        if kept.is_none() {
-            kept = unnamed_stage(&scratch);
+    let (mut pipe, out) = piped().unwrap();
+    let mut stage = File::create_new(&staged).unwrap();
+    let seen = Arc::new((AtomicBool::new(false), AtomicU32::new(0)));
+    let marks = Arc::clone(&seen);
+    let (mut left, mut taken) = (4096, false);
+    let read = move || {
+        let (received, idle) = &*marks;
+        received.fetch_or(taken, Ordering::SeqCst);
+        let output = drained(&mut pipe, &mut stage, &mut left);
+        taken |= matches!(output, Ok(Output::Staged));
+        if matches!(output, Ok(Output::Quiet)) {
+            idle.fetch_add(1, Ordering::SeqCst);
         }
-        let staged = || {
-            kept.as_ref()
-                .map_or(0, |stage| stage.metadata().unwrap().len())
-        };
-        sightings += u32::from(staged() == 5);
-        if sightings == 2 && !go.exists() {
-            std::fs::write(&go, "").unwrap();
-            let began = Instant::now();
-            while !grew && began.elapsed() < Duration::from_secs(60) {
-                std::thread::sleep(Duration::from_micros(100));
-                grew = staged() > 5;
-            }
-        }
-        Some(turns)
+        output
     };
-    let words: [&OsStr; 1] = ["word".as_ref()];
-    let ended = tool(
-        (&inputs, &sh()),
-        &words,
-        ("cell-out", 4096),
-        (&mut clock, u64::MAX),
-    );
-    assert_eq!(ended, Ok((0, "firstsecond".to_owned())));
+    let child = || {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &body]).stdin(Stdio::null()).stdout(out);
+        let quiet = super::binding::spawn_quiet();
+        let spawned = command.spawn();
+        drop(quiet);
+        drop(command);
+        spawned.map_err(|error| format!("{:?}", error.kind()))
+    };
+    let length = || std::fs::metadata(&staged).unwrap().len();
+    let within = |met: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !met() && began.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        met()
+    };
+    let (began, mut released, mut grew) = (Instant::now(), false, false);
+    let time = || {
+        let (received, idle) = &*seen;
+        if received.load(Ordering::SeqCst) && !released {
+            released = true;
+            let polls = idle.load(Ordering::SeqCst);
+            let polled = within(&|| idle.load(Ordering::SeqCst) > polls);
+            std::fs::write(&go, "").unwrap();
+            grew = polled && within(&|| length() > 5);
+        }
+        Duration::from_secs(300).saturating_sub(began.elapsed())
+    };
+    let ended = read_apart(("cell-out", 4096), read, threaded, child, time);
+    assert_eq!(ended, Ok(0));
+    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "firstsecond");
     assert!(grew, "no byte was staged inside a clock reading");
 }
 
