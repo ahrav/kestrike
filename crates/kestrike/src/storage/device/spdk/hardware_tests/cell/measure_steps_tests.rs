@@ -2704,10 +2704,13 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
             assert!(!tokens.contains(&name), "{place} names {name}");
         }
     }
-    let command = body("pub(crate) fn command(");
-    let behind = &command[command.find("let ran = staged(").unwrap()..];
-    let flat = squashed(behind);
-    assert_eq!(binders(behind), 3, "{behind}");
+    let command = tokens(body("pub(crate) fn command("));
+    let staged = ["let", "ran", "=", "staged", "("];
+    let from = command.windows(staged.len()).position(|at| at == staged);
+    let behind = &command[from.unwrap()..];
+    let flat = behind.concat();
+    let named_binder = behind.iter().filter(|&&token| token == "binder").count();
+    assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
         "five_phases(bench,&inputs.state,&plan,tape,clock_us)",
@@ -2799,7 +2802,7 @@ impl super::measure::Reads for Told<'_> {
 fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     use super::binding::{BOOT, Check};
     use super::binding_tests::{EBS, planted};
-    use super::commands::{Settle, settle_by};
+    use super::commands::{Settle, settle_by, settle_held};
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -2839,6 +2842,12 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     let current = told(Ok(Some((recorded.clone(), true))));
     assert_eq!(settle_by(&state, pair.clone(), &current), Settle::Release);
     let refusing = told(Err("a told record".to_owned()));
-    let step = settle_by(&state, pair, &refusing);
+    let step = settle_by(&state, pair.clone(), &refusing);
     assert_eq!(step, Settle::Refuse("a told record".to_owned()));
+    let stale = (Settle::Read, Some(recorded.clone()));
+    assert_eq!(settle_held(&state, pair.clone(), &host), stale);
+    let held = (Settle::Release, Some(recorded.clone()));
+    assert_eq!(settle_held(&state, pair.clone(), &current), held);
+    let none = (Settle::Read, None);
+    assert_eq!(settle_held(&state, pair, &told(Ok(None))), none);
 }

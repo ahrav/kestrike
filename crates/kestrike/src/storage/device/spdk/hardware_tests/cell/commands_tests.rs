@@ -1997,10 +1997,15 @@ fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_it
         "letbinder=matchkind(binder(base)){",
         "Err(reason)=>returnusage(&reason),",
         "super::measure::settled(&base.state,0)",
+        "letmisbound=|wrote:&Recorded|handed(wrote.serial(),Some(wrote));",
+        "rebound(&bound,binder.releases_whole(),misbound)",
+        "letrelease=|made:Option<&Recorded>|handed(&device.serial,made.or(wrote.as_ref()));",
+        "prelaunch(bound,custody,release)",
         "letmutenv=unit_env(var,ordinal);",
         "env.extend(binder.passed());",
         "cased_words(&unit,base.limit_s,&env,&executable,binder.case())",
         "units.run(&words)",
+        "released(&*binder,&device.serial,wrote.as_ref(),limit)",
     ];
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
     assert!(
