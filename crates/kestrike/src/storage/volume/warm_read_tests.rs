@@ -2423,6 +2423,143 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
     );
 }
 
+/// A warm attach returns, in order, the metadata outcome, the reported `cold_root` value, the root reads, and the
+/// number of submitted writes.
+type Rooted = (MetadataOutcome, bool, Vec<(u64, u32)>, usize);
+
+/// When `unread` is true, `rooted_under` faults slot B's probe with `DeviceStatus::Kernel(-5)` before calling `load`.
+fn rooted_under(
+    store: &Media,
+    (named, layout): (NamedCheckpoint, Layout),
+    (attempt, label): (u32, crate::storage::recovery::Labeled),
+    unread: bool,
+) -> Rooted {
+    let storage = sourced();
+    let buffers = arena_with(4, 9);
+    let session = crate::storage::recovery::session_at(1, attempt);
+    let mut authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    authority.warm = naming(named, layout, Vec::new())(&authority.session).map(Box::new);
+    let (mut volume, control) =
+        super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
+            .expect("attach");
+    PARK.with(|park| park.set(true));
+    if unread {
+        fail_second_root_read(&mut volume, &control);
+    }
+    load(&mut volume, &control);
+    PARK.with(|park| park.set(false));
+    (
+        volume.metadata_outcome(),
+        volume.recovery_report().warm.cold_root,
+        root_reads(&control),
+        writes(&control),
+    )
+}
+
+fn fail_second_root_read(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    for _ in 0..64 {
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+        let reads = submitted(control, Operation::Read);
+        if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start != 0) {
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            return;
+        }
+        control.tick(64);
+    }
+    panic!("the attach issued no read past byte 0");
+}
+
+fn cold_under(
+    store: &Media,
+    (attempt, label): (u32, crate::storage::recovery::Labeled),
+    unread: bool,
+) -> MetadataOutcome {
+    let copy: Media = Rc::new(std::cell::RefCell::new(store.borrow().clone()));
+    let storage = sourced();
+    let buffers = arena_with(4, 9);
+    let session = crate::storage::recovery::session_at(1, attempt);
+    let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    let (mut volume, control) =
+        super::super::super::volume_fixture::attach_under(&storage, &buffers, &copy, authority)
+            .expect("attach");
+    if unread {
+        fail_second_root_read(&mut volume, &control);
+    }
+    super::super::bootstrap_tests::run(&mut volume, &control)
+}
+
+#[test]
+fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_alone_passes() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{Labeled, Layout as Blocks};
+    use super::super::super::volume_fixture::{OneBlock, decoded_roots};
+    const ATTEMPT: u32 = 40;
+    let pair = [(0, 4096), (4096, 4096)];
+    let cold_pass = [
+        (0, 4096),
+        (4096, 4096),
+        (4096, 4096),
+        (8192, 4096),
+        (12_288, 4096),
+        (16_384, 4096),
+    ];
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let (store, _, named, layout, _, _) = checkpointed(3);
+        let narrow = Blocks {
+            unit: 4096,
+            metadata_units: layout.units,
+        };
+        let [_, Some((format, root))] = decoded_roots(&store, narrow) else {
+            panic!("{area:?}: premise: slot B holds the tenure's root")
+        };
+        let session = crate::storage::recovery::session_at(1, ATTEMPT).get();
+        assert!(root.generation < session, "{area:?}: premise");
+        {
+            let mut bytes = store.borrow_mut();
+            bytes[12..16].copy_from_slice(&8192u32.to_le_bytes());
+            reseal(&mut bytes[..IO_UNIT]);
+        }
+        let before = store.borrow().clone();
+        for label in [Labeled::Shared, Labeled::Committed(format)] {
+            let case = format!("{area:?} under {label:?}");
+            let under = (ATTEMPT, label);
+            let (warm, cold_root, reads, wrote) =
+                rooted_under(&store, (named, layout), under, false);
+            assert_eq!((warm, wrote), (MetadataOutcome::Open, 0), "{case}");
+            assert!(*store.borrow() == before, "{case}: the media is unchanged");
+            let forced = cold_under(&store, under, false);
+            let (resets, expected) = match area {
+                BlockWrite::Sealed => (MetadataOutcome::Open, [&pair[..], &cold_pass[..]].concat()),
+                BlockWrite::Atomic => (MetadataOutcome::FormatMismatch, pair.to_vec()),
+            };
+            assert_eq!(
+                forced, resets,
+                "{case}: the cold attach over the same bytes"
+            );
+            assert_eq!(
+                cold_root,
+                forced == MetadataOutcome::Open,
+                "{case}: the stored answer is the cold attach's"
+            );
+            assert_eq!(reads, expected, "{case}");
+        }
+        let (warm, cold_root, reads, wrote) =
+            rooted_under(&store, (named, layout), (ATTEMPT, Labeled::Shared), true);
+        assert_eq!((warm, wrote), (MetadataOutcome::Open, 0), "{area:?}");
+        assert!(!cold_root, "{area:?}: an unread slot B stores false");
+        assert_eq!(
+            reads, pair,
+            "{area:?}: an unread slot B ends the root reads"
+        );
+        let forced = cold_under(&store, (ATTEMPT, Labeled::Shared), true);
+        assert_ne!(forced, MetadataOutcome::Open, "{area:?}: the cold attach");
+    }
+}
+
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
 /// the refusal a failed data unit brings: the replay lists the region's end unread, and the stage reads an unread
 /// block before it reads the loss. The media holds its slots from unit 1 under a `0x8003` root whose version field is

@@ -55,6 +55,8 @@ pub(super) struct Metadata<'a> {
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
     pub(super) cold_reads: bool,
+    /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
+    pub(super) wide_gate: bool,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -224,6 +226,7 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             cold_reads: false,
+            wide_gate: false,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -655,7 +658,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
-                    None => probe(self.crc, &metadata.area, block, slot, cold),
+                    None => match probe(self.crc, &metadata.area, block, slot, true) {
+                        // The warm gate judges slot A on the one block this read holds.
+                        Probe::Read(_) if !cold => {
+                            metadata.wide_gate = true;
+                            probe(self.crc, &metadata.area, block, slot, false)
+                        }
+                        step => step,
+                    },
                 };
                 if let (Probe::Read(wide), Slot::A, None) = (&step, slot, metadata.wide_a) {
                     let unit = wide.unit().map_or(0, u64::from);
@@ -760,7 +770,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.metadata.format = [&a, &probed]
                         .into_iter()
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
-                    if sealed && writes {
+                    // A cold probe reads slot A at its recorded length, so the cold pair decides the stored answer.
+                    let wider = self.metadata.wide_gate && probed.is_some();
+                    if sealed && (writes || wider) {
                         self.metadata.cold_reads = true;
                         self.metadata.phase = Phase::ProbeA;
                     } else {
@@ -782,6 +794,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn rooted(&mut self, cold_root: bool) {
         self.recovery.warm_rooted(cold_root);
         self.metadata.cold_reads = false;
+        self.metadata.wide_gate = false;
         self.metadata.wider = None;
         self.metadata.wide_a = None;
         self.metadata.phase = Phase::Rooted;
