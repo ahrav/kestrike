@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,8 +12,8 @@ use super::burst::Port;
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaPort, Llq, PortError, RESET_CAUSES, Written, errno_of, llq, on_reset,
-    qualify, received, reset_due, rx_ring_for, uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, PortClaim, PortError, RESET_CAUSES, Written,
+    errno_of, llq, on_reset, qualify, received, reset_due, rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -22,6 +23,7 @@ use super::pci_tests::Dir;
 use super::registration::ArenaRegistration;
 use super::registration_tests::{Fake, Recorder, new_arena, ready, register, undone, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
+use crate::bind::Host;
 use crate::storage::PoolKind;
 
 const IOMMU: DmaPolicy = DmaPolicy {
@@ -474,6 +476,74 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
         || unreachable!("a full burst reads no counters"),
         &seen
     ));
+}
+
+/// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
+#[test]
+fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    let budget = NonZeroU32::new(1).unwrap();
+    // SAFETY: the call checks the port id first and returns for `u16::MAX`, which names no port.
+    let refusal = unsafe { sys::rte_eth_tx_done_cleanup(u16::MAX, 0, budget.get()) };
+    assert_eq!(
+        refusal,
+        -libc::ENODEV,
+        "the driver call refuses a detached port's id"
+    );
+    for (state, stopped) in [("configured", false), ("stopped", true)] {
+        let dir = Dir::new(0x0402, None);
+        let mut port = EnaPort::detached(
+            Function::open(&dir.0).unwrap(),
+            None,
+            registration.id(),
+            stopped,
+            Arc::new(Quiet),
+        );
+        assert_eq!(port.tx_cleanup(budget), 0, "a {state} port");
+    }
+}
+
+/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF.
+#[test]
+fn attach_refuses_an_address_a_live_port_holds() {
+    // Concurrent tests must leave this BDF free so a competing claim cannot mask the expected `Identity` error.
+    const BDF: &str = "0000:7f:1f.7";
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    let host = Host::system();
+    let config = EnaConfig {
+        mac: [0; 6],
+        rx_buffers: 0,
+    };
+    let mut attach =
+        || EnaPort::attach(&env, &mut registration, &host, BDF, config, Arc::new(Quiet)).map(drop);
+    assert_eq!(
+        attach(),
+        Err(PortError::Identity),
+        "the lookup finds no port"
+    );
+    assert_eq!(
+        attach(),
+        Err(PortError::Identity),
+        "a failed attach ends its claim"
+    );
+    let held = PortClaim::take(BDF).expect("the address is free");
+    assert_eq!(
+        attach(),
+        Err(PortError::State),
+        "a claimed address is refused"
+    );
+    assert!(
+        PortClaim::take(BDF).is_none(),
+        "the refusal leaves the claim with its holder"
+    );
+    drop(held);
+    assert_eq!(
+        attach(),
+        Err(PortError::Identity),
+        "a dropped claim frees the address"
+    );
 }
 
 /// A failed restart reports the native step's error number, `EIO` for the function's configuration space, `ENOTSUP` for a lost low-latency placement, `ENODATA` for missing counters, and `EINVAL` otherwise.
