@@ -83,7 +83,7 @@ when the step's test selection or the nightly pin changes.
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 45 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 46 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -143,7 +143,7 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run above the line whose peak is a batch of several harnesses
   needs a heavier weight or a smaller budget first. Where the peak is a
   harness that already runs alone, that proof's CBMC result must shrink
-  first. `pr` is cut the same way by its own budget of 41, which puts the
+  first. `pr` is cut the same way by its own budget of 42, which puts the
   ownership round-trip proof in its last batch, away from the other
   `pr` harnesses that weigh 14. As one batch, its 42 harnesses of
   2026-11-24 peaked at 10.37, 9.16 and
@@ -162,7 +162,10 @@ when the step's test selection or the nightly pin changes.
   limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
-  with the build cached. No time of a single harness inside those runs is
+  with the build cached. With the single-reach generation proof, at weight 1,
+  and the budget raised from 41 to 42 to hold it, the profile holds 46
+  harnesses in four batches of 16, 4, 14 and 12, so each proof of weight 14
+  keeps its batch. No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
   control and the last-free-slot proof took 133, 123 and 100 seconds (the
