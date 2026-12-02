@@ -6,9 +6,9 @@
 //! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at its
 //! unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose `checkpoint` is `None`, first conditioned
 //! on the bump's committed version, so a record unchanged since the bump confirms on that first write; the fence of
-//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a [`Fencing::fence_all`] pass; and the release
+//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a `Fencing::fence_all` pass; and the release
 //! of that retention. The tenure starts with
-//! an empty index and serves misses until [`Fencing::coverage`] answers, so every FILL follows the fence of every
+//! an empty index and serves misses until `Fencing::coverage` answers, so every FILL follows the fence of every
 //! page.
 //!
 //! Invariants:

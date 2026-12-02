@@ -467,7 +467,7 @@ impl<'a> ArenaRegistration<'a> {
     ///
     /// # Errors
     ///
-    /// `Verify` for an unverified registration, or naming the first page whose translation changed; the registration is then unverified, so pools, ports, IOVA lookups and the arena commands of every driver holding its [`readiness`](Self::readiness) refuse until a later [`verify`](Self::verify) passes.
+    /// `Verify` for an unverified registration, or naming the first page whose translation changed; the registration is then unverified, so pools, ports, IOVA lookups and the arena commands of every driver holding its `readiness` refuse until a later [`verify`](Self::verify) passes.
     pub fn recheck(&self) -> Result<(), RegistrationError> {
         if !self.verified.get() {
             return Err(error(RegistrationStep::Verify, None, None, false));

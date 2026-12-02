@@ -62,7 +62,7 @@ pub struct HostShare {
     /// host polls with one nondecreasing clock of the same unit and rate; the owner's poll and the soak pass
     /// microseconds.
     pub interval: u64,
-    /// The owners the host runs, each under this share; 1 to [`MAX_OWNERS`] (128).
+    /// The owners the host runs, each under this share; 1 to `MAX_OWNERS` (128).
     pub owners: u32,
 }
 

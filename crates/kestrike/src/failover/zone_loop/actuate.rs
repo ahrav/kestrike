@@ -59,7 +59,7 @@
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
-//!   however long the call ran. [`ZoneLoop::returned`] stamps it, never before the request's own `now_us`. A
+//!   however long the call ran. `ZoneLoop::returned` stamps it, never before the request's own `now_us`. A
 //!   request with no stamp is still settling.
 //! - RECORD-SETTLED: `record` writes no attach entry for an instance on a volume while the survey's time is less than
 //!   `detach_settle_us` after the return (REQUEST-RETURNED) of this loop's last detach request for that volume and

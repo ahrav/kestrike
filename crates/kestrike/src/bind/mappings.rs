@@ -415,12 +415,12 @@ impl Mappings {
 
     /// Reads the file at `path`, its lines in any order. A device section
     /// is present when any of its fields is, and then every one of its
-    /// fields must be. `read` rejects files larger than [`MAPPINGS_BYTES`]
+    /// fields must be. `read` rejects files larger than `MAPPINGS_BYTES`
     /// before parsing.
     ///
     /// # Errors
     ///
-    /// `Io` for an unreadable file or one larger than [`MAPPINGS_BYTES`];
+    /// `Io` for an unreadable file or one larger than `MAPPINGS_BYTES`;
     /// `Version` for a file without this
     /// format's `format` line, whatever its other lines; `Format` naming a
     /// missing, repeated or malformed field, `line` or `key` for a line

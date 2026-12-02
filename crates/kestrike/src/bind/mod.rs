@@ -101,7 +101,7 @@
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
 //!   or entries there, so a bind and a release resolve every such path
-//!   through [`Host::shown`] and refuse a covered one as unreadable. The
+//!   through `Host::shown` and refuse a covered one as unreadable. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes

@@ -954,9 +954,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
     /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
     /// [`Reconciler::record_standby`]. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
-    /// when either [`standby_ended`] or [`own_entry_closed`] holds for `host`. `known` gives the generation and active
+    /// when either [`standby_ended`] or `own_entry_closed` holds for `host`. `known` gives the generation and active
     /// volume of each other shard's record the caller read, and `None` for a shard whose record it did not read.
-    /// HEADROOM ([`Census::pending`]) credits a census entry of another shard on the candidate's host only when
+    /// HEADROOM (`Census::pending`) credits a census entry of another shard on the candidate's host only when
     /// `known` returns that shard's active volume at the entry's generation or a later one and `candidate` lists the
     /// shard as a standby on that volume, so an entry of a shard the caller did not read counts against the
     /// attachment headroom of a candidate whose attach reads [`Attach::Open`].
@@ -1067,7 +1067,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     }
 
     /// Names `slot`'s host the standby of `slot`'s shard at `slot`'s `(g, owner, E)` on its active volume `volume`,
-    /// by the exact-version designation write ([`Client::designate`]) over a shard record read after the volume
+    /// by the exact-version designation write (`Client::designate`) over a shard record read after the volume
     /// record, and only while the census, read after the shard record, still lists the slot for this host
     /// (ONE-HOST-PER-SLOT). The shard record must pass STANDBY-TENURE and the volume record `serving` and enroll a
     /// pair for the host's live attach. A shard record that already names the host on `volume` returns as it is, so

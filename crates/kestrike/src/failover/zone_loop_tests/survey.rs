@@ -224,6 +224,10 @@ impl Scene {
     }
 
     fn observation(&self) -> Observation {
+        // `plan` reads each shard's `active` as the volume record of its record's active volume.
+        for ShardRecords { record, active, .. } in &self.shards {
+            assert_eq!(active.volume, record.active, "shard {}", record.shard.get());
+        }
         let keys = report_keys(&self.listing);
         let directory = Directory::new(self.listing.clone(), keys).unwrap();
         let hosts = (directory.hosts().iter())
@@ -1023,7 +1027,7 @@ fn a_slot_host_that_reports_the_device_hold_gets_no_enrollment_step() {
     assert_eq!(state_of(&plan, 1).1, Some(Blocker::ControlPlaneUnavailable));
     let reserved = |held: bool| {
         let mut scene = guard_scene(false, held);
-        scene.shards[0].active = volume_record();
+        scene.shards[0].active = unattached(1, OWNER, None, volume_record()).active;
         scene.reports.get_mut(&12).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
         scene.census = census_of(&[(scene.shards[0].record, 12)]);
         scene.plan()

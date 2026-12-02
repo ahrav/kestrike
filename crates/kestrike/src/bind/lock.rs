@@ -93,7 +93,7 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// [`Mappings::read_regular`]'s errors: `Io` for an absent or unreadable
+    /// `Mappings::read_regular`'s errors: `Io` for an absent or unreadable
     /// file, `ELOOP` for a final symbolic link, `InvalidData` for a
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of
     /// [`Mappings::read`].
