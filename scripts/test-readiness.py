@@ -7904,7 +7904,8 @@ class RouteGuides(unittest.TestCase):
                 self.assertIn(mark, retired)
         with self.subTest("Procedure, the request step 3 holds"):
             self.assertIn("whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or "
-                          "unread at no exit, whatever the list reads", retired)
+                          "unread, or a newer build's root while a rollback is open, at no exit, whatever the list "
+                          "reads", retired)
         for mark in ("for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and "
                      "record only, release nothing and escalate, and its step 4 leaves the shard's receipt held",
                      "for every other request, with two or more volumes in that list, or with a receipt that reads "
@@ -7922,11 +7923,13 @@ class RouteGuides(unittest.TestCase):
                 ("Deviation", "An owner entry that is missing or unread does not show the hold resolved")):
             with self.subTest("RB-correlated-hold step 2 stops at a request step 3 holds", mark=mark):
                 self.assertIn(mark, step_field(release, "2", field))
-        for mark in ("the owner entry of the receipt's shard, read again now, raises no `foreign-format` request "
-                     "that step 3 of [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its first "
-                     "decision",
-                     "For such a shard, and for one whose owner entry is missing or unread, release nothing and "
-                     "escalate to `{escalation_owner}`"):
+        for mark in ("One more read applies only to a shard whose row reads `RetirementRequested`, or last read it, "
+                     "with a `foreign-format` request that step 3 of "
+                     "[RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its first decision",
+                     "read its owner entry again now, before this attempt and before every retry, release nothing "
+                     "while the entry still raises that request, and escalate to `{escalation_owner}`",
+                     "a missing or unread owner entry of such a shard keeps its receipt held",
+                     "For every other shard this target proof is the list above alone"):
             with self.subTest("RB-correlated-hold step 4, the target proof", mark=mark):
                 self.assertIn(mark, step_field(release, "4", "Target proof"))
         hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
@@ -7942,8 +7945,8 @@ class RouteGuides(unittest.TestCase):
         # where no request stands beside it.
         applies = header_row(retirement, "Applies to / excludes")
         for mark in ("A request whose active volume also reads lost is served here",
-                     "except a `foreign-format` request whose root version reads `0x8005` or is unread, which step 3 "
-                     "holds at no exit with the volume retained",
+                     "except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer "
+                     "build's root while a rollback is open, which step 3 holds at no exit with the volume retained",
                      "`assess` in `failover/zone_loop/plan.rs`",
                      "a loss the reconciler judged from EC2 evidence with no retirement request beside it"):
             with self.subTest("RB-retirement, Applies to / excludes", mark=mark):
@@ -7964,7 +7967,9 @@ class RouteGuides(unittest.TestCase):
                 self.assertIn(mark, exit_of)
         for mark in ("the two reads together do not show that it is", "record the match as unread",
                      "applies its rule for a lost active volume only to a request whose volume the zone's list "
-                     "holds in state `error`"):
+                     "holds in state `error`",
+                     "holds first a `foreign-format` request whose root version reads `0x8005` or is unread, or a "
+                     "newer build's root while a rollback is open"):
             with self.subTest("step G1 Deviation, the match of the row's volume", mark=mark):
                 self.assertIn(mark, step_field(text, "G1", "Deviation"))
         # The match on state `error` keeps the request off exit A. Exit B needs the loss itself: the list reads
