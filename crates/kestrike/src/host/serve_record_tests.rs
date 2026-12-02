@@ -41,6 +41,7 @@ struct Timed {
     clock: Rc<Cell<u64>>,
     outage: Rc<Cell<(u64, u64)>>,
     latency: Rc<Cell<u64>>,
+    write_latency: Rc<Cell<u64>>,
     reads: Rc<RefCell<Vec<(u64, bool)>>>,
     fail: Rc<RefCell<std::collections::VecDeque<Option<Outcome>>>>,
 }
@@ -60,6 +61,7 @@ impl Store for Timed {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.clock.set(self.clock.get() + self.write_latency.get());
         match self.fail.borrow_mut().pop_front().flatten() {
             Some(outcome) => outcome,
             None => self.inner.write(key, write),
@@ -128,6 +130,7 @@ impl World {
             clock: Rc::clone(&clock),
             outage: Rc::new(Cell::new((0, 0))),
             latency: Rc::new(Cell::new(0)),
+            write_latency: Rc::new(Cell::new(0)),
             reads: Rc::default(),
             fail: Rc::default(),
         };
@@ -272,6 +275,7 @@ macro_rules! started {
             attachment(&storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut $owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -2784,54 +2788,63 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
     });
 }
 
-fn renews_after_crossing(edit: impl FnOnce(ShardRecord) -> ShardRecord) -> Option<u64> {
-    let world = World::new();
-    let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client);
-    started!(world, owner, control, gate);
-    inline(|| {
-        cross(&mut owner, &control, &gate, &world);
-        crate::failover::takeover::tests::rewrite(&world.store, edit);
-        world.clock.set(world.now() + STEP);
-        assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
-        window_start(&owner)
-    })
-}
-
-fn shared(record: ShardRecord) -> ShardRecord {
-    ShardRecord {
-        reach: crate::failover::records::Reach::Shared,
-        label: None,
-        binding: None,
-        ..record
-    }
-}
-
 #[test]
-fn a_naming_read_of_a_shared_record_renews_no_record_basis_window() {
-    let empty = |record: ShardRecord| ShardRecord {
-        checkpoint: Some(crate::failover::records::NamedCheckpoint {
-            slot: 0,
-            session: crate::net::ownership::session_of(record.generation.get() as u32, 1),
-            capture: 1,
-            units: 0,
-        }),
-        ..shared(record)
-    };
-    assert_eq!(
-        renews_after_crossing(shared),
-        None,
-        "a matching naming read of shared reach renews no window"
-    );
-    assert_eq!(
-        renews_after_crossing(empty),
-        None,
-        "a matching naming read of shared reach with a zero-unit checkpoint renews no window"
-    );
-    assert!(
-        renews_after_crossing(|record| record).is_some(),
-        "the same naming read of single reach renews the window"
-    );
+fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() {
+    use crate::failover::records::Reach;
+    use crate::failover::serving::{Outcome, Rejection};
+    for shared in [true, false] {
+        let world = World::new();
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        started!(world, owner, control, gate);
+        inline(|| {
+            cross(&mut owner, &control, &gate, &world);
+            advance(&mut owner, &world, STEP);
+            assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+            let opened = owner.serving_window();
+            assert!(
+                opened.0.is_some(),
+                "premise: the single-reach read opens the window"
+            );
+            if shared {
+                rewrite(&world.store, |record| {
+                    *record = ShardRecord {
+                        reach: Reach::Shared,
+                        label: None,
+                        binding: None,
+                        ..*record
+                    };
+                });
+            }
+            advance(&mut owner, &world, PERIOD);
+            let (_, named) = shard_now(&world.store);
+            let at = world.serving();
+            let renewed = owner.authority_renewal(naming_of(named, at), world.now());
+            match shared {
+                true => {
+                    assert_eq!(
+                        renewed,
+                        Outcome::Rejected(Rejection::Unsupported {
+                            state: owner.authority_state()
+                        })
+                    );
+                    assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+                    assert_eq!(
+                        owner.serving_window(),
+                        opened,
+                        "the open window keeps its bounds"
+                    );
+                }
+                false => {
+                    assert!(!matches!(renewed, Outcome::Rejected(_)), "{renewed:?}");
+                    assert!(
+                        owner.serving_window().1 > opened.1,
+                        "the single-reach control extends the window"
+                    );
+                }
+            }
+        });
+    }
 }
 
 #[path = "serve_label_tests.rs"]

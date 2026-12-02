@@ -2,6 +2,7 @@
 
 mod citations;
 mod classes;
+mod committed;
 mod constants;
 mod decode;
 #[cfg(test)]
@@ -24,6 +25,7 @@ pub use citations::{
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
+pub use committed::{Committed, context};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use effect::{

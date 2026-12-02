@@ -6129,11 +6129,12 @@ fn retake_verdict(
     // The record the retake read is the predecessor's as the store held it: the first reply to the retake's read is
     // the last version of the shard's record at the attempt count it read, whole, and that version names the
     // retake's host standby in the generation of the target the retake returned. The witness below names the target
-    // of that reply, so a reply and a witness that agree on a record the store never held fail here.
+    // of that reply, so a reply and a witness that agree on a record the store never held fail here, and so does a
+    // retake logged with no returned target, ahead of any read of the stored version.
     if !(retake.returned).is_some_and(|target| admitted(report, retake, target)) {
         let at = format!(
-            "round {}: returned {:?}, the reply is not the record at attempt count {}",
-            retake.round, retake.returned, retake.from
+            "round {}: returned {:?}, no returned target, or the reply is not the last version at attempt count {}, or that version names another standby than host {} or another generation than that target",
+            retake.round, retake.returned, retake.from, retake.host
         );
         return Some(fail(TAKEOVER_RETAKEN, at));
     }

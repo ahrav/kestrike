@@ -1678,6 +1678,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.bound_tokens()
     }
 
+    #[cfg(test)]
+    pub(crate) fn volume_mut(&mut self) -> &mut Volume<'s, 'a, P, D> {
+        &mut self.volume
+    }
+
     /// See `PutCore::track_validated`.
     #[cfg(test)]
     pub(crate) fn track_put_validation(&mut self) {
@@ -4502,6 +4507,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn volume_format_id(&self) -> Option<crate::storage::FormatId> {
         self.volume.format_id()
+    }
+
+    pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
+        self.volume.label()
     }
 
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.

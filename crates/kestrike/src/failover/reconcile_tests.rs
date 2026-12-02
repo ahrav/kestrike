@@ -2566,11 +2566,13 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
 /// A derived key that a recorded pair already holds opens no attach: with the owner's retained pair under entry 1's
 /// key, a standby's attach refuses `Closed` at its reservation and `Conflict` at its record with no write, and an
 /// attach already recorded at entry 1 refuses `Shared` before `persist`, with no store write request, and returns
-/// no witness.
+/// no witness. The record the retry reads binds every live entry and passes `bindings_hold`, and `Closed::of` names
+/// `KeyTaken` for the standby, so the retry refuses at the taken key and not at a binding.
 #[test]
 fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
     use crate::failover::poll::Holder;
-    use crate::failover::reconcile::{StandbyRefusal, enroll_standby};
+    use crate::failover::reconcile::{StandbyRefusal, bindings_hold, enroll_standby};
+    use crate::failover::standbys::Closed;
     let gate = StandbyGate::qualified();
     let active = record().active;
     let mut held = stored_volume(&activated(), active);
@@ -2618,6 +2620,7 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
         next.push(EventKind::Attach, host(SPARE), 2).unwrap();
         next.events.last_mut().unwrap().instance =
             Some(crate::failover::sim::instance_of_host(host(SPARE)));
+        next.events[0].instance = Some(crate::failover::sim::instance_of_host(host(OWNER)));
         next
     });
     let standby = Holder {
@@ -2636,6 +2639,12 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
         ))
     );
     assert_eq!(requests.seen().1, 0);
+    let stored = stored_volume(&store, active);
+    assert!(bindings_hold(&stored));
+    assert_eq!(
+        Closed::of(&stored, host(SPARE), &wide()),
+        Some(Closed::KeyTaken)
+    );
     assert_eq!(
         reconciler(&store).record_standby(
             &gate,

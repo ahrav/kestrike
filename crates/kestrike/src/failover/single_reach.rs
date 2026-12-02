@@ -360,6 +360,10 @@ impl Fresh {
         if record.checkpoint.is_some() {
             return Err(refuse(SingleReachCheck::Named));
         }
+        if record.label.is_some() {
+            let field = StoreError::Codec(crate::failover::records::CodecError::Field);
+            return Err(refuse(SingleReachCheck::Records(field)));
+        }
         let host = self.holder.host;
         if other_instance(&self.holder, held) {
             return Err(refuse(SingleReachCheck::Local(Local::Binding)));

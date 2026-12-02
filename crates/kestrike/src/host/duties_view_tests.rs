@@ -962,7 +962,7 @@ fn bind_c(store: &Shared, kind: EventKind) {
 
 /// Replaces the stored volume record with `edit` of it by a raw exact-version write, as a writer outside this host
 /// makes it, and requires that the decoder reads the result.
-fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord)) {
+pub(super) fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord)) {
     let key = Key::Volume(volume_id());
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut record = VolumeRecord::decode(&item.value).unwrap();

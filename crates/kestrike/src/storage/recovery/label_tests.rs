@@ -25,8 +25,24 @@ fn below(format: FormatId) -> Probed {
     valid(format, session().get() - 1)
 }
 
+fn tied(format: FormatId) -> Probed {
+    let mut probed = below(format);
+    if let Some(Ok((_, root))) = probed.as_mut() {
+        root.incarnation += 1;
+    }
+    probed
+}
+
 fn above(format: FormatId) -> Probed {
     valid(format, session().get())
+}
+
+fn higher() -> Probed {
+    valid(OWN, session().get() - 1)
+}
+
+fn lower() -> Probed {
+    valid(OWN, session().get() - 2)
 }
 
 fn invalid() -> Probed {
@@ -35,15 +51,27 @@ fn invalid() -> Probed {
 
 const UNREADABLE: Probed = None;
 
+fn layout() -> Probed {
+    Some(Err(Undecodable::ForeignLayout))
+}
+
+fn unsupported() -> Probed {
+    Some(Err(Undecodable::Unsupported { version: 9 }))
+}
+
+fn foreign() -> Probed {
+    Some(Err(Undecodable::Foreign { version: 0x8003 }))
+}
+
 fn refused(outcome: MetadataOutcome) -> Decision {
     Decision::Refused(outcome)
 }
 
-fn reset(format: FormatId) -> Decision {
+fn reset(format: FormatId, first: Slot) -> Decision {
     Decision::Reset {
         format,
         session: session().get(),
-        first: Slot::A,
+        first,
     }
 }
 
@@ -60,8 +88,9 @@ fn every_row_of_the_cold_label_table_holds() {
         (Unlabeled, UNREADABLE, invalid(), unreadable(Slot::A)),
         (Unlabeled, below(OWN), UNREADABLE, unreadable(Slot::B)),
         (Pending(OWN), invalid(), invalid(), Decision::Unformatted),
-        (Pending(OWN), below(OWN), invalid(), reset(OWN)),
-        (Pending(OWN), below(OWN), below(OWN), reset(OWN)),
+        (Pending(OWN), below(OWN), invalid(), reset(OWN, Slot::B)),
+        (Pending(OWN), below(OWN), below(OWN), reset(OWN, Slot::A)),
+        (Pending(OWN), invalid(), below(OWN), reset(OWN, Slot::A)),
         (Pending(OWN), above(OWN), invalid(), refused(StaleSession)),
         (Pending(OWN), below(OTHER), invalid(), refused(OtherDevice)),
         (Pending(OWN), above(OTHER), invalid(), refused(OtherDevice)),
@@ -73,8 +102,9 @@ fn every_row_of_the_cold_label_table_holds() {
         ),
         (Pending(OWN), UNREADABLE, below(OWN), unreadable(Slot::A)),
         (Pending(OWN), invalid(), UNREADABLE, unreadable(Slot::B)),
-        (Committed(OWN), below(OWN), below(OWN), reset(OWN)),
-        (Committed(OWN), invalid(), below(OWN), reset(OWN)),
+        (Committed(OWN), below(OWN), below(OWN), reset(OWN, Slot::A)),
+        (Committed(OWN), invalid(), below(OWN), reset(OWN, Slot::A)),
+        (Committed(OWN), below(OWN), invalid(), reset(OWN, Slot::B)),
         (
             Committed(OWN),
             above(OWN),
@@ -102,18 +132,18 @@ fn every_row_of_the_cold_label_table_holds() {
             below(OTHER),
             refused(FormatMismatch),
         ),
+        (Pending(OWN), invalid(), above(OWN), refused(StaleSession)),
+        (Committed(OWN), invalid(), above(OWN), refused(StaleSession)),
+        (Committed(OWN), above(OWN), invalid(), refused(StaleSession)),
+        (Pending(OWN), invalid(), below(OTHER), refused(OtherDevice)),
+        (Pending(OWN), invalid(), above(OTHER), refused(OtherDevice)),
+        (Pending(OWN), higher(), lower(), reset(OWN, Slot::B)),
+        (Pending(OWN), lower(), higher(), reset(OWN, Slot::A)),
+        (Committed(OWN), higher(), lower(), reset(OWN, Slot::B)),
+        (Committed(OWN), lower(), higher(), reset(OWN, Slot::A)),
     ];
     for (label, a, b, expected) in rows {
-        let decided = match decide_under(&a, &b, &session(), label) {
-            Decision::Reset {
-                format, session, ..
-            } => Decision::Reset {
-                format,
-                session,
-                first: Slot::A,
-            },
-            decided => decided,
-        };
+        let decided = decide_under(&a, &b, &session(), label);
         assert_eq!(decided, expected, "{label:?} {a:?} {b:?}");
     }
 }
@@ -121,7 +151,9 @@ fn every_row_of_the_cold_label_table_holds() {
 #[test]
 fn every_row_of_the_warm_label_table_holds() {
     use Labeled::{Committed, Pending, Unlabeled};
-    use MetadataOutcome::{BlankDevice, OtherDevice, SlotUnreadable};
+    use MetadataOutcome::{
+        BlankDevice, ForeignFormat, FormatMismatch, OtherDevice, SlotUnreadable, Unsupported,
+    };
     let unreadable = |slot| Some(SlotUnreadable { slot });
     let rows: Vec<(Labeled, Probed, Probed, Option<MetadataOutcome>)> = vec![
         (Committed(OWN), below(OWN), below(OWN), None),
@@ -129,6 +161,8 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), invalid(), above(OWN), None),
         (Committed(OWN), UNREADABLE, below(OWN), None),
         (Committed(OWN), below(OWN), UNREADABLE, None),
+        (Committed(OWN), below(OWN), layout(), None),
+        (Committed(OWN), foreign(), below(OWN), None),
         (
             Committed(OWN),
             below(OTHER),
@@ -136,15 +170,69 @@ fn every_row_of_the_warm_label_table_holds() {
             Some(OtherDevice),
         ),
         (Committed(OWN), below(OWN), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), below(OWN), Some(OtherDevice)),
         (Committed(OWN), UNREADABLE, below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), layout(), invalid(), Some(FormatMismatch)),
+        (Committed(OWN), invalid(), layout(), Some(FormatMismatch)),
+        (Committed(OWN), layout(), layout(), Some(FormatMismatch)),
+        (
+            Committed(OWN),
+            unsupported(),
+            invalid(),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 9,
+            }),
+        ),
+        (
+            Committed(OWN),
+            foreign(),
+            invalid(),
+            Some(ForeignFormat {
+                slot: Slot::A,
+                version: 0x8003,
+            }),
+        ),
         (Committed(OWN), invalid(), invalid(), Some(BlankDevice)),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), invalid(), UNREADABLE, unreadable(Slot::B)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (Pending(OWN), below(OWN), below(OWN), Some(OtherDevice)),
         (Pending(OWN), invalid(), invalid(), Some(OtherDevice)),
+        (Pending(OWN), UNREADABLE, below(OWN), unreadable(Slot::A)),
+        (Pending(OWN), layout(), invalid(), Some(FormatMismatch)),
+        (
+            Committed(OWN),
+            invalid(),
+            unsupported(),
+            Some(Unsupported {
+                slot: Slot::B,
+                version: 9,
+            }),
+        ),
+        (
+            Committed(OWN),
+            invalid(),
+            foreign(),
+            Some(ForeignFormat {
+                slot: Slot::B,
+                version: 0x8003,
+            }),
+        ),
+        (
+            Pending(OWN),
+            invalid(),
+            unsupported(),
+            Some(Unsupported {
+                slot: Slot::B,
+                version: 9,
+            }),
+        ),
+        (Pending(OWN), invalid(), layout(), Some(FormatMismatch)),
         (Unlabeled, below(OWN), below(OWN), Some(OtherDevice)),
         (Unlabeled, invalid(), invalid(), Some(OtherDevice)),
+        (Unlabeled, UNREADABLE, UNREADABLE, unreadable(Slot::A)),
+        (Unlabeled, invalid(), UNREADABLE, unreadable(Slot::B)),
     ];
     for (label, a, b, expected) in rows {
         assert_eq!(
@@ -161,9 +249,11 @@ fn pairs() -> Vec<(Probed, Probed)> {
             below(OWN),
             above(OWN),
             below(OTHER),
+            tied(OWN),
             invalid(),
-            Some(Err(Undecodable::Unsupported { version: 9 })),
-            Some(Err(Undecodable::Foreign { version: 0x8003 })),
+            unsupported(),
+            foreign(),
+            layout(),
             UNREADABLE,
         ]
     };
@@ -191,6 +281,12 @@ fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
 
 #[test]
 fn root_validation_s_refusals_stand_under_every_label() {
+    assert!(
+        pairs()
+            .iter()
+            .any(|(a, b)| decide(a, b, &session()) == refused(MetadataOutcome::TiedRoots)),
+        "premise: a tied pair stands among the pairs"
+    );
     let labels = [
         Labeled::Unlabeled,
         Labeled::Pending(OWN),
@@ -215,6 +311,29 @@ fn root_validation_s_refusals_stand_under_every_label() {
     }
 }
 
+#[test]
+fn the_warm_gate_s_refusals_stand_and_no_recognizable_root_reads_blank_under_a_label() {
+    let labels = [
+        Labeled::Unlabeled,
+        Labeled::Pending(OWN),
+        Labeled::Committed(OWN),
+        Labeled::Committed(OTHER),
+    ];
+    for (a, b) in pairs() {
+        for label in labels {
+            let gated = warm_gate_under(&a, &b, label);
+            if let Some(refusal) = warm_gate(&a, &b) {
+                assert_eq!(gated, Some(refusal), "{label:?} {a:?} {b:?}");
+            }
+            let blank = (a.clone(), b.clone()) == (invalid(), invalid());
+            assert!(
+                gated != Some(MetadataOutcome::BlankDevice) || blank,
+                "{label:?} {a:?} {b:?}: only two invalid slots read blank"
+            );
+        }
+    }
+}
+
 fn blank_device_refuses_the_format() {
     let decided = decide_under(&invalid(), &invalid(), &session(), Labeled::Committed(OWN));
     assert_eq!(
@@ -234,6 +353,27 @@ fn a_blank_device_under_a_committed_label_refuses_its_format() {
 fn negative_control_a_gate_that_ignores_the_label_formats_a_blank_device() {
     let _reset = Reset::plant();
     blank_device_refuses_the_format();
+}
+
+fn blank_device_refuses_the_warm_load() {
+    let gated = warm_gate_under(&invalid(), &invalid(), Labeled::Committed(OWN));
+    assert_eq!(
+        gated,
+        Some(MetadataOutcome::BlankDevice),
+        "a blank device under a committed label refuses its warm load"
+    );
+}
+
+#[test]
+fn a_blank_device_under_a_committed_label_refuses_its_warm_load() {
+    blank_device_refuses_the_warm_load();
+}
+
+#[test]
+#[should_panic(expected = "a blank device under a committed label refuses its warm load")]
+fn negative_control_a_warm_gate_that_ignores_the_label_loads_a_blank_device() {
+    let _reset = Reset::plant();
+    blank_device_refuses_the_warm_load();
 }
 
 pub(crate) struct Reset;
