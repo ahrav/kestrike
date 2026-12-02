@@ -25,9 +25,9 @@ use super::bootstrap_tests::{
     place, read_starts, run, submitted, tick,
 };
 use super::metadata::{JOURNAL, Target};
-use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes, session, tenure};
+use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, storage as suffix_storage};
+use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
@@ -286,7 +286,7 @@ fn reopened(
 fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     let mut write = None;
     for _ in 0..8 {
@@ -314,7 +314,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let bytes = block_at(&store, start);
     let expected = Block {
         shard: shard(),
-        session: session().get(),
+        session: predecessor_session().get(),
         lsn: LSN,
     };
     let mut read = bytes.clone();
@@ -336,7 +336,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         metadata_units: PREFIX,
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
-    if held != [Some(session().get()); 2] {
+    if held != [Some(predecessor_session().get()); 2] {
         return Err(format!(
             "the landing on a delta block left the roots {held:?}"
         ));
@@ -1360,23 +1360,28 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
 #[test]
 fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_block() {
     use super::super::volume_fixture::Device;
-    use super::suffix_rewrite_tests::LIMITS;
-    use super::warm::sim_tests::layout;
+    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
     use crate::failover::records::Suffix;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
     let own = Suffix {
-        session: session().get(),
+        session: predecessor_session().get(),
         start: 0,
         certified: 0,
         end: 16,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
+    let opened = storage.with_suffix(|log| {
+        log.open(
+            (Crc32c::detect(), shard()),
+            (SUFFIX_LIMITS, &layout()),
+            own,
+            0,
+        )
+    });
     assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
     let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session());
+    let authority = ServingAuthority::fixture_under(predecessor_session());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
     bootstrap(&mut volume, &control);
