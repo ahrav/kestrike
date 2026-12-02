@@ -511,6 +511,57 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
     })
 }
 
+/// The response ordinal of the drop of `activation`'s cut by its own tenure.
+/// The tenure tag and the cut identify the drop within the activation's
+/// span. A tenure that restored from the cut or answered a lookup with a
+/// hit keeps its retained set.
+fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
+    let cut = activation.cut?;
+    let tenure = activation.tenure;
+    let next = (log.activations().iter())
+        .map(|later| later.at)
+        .filter(|&at| at > activation.at)
+        .min();
+    let used = rows.iter().any(|row| {
+        let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
+        let served = row.kind == ActionKind::Lookup && row.outcome == Some(Outcome::Hit);
+        (restored || served) && row.records_event() && log.tag(row) == tenure
+    });
+    if used {
+        return None;
+    }
+    rows.iter()
+        .filter(|row| {
+            row.kind == ActionKind::Dropped
+                && row.records_event()
+                && row.tenure == Some(tenure)
+                && row.cut == Some(cut)
+        })
+        .filter_map(|row| row.responded)
+        .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
+        .min()
+}
+
+/// `behind_drop` checks the latest activation before `activation` that
+/// names a cut: its tenure dropped that cut ([`dropped_by`]). A recorded
+/// capture or cut record ends drop-based cold-start admission when its
+/// response ordinal falls strictly between the drop ordinal and
+/// `activation.at`.
+fn behind_drop(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> bool {
+    let named = (log.activations().iter())
+        .filter(|earlier| earlier.at < activation.at && earlier.cut.is_some())
+        .max_by_key(|earlier| earlier.at);
+    let Some(dropped) = named.and_then(|named| dropped_by(rows, log, named)) else {
+        return false;
+    };
+    !rows.iter().any(|row| {
+        matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
+            && row.records_event()
+            && row.responded > Some(dropped)
+            && row.responded < Some(activation.at)
+    })
+}
+
 /// The retained set of `activation`: the labelled entries its cut captured
 /// before it that its tenure must restore. An activation naming no cut
 /// retains nothing.
@@ -522,6 +573,9 @@ pub(super) fn retained_set<'r>(
     let Some(cut) = activation.cut else {
         return Vec::new();
     };
+    if dropped_by(rows, log, activation).is_some() {
+        return Vec::new();
+    }
     let live: Vec<&Row> = rows
         .iter()
         .copied()
@@ -606,6 +660,9 @@ fn judge_cold_start(
     if damaged_before_serving(rows, log, activation, Some(captured), |row| {
         row.damaged_unit.is_none()
     }) {
+        return Ok(());
+    }
+    if activation.cut.is_none() && behind_drop(rows, log, activation) {
         return Ok(());
     }
     Err(fail(

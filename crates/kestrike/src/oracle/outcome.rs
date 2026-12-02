@@ -146,3 +146,10 @@ impl VisibilityCause {
         Self::GraceEnd,
     ];
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LoadCause {
+    Saved,
+    Limit,
+    Clock,
+}

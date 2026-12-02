@@ -82,8 +82,8 @@ use crate::failover::takeover::tests::{
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
     Acceptance, BoundaryEvent, ClientId, CutId, Failure, Hypothesis, Inconclusive, KeyId, Label,
-    MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder, Script, Tenure, Verdict,
-    check_clients, preserved,
+    LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder, Script, Tenure,
+    Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -222,6 +222,12 @@ enum Event {
     VolumeLost,
     /// A successor's activation, from the cut or from none.
     Activate { tenure: Tenure, cut: Option<CutId> },
+    /// After a load refusal for `cause`, `tenure`'s write cleared the checkpoint for `cut` from the shard record.
+    Dropped {
+        tenure: Tenure,
+        cut: CutId,
+        cause: LoadCause,
+    },
     /// An object's label the successor's index holds from cut `cut`.
     Restore {
         n: u8,
@@ -250,9 +256,11 @@ impl Event {
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
-            Self::Cut { .. } | Self::Damaged { .. } | Self::VolumeLost | Self::Activate { .. } => {
-                None
-            }
+            Self::Cut { .. }
+            | Self::Damaged { .. }
+            | Self::VolumeLost
+            | Self::Activate { .. }
+            | Self::Dropped { .. } => None,
         }
     }
 
@@ -285,6 +293,9 @@ impl Event {
             Self::VolumeLost => script.damaged(EVIDENCE, None),
             Self::Activate { tenure, cut } => {
                 script.activate(EVIDENCE, Some(*tenure), *cut);
+            }
+            Self::Dropped { tenure, cut, cause } => {
+                script.dropped(EVIDENCE, (*tenure, *cut), *cause);
             }
             Self::Restore {
                 n,
@@ -677,6 +688,14 @@ impl World {
     fn record_cut(&mut self, named: NamedCheckpoint, cut: CutId) {
         self.cuts.push((named, cut));
         self.events.push(Event::Cut { cut });
+    }
+
+    /// After a load refusal for `cause`, `tenure`'s write cleared checkpoint `named` from the shard record.
+    fn record_drop(&mut self, tenure: Tenure, named: NamedCheckpoint, cause: LoadCause) {
+        let cut = self.cut_of(named);
+        self.events.push(Event::Dropped { tenure, cut, cause });
+        let mut steps = self.steps.borrow_mut();
+        steps.list.push(Step::Dropped { tenure, cut });
     }
 
     /// The object whose key routes to the resident slot of `fingerprint` in `serving`'s storage.

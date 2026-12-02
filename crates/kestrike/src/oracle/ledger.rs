@@ -253,7 +253,8 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
             | ActionKind::Invalidate
             | ActionKind::Captured
             | ActionKind::Damaged
-            | ActionKind::CutRecorded => {}
+            | ActionKind::CutRecorded
+            | ActionKind::Dropped => {}
             _ => {
                 return Err(fail(
                     row,

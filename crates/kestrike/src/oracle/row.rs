@@ -27,7 +27,7 @@ use super::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, ResourceId,
     ResourceKind, SessionId, Subject, Tenure,
 };
-use super::outcome::{NoInformation, Outcome, VisibilityCause};
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::tenure::Place;
 use super::verdict::Inconclusive;
 
@@ -99,6 +99,7 @@ pub(crate) struct Row {
     pub(crate) captured_units: Option<(u32, u32)>,
     /// The unit a damage row names; `None` names the whole volume.
     pub(crate) damaged_unit: Option<u32>,
+    pub(crate) load_cause: Option<LoadCause>,
 }
 
 impl Row {
@@ -265,6 +266,7 @@ impl Row {
                     | ActionKind::Restore
                     | ActionKind::Captured
                     | ActionKind::CutRecorded
+                    | ActionKind::Dropped
             )
         {
             return Some(Field::Cut);
@@ -274,6 +276,9 @@ impl Row {
         }
         if self.damaged_unit.is_some() && self.kind != ActionKind::Damaged {
             return Some(Field::DamagedUnit);
+        }
+        if self.load_cause.is_some() && self.kind != ActionKind::Dropped {
+            return Some(Field::LoadCause);
         }
         if self.client.is_some() && self.outcome.is_some_and(Outcome::is_answer) {
             if self.tenure.is_none() {
@@ -345,6 +350,7 @@ impl Row {
             cut: None,
             captured_units: None,
             damaged_unit: None,
+            load_cause: None,
         }
     }
 
@@ -481,6 +487,7 @@ impl Row {
             Field::Cut => self.cut.is_some(),
             Field::CapturedUnits => self.captured_units.is_some(),
             Field::DamagedUnit => self.damaged_unit.is_some(),
+            Field::LoadCause => self.load_cause.is_some(),
             Field::Evidence | Field::Open => true,
         }
     }
@@ -525,6 +532,7 @@ pub(crate) enum Field {
     Cut,
     CapturedUnits,
     DamagedUnit,
+    LoadCause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
