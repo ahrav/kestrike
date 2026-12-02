@@ -1,0 +1,1643 @@
+//! The cases hold [`judge`] to `receipt_recorded.json`: each row names the judgments a case of the
+//! script's self-test made, or one new judgment beside its control, each as steps over the passing
+//! arguments, the stand-in judges' results, the calls the judges received and the outcome the
+//! script's `judge` returned. Every judgment runs over the runbooks' scratch tree, whose root is the
+//! context's root, with the stand-ins for Cargo, the lister and the Python command.
+
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use super::*;
+use crate::gameday::package_digest;
+use crate::hit_gate::Kind;
+use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::{apply, string};
+use crate::measurement_frame::test_support::{items, members};
+use crate::python;
+use crate::readiness::check::tests::{rows as check_rows, world};
+use crate::readiness::inputs_support::{self, arranged, passing_context};
+use crate::readiness::judges_support::{IMAGE, Rerunning, StandIn, doubting, neither, refusing};
+use crate::readiness::record_support::CONTEXT;
+use crate::readiness::runbooks::tests::{Planted, planted};
+use crate::readiness::sources::tests::built;
+use crate::readiness::{Cited, Context, confirmation, verdict_support};
+use crate::text::Text;
+
+const ROWS: &str = include_str!("receipt_recorded.json");
+const CHECK: &str = include_str!("check_recorded.json");
+const RUNBOOKS: &str = include_str!("runbooks_recorded.json");
+
+/// The members of a judgment that a row writes as steps over the passing value or over the row's
+/// previous judgment.
+const STEPPED: [&str; 11] = [
+    "record",
+    "inputs",
+    "committed",
+    "results",
+    "context.files",
+    "context.acceptance",
+    "context.acceptance_cited",
+    "context.catalog",
+    "context.fis",
+    "context.gamedays",
+    "receipt",
+];
+
+fn head_text<'a>(document: &'a Object, key: &str) -> Option<&'a Value> {
+    match document.get("recorded") {
+        Some(Value::Object(head)) => head.get(key),
+        _ => None,
+    }
+}
+
+/// `admitted` returns the rows file where [`verdict_support::admitted`] admits it over the inputs
+/// file's rows and the recorded context, and its `recorded` member names the whole check's and the
+/// runbooks' rows files each by its name, the SHA-256 of its bytes and the commit that file records.
+fn admitted(rows: &str, check: &str, runbooks: &str) -> Result<Object, String> {
+    let document = verdict_support::admitted(rows, inputs_support::ROWS, CONTEXT)?;
+    for (name, file, text) in [
+        ("check", "check_recorded.json", check),
+        ("runbooks", "runbooks_recorded.json", runbooks),
+    ] {
+        let parsed = match json::parse_unique(text) {
+            Ok(Value::Object(parsed)) => parsed,
+            _ => return Err(format!("the {name} rows file is a JSON object")),
+        };
+        let digest = python::hexdigest(text.as_bytes());
+        for (key, expected) in [
+            (name.to_owned(), Some(Value::String(Text::from(file)))),
+            (
+                format!("{name}_sha256"),
+                Some(Value::String(Text::from(digest))),
+            ),
+            (
+                format!("{name}_commit"),
+                head_text(&parsed, "commit").cloned(),
+            ),
+        ] {
+            if head_text(&document, &key) != expected.as_ref() {
+                return Err(format!("the rows file names another {key}"));
+            }
+        }
+    }
+    for key in ["judge_sha256", "tree_action_sha256"] {
+        if !matches!(head_text(&document, key), Some(Value::String(_))) {
+            return Err(format!("the rows file names no {key}"));
+        }
+    }
+    Ok(document)
+}
+
+static DOCUMENT: LazyLock<Object> =
+    LazyLock::new(|| admitted(ROWS, CHECK, RUNBOOKS).unwrap_or_else(|why| panic!("{why}")));
+
+fn member(name: &str) -> &'static Value {
+    DOCUMENT
+        .get(name)
+        .unwrap_or_else(|| panic!("the rows file holds {name}"))
+}
+
+fn passing(name: &str) -> &'static Value {
+    members(member("passing"))
+        .get(name)
+        .unwrap_or_else(|| panic!("the passing members hold {name}"))
+}
+
+fn rows() -> &'static [Value] {
+    items(member("rows"))
+}
+
+fn row(name: &str) -> &'static Object {
+    rows()
+        .iter()
+        .map(members)
+        .find(|row| {
+            row.get("name")
+                .map(string)
+                .is_some_and(|found| *found == name)
+        })
+        .unwrap_or_else(|| panic!("no row is named {name}"))
+}
+
+fn texts(values: &[Text]) -> Value {
+    Value::Array(values.iter().cloned().map(Value::String).collect())
+}
+
+fn text_list(value: &Value) -> Vec<Text> {
+    items(value).iter().map(string).cloned().collect()
+}
+
+/// `context_value` writes the six members of `ctx` that a row's steps address, a file of `None` as
+/// null and a present file as the text of its bytes.
+fn context_value(ctx: &Context) -> Object {
+    let mut files = Object::new();
+    for (key, data) in &ctx.files {
+        let text = data.as_ref().map_or(Value::Null, |data| {
+            let text = std::str::from_utf8(data).expect("a pinned file is UTF-8");
+            Value::String(Text::from(text))
+        });
+        files.insert(*key, text);
+    }
+    let listed = |texts: &std::collections::BTreeSet<Text>| {
+        Value::Array(texts.iter().cloned().map(Value::String).collect())
+    };
+    let mut cited = Object::new();
+    cited.insert("sources", listed(&ctx.acceptance_cited.sources));
+    cited.insert("cited", listed(&ctx.acceptance_cited.ids));
+    let mut found = Object::new();
+    found.insert("context.files", Value::Object(files));
+    found.insert("context.acceptance", ctx.acceptance.clone());
+    found.insert("context.acceptance_cited", Value::Object(cited));
+    found.insert("context.catalog", Value::Object(ctx.catalog.clone()));
+    found.insert("context.fis", ctx.fis.clone());
+    found.insert(
+        "context.gamedays",
+        ctx.gamedays.clone().unwrap_or(Value::Null),
+    );
+    found
+}
+
+/// `context_from` is the context whose six members `full` holds, with the pinned files' keys of
+/// `keys` in their order and `root` as its root.
+fn context_from(full: &Object, keys: &Context, root: &Path) -> Context {
+    let at = |key: &str| {
+        full.get(key)
+            .unwrap_or_else(|| panic!("the judgment holds {key}"))
+    };
+    let files = members(at("context.files"));
+    assert_eq!(
+        files.len(),
+        keys.files.len(),
+        "the pinned files keep their keys"
+    );
+    let files = keys
+        .files
+        .iter()
+        .map(|(key, _)| {
+            let data = match files.get(key) {
+                Some(Value::Null) => None,
+                Some(Value::String(text)) => {
+                    Some(text.to_str().expect("UTF-8").as_bytes().to_vec())
+                }
+                other => panic!("the pinned file {key} is a text or null, not {other:?}"),
+            };
+            (*key, data)
+        })
+        .collect();
+    let cited = members(at("context.acceptance_cited"));
+    let set = |key: &str| {
+        text_list(cited.get(key).expect("the cited index"))
+            .into_iter()
+            .collect()
+    };
+    Context {
+        files,
+        acceptance: at("context.acceptance").clone(),
+        acceptance_cited: Cited {
+            sources: set("sources"),
+            ids: set("cited"),
+        },
+        catalog: members(at("context.catalog")).clone(),
+        fis: at("context.fis").clone(),
+        gamedays: match at("context.gamedays") {
+            Value::Null => None,
+            gamedays => Some(gamedays.clone()),
+        },
+        packages: None,
+        root: root.to_path_buf(),
+    }
+}
+
+static WORLD: LazyLock<Committed> = LazyLock::new(|| {
+    let rows = check_rows();
+    let (_, committed) = world(&rows[0], Path::new("/nonexistent-receipt-root"));
+    committed
+});
+
+static PASSING_CONTEXT: LazyLock<Context> =
+    LazyLock::new(|| passing_context(Path::new("/nonexistent-receipt-root")));
+
+fn committed_value(committed: &Committed) -> Value {
+    let mut found = Object::new();
+    found.insert("acceptance_gates", texts(&committed.acceptance_gates));
+    found.insert("document", committed.document.clone());
+    found.insert("hit_gate_open", texts(&committed.hit_gate_open));
+    found.insert("quint_blocked", committed.quint_blocked.clone());
+    found.insert("end_cases", Value::Array(committed.end_cases.clone()));
+    Value::Object(found)
+}
+
+/// The passing value of each member of [`STEPPED`]: the inputs file's passing record, inputs and
+/// context, the whole check's five further members with the rows file's passing steps, and the rows
+/// file's passing results and receipt.
+static BASES: LazyLock<Object> = LazyLock::new(|| {
+    let (inputs, record, _, _) = arranged(&Value::Object(Object::new()));
+    let mut committed = committed_value(&WORLD);
+    apply(&mut committed, passing("committed"));
+    let mut found = Object::new();
+    found.insert("record", Value::Object(record));
+    found.insert("inputs", inputs);
+    found.insert("committed", committed);
+    found.insert("results", passing("results").clone());
+    for (key, value) in context_value(&PASSING_CONTEXT).into_members() {
+        found.insert(key, value);
+    }
+    found.insert("receipt", passing("receipt").clone());
+    found
+});
+
+/// `full` gives each member of [`STEPPED`] of `judgment`: its steps over the passing value, or over
+/// the value of `previous` where the judgment lists the member under `over`. The receipt stands only
+/// where the judgment's outcome is a receipt.
+fn full(judgment: &Object, previous: Option<&Object>) -> Object {
+    let steps = judgment.get("steps").map(members);
+    let over = judgment.get("over").map(text_list).unwrap_or_default();
+    let receipt = judgment
+        .get("outcome")
+        .is_some_and(|o| matches!(o, Value::String(word) if *word == "receipt"));
+    let mut found = Object::new();
+    for key in STEPPED {
+        if key == "receipt" && !receipt {
+            continue;
+        }
+        let mut value = if over.iter().any(|name| *name == key) {
+            previous
+                .and_then(|previous| previous.get(key))
+                .expect("a previous judgment")
+                .clone()
+        } else {
+            BASES.get(key).expect("a passing value").clone()
+        };
+        if let Some(steps) = steps.and_then(|steps| steps.get(key)) {
+            apply(&mut value, steps);
+        }
+        found.insert(key, value);
+    }
+    found
+}
+
+fn pairs(value: &Value) -> Vec<(String, String)> {
+    items(value)
+        .iter()
+        .map(|pair| {
+            let pair = items(pair);
+            (string(&pair[0]).to_string(), string(&pair[1]).to_string())
+        })
+        .collect()
+}
+
+/// `confirming` returns `confirmation` for `"confirmation"` and `neither` for `"neither"`. For an
+/// object, it selects the first of `neither`, `doubting` and `refusing` whose output for two null inputs
+/// matches `returns`.
+fn confirming(name: &Value) -> Confirm {
+    if let Value::String(name) = name {
+        return match name.to_str() {
+            Some("confirmation") => confirmation,
+            Some("neither") => neither,
+            other => panic!("no confirming function is named {other:?}"),
+        };
+    }
+    let returns = members(name)
+        .get("returns")
+        .expect("a pair a function returns");
+    let pair = |found: (Option<Object>, Option<Text>)| {
+        let (refusal, doubt) = found;
+        Value::Array(vec![
+            refusal.map_or(Value::Null, Value::Object),
+            doubt.map_or(Value::Null, Value::String),
+        ])
+    };
+    let candidates: [Confirm; 3] = [neither, doubting, refusing];
+    *candidates
+        .iter()
+        .find(|candidate| candidate(&Value::Null, &Value::Null).map(pair).as_ref() == Ok(returns))
+        .unwrap_or_else(|| panic!("no confirming function returns {returns:?}"))
+}
+
+/// `lay` removes `docs` under the tree's root and creates each runbook file the judgment names.
+fn lay(planted: &Planted, docs: &Object) {
+    let at = planted.root.join("docs");
+    match fs::symlink_metadata(&at) {
+        Ok(_) => fs::remove_dir_all(&at).expect("the documents go"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{}: {error}", at.display()),
+    }
+    for (path, content) in docs.iter() {
+        let path = path.to_str().expect("a document path is UTF-8");
+        assert!(
+            path.starts_with("docs/")
+                && Path::new(path)
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "the document {path:?}"
+        );
+        let at = planted.root.join(path);
+        fs::create_dir_all(at.parent().expect("a document has a directory")).expect("a directory");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&at)
+            .expect("the document is created");
+        let content = string(content).to_str().expect("a document is UTF-8");
+        std::io::Write::write_all(&mut file, content.as_bytes()).expect("the document is written");
+    }
+}
+
+fn replaced(value: Value, from: &Text, to: &Text) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace(from, to)),
+        Value::Array(values) => {
+            Value::Array(values.into_iter().map(|v| replaced(v, from, to)).collect())
+        }
+        Value::Object(object) => {
+            let mut found = Object::new();
+            for (key, value) in object.into_members() {
+                found.insert(key, replaced(value, from, to));
+            }
+            Value::Object(found)
+        }
+        other => other,
+    }
+}
+
+fn rooted(got: Result<Object, Refusal>, root: &Path) -> Result<Value, Refusal> {
+    let root = Text::from(root.to_str().expect("the tree's root is UTF-8"));
+    let shown = Text::from("<root>");
+    match got {
+        Ok(receipt) => Ok(replaced(Value::Object(receipt), &root, &shown)),
+        Err(refusal) => {
+            let sentence = refusal.sentence().replace(&root, &shown);
+            Err(match refusal.kind() {
+                Kind::Refused => Refusal::refused(sentence),
+                Kind::Fault => Refusal::fault(sentence),
+            })
+        }
+    }
+}
+
+/// `Ran` holds the library's outcome of one judgment with the tree's root written `<root>`, and
+/// the calls its judges received.
+struct Ran {
+    outcome: Result<Value, Refusal>,
+    calls: Vec<Value>,
+}
+
+fn ran(judgment: &Object, full: &Object, planted: &Planted, judges: &mut StandIn) -> Ran {
+    let docs = judgment.get("docs").unwrap_or_else(|| passing("docs"));
+    lay(planted, members(docs));
+    let record = full.get("record").expect("a record");
+    let inputs = full.get("inputs").expect("inputs");
+    let five = members(full.get("committed").expect("the five members"));
+    let five = |key: &str| {
+        five.get(key)
+            .unwrap_or_else(|| panic!("the members hold {key}"))
+    };
+    let committed = Committed {
+        context: context_from(full, &PASSING_CONTEXT, &planted.root),
+        acceptance_gates: text_list(five("acceptance_gates")),
+        document: five("document").clone(),
+        hit_gate_open: text_list(five("hit_gate_open")),
+        quint_blocked: five("quint_blocked").clone(),
+        end_cases: items(five("end_cases")).to_vec(),
+        acceptance_ctx: WORLD.acceptance_ctx.clone(),
+        log: Value::Null,
+    };
+    let tables = members(judgment.get("tables").unwrap_or_else(|| passing("tables")));
+    let table = |key: &str| pairs(tables.get(key).expect("a table"));
+    let (deferred, owners) = (table("deferred"), table("owners"));
+    let deferred: Vec<(&str, &str)> = deferred
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let owners: Vec<(&str, &str)> = owners
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let confirms: Vec<(String, Confirm)> = items(tables.get("confirms").expect("confirms"))
+        .iter()
+        .map(|pair| {
+            let pair = items(pair);
+            (string(&pair[0]).to_string(), confirming(&pair[1]))
+        })
+        .collect();
+    let confirms: Vec<(&str, Confirm)> = confirms.iter().map(|(k, f)| (k.as_str(), *f)).collect();
+    let owning = members(judgment.get("owning").unwrap_or_else(|| passing("owning"))).clone();
+    let mut reads: Vec<Object> = match judgment.get("again") {
+        Some(reads) => items(reads)
+            .iter()
+            .map(|read| members(read).clone())
+            .collect(),
+        None => vec![owning.clone()],
+    };
+    reads.reverse();
+    let mut again = move || Ok(reads.pop().expect("one second read of the owning judges"));
+    let mut sources = built(&planted.root, &planted.tools);
+    let judge_sha256 = string(head_text(&DOCUMENT, "judge_sha256").expect("a digest")).clone();
+    let digest = |key: &str, passing: &str| {
+        judgment
+            .get(key)
+            .map_or_else(|| Text::from(passing), |found| string(found).clone())
+    };
+    let (record_sha256, inputs_sha256) = (
+        digest("record_sha256", &"a".repeat(64)),
+        digest("inputs_sha256", &"b".repeat(64)),
+    );
+    let mut caller = Caller {
+        judge_sha256: &judge_sha256,
+        owning: &owning,
+        again: &mut again,
+        sources: &mut sources,
+        deferred: &deferred,
+        owners: &owners,
+        confirms: &confirms,
+    };
+    let got = judge(
+        record,
+        inputs,
+        &committed,
+        judges,
+        &record_sha256,
+        &inputs_sha256,
+        &mut caller,
+    );
+    Ran {
+        outcome: rooted(got, &planted.root),
+        calls: judges.calls().to_vec(),
+    }
+}
+
+fn faulted(receipt: &Value, judgment: &Object) -> Value {
+    let mut receipt = receipt.clone();
+    for class in judgment.get("faults").map(text_list).unwrap_or_default() {
+        let from = Text::from(format!("refused: {class}: "));
+        receipt = replaced(receipt, &from, &Text::from("refused: Fault: "));
+    }
+    receipt
+}
+
+/// `first_difference` names the first member path at which `got` and `expected` differ.
+fn first_difference(got: &Value, expected: &Value, path: &str) -> Option<String> {
+    match (got, expected) {
+        (Value::Object(one), Value::Object(other)) => {
+            let keys = |object: &Object| object.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+            if keys(one) != keys(other) {
+                return Some(format!(
+                    "{path}: keys {:?} against {:?}",
+                    keys(one),
+                    keys(other)
+                ));
+            }
+            one.iter().find_map(|(key, value)| {
+                first_difference(value, other.get_text(key)?, &format!("{path}/{key}"))
+            })
+        }
+        (Value::Array(one), Value::Array(other)) if one.len() == other.len() => one
+            .iter()
+            .zip(other)
+            .enumerate()
+            .find_map(|(at, (a, b))| first_difference(a, b, &format!("{path}/{at}"))),
+        _ if json::line(got) == json::line(expected) => None,
+        _ => Some(format!(
+            "{path}: {} against {}",
+            json::line(got),
+            json::line(expected)
+        )),
+    }
+}
+
+fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, full: &Object) {
+    let outcome = judgment.get("outcome").expect("an outcome");
+    match (outcome, got) {
+        (Value::String(word), Ok(receipt)) if *word == "receipt" => {
+            let expected = faulted(full.get("receipt").expect("a receipt"), judgment);
+            if let Some(at) = first_difference(receipt, &expected, "") {
+                panic!("{name}: the receipt differs at {at}");
+            }
+        }
+        (Value::Object(outcome), Err(refusal)) if outcome.get("refusal").is_some() => {
+            let sentence = string(
+                outcome
+                    .get("library")
+                    .or(outcome.get("refusal"))
+                    .expect("a sentence"),
+            );
+            assert_eq!(
+                (refusal.kind(), refusal.sentence()),
+                (Kind::Refused, sentence),
+                "{name}"
+            );
+        }
+        (Value::Object(outcome), Err(refusal)) if outcome.get("fault").is_some() => {
+            assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal:?}");
+        }
+        (outcome, got) => panic!("{name}: the script gives {outcome:?}, the library {got:?}"),
+    }
+}
+
+/// `replayed` runs each judgment of `row` in order over `planted`, holds its calls and its outcome
+/// to the recorded ones, and returns the library's outcomes.
+fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
+    let name = string(row.get("name").expect("a name")).to_string();
+    let mut previous: Option<Object> = None;
+    let mut outcomes = Vec::new();
+    for (at, judgment) in items(row.get("judgments").expect("judgments"))
+        .iter()
+        .enumerate()
+    {
+        let judgment = members(judgment);
+        let full = full(judgment, previous.as_ref());
+        let mut judges = StandIn::new(members(full.get("results").expect("results")).clone());
+        let got = ran(judgment, &full, planted, &mut judges);
+        let label = format!("{name}: judgment {}", at + 1);
+        assert_eq!(
+            got.calls,
+            items(judgment.get("calls").expect("calls")),
+            "{label}: the calls"
+        );
+        outcome_holds(&label, &got.outcome, judgment, &full);
+        outcomes.push(got.outcome);
+        previous = Some(full);
+    }
+    outcomes
+}
+
+fn case(name: &str) -> Vec<Result<Value, Refusal>> {
+    let planted = planted();
+    replayed(row(&format!("test_{name}")), &planted)
+}
+
+fn receipt(outcome: &Result<Value, Refusal>) -> &Object {
+    match outcome {
+        Ok(receipt) => members(receipt),
+        Err(refusal) => panic!("a receipt, not {refusal:?}"),
+    }
+}
+
+fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+    path.iter().fold(value, |value, key| {
+        members(value)
+            .get(key)
+            .unwrap_or_else(|| panic!("{path:?} reaches {key}"))
+    })
+}
+
+fn word(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+#[test]
+fn every_row_gives_the_script_s_outcome() {
+    let planted = planted();
+    assert_eq!(rows().len(), 108);
+    assert_eq!(
+        rows()
+            .iter()
+            .filter(|r| members(r).get("line").is_some())
+            .count(),
+        59
+    );
+    for row in rows() {
+        replayed(members(row), &planted);
+    }
+}
+
+fn grade<'a>(receipt: &'a Object, item: &str) -> &'a Value {
+    at(receipt.get("items").expect("items"), &[item, "grade"])
+}
+
+fn ids_of(record: &Object, keep: impl Fn(&Object) -> bool) -> Vec<Value> {
+    items(record.get("items").expect("items"))
+        .iter()
+        .map(members)
+        .filter(|item| keep(item))
+        .map(|item| item.get("id").expect("an id").clone())
+        .collect()
+}
+
+#[test]
+fn no_evidence_grades_every_applicable_item_missing_and_reads_not_ready() {
+    let outcomes = case("no_evidence_grades_every_applicable_item_missing_and_reads_not_ready");
+    let receipt = receipt(&outcomes[0]);
+    let base = crate::readiness::record_support::record();
+    let applicable = ids_of(&base, |i| {
+        i.get("applicability") == Some(&word("applicable"))
+    });
+    assert!(!applicable.is_empty());
+    for id in &applicable {
+        assert_eq!(
+            grade(receipt, string(id).to_str().expect("an id")),
+            &word("MISSING")
+        );
+    }
+    assert_eq!(receipt.get("recommended_verdict"), Some(&word("NOT READY")));
+    assert_eq!(receipt.get("ready"), Some(&Value::Bool(false)));
+    let gates: Vec<_> = members(receipt.get("gates").expect("gates"))
+        .iter()
+        .map(|(k, _)| k.clone())
+        .collect();
+    let committed: Vec<_> = members(base.get("gates").expect("gates"))
+        .iter()
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(gates, committed);
+    assert_eq!(
+        receipt.get("contradicted"),
+        Some(&Value::Object(Object::new()))
+    );
+    let dependencies = ids_of(&base, |i| i.get("domain") == Some(&word("dependencies")));
+    assert_eq!(
+        at(
+            &Value::Object(receipt.clone()),
+            &["domains", "dependencies"]
+        ),
+        &Value::Array(dependencies)
+    );
+}
+
+#[test]
+fn every_item_passing_with_gates_open_is_not_ready_and_names_them() {
+    let outcomes = case("every_item_passing_with_gates_open_is_not_ready_and_names_them");
+    let receipt = receipt(&outcomes[0]);
+    let items = members(receipt.get("items").expect("items"));
+    let grades: std::collections::BTreeSet<_> = items
+        .iter()
+        .map(|(_, item)| string(members(item).get("grade").expect("a grade")).clone())
+        .collect();
+    let expected = [Text::from("NOT APPLICABLE"), Text::from("VERIFIED")];
+    assert_eq!(grades.into_iter().collect::<Vec<_>>(), expected);
+    assert_eq!(receipt.get("recommended_verdict"), Some(&word("READY")));
+    assert_eq!(receipt.get("ready"), Some(&Value::Bool(false)));
+    assert!(
+        members(receipt.get("gates").expect("gates"))
+            .get("gamedays")
+            .is_some()
+    );
+    for (id, item) in items.iter() {
+        let item = members(item);
+        if item.get("source") == Some(&word("review"))
+            && item.get("grade") == Some(&word("VERIFIED"))
+        {
+            let graded = item.get("reviewer_graded").is_some_and(python::truthy);
+            assert!(graded, "{id:?}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_injection_with_a_green_service_grades_missing() {
+    let outcomes = case("a_failed_injection_with_a_green_service_grades_missing");
+    let receipt = receipt(&outcomes[0]);
+    assert_eq!(
+        grade(receipt, "host-loss-multi-shard-staging"),
+        &word("MISSING")
+    );
+    assert_eq!(grade(receipt, "fis-pause"), &word("MISSING"));
+    assert_eq!(receipt.get("recommended_verdict"), Some(&word("NOT READY")));
+}
+
+#[test]
+fn a_tabletop_result_offered_for_a_staging_item_is_refused() {
+    let outcomes = case("a_tabletop_result_offered_for_a_staging_item_is_refused");
+    let receipt = receipt(&outcomes[0]);
+    assert_eq!(grade(receipt, "census-full-staging"), &word("MISSING"));
+    assert_eq!(grade(receipt, "unknown-write-tabletop"), &word("VERIFIED"));
+    let whole = Value::Object(receipt.clone());
+    let refused = items(at(&whole, &["evidence", "gamedays", "GD-11", "refused"]));
+    let opening = Text::from("objective census-full-staging names an item GD-11 does not grade");
+    assert!(string(&refused[0]).starts_with(&opening), "{refused:?}");
+}
+
+fn parsed(text: &str) -> Value {
+    json::parse(text).expect("a JSON text")
+}
+
+#[test]
+fn the_receipt_names_every_input_and_reads_as_a_recommendation() {
+    let outcomes = case("the_receipt_names_every_input_and_reads_as_a_recommendation");
+    let whole = Value::Object(receipt(&outcomes[0]).clone());
+    let member = |path: &[&str]| at(&whole, path).clone();
+    assert_eq!(member(&["record_sha256"]), word(&"a".repeat(64)));
+    assert_eq!(member(&["inputs_sha256"]), word(&"b".repeat(64)));
+    assert_eq!(
+        &member(&["judge_sha256"]),
+        head_text(&DOCUMENT, "judge_sha256").expect("a digest")
+    );
+    assert_eq!(
+        &member(&["pins"]),
+        at(BASES.get("record").expect("a record"), &["pins"])
+    );
+    assert_eq!(
+        member(&["envelope"]),
+        parsed(r#"{"version": 1, "section": "readiness"}"#)
+    );
+    assert_eq!(member(&["revision"]), word(&"c".repeat(40)));
+    assert_eq!(member(&["date"]), word("2026-11-21"));
+    let mut owning = members(passing("owning")).clone();
+    assert_eq!(owning.len(), 9);
+    owning.insert("gameday-judge", Value::Null);
+    assert_eq!(member(&["owning_judges_sha256"]), Value::Object(owning));
+    let identity = format!(
+        r#"{{"reviewer": "reviewer-a", "date": "2026-11-20", "artifact_sha256": "{}", "revision": "{}"}}"#,
+        "7".repeat(64),
+        "c".repeat(40)
+    );
+    assert_eq!(
+        member(&["items", "support-model", "identity"]),
+        parsed(&identity)
+    );
+    let hit = format!(
+        r#"{{"campaign_sha256": "{}", "receipt_sha256": "{}"}}"#,
+        "5".repeat(64),
+        "a".repeat(64)
+    );
+    assert_eq!(member(&["evidence", "hit_gate"]), parsed(&hit));
+    let record_digest = member(&["evidence", "gamedays", "GD-1", "identity", "record_sha256"]);
+    assert_eq!(record_digest, word(&"8".repeat(64)));
+    let lanes = format!(
+        r#"{{"[\"workspace\", null]": {{"receipt_sha256": "{}", "judge_sha256": "{}", "revision": "{}"}}}}"#,
+        "3".repeat(64),
+        "4".repeat(64),
+        "c".repeat(40)
+    );
+    assert_eq!(member(&["evidence", "lanes"]), parsed(&lanes));
+    let fis = format!(
+        r#"{{"episode_sha256": "{}", "lane_sha256": "{}"}}"#,
+        "6".repeat(64),
+        "f".repeat(64)
+    );
+    assert_eq!(member(&["evidence", "fis", "fis-pause"]), parsed(&fis));
+    let acceptance = format!(
+        r#"{{"inputs_sha256": "{}", "receipt_sha256": "{}", "accepted": true, "evidence": {{"lanes": {{"lane": "{}"}}}}}}"#,
+        "1".repeat(64),
+        "2".repeat(64),
+        "3".repeat(64)
+    );
+    assert_eq!(member(&["evidence", "acceptance"]), parsed(&acceptance));
+    let empty = canonical(&Value::Array(Vec::new()));
+    assert_eq!(member(&["exception_register_sha256"]), word(&empty));
+    let authorization = string(at(&whole, &["authorization"]));
+    assert!(authorization.contains(&Text::from("a named human authorizes each wave")));
+}
+
+#[test]
+fn a_refused_input_names_the_digest_of_the_bytes_it_refused() {
+    let name = "test_a_refused_input_names_the_digest_of_the_bytes_it_refused";
+    let outcomes = replayed(row(name), &planted());
+    assert_eq!(outcomes.len(), 3);
+    let mut previous = None;
+    let mut paths = Vec::new();
+    for judgment in items(row(name).get("judgments").expect("judgments")) {
+        let full = full(members(judgment), previous.as_ref());
+        let inputs = full.get("inputs").expect("inputs");
+        let entry = members(&items(at(inputs, &["gamedays"]))[8]);
+        assert_eq!(entry.get("id"), Some(&word("GD-9")));
+        paths.push(string(entry.get("record").expect("a record path")).clone());
+        previous = Some(full);
+    }
+    let digests = [python::hexdigest(b"[]"), python::hexdigest(b"null")];
+    for (outcome, (path, digest)) in
+        outcomes.iter().zip(
+            paths
+                .iter()
+                .zip([Some(&digests[0]), Some(&digests[1]), None]),
+        )
+    {
+        let whole = Value::Object(receipt(outcome).clone());
+        assert_eq!(
+            at(&whole, &["items", "census-full-staging", "grade"]),
+            &word("UNVERIFIED")
+        );
+        let mut read = Object::new();
+        if let Some(digest) = digest {
+            read.insert(path.clone(), word(digest));
+        }
+        let read = Value::Object(read);
+        assert_eq!(
+            at(
+                &whole,
+                &["evidence", "gamedays", "GD-9", "identity", "read"]
+            ),
+            &read
+        );
+    }
+    let whole = Value::Object(receipt(&outcomes[0]).clone());
+    let mut identity = Object::new();
+    identity.insert(
+        "read",
+        at(
+            &whole,
+            &["evidence", "gamedays", "GD-9", "identity", "read"],
+        )
+        .clone(),
+    );
+    assert_eq!(
+        at(&whole, &["items", "census-full-staging", "identity"]),
+        &Value::Object(identity)
+    );
+}
+
+fn summary(receipt: &Object, keys: &[&str]) -> Vec<Value> {
+    keys.iter()
+        .map(|key| {
+            receipt
+                .get(key)
+                .unwrap_or_else(|| panic!("the receipt holds {key}"))
+                .clone()
+        })
+        .collect()
+}
+
+fn empty() -> Value {
+    Value::Object(Object::new())
+}
+
+#[test]
+fn all_gates_lifted_and_every_item_passing_reads_ready() {
+    let outcomes = case("all_gates_lifted_and_every_item_passing_reads_ready");
+    let keys = ["recommended_verdict", "ready", "gates", "contradicted"];
+    let expected = vec![word("READY"), Value::Bool(true), empty(), empty()];
+    assert_eq!(summary(receipt(&outcomes[0]), &keys), expected);
+}
+
+#[test]
+fn a_refused_run_record_grades_unverified_and_the_receipt_is_written() {
+    let outcomes = case("a_refused_run_record_grades_unverified_and_the_receipt_is_written");
+    let first = Value::Object(receipt(&outcomes[0]).clone());
+    assert_eq!(
+        at(&first, &["items", "census-full-staging", "grade"]),
+        &word("UNVERIFIED")
+    );
+    let refused = string(at(
+        &first,
+        &["evidence", "gamedays", "GD-9", "identity", "refused"],
+    ));
+    assert!(refused.starts_with(&Text::from("refused")), "{refused:?}");
+    assert_eq!(outcomes.len(), 1);
+}
+
+#[test]
+fn objectives_off_their_shape_grade_unverified_and_list_no_refusal() {
+    let outcomes = case("objectives_off_their_shape_grade_unverified_and_list_no_refusal");
+    assert_eq!(outcomes.len(), 3);
+    for outcome in &outcomes {
+        let whole = Value::Object(receipt(outcome).clone());
+        assert_eq!(
+            at(&whole, &["items", "wave-halt", "grade"]),
+            &word("UNVERIFIED")
+        );
+        assert_eq!(
+            at(&whole, &["evidence", "gamedays", "GD-12", "refused"]),
+            &Value::Array(Vec::new())
+        );
+    }
+}
+
+#[test]
+fn a_contradicted_lift_or_an_accepted_exception_alone_keeps_ready_false() {
+    let outcomes = case("a_contradicted_lift_or_an_accepted_exception_alone_keeps_ready_false");
+    let keys = ["recommended_verdict", "gates", "contradicted", "ready"];
+    let expected = vec![
+        word("READY WITH EXPLICIT EXCEPTIONS"),
+        empty(),
+        empty(),
+        Value::Bool(false),
+    ];
+    assert_eq!(summary(receipt(&outcomes[0]), &keys), expected);
+    assert_eq!(
+        receipt(&outcomes[0]).get("valid_until"),
+        Some(&word("2026-12-20"))
+    );
+    assert_eq!(
+        receipt(&outcomes[1]).get("valid_until"),
+        Some(&word("2026-12-01"))
+    );
+    let third = receipt(&outcomes[2]);
+    let named: Vec<_> = members(third.get("contradicted").expect("contradicted"))
+        .iter()
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(named, [Text::from("acceptance")]);
+    let keys = ["recommended_verdict", "gates", "ready"];
+    assert_eq!(
+        summary(third, &keys),
+        vec![word("READY"), empty(), Value::Bool(false)]
+    );
+}
+
+#[test]
+fn owning_judges_that_change_during_a_run_refuse_the_receipt() {
+    let outcomes = case("owning_judges_that_change_during_a_run_refuse_the_receipt");
+    let Err(refusal) = &outcomes[0] else {
+        panic!("the receipt is refused");
+    };
+    let sentence = Text::from("owning judges ['hardware-lane.py'] changed while the judge ran");
+    assert_eq!(
+        (refusal.kind(), refusal.sentence()),
+        (Kind::Refused, &sentence)
+    );
+}
+
+#[test]
+fn a_run_record_judged_without_a_catalog_lists_its_objectives_refused() {
+    let outcomes = case("a_run_record_judged_without_a_catalog_lists_its_objectives_refused");
+    let first = Value::Object(receipt(&outcomes[0]).clone());
+    assert_eq!(
+        items(at(&first, &["evidence", "gamedays", "GD-12", "refused"])).len(),
+        1
+    );
+    assert_eq!(
+        at(&first, &["items", "wave-halt", "grade"]),
+        &word("MISSING")
+    );
+    assert_eq!(outcomes.len(), 1);
+}
+
+#[test]
+fn a_null_lane_passes_the_inputs_check_only_for_a_failed_injection() {
+    let outcomes = case("a_null_lane_passes_the_inputs_check_only_for_a_failed_injection");
+    assert_eq!(grade(receipt(&outcomes[0]), "fis-pause"), &word("MISSING"));
+}
+
+const PASSING_ROW: &str = "the passing arguments under judges that record a digest of each key";
+
+fn calls_of(name: &str) -> Vec<String> {
+    let judgment = members(&items(row(name).get("judgments").expect("judgments"))[0]);
+    let full = full(judgment, None);
+    let mut judges = StandIn::new(members(full.get("results").expect("results")).clone());
+    let got = ran(judgment, &full, &planted(), &mut judges);
+    outcome_holds(name, &got.outcome, judgment, &full);
+    got.calls
+        .iter()
+        .map(|call| {
+            let call = items(call);
+            format!(
+                "{} {}",
+                string(&call[0]),
+                json::line(call.last().expect("an argument"))
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_judges_are_called_in_the_order_of_the_receipt_s_evidence() {
+    let mut expected: Vec<String> = [
+        "lane \"cccccccccccccccccccccccccccccccccccccccc\"",
+        "acceptance \"acc\"",
+        "hit_gate \"hit\"",
+        "fis \"cccccccccccccccccccccccccccccccccccccccc\"",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mut gamedays = Vec::new();
+    for package in 1..=14 {
+        gamedays.push(vec![format!("gameday \"gd-GD-{package}\"")]);
+        if package == 2 {
+            gamedays[1].push("rerun \"ev-GD-2\"".to_owned());
+        }
+    }
+    let mut passing = expected.clone();
+    passing.extend(gamedays.iter().flatten().cloned());
+    assert_eq!(calls_of(PASSING_ROW), passing);
+    let mut rehearsed = passing.clone();
+    rehearsed.push("rehearsal \"rehearsal\"".to_owned());
+    assert_eq!(calls_of("a rehearsal judged"), rehearsed);
+    expected.extend(gamedays.iter().rev().flatten().cloned());
+    assert_eq!(calls_of("the game-day entries in reverse order"), expected);
+    assert_ne!(expected, passing);
+}
+
+fn missing_of(receipt: &Value) -> &Value {
+    at(receipt, &["evidence", "gamedays", "GD-9", "identity"])
+}
+
+/// Each call of a judge follows a call of `forget`, so the `read` of a refused call names the
+/// digest of that call's key alone; under judges whose `forget` keeps what earlier calls read, the
+/// same refusal names every key read before it.
+#[test]
+fn a_refusal_names_the_digests_of_its_own_call_alone() {
+    let judgment = members(
+        &items(
+            row("the gameday judge refuses")
+                .get("judgments")
+                .expect("judgments"),
+        )[0],
+    );
+    let full = full(judgment, None);
+    let results = members(full.get("results").expect("results")).clone();
+    let planted = planted();
+    let forgetting = ran(
+        judgment,
+        &full,
+        &planted,
+        &mut StandIn::new(results.clone()),
+    );
+    let keeping = ran(
+        judgment,
+        &full,
+        &planted,
+        &mut StandIn::unforgetting(results),
+    );
+    let read = |outcome: &Result<Value, Refusal>| {
+        let receipt = outcome.as_ref().expect("a receipt");
+        members(at(missing_of(receipt), &["read"]))
+            .iter()
+            .map(|(key, _)| key.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&forgetting.outcome), ["gd-GD-9"]);
+    let mut earlier: Vec<String> = ["lane", "acc", "hit", "fis"].map(str::to_owned).to_vec();
+    for package in 1..=8 {
+        earlier.push(format!("gd-GD-{package}"));
+        if package == 2 {
+            earlier.push("ev-GD-2".to_owned());
+        }
+    }
+    earlier.push("gd-GD-9".to_owned());
+    assert_eq!(read(&keeping.outcome), earlier);
+}
+
+#[test]
+fn a_judge_s_fault_is_worded_fault() {
+    let planted = planted();
+    let refused = |name: &str| {
+        let outcomes = replayed(row(name), &planted);
+        string(at(
+            missing_of(outcomes[0].as_ref().expect("a receipt")),
+            &["refused"],
+        ))
+        .to_string()
+    };
+    assert_eq!(
+        refused("the gameday judge faults"),
+        "refused: Fault: the gameday judge cannot read gd-GD-9"
+    );
+    assert_eq!(
+        refused("the gameday judge refuses"),
+        "refused: Refusal: the gameday judge refuses gd-GD-9"
+    );
+}
+
+const CALLS: [(&str, &str, &[&str]); 7] = [
+    (
+        "lane",
+        "lane",
+        &["evidence", "lanes", "[\"workspace\", null]"],
+    ),
+    ("acceptance", "acc", &["evidence", "acceptance"]),
+    ("hit_gate", "hit", &["evidence", "hit_gate"]),
+    ("fis", "fis", &["evidence", "fis", "fis-pause"]),
+    (
+        "gameday",
+        "gd-GD-9",
+        &["evidence", "gamedays", "GD-9", "identity"],
+    ),
+    (
+        "rerun",
+        "ev-GD-2",
+        &["evidence", "gamedays", "GD-2", "rerun"],
+    ),
+    (
+        "rehearsal",
+        "rehearsal",
+        &["items", "runbook-coverage", "reason"],
+    ),
+];
+
+#[test]
+fn a_refusal_and_a_fault_of_each_call_become_missing_with_that_call_s_digest() {
+    let planted = planted();
+    for (call, key, path) in CALLS {
+        for (form, kind, sentence) in [
+            ("refuses", "Refusal", "refuses"),
+            ("faults", "Fault", "cannot read"),
+        ] {
+            let name = format!("the {call} judge {form}");
+            let outcomes = replayed(row(&name), &planted);
+            let shown = at(outcomes[0].as_ref().expect("a receipt"), path);
+            let missing = format!("refused: {kind}: the {call} judge {sentence} {key}");
+            if call == "rehearsal" {
+                assert!(
+                    string(shown).contains(&Text::from(missing)),
+                    "{name}: {shown:?}"
+                );
+                continue;
+            }
+            let mut read = Object::new();
+            read.insert(key, word(&python::hexdigest(key.as_bytes())));
+            let mut expected = Object::new();
+            expected.insert("refused", word(&missing));
+            expected.insert("read", Value::Object(read));
+            assert_eq!(shown, &Value::Object(expected), "{name}");
+        }
+    }
+}
+
+#[test]
+fn each_new_row_gives_another_outcome_than_its_control() {
+    let planted = planted();
+    let mut controlled = 0;
+    for each in rows().iter().map(members) {
+        let Some(control) = each.get("control") else {
+            continue;
+        };
+        let line = |outcome: &Result<Value, Refusal>| match outcome {
+            Ok(receipt) => json::line(receipt),
+            Err(refusal) => format!("{:?} {}", refusal.kind(), refusal.sentence()),
+        };
+        let mine = replayed(each, &planted);
+        let theirs = replayed(row(string(control).to_str().expect("a name")), &planted);
+        assert_ne!(line(&mine[0]), line(&theirs[0]), "{:?}", each.get("name"));
+        controlled += 1;
+    }
+    assert_eq!(controlled, 48);
+}
+
+#[test]
+fn the_second_read_refuses_the_receipt_where_it_differs_from_the_first() {
+    let planted = planted();
+    let sentence = |names: &str| format!("owning judges {names} changed while the judge ran");
+    for (name, names) in [
+        (
+            "a second read with one digest changed",
+            "['hardware-lane.py']",
+        ),
+        (
+            "a second read with two digests changed",
+            "['acceptance.py', 'hardware-lane.py', 'select-tests.py']",
+        ),
+        ("a second read with a further name", "[]"),
+    ] {
+        let outcomes = replayed(row(name), &planted);
+        let refusal = outcomes[0].as_ref().expect_err("a refusal");
+        assert_eq!(
+            (refusal.kind(), refusal.sentence().to_string()),
+            (Kind::Refused, sentence(names))
+        );
+    }
+    let lacking = replayed(row("a second read without a name"), &planted);
+    assert_eq!(
+        lacking[0].as_ref().expect_err("a fault").kind(),
+        Kind::Fault
+    );
+    let reordered = replayed(row("a second read in another order"), &planted);
+    let owning = members(at(
+        reordered[0].as_ref().expect("a receipt"),
+        &["owning_judges_sha256"],
+    ));
+    let first = members(passing("owning"));
+    let names: Vec<_> = owning
+        .iter()
+        .map(|(k, _)| k.clone())
+        .take(first.len())
+        .collect();
+    let mut expected: Vec<_> = first.iter().map(|(k, _)| k.clone()).collect();
+    expected.reverse();
+    assert_eq!(names, expected);
+    assert!(replayed(row(PASSING_ROW), &planted)[0].is_ok());
+}
+
+const GD2_ITEMS: [&str; 2] = [
+    "host-loss-multi-shard-staging",
+    "host-loss-multi-shard-staging-safety",
+];
+const HOLDING: [(&str, u64); 2] = [("re-enrollment-drain", 100), ("origin-load", 2)];
+const SEAL: &str = "injection/collected.json";
+
+fn parse_value(text: &str) -> Value {
+    json::parse(text).expect("JSON")
+}
+
+fn member_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
+    match value {
+        Value::Object(object) => object
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} stands")),
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+/// `Admission` holds the runbooks' scratch tree and a directory of its own under it for the
+/// evidence copies and the reruns.
+struct Admission {
+    planted: Planted,
+    scratch: crate::paths::tests::Scratch,
+}
+
+impl Admission {
+    fn new() -> Self {
+        let planted = planted();
+        let scratch = crate::paths::tests::Scratch::under(&planted.scratch.0, "admission");
+        Self { planted, scratch }
+    }
+
+    fn context(holding: bool) -> Object {
+        let mut full = BASES.clone();
+        if holding {
+            let gamedays = full.get_mut("context.gamedays").expect("the catalog");
+            for (budget, value) in HOLDING {
+                let budget =
+                    member_mut(member_mut(member_mut(gamedays, "budgets"), budget), "value");
+                *budget = Value::Integer(crate::json::Integer::from(value));
+            }
+        }
+        full
+    }
+
+    fn rerunning(&self, full: &Object, failing: Option<(i32, &'static str)>) -> Rerunning {
+        Rerunning {
+            catalog: full.get("context.gamedays").expect("the catalog").clone(),
+            profiles: full.get("context.fis").expect("the profiles").clone(),
+            scratch: self.scratch.0.clone(),
+            failing,
+        }
+    }
+
+    /// `evidence` writes the held fixture into a new directory, applies `edit` to it and, where it
+    /// edits, writes each digest the seal names from its file's bytes.
+    fn evidence(&self, edit: Option<&dyn Fn(&Path)>) -> std::path::PathBuf {
+        let directory = crate::paths::tests::Scratch::under(&self.scratch.0, "evidence");
+        let path = directory.0.clone();
+        std::mem::forget(directory);
+        crate::gameday::test_support::Fixture::held().write(&path);
+        if let Some(edit) = edit {
+            edit(&path);
+            let mut seal =
+                parse_value(&fs::read_to_string(path.join(SEAL)).expect("the seal reads"));
+            let files = members(at(&seal, &["files"])).clone();
+            let mut digests = Object::new();
+            for (rel, _) in files.iter() {
+                let data =
+                    fs::read(path.join(rel.to_str().expect("a name"))).expect("a sealed file");
+                digests.insert(rel.clone(), word(&python::hexdigest(&data)));
+            }
+            *member_mut(&mut seal, "files") = Value::Object(digests);
+            fs::write(path.join(SEAL), json::line(&seal)).expect("the seal is written");
+        }
+        path
+    }
+
+    fn held(&self) -> std::path::PathBuf {
+        self.evidence(None)
+    }
+
+    fn held_record(&self, holding: bool) -> Value {
+        let full = Self::context(holding);
+        let held = self.held();
+        let again = self
+            .rerunning(&full, None)
+            .reran(Some(&Text::from(held.to_str().expect("UTF-8"))));
+        members(&again)
+            .get("record")
+            .unwrap_or_else(|| panic!("the rerun reads {again:?}"))
+            .clone()
+    }
+
+    /// `admitted` gives GD-2's two items and the receipt's GD-2 evidence entry when `judge` reads
+    /// the run record `stated` gives of the held fixture's record, under the seal `pinned` or the
+    /// fixture's, for the directory `evidence`, with the budgets that let the judge read the fixture
+    /// HELD where `holding`.
+    fn admitted(
+        &self,
+        evidence: Option<&Path>,
+        stated: &dyn Fn(Value) -> Value,
+        pinned: Option<&str>,
+        holding: bool,
+        failing: Option<(i32, &'static str)>,
+    ) -> (Object, Value, Object) {
+        let mut full = Self::context(holding);
+        let fixture = self.held_record(holding);
+        let run = stated(fixture.clone());
+        let gamedays = full.get("context.gamedays").expect("the catalog").clone();
+        let entry = items(at(&gamedays, &["entries"]))
+            .iter()
+            .map(members)
+            .find(|entry| entry.get("id") == Some(&word("GD-2")))
+            .expect("GD-2's entry");
+        let digest = package_digest(
+            entry,
+            at(&gamedays, &["run_rule"]),
+            members(at(&gamedays, &["budgets"])),
+            full.get("context.fis").expect("the profiles"),
+        )
+        .expect("GD-2's digest");
+        let package = crate::gameday::test_support::Fixture::held().bytes();
+        let package =
+            python::hexdigest(package.get(&Text::from("package.json")).expect("a package"));
+        let shown = evidence.map(|path| word(path.to_str().expect("UTF-8")));
+        let seal = at(&fixture, &["seal", "sha256"]).clone();
+        let inputs = full.get_mut("inputs").expect("inputs");
+        for each in match member_mut(inputs, "gamedays") {
+            Value::Array(entries) => entries,
+            other => panic!("a list, not {other:?}"),
+        } {
+            if members(each).get("id") == Some(&word("GD-2")) {
+                let Value::Object(each) = each else {
+                    unreachable!("an entry is an object")
+                };
+                each.insert("package_sha256", word(&package));
+                each.insert("catalog_sha256", word(&digest));
+                each.insert("evidence", shown.clone().unwrap_or(Value::Null));
+                each.insert("seal_sha256", pinned.map_or(seal.clone(), word));
+            }
+        }
+        *member_mut(inputs, "revision") = at(&fixture, &["revision"]).clone();
+        *member_mut(inputs, "date") = at(&fixture, &["date"]).clone();
+        let mut identity = Object::new();
+        identity.insert("record_sha256", word(&"8".repeat(64)));
+        identity.insert("date", at(&run, &["date"]).clone());
+        let mut stated = Object::new();
+        stated.insert("record", run);
+        stated.insert("identity", Value::Object(identity));
+        let mut result = Object::new();
+        result.insert("value", Value::Object(stated));
+        let mut results = members(full.get("results").expect("results")).clone();
+        results.insert("gd-GD-2", Value::Object(result));
+        let mut judges = StandIn::rerunning(results, self.rerunning(&full, failing));
+        let got = ran(&Object::new(), &full, &self.planted, &mut judges);
+        let receipt = got.outcome.expect("a receipt");
+        let mut gd2 = Object::new();
+        for id in GD2_ITEMS {
+            gd2.insert(id, at(&receipt, &["items", id]).clone());
+        }
+        let shown = at(&receipt, &["evidence", "gamedays", "GD-2"]).clone();
+        (gd2, shown, members(&receipt).clone())
+    }
+}
+
+fn grades(items: &Object) -> Vec<Text> {
+    let mut grades: Vec<Text> = items
+        .iter()
+        .map(|(_, item)| string(at(item, &["grade"])).clone())
+        .collect();
+    grades.dedup();
+    grades
+}
+
+fn reasons(items: &Object) -> Vec<String> {
+    items
+        .iter()
+        .map(|(_, item)| string(at(item, &["reason"])).to_string())
+        .collect()
+}
+
+fn kept(run: Value) -> Value {
+    run
+}
+
+fn collected_digest() -> String {
+    let bytes = crate::gameday::test_support::Fixture::held().bytes();
+    python::hexdigest(bytes.get(&Text::from(SEAL)).expect("the seal"))
+}
+
+fn texts_of(words: &[&str]) -> Vec<Text> {
+    words.iter().map(|word| Text::from(*word)).collect()
+}
+
+fn with_seal(run: Value, other: &str) -> Value {
+    let mut run = run;
+    *member_mut(member_mut(&mut run, "seal"), "sha256") = word(other);
+    run
+}
+
+#[test]
+fn the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun() {
+    let admission = Admission::new();
+    let held = admission.held();
+    let (items, shown, receipt) = admission.admitted(Some(&held), &kept, None, true, None);
+    assert_eq!(
+        at(
+            &Value::Object(receipt),
+            &["owning_judges_sha256", "gameday-judge"]
+        ),
+        &word(IMAGE)
+    );
+    assert_eq!(grades(&items), texts_of(&["VERIFIED"]));
+    assert_eq!(reasons(&items), ["GD-2 reads HELD"; 2]);
+    let rerun = format!(
+        r#"{{"seal_sha256": "{}", "run_status": "COMPLETED", "verdict": "HELD"}}"#,
+        collected_digest()
+    );
+    assert_eq!(at(&shown, &["rerun"]), &parse_value(&rerun));
+    let (items, _, _) = admission.admitted(Some(&held), &kept, None, false, None);
+    assert_eq!(grades(&items), texts_of(&["FAILED"]));
+}
+
+fn origin_row_dropped(directory: &Path) {
+    let origin = directory.join("origin.jsonl");
+    let text = fs::read_to_string(&origin).expect("the origin log reads");
+    let rows: Vec<&str> = text.split_inclusive('\n').collect();
+    fs::write(&origin, rows[..rows.len() - 1].concat()).expect("the origin log is written");
+    let path = directory.join("coverage.json");
+    let mut coverage = parse_value(&fs::read_to_string(&path).expect("the coverage reads"));
+    let lines = member_mut(member_mut(&mut coverage, "origin.jsonl"), "lines");
+    let Value::Integer(count) = lines else {
+        panic!("a count of lines");
+    };
+    *lines = Value::Integer(count.minus_one().expect("a count above zero"));
+    fs::write(&path, json::line(&coverage)).expect("the coverage is written");
+}
+
+#[test]
+fn a_directory_sealed_again_after_its_collection_changed_is_refused_against_the_pinned_seal() {
+    let admission = Admission::new();
+    let pinned = collected_digest();
+    let resealed = admission.evidence(Some(&origin_row_dropped));
+    let full = Admission::context(true);
+    let evidence = Text::from(resealed.to_str().expect("UTF-8"));
+    let again = admission.rerunning(&full, None).reran(Some(&evidence));
+    let record = at(&again, &["record"]).clone();
+    assert_eq!(at(&record, &["run_status"]), &word("COMPLETED"));
+    assert_eq!(at(&record, &["verdict"]), &word("HELD"));
+    let resealed_sha = string(at(&record, &["seal", "sha256"])).to_string();
+    assert_ne!(resealed_sha, pinned);
+    let stated = move |_: Value| record.clone();
+    let (items, _, _) = admission.admitted(Some(&resealed), &stated, Some(&pinned), true, None);
+    assert_eq!(grades(&items), texts_of(&["MISSING"]));
+    let reason = format!(
+        "the record's seal {resealed_sha} differs from the seal_sha256 {pinned} its inputs entry pins: the record \
+         is refused"
+    );
+    assert_eq!(reasons(&items), [reason.clone(), reason]);
+    let (items, _, _) = admission.admitted(Some(&resealed), &kept, Some(&pinned), true, None);
+    assert_eq!(grades(&items), texts_of(&["MISSING"]));
+    let reason = format!(
+        "the evidence's seal {resealed_sha} differs from the seal_sha256 {pinned} its inputs entry pins: the \
+         collection was sealed again after the pinned seal, and the record is refused"
+    );
+    assert_eq!(reasons(&items), [reason.clone(), reason]);
+}
+
+#[test]
+fn a_seal_refusal_reads_missing_over_a_rerun_that_reads_disproven() {
+    let admission = Admission::new();
+    let held = admission.held();
+    let other = "5".repeat(64);
+    let fixture_sha = collected_digest();
+    let another = |run: Value| with_seal(run, &"5".repeat(64));
+    let (items, shown, _) = admission.admitted(Some(&held), &another, None, false, None);
+    assert_eq!(at(&shown, &["rerun", "verdict"]), &word("DISPROVEN"));
+    assert_eq!(grades(&items), texts_of(&["MISSING"]));
+    let reason = format!(
+        "the record's seal {other} differs from the seal_sha256 {fixture_sha} its inputs entry pins: the record \
+         is refused"
+    );
+    assert_eq!(reasons(&items), [reason.clone(), reason]);
+    let (items, shown, _) = admission.admitted(Some(&held), &another, Some(&other), false, None);
+    assert_eq!(at(&shown, &["rerun", "verdict"]), &word("DISPROVEN"));
+    assert_eq!(grades(&items), texts_of(&["MISSING"]));
+    let reason = format!(
+        "the evidence's seal {fixture_sha} differs from the seal_sha256 {other} its inputs entry pins: the \
+         collection was sealed again after the pinned seal, and the record is refused"
+    );
+    assert_eq!(reasons(&items), [reason.clone(), reason]);
+}
+
+fn updated(run: Value, changes: &[(&str, Value)]) -> Value {
+    let Value::Object(mut run) = run else {
+        panic!("a record is an object");
+    };
+    for (key, value) in changes {
+        run.insert(*key, value.clone());
+    }
+    Value::Object(run)
+}
+
+#[test]
+fn a_record_stating_its_objectives_met_over_the_held_fixture_is_refused_by_name() {
+    let admission = Admission::new();
+    let held = admission.held();
+    let met = |run: Value| {
+        let mut run = updated(
+            run,
+            &[
+                ("run_status", word("COMPLETED")),
+                ("verdict", word("HELD")),
+                ("result", word("held on 11 rules")),
+            ],
+        );
+        let Value::Object(rules) = member_mut(&mut run, "rules") else {
+            panic!("the rules are an object");
+        };
+        let names: Vec<Text> = rules.iter().map(|(name, _)| name.clone()).collect();
+        for name in names {
+            let rule = rules
+                .get_mut(name.to_str().expect("a rule's name"))
+                .expect("a rule");
+            *rule = updated(
+                rule.clone(),
+                &[
+                    ("result", word("held")),
+                    ("guardrail", Value::Null),
+                    ("past_stop_condition", Value::Bool(false)),
+                ],
+            );
+        }
+        run
+    };
+    let (items, shown, _) = admission.admitted(Some(&held), &met, None, false, None);
+    assert_eq!(at(&shown, &["rerun", "verdict"]), &word("DISPROVEN"));
+    assert_eq!(grades(&items), texts_of(&["FAILED"]));
+    let reason = "the record states COMPLETED HELD and the game-day judge's rerun over the evidence reads \
+                  COMPLETED DISPROVEN: the record differs from the rerun's in ['result', 'rules', 'verdict'] and \
+                  is refused";
+    assert_eq!(reasons(&items), [reason; 2]);
+    let objectives = |run: Value| {
+        let mut objectives = Object::new();
+        for id in GD2_ITEMS {
+            objectives.insert(id, word("MET"));
+        }
+        updated(run, &[("objectives", Value::Object(objectives))])
+    };
+    let (items, _, _) = admission.admitted(Some(&held), &objectives, None, true, None);
+    assert_eq!(grades(&items), texts_of(&["MISSING"]));
+    for reason in reasons(&items) {
+        assert!(
+            reason.ends_with("differs from the rerun's in ['objectives'] and is refused"),
+            "{reason}"
+        );
+    }
+    let less = |run: Value| updated(run, &[("verdict", word("INCONCLUSIVE"))]);
+    let (items, _, _) = admission.admitted(Some(&held), &less, None, true, None);
+    assert_eq!(grades(&items), texts_of(&["MISSING"]));
+}
+
+#[test]
+fn absent_evidence_leaves_a_held_record_unverified_with_its_reason() {
+    let admission = Admission::new();
+    let absent = admission.scratch.0.join("never-written");
+    let named = Text::from(absent.to_str().expect("UTF-8")).repr();
+    for (evidence, reason) in [
+        (
+            Some(absent.as_path()),
+            format!("the evidence directory {named} is absent"),
+        ),
+        (
+            None,
+            "the inputs entry names no evidence directory".to_owned(),
+        ),
+    ] {
+        let (items, shown, _) = admission.admitted(evidence, &kept, None, true, None);
+        assert_eq!(grades(&items), texts_of(&["UNVERIFIED"]));
+        let expected = format!(
+            "GD-2 reads HELD, but {reason}, so no rerun of the game-day judge confirms the record"
+        );
+        assert_eq!(reasons(&items), [expected.clone(), expected]);
+        let refused = format!("{reason}, so no rerun of the game-day judge confirms the record");
+        assert_eq!(at(&shown, &["rerun", "refused"]), &word(&refused));
+    }
+    let disproven = |run: Value| updated(run, &[("verdict", word("DISPROVEN"))]);
+    let (items, _, _) = admission.admitted(Some(&absent), &disproven, None, true, None);
+    assert_eq!(grades(&items), texts_of(&["FAILED"]));
+}
+
+#[test]
+fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
+    let admission = Admission::new();
+    let stray = |directory: &Path| {
+        fs::write(directory.join("notes.txt"), "an operator's note\n").expect("a stray file");
+    };
+    let wrong = admission.evidence(Some(&stray));
+    let (items, _, receipt) = admission.admitted(Some(&wrong), &kept, None, true, None);
+    assert_eq!(grades(&items), texts_of(&["UNVERIFIED"]));
+    let named = |path: &Path| Text::from(path.to_str().expect("UTF-8")).repr();
+    let refusal = format!(
+        "the game-day judge refuses the evidence directory {}: notes.txt is no file of the layout",
+        named(&wrong)
+    );
+    let expected = format!("GD-2 reads HELD, but {refusal}");
+    assert_eq!(reasons(&items), [expected.clone(), expected]);
+    assert_eq!(
+        at(
+            &Value::Object(receipt),
+            &["owning_judges_sha256", "gameday-judge"]
+        ),
+        &word(IMAGE)
+    );
+    let oversized = |directory: &Path| {
+        let origin = fs::OpenOptions::new()
+            .write(true)
+            .open(directory.join("origin.jsonl"));
+        origin
+            .and_then(|file| file.set_len((64 << 20) + 1))
+            .expect("the origin log grows");
+    };
+    let big = admission.evidence(Some(&oversized));
+    let (items, shown, _) = admission.admitted(Some(&big), &kept, None, true, None);
+    assert_eq!(grades(&items), texts_of(&["UNVERIFIED"]));
+    let refused = format!(
+        "the game-day judge refuses the evidence directory {}: origin.jsonl holds more than 67108864 bytes",
+        named(&big)
+    );
+    assert_eq!(at(&shown, &["rerun", "refused"]), &word(&refused));
+    let held = admission.held();
+    let failing = Some((3, "a failure the tool words no sentence for\n"));
+    let (items, shown, _) = admission.admitted(Some(&held), &kept, None, true, failing);
+    assert_eq!(grades(&items), texts_of(&["UNVERIFIED"]));
+    let refused = format!(
+        "the game-day judge fails on the evidence directory {}: exit 3: a failure the tool words no sentence for",
+        named(&held)
+    );
+    assert_eq!(at(&shown, &["rerun", "refused"]), &word(&refused));
+}
