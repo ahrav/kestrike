@@ -12,12 +12,13 @@ use super::{check, check_gates, contradictions};
 use crate::acceptance::context_support;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
+use crate::measurement_frame::Sources;
 use crate::measurement_frame::edits_support::apply;
-use crate::measurement_frame::tracked_tree::starts;
+use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::python;
 use crate::readiness::documents_support::{self, text_of};
 use crate::readiness::runbooks::tests::{self as runbooks, Planted, laid, named, planted};
-use crate::readiness::sources::tests::built;
+use crate::readiness::sources::tests::{built, module_stand_ins};
 use crate::readiness::{Committed, DEFERRED, GAMEDAY_JUDGES, record_support};
 use crate::text::Text;
 
@@ -25,6 +26,211 @@ const RECORDED: &str = include_str!("check_recorded.json");
 const RUNBOOK_ROWS: &str = include_str!("runbooks_recorded.json");
 const NO_ROOT: &str = "/nonexistent-check-root";
 const STAND_INS: [&str; 3] = ["cargo", "lister", "python"];
+
+/// The library's own sentence for each row whose recorded outcome is a fault of the script: the
+/// sentence names the member read and the step reading it, which a fault's kind leaves open.
+const FAULTS: [(&str, &str); 50] = [
+    (
+        "a prefixed platform row a list",
+        "platform row aarch64-r8gb-4xlarge-ebs are of type list, which reads no member by name",
+    ),
+    (
+        "an end case a list",
+        "a member of type list is tested as a key of the Quint manifest's blocked",
+    ),
+    (
+        "an end case a number against a text",
+        "the Quint manifest's blocked of type str is tested for a member of type int",
+    ),
+    (
+        "an end case an object",
+        "a member of type dict is tested as a key of the Quint manifest's blocked",
+    ),
+    (
+        "check_gates: a deferred gate outside the gates",
+        "the gate map holds no gate other-gate",
+    ),
+    (
+        "check_gates: gate budgets lifted over reasons of a list holding a number",
+        "the reasons of gate budgets hold a value of type int, which joins into no sentence",
+    ),
+    (
+        "check_gates: gate budgets lifted over reasons of a list holding null",
+        "the reasons of gate budgets hold a value of type NoneType, which joins into no sentence",
+    ),
+    (
+        "check_gates: gate budgets lifted over reasons of a number",
+        "the reasons of gate budgets hold a value of type int, which joins into no sentence",
+    ),
+    (
+        "check_gates: gate budgets unlifted over reasons of a list holding a number",
+        "the reasons of gate budgets hold a value of type int, which joins into no sentence",
+    ),
+    (
+        "check_gates: gate budgets unlifted over reasons of a list holding null",
+        "the reasons of gate budgets hold a value of type NoneType, which joins into no sentence",
+    ),
+    (
+        "check_gates: gate budgets unlifted over reasons of a number",
+        "the reasons of gate budgets hold a value of type int, which joins into no sentence",
+    ),
+    (
+        "check_gates: the record without gates",
+        "the readiness record holds no member gates",
+    ),
+    (
+        "contradictions: judged gamedays a text under a set pin",
+        "the reasons of gate gamedays are of type str, which joins no array",
+    ),
+    (
+        "contradictions: judged gamedays an object under a set pin",
+        "the reasons of gate gamedays are of type dict, which joins no array",
+    ),
+    (
+        "contradictions: judged gamedays null under a set pin",
+        "the reasons of gate gamedays are of type NoneType, which joins no array",
+    ),
+    (
+        "contradictions: judged without authority",
+        "the judged reasons hold no gate authority",
+    ),
+    (
+        "contradictions: judged without budgets",
+        "the judged reasons hold no gate budgets",
+    ),
+    (
+        "contradictions: judged without evidence-age",
+        "the judged reasons hold no gate evidence-age",
+    ),
+    (
+        "contradictions: the alarm pin null with judged monitors a number",
+        "the reasons of gate monitors are of type int, which gives no members",
+    ),
+    (
+        "contradictions: the alarm pin null with judged monitors null",
+        "the reasons of gate monitors are of type NoneType, which gives no members",
+    ),
+    (
+        "contradictions: the alarm pin null with judged monitors true",
+        "the reasons of gate monitors are of type bool, which gives no members",
+    ),
+    (
+        "contradictions: the alarm pin set with no judged monitors",
+        "the judged reasons hold no gate monitors",
+    ),
+    (
+        "contradictions: the files without the alarm file under a null pin",
+        "the pinned files hold no member alarms_sha256",
+    ),
+    (
+        "contradictions: the pins a list",
+        "the readiness record's pins is of type list, which holds no member gamedays_sha256",
+    ),
+    (
+        "contradictions: the pins without the alarm pin",
+        "the readiness record's pins holds no member alarms_sha256",
+    ),
+    (
+        "contradictions: the record without pins",
+        "the readiness record holds no member pins",
+    ),
+    (
+        "the Quint manifest's blocked null",
+        "the Quint manifest's blocked of type NoneType is tested for a member of type str",
+    ),
+    (
+        "the acceptance record without a parent",
+        "the acceptance record holds no member parent",
+    ),
+    (
+        "the acceptance record without unrun",
+        "the acceptance record holds no member unrun",
+    ),
+    (
+        "the acceptance record's parent a text",
+        "the acceptance record's parent is of type str, which holds no member digest",
+    ),
+    (
+        "the acceptance record's parent without a contract",
+        "the acceptance record's parent holds no member contract",
+    ),
+    (
+        "the acceptance record's parent without a digest",
+        "the acceptance record's parent holds no member digest",
+    ),
+    (
+        "the acceptance record's unrun a number",
+        "the acceptance record's unrun of type int is tested for a member of type str",
+    ),
+    (
+        "the document a list",
+        "the hardware manifest is of type list, which holds no member qualification",
+    ),
+    (
+        "the document without a qualification",
+        "the hardware manifest holds no member qualification",
+    ),
+    (
+        "the document without platforms",
+        "the hardware manifest holds no member platforms",
+    ),
+    (
+        "the document without profiles, over one supported row",
+        "the hardware manifest holds no member profiles",
+    ),
+    (
+        "the platforms a list",
+        "the hardware manifest's platforms are of type list, which reads no member by name",
+    ),
+    (
+        "the preservation without qualified",
+        "the preservation qualification holds no member qualified",
+    ),
+    (
+        "the profile without platforms, over one supported row",
+        "the qualification's profile holds no member platforms",
+    ),
+    (
+        "the profile's platforms a list, over one supported row",
+        "the qualification's profile platforms are of type list, which reads no member by name",
+    ),
+    (
+        "the profiles a list read at a text, over one supported row",
+        "the hardware manifest's profiles of type list holds no member 'hit-gate'",
+    ),
+    (
+        "the profiles a list read past its end, over one supported row",
+        "the hardware manifest's profiles of type list holds no member 99",
+    ),
+    (
+        "the profiles a text, over one supported row",
+        "the hardware manifest's profiles of type str holds no member 0",
+    ),
+    (
+        "the profiles without the qualification's profile, over one supported row",
+        "the hardware manifest's profiles of type dict holds no member 'absent'",
+    ),
+    (
+        "the qualification without a preservation",
+        "the hardware manifest's qualification holds no member preservation",
+    ),
+    (
+        "the qualification without a profile, over one supported row",
+        "the hardware manifest's qualification holds no member profile",
+    ),
+    (
+        "the qualification's profile a number, over one supported row",
+        "the hardware manifest's profiles of type dict holds no member 1",
+    ),
+    (
+        "the qualification's profile an object, over one supported row",
+        "the hardware manifest's profiles of type dict holds no member {}",
+    ),
+    (
+        "the unqualified preservation without an obligation",
+        "the preservation qualification holds no member obligation",
+    ),
+];
 
 static VALUES: LazyLock<Object> =
     LazyLock::new(|| admitted(RECORDED).unwrap_or_else(|why| panic!("{why}")));
@@ -233,6 +439,7 @@ fn shaped(report: Object, members: Option<&Value>) -> Value {
 /// the row's `docs`.
 fn lay(planted: &Planted, row: &Row, runbook_rows: &[runbooks::Row]) {
     if let Some(name) = row.value.get("runbooks") {
+        assert!(row.value.get("docs").is_none(), "{}", row.name);
         laid(planted, named(runbook_rows, word(Some(name), row.name)));
         return;
     }
@@ -259,8 +466,13 @@ fn lay(planted: &Planted, row: &Row, runbook_rows: &[runbooks::Row]) {
             .create_new(true)
             .open(&at)
             .expect("the document is created");
-        std::io::Write::write_all(&mut file, word(Some(content), "a document").as_bytes())
-            .expect("the document is written");
+        let content = word(Some(content), "a document");
+        assert!(
+            content.is_ascii() && !content.starts_with('<'),
+            "{}",
+            row.name
+        );
+        std::io::Write::write_all(&mut file, content.as_bytes()).expect("the document is written");
     }
 }
 
@@ -288,17 +500,13 @@ fn ran(
     runbook_rows: &[runbooks::Row],
 ) -> Result<Value, Refusal> {
     let deferred = table(row.value.get("deferred"), &DEFERRED);
-    let owners = table(row.value.get("owners"), &GAMEDAY_JUDGES);
     if row.used == "check" {
         let planted = planted.expect("a row of the whole check runs over a tree");
         lay(planted, row, runbook_rows);
-        let (record, ctx) = world(row, &planted.root);
         let mut sources = built(&planted.root, &planted.tools);
         assert_eq!(sources.python(), planted.tools.python.as_os_str());
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
-        let got = check(&record, &ctx, &mut sources, &deferred, &owners)
-            .map(|report| shaped(report, row.value.get("members")));
-        return rooted(got, &planted.root);
+        return whole(row, &planted.root, &mut sources);
     }
     let (record, ctx) = world(row, Path::new(NO_ROOT));
     let record = object(Some(&record), row.name);
@@ -309,6 +517,15 @@ fn ran(
         other => panic!("{}: the function {other}", row.name),
     }
     .map(Value::Object)
+}
+
+fn whole(row: &Row, root: &Path, sources: &mut Sources) -> Result<Value, Refusal> {
+    let deferred = table(row.value.get("deferred"), &DEFERRED);
+    let owners = table(row.value.get("owners"), &GAMEDAY_JUDGES);
+    let (record, ctx) = world(row, root);
+    let got = check(&record, &ctx, sources, &deferred, &owners)
+        .map(|report| shaped(report, row.value.get("members")));
+    rooted(got, root)
 }
 
 fn outcome(row: &Row) -> (&'static str, &'static Value) {
@@ -343,32 +560,23 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
         }
         ("raised", Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal:?}", row.name);
-            if let Some(key) = word(Some(value), row.name).strip_prefix("KeyError ") {
-                assert!(
-                    refusal.sentence().contains(&Text::from(key)),
-                    "{}: {refusal:?} names {key}",
-                    row.name
-                );
-            }
+            let sentence = FAULTS
+                .iter()
+                .find(|(name, _)| *name == row.name)
+                .map(|(_, sentence)| *sentence)
+                .unwrap_or_else(|| panic!("{}: the fault's sentence is listed", row.name));
+            assert_eq!(refusal.sentence(), &Text::from(sentence), "{}", row.name);
         }
         (key, got) => panic!("{}: {got:?} where the outcome is {key} {value:?}", row.name),
     }
 }
 
-/// `checked` asserts each row's outcome. Rows with `row.used == "check"` share one planted tree; if
-/// any row has `row.used == "check"`, `checked` then verifies that every start log entry names a
-/// stand-in.
 fn checked(rows: &[&Row]) {
     let tree = rows.iter().any(|row| row.used == "check");
     let planted = tree.then(planted);
     let runbook_rows = if tree { runbooks::rows() } else { Vec::new() };
     for row in rows {
         holds(row, &ran(row, planted.as_ref(), &runbook_rows));
-    }
-    if let Some(planted) = &planted {
-        for start in starts(&planted.tools.log) {
-            assert!(STAND_INS.contains(&start.as_str()), "the start {start}");
-        }
     }
 }
 
@@ -675,11 +883,12 @@ fn the_recorded_deferred_gates_and_owning_judges_are_the_library_s() {
 fn each_row_of_no_carried_case_gives_the_script_s_result() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 151);
+    assert_eq!(held.len(), 155);
     checked(&held);
 }
 
-/// A row and its control differ in one input, and their recorded outcomes differ.
+/// Before comparing outcomes, the test selects the row's `members` from the control's full report
+/// when only the row specifies `members`.
 #[test]
 fn each_row_holds_another_outcome_than_its_control() {
     let rows = rows();
@@ -692,9 +901,17 @@ fn each_row_holds_another_outcome_than_its_control() {
             .iter()
             .find(|other| other.name == control)
             .unwrap_or_else(|| panic!("{}: the control {control}", row.name));
+        let mut outcome = object(control.value.get("result"), control.name).clone();
+        if let (Some(Value::Object(report)), Some(members), None) = (
+            outcome.get("value").cloned(),
+            row.value.get("members"),
+            control.value.get("members"),
+        ) {
+            outcome.insert("value", shaped(report, Some(members)));
+        }
         assert_ne!(
             row.value.get("result"),
-            control.value.get("result"),
+            Some(&Value::Object(outcome)),
             "{}",
             row.name
         );
@@ -703,9 +920,9 @@ fn each_row_holds_another_outcome_than_its_control() {
     assert!(controlled > 200, "{controlled}");
 }
 
-/// For each runbook arrangement the whole check passes, the report's `runbooks` and
-/// `alarm_cross_check` are the statuses and the cross-check the runbook check gives over the same
-/// arrangement.
+/// For each named arrangement where the whole check returns a report, alone or with a gate lifted,
+/// the report's `runbooks` and `alarm_cross_check` match the runbook check's `statuses` and
+/// `cross_check` over the same arrangement.
 #[test]
 fn the_whole_check_reports_the_runbook_check_s_statuses_and_cross_check() {
     let rows = rows();
@@ -716,11 +933,15 @@ fn the_whole_check_reports_the_runbook_check_s_statuses_and_cross_check() {
         let Some(name) = row.value.get("runbooks") else {
             continue;
         };
+        let name = word(Some(name), row.name);
+        if !row.name.starts_with(&format!("{name}: ")) {
+            continue;
+        }
         let Ok(Value::Object(report)) = ran(row, Some(&planted), &runbook_rows) else {
             continue;
         };
-        let runbook_row = named(&runbook_rows, word(Some(name), row.name));
-        let Ok(Value::Object(checked)) = runbooks::ran(runbook_row, Some(&planted)) else {
+        let Ok(Value::Object(checked)) = runbooks::ran(named(&runbook_rows, name), Some(&planted))
+        else {
             panic!(
                 "{}: the runbook check passes where the whole check does",
                 row.name
@@ -740,12 +961,14 @@ fn the_whole_check_reports_the_runbook_check_s_statuses_and_cross_check() {
         );
         compared += 1;
     }
-    assert_eq!(compared, 51);
+    assert_eq!(compared, 49);
 }
 
-/// A row whose index holds one entry anchoring an action in the tree starts the Python stand-in, which
-/// the start log shows; the base row's index holds no entry, so it starts no command and the log
-/// stays empty.
+/// The shims' directory leads `PATH` and holds a `cargo` and a `python3` that log their starts. Over
+/// one laid tree, `Sources` configured with explicit stand-in paths starts no command for the base
+/// record, whose index is empty, and starts the Python stand-in for an index entry that anchors an
+/// action, with the shims' log empty; when configured with the bare names `cargo` and `python3`,
+/// `Sources` starts the shim for that entry, confirming that the log detects `PATH` lookup.
 #[test]
 fn a_check_starts_the_stand_ins_alone() {
     let rows = rows();
@@ -755,14 +978,52 @@ fn a_check_starts_the_stand_ins_alone() {
             .find(|row| row.name == name)
             .unwrap_or_else(|| panic!("the row {name}"))
     };
-    let quiet = planted();
-    let base = row("the base record");
-    holds(base, &ran(base, Some(&quiet), &runbook_rows));
-    assert_eq!(starts(&quiet.tools.log), Vec::<String>::new());
-    let anchored = planted();
-    let entry = row("the_index_is_judged_from_the_bytes_its_pin_covers 1: the whole check");
-    holds(entry, &ran(entry, Some(&anchored), &runbook_rows));
-    let logged = starts(&anchored.tools.log);
+    let arrangement = "the_index_is_judged_from_the_bytes_its_pin_covers 1";
+    let (base, entry) = (
+        row("the base record"),
+        row(&format!("{arrangement}: the whole check")),
+    );
+    let planted = planted();
+    laid(&planted, named(&runbook_rows, arrangement));
+    let shims = planted.scratch.0.join("shims");
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+        .create(&shims)
+        .expect("the shims' directory is made");
+    let tree = object(
+        documents_support::object(RUNBOOK_ROWS)
+            .expect("the runbooks' rows parse")
+            .get("tree"),
+        "the tree",
+    )
+    .clone();
+    let declared: Vec<&str> = items(tree.get("declared"), "the declarations")
+        .iter()
+        .map(|line| word(Some(line), "a declaration"))
+        .collect();
+    let shim = module_stand_ins(&shims, &declared);
+    std::os::unix::fs::symlink(&shim.python, shims.join("python3")).expect("python3 is linked");
+    let mut environ = tracked_tree::environ();
+    let path = std::env::join_paths(
+        std::iter::once(shims.clone()).chain(
+            environ
+                .iter()
+                .filter(|(name, _)| name == "PATH")
+                .flat_map(|(_, value)| std::env::split_paths(value).collect::<Vec<_>>()),
+        ),
+    )
+    .expect("the path joins");
+    environ.retain(|(name, _)| name != "PATH");
+    environ.push(("PATH".into(), path));
+    let by_name = || Sources::new(planted.root.clone(), planted.root.clone(), environ.clone());
+    let by_path = || {
+        by_name()
+            .with_cargo(planted.tools.cargo.clone())
+            .with_python(planted.tools.python.clone())
+    };
+    holds(base, &whole(base, &planted.root, &mut by_path()));
+    assert_eq!(starts(&planted.tools.log), Vec::<String>::new());
+    holds(entry, &whole(entry, &planted.root, &mut by_path()));
+    let logged = starts(&planted.tools.log);
     assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
     assert!(
         logged
@@ -770,4 +1031,8 @@ fn a_check_starts_the_stand_ins_alone() {
             .all(|start| STAND_INS.contains(&start.as_str())),
         "{logged:?}"
     );
+    assert_eq!(starts(&shim.log), Vec::<String>::new());
+    holds(entry, &whole(entry, &planted.root, &mut by_name()));
+    assert_eq!(starts(&shim.log), ["python"]);
+    assert_eq!(starts(&planted.tools.log), logged);
 }

@@ -231,7 +231,8 @@ pub fn contradictions(
             text!("the acceptance record lists trace-replay as an unrun domain"),
         )?;
     }
-    qualified(&mut found, document, qualification)?;
+    preservation(&mut found, qualification)?;
+    platform_rows(&mut found, document, qualification)?;
     for (name, why) in deferred {
         add(&mut found, name, Text::from(*why))?;
     }
@@ -251,11 +252,8 @@ pub fn contradictions(
         }))
 }
 
-/// `qualified` adds the reason of an unqualified preservation, then the reasons of the `aarch64`
-/// platform rows whose names start with [`PLATFORM`] and that read `supported: true`: with none, one
-/// under each gate of [`HARDWARE`]; otherwise, where the qualification's profile reads `runs` on none
-/// of those rows, one under `real-path`.
-fn qualified(found: &mut Object, document: &Value, qualification: &Value) -> Result<(), Refusal> {
+/// `preservation` adds the reason of a preservation whose `qualified` is other than `true`.
+fn preservation(found: &mut Object, qualification: &Value) -> Result<(), Refusal> {
     let preservation = member(
         qualification,
         "preservation",
@@ -274,9 +272,21 @@ fn qualified(found: &mut Object, document: &Value, qualification: &Value) -> Res
             ),
         )?;
     }
+    Ok(())
+}
+
+/// `platform_rows` adds the reasons of the `aarch64` platform rows whose names start with
+/// [`PLATFORM`] and that read `supported: true`: with none, one under each gate of [`HARDWARE`];
+/// otherwise, where the qualification's profile reads `runs` on none of those rows, one under
+/// `real-path`.
+fn platform_rows(
+    found: &mut Object,
+    document: &Value,
+    qualification: &Value,
+) -> Result<(), Refusal> {
     let platforms = match member(document, "platforms", "the hardware manifest")? {
         Value::Object(platforms) => platforms,
-        other => return Err(itemless("the hardware manifest's platforms", other)),
+        other => return Err(itemless(text!("the hardware manifest's platforms"), other)),
     };
     let (prefix, machine) = (Text::from(PLATFORM), Value::String(Text::from("aarch64")));
     let mut rows = Vec::new();
@@ -285,7 +295,7 @@ fn qualified(found: &mut Object, document: &Value, qualification: &Value) -> Res
             continue;
         }
         let Value::Object(row) = row else {
-            return Err(itemless(&format!("platform row {name:?}"), row));
+            return Err(itemless(text!("platform row ", name), row));
         };
         if row
             .get("machine")
@@ -318,7 +328,12 @@ fn qualified(found: &mut Object, document: &Value, qualification: &Value) -> Res
     let chosen = subscript(profiles, profile, "the hardware manifest's profiles")?;
     let dispositions = match member(chosen, "platforms", "the qualification's profile")? {
         Value::Object(dispositions) => dispositions,
-        other => return Err(itemless("the qualification's profile platforms", other)),
+        other => {
+            return Err(itemless(
+                text!("the qualification's profile platforms"),
+                other,
+            ));
+        }
     };
     let runs = Value::String(Text::from("runs"));
     if !rows.iter().any(|name| {
@@ -341,7 +356,7 @@ fn qualified(found: &mut Object, document: &Value, qualification: &Value) -> Res
     Ok(())
 }
 
-fn itemless(what: &str, value: &Value) -> Refusal {
+fn itemless(what: Text, value: &Value) -> Refusal {
     fault(text!(
         what,
         " are of type ",
@@ -387,22 +402,13 @@ fn pinned_gates(
                 ),
             )?;
             if let Some(reasons) = judged.get(opens) {
-                let members = python::iterated(reasons).ok_or_else(|| {
-                    fault(text!(
-                        "the judged reasons of gate ",
-                        opens,
-                        " are of type ",
-                        python::type_name(reasons),
-                        ", which gives no members"
-                    ))
-                })?;
-                extend(found, &Text::from(opens), members.iter().cloned())?;
+                extend_members(found, &Text::from(opens), reasons)?;
             }
         } else {
             let reasons = judged.get(opens).ok_or_else(unjudged)?;
             let Value::Array(reasons) = reasons else {
                 return Err(fault(text!(
-                    "the judged reasons of gate ",
+                    "the reasons of gate ",
                     opens,
                     " are of type ",
                     python::type_name(reasons),
@@ -430,12 +436,7 @@ fn keys_are(object: &Object, keys: &[&str]) -> bool {
 }
 
 fn listed(names: &[&str]) -> String {
-    python::repr(&Value::Array(
-        names
-            .iter()
-            .map(|name| Value::String(Text::from(*name)))
-            .collect(),
-    ))
+    python::repr(&texts_of(names))
 }
 
 fn field<'r>(record: &'r Object, key: &str) -> Result<&'r Value, Refusal> {
@@ -449,6 +450,26 @@ fn object_of<'v>(value: &'v Value, keys: &[&str]) -> Option<&'v Object> {
         Value::Object(object) if keys_are(object, keys) => Some(object),
         _ => None,
     }
+}
+
+fn lifted(gate: &Value) -> bool {
+    matches!(gate, Value::Object(gate) if gate.get("lifted").is_some_and(python::truthy))
+}
+
+/// `extend_members` appends to the reasons under `name` the members [`python::iterated`] gives for
+/// `whys`. When `whys` is a number, a boolean or null, `extend_members` returns a fault and leaves
+/// `found` unchanged.
+fn extend_members(found: &mut Object, name: &Text, whys: &Value) -> Result<(), Refusal> {
+    let members = python::iterated(whys).ok_or_else(|| {
+        fault(text!(
+            "the reasons of gate ",
+            name,
+            " are of type ",
+            python::type_name(whys),
+            ", which gives no members"
+        ))
+    })?;
+    extend(found, name, members.iter().cloned())
 }
 
 /// `joined` uses `; ` to separate the texts from `whys`: an array's members, an object's keys or a
@@ -491,21 +512,21 @@ pub fn check_gates(
     judged: &Object,
     deferred: &[(&str, &str)],
 ) -> Result<Object, Refusal> {
-    let gates = needed(
-        match field(record, "gates")? {
-            Value::Object(gates)
-                if gates.len() == GATES.len()
-                    && gates
-                        .iter()
-                        .zip(GATES)
-                        .all(|((name, _), gate)| name.to_str() == Some(gate)) =>
-            {
-                Some(gates)
-            }
-            _ => None,
-        },
-        || text!("gates are not ", listed(&GATES), ", in order"),
-    )?;
+    let gates = match field(record, "gates")? {
+        Value::Object(gates)
+            if gates.len() == GATES.len()
+                && gates
+                    .iter()
+                    .zip(GATES)
+                    .all(|((name, _), gate)| name.to_str() == Some(gate)) =>
+        {
+            Some(gates)
+        }
+        _ => None,
+    };
+    let gates = needed(gates, || {
+        text!("gates are not ", listed(&GATES), ", in order")
+    })?;
     for (name, gate) in gates.iter() {
         need(
             object_of(gate, &GATE_KEYS).is_some_and(|gate| {
@@ -530,8 +551,7 @@ pub fn check_gates(
         let gate = gates
             .get_text(name)
             .ok_or_else(|| fault(text!("the gate map holds no gate ", name)))?;
-        let lifted =
-            matches!(gate, Value::Object(gate) if gate.get("lifted") == Some(&Value::Bool(true)));
+        let lifted = lifted(gate);
         let sentence = joined(name, whys)?;
         need(
             !lifted,
@@ -649,29 +669,21 @@ pub fn check(
         check_runbooks(record, &ctx.context, alarms.as_ref(), sources)?;
     check_fis(&ctx.context)?;
     let ids = statuses.iter().map(|(id, _)| id.clone()).collect();
-    let mut context = ctx.context.clone();
-    context.packages = check_gameday_catalog(&ctx.context, &ids, owners)?;
-    let classes = check_classes(record, &context)?;
-    let (items, item_reasons) = check_items(record, &context, &ids)?;
-    let (gamedays, staged) = check_gamedays(record, &context)?;
+    let mut committed = ctx.clone();
+    committed.context.packages = check_gameday_catalog(&ctx.context, &ids, owners)?;
+    let context = &committed.context;
+    let classes = check_classes(record, context)?;
+    let (items, item_reasons) = check_items(record, context, &ids)?;
+    let (gamedays, staged) = check_gamedays(record, context)?;
     let mut judged = Object::new();
     judged.insert("monitors", texts(monitors(alarms.as_ref())?));
     let launch = check_launch(record)?;
     for reasons in [&runbook_reasons, &launch, &item_reasons, &staged] {
         for (name, whys) in reasons.iter() {
-            let members = python::iterated(whys).ok_or_else(|| {
-                fault(text!(
-                    "the reasons of gate ",
-                    name,
-                    " are of type ",
-                    python::type_name(whys),
-                    ", which gives no members"
-                ))
-            })?;
-            extend(&mut judged, name, members.iter().cloned())?;
+            extend_members(&mut judged, name, whys)?;
         }
     }
-    let mut found = check_gates(record, ctx, &judged, deferred)?;
+    let mut found = check_gates(record, &committed, &judged, deferred)?;
     let gates = field(record, "gates")?;
     let pins = field(record, "pins")?;
     for (name, reason) in STANDING {
@@ -680,9 +692,12 @@ pub fn check(
             .find(|(gate, _)| *gate == name)
             .map(|(_, key)| *key)
             .ok_or_else(|| fault(text!("the standing pins hold no gate ", name)))?;
-        let lifted = member(member(gates, name, "the gate map")?, "lifted", "a gate")?;
-        let pin = member(pins, key, "the readiness record's pins")?;
-        if !python::truthy(lifted) && !matches!(pin, Value::Null) {
+        if !lifted(member(gates, name, "the gate map")?)
+            && !matches!(
+                member(pins, key, "the readiness record's pins")?,
+                Value::Null
+            )
+        {
             extend(
                 &mut found,
                 &Text::from(name),
@@ -693,12 +708,12 @@ pub fn check(
     let unlifted = match gates {
         Value::Object(gates) => gates
             .iter()
-            .filter(|(_, gate)| {
-                !matches!(gate, Value::Object(gate) if gate.get("lifted").is_some_and(python::truthy))
-            })
+            .filter(|(_, gate)| !lifted(gate))
             .map(|(name, _)| Value::String(name.clone()))
             .collect(),
-        other => return Err(itemless("the readiness record's gates", other)),
+        other => {
+            return Err(itemless(text!("the readiness record's gates"), other));
+        }
     };
     let mut report = Object::new();
     report.insert("gates", Value::Array(unlifted));
