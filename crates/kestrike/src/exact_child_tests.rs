@@ -71,6 +71,17 @@ fn reaped(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
 }
 
+fn released(pid: u32, until: Instant) -> bool {
+    loop {
+        let gone = reaped(pid);
+        let in_time = Instant::now() < until;
+        if gone || !in_time {
+            return gone && in_time;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
     payload
         .downcast_ref::<String>()
@@ -93,6 +104,10 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 /// `stalling` starts reports `passing` and ends, `stalling` panics after its
 /// `finish` call fails with `ECHILD`, and the count for that failed setup
 /// reads zero.
+///
+/// A `kill` of a released child fails with `ESRCH`, and that refused attempt
+/// is the sole signal attempt `refused` counts across the `kill` call and
+/// the unwinding of its panic.
 fn signals_behind_a_failed_wait() {
     // SAFETY: `SIG_IGN` selects the kernel's ignore disposition for
     // `SIGCHLD`. It holds for this process, which runs only this case, and
@@ -103,16 +118,20 @@ fn signals_behind_a_failed_wait() {
     let child = control("pass");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
-    let released = loop {
-        let gone = reaped(pid);
-        let in_time = Instant::now() < until;
-        if gone || !in_time {
-            break gone && in_time;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let released_in_time = released(pid, until);
     let (polled, poll) = attempts(|| child.finish(until));
-    assert!(released, "the kernel kept child {pid} past {DEADLINE:?}");
+    assert!(
+        released_in_time,
+        "the kernel kept child {pid} past {DEADLINE:?}"
+    );
+    let ended = control("pass");
+    let ended_pid = ended.id();
+    let released_in_time = released(ended_pid, until);
+    let (ended, refused) = attempts(|| ended.kill());
+    assert!(
+        released_in_time,
+        "the kernel kept child {ended_pid} past {DEADLINE:?}"
+    );
     let killed = stalling("stall", until);
     let killed_pid = killed.id();
     let (killed, kill) = attempts(|| killed.kill());
@@ -128,6 +147,7 @@ fn signals_behind_a_failed_wait() {
     let restored = unsafe { libc::signal(libc::SIGCHLD, previous) };
     assert_ne!(restored, libc::SIG_ERR, "restore SIGCHLD");
     exact_child::report(&format!("signals behind a failed poll {poll}"));
+    exact_child::report(&format!("signals behind a refused kill {refused}"));
     exact_child::report(&format!("signals behind a failed wait of kill {kill}"));
     exact_child::report(&format!(
         "signals behind a failed wait at the deadline {deadline}"
@@ -138,6 +158,12 @@ fn signals_behind_a_failed_wait() {
     assert_eq!(
         panic_text(&*polled),
         format!("wait for child {pid}: {echild}")
+    );
+    let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
+    let ended = ended.expect_err("the kill of a released child fails");
+    assert_eq!(
+        panic_text(&*ended),
+        format!("kill child {ended_pid}: {esrch}")
     );
     let killed = killed.expect_err("the wait of kill fails");
     assert_eq!(
@@ -155,9 +181,9 @@ fn signals_behind_a_failed_wait() {
         "{unready}"
     );
     assert_eq!(
-        (poll, kill, deadline, setup),
-        (0, 1, 1, 0),
-        "the supervisor signalled a child behind a failed wait"
+        (poll, refused, kill, deadline, setup),
+        (0, 1, 1, 1, 0),
+        "the supervisor signalled a child behind a failed wait or a refused kill"
     );
 }
 
@@ -421,6 +447,7 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
         [
             entered(CONTROL),
             "signals behind a failed poll 0".into(),
+            "signals behind a refused kill 1".into(),
             "signals behind a failed wait of kill 1".into(),
             "signals behind a failed wait at the deadline 1".into(),
             "signals behind a failed setup 0".into(),

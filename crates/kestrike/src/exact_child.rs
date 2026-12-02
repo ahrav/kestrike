@@ -16,8 +16,9 @@
 //! cleanup, and the child can outlive the parent.
 //!
 //! The supervisor attempts a signal to the child's process ID only until a
-//! wait for the child returns its status or fails, since the kernel may have
-//! released the ID by then. A child can remain running after a wait error.
+//! wait for the child returns its status or fails, or a signal to the child
+//! fails with `ESRCH`, since the kernel may have released the ID by then. A
+//! child can remain running after a wait error.
 //!
 //! The child spawns through [`spawn_quiet`] once no fixture or
 //! lock-holding test membership of the parent lives, and the crate opens
@@ -175,8 +176,9 @@ impl fmt::Debug for Outcome {
 /// supervisor attempts to kill and reap its child.
 pub(crate) struct ExactChild {
     child: Child,
-    /// True once a wait for the child returned its status or failed. The
-    /// supervisor signals the child's process ID only while it is false.
+    /// True once a wait for the child returned its status or failed, or a
+    /// signal to the child failed with `ESRCH`. The supervisor signals the
+    /// child's process ID only while it is false.
     settled: bool,
     stdout: Receiver<String>,
     stderr: Receiver<String>,
@@ -318,11 +320,13 @@ impl ExactChild {
     ///
     /// # Panics
     ///
-    /// If the kill or the wait fails. On a failed wait `kill` settles the
-    /// supervisor before panicking.
+    /// If the kill or the wait fails. `kill` settles the supervisor before
+    /// panicking on a failed wait and on a kill that fails with `ESRCH`.
     pub(crate) fn kill(mut self) -> Outcome {
-        self.signal()
-            .unwrap_or_else(|error| panic!("kill child {}: {error}", self.child.id()));
+        if let Err(error) = self.signal() {
+            self.settled |= error.raw_os_error() == Some(libc::ESRCH);
+            panic!("kill child {}: {error}", self.child.id());
+        }
         let waited = self.child.wait();
         self.settled = true;
         let status =
