@@ -21,9 +21,10 @@ cell-record and cell-samples of an earlier run ahead of the bind: save them befo
 Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
-A recovery helper pool of the test build waits, at each poll of the owner, up to 60 seconds for the terminal of
-a job it runs, where a shipped build's poll returns at once: the warm load of restart reaps the device's
-completions between those waits, and the restart's figures hold for this composition.
+A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
+and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
+shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
+poll of the owner, ahead of those receives, and the restart's figures hold for this composition.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
