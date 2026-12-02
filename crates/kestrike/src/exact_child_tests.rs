@@ -195,11 +195,11 @@ fn signals_behind_a_failed_wait() {
         }
     });
     let back = join(own) && group() == own;
+    assert!(back, "this process stands in group {own} again");
     assert!(
         pinned,
         "child {ended_pid} reported {reports:?} and is released by {DEADLINE:?} with this process in its group"
     );
-    assert!(back, "this process stands in group {own} again");
     let killed = stalling("stall", until);
     let killed_pid = killed.id();
     let (killed, kill) = attempts(|| killed.kill());
