@@ -18,8 +18,8 @@ use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
     Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
-    imaged, limits_as_errors, memory_file, parsed, piped, relayed, sha256_of, sha256_through,
-    sha256_within, taped, tool, turn, watched,
+    imaged, limits_as_errors, memory_file, parsed, piped, read_apart, relayed, sha256_of,
+    sha256_through, sha256_within, taped, tool, turn, watched,
 };
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
@@ -471,6 +471,39 @@ fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {
     let unread = "cell-out: exited with the end of its output unread at or past the limit";
     assert_eq!(ended, Err(unread.to_owned()));
     assert_eq!((child.calls, left), (vec!["try_wait"], 5));
+}
+
+/// The test releases the read after `read_apart` returns. A `true` report distinguishes release from the 60-second timeout and establishes that the asserted limit error, kill, and wait preceded read completion. The second receive detects the drop of `woke`, which the read owns.
+#[test]
+fn a_read_that_sleeps_holds_neither_the_clock_nor_the_kill_of_its_capture() {
+    use std::sync::mpsc::channel;
+    let (release, held) = channel::<()>();
+    let (woke, read_end) = channel();
+    let mut asleep = true;
+    let read = move || {
+        if std::mem::take(&mut asleep) {
+            let released = held.recv_timeout(Duration::from_secs(60)).is_ok();
+            let _ = woke.send(released);
+        }
+        Ok(Output::Quiet)
+    };
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let mut child = Scripted::new([running(), running(), running()]);
+    let mut readings = 0;
+    let timely = || {
+        readings += 1;
+        readings < 3
+    };
+    let ended = read_apart(("cell-out", 9), &mut child, read, timely);
+    let _ = release.send(());
+    let released = read_end.recv();
+    assert_eq!(released, Ok(true), "the capture waited for its read");
+    assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
+    assert_eq!(
+        child.calls,
+        ["try_wait", "try_wait", "try_wait", "kill", "wait"]
+    );
+    assert!(read_end.recv().is_err());
 }
 
 /// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.

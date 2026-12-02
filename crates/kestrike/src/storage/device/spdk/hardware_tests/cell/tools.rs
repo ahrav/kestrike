@@ -8,6 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -254,7 +255,7 @@ pub(crate) enum Output {
     Ended,
 }
 
-/// `piped` is a pipe whose reader is non-blocking: a read that finds no byte behind a positive `poll` returns `WouldBlock` and never sleeps. The writer's end keeps its own flags.
+/// `piped` sets the reader's non-blocking flag and preserves the writer's flags. After `poll` reports readiness, a read from an empty pipe returns `WouldBlock` while a writer remains open and returns EOF after the last writer closes. A writer can hold the pipe lock across a stalled copy, so `read_apart` isolates the lock wait on the reading thread.
 pub(crate) fn piped() -> io::Result<(PipeReader, PipeWriter)> {
     let (pipe, out) = io::pipe()?;
     // SAFETY: `pipe` holds its descriptor open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process. `PipeReader` has no call that sets them.
@@ -396,6 +397,42 @@ pub(crate) fn watched(
     }
 }
 
+/// `read_apart` runs `read` on a separate thread. The reading thread waits for the caller to receive each result before calling `read` again. A `POLL` timeout yields `Output::Quiet`, so the caller can check the deadline, kill `child`, and return while `read` remains blocked.
+pub(crate) fn read_apart(
+    named: (&str, u64),
+    child: &mut dyn Watched,
+    mut read: impl FnMut() -> io::Result<Output> + Send + 'static,
+    timely: impl FnMut() -> bool,
+) -> Result<i32, String> {
+    let (turns, heard) = mpsc::sync_channel(0);
+    let reading = move || {
+        loop {
+            let output = read();
+            let last = !matches!(output, Ok(Output::Quiet | Output::Staged));
+            if turns.send(output).is_err() || last {
+                break;
+            }
+        }
+    };
+    let mut started = std::thread::Builder::new().spawn(reading).map(drop);
+    let mut ended = false;
+    let output = || {
+        std::mem::replace(&mut started, Ok(()))?;
+        if ended {
+            return Ok(Output::Ended);
+        }
+        match heard.recv_timeout(POLL) {
+            Ok(output) => {
+                ended = matches!(output, Ok(Output::Ended));
+                output
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(Output::Quiet),
+            Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    };
+    watched(named, child, output, timely)
+}
+
 /// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child, and names a wait that failed. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
 fn stopped(error: String, child: &mut dyn Watched) -> String {
     let Err(refused) = child.kill() else {
@@ -432,7 +469,7 @@ pub(crate) fn tool(
     Ok((code, text))
 }
 
-/// `captured` returns the child's exit code and a file positioned at the start of the child's standard output.
+/// The reading thread owns the pipe reader and a cloned descriptor for the unlinked staging file. It stages at most `budget` bytes. On success, `captured` returns the child's exit code and the file positioned at the start of standard output. Success requires `Output::Ended`, so staging finishes before the caller receives the file.
 fn captured(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
@@ -457,6 +494,7 @@ fn captured(
         .open(&staged)
         .map_err(failed)?;
     fs::remove_file(&staged).map_err(failed)?;
+    let mut staging = stage.try_clone().map_err(failed)?;
     let ended = piped().map_err(failed).and_then(|(mut pipe, out)| {
         let quiet = super::binding::spawn_quiet();
         let spawned = Command::new(tools.path())
@@ -469,10 +507,10 @@ fn captured(
         let mut child =
             spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         let mut left = budget;
-        watched(
+        read_apart(
             (name, budget),
             &mut child,
-            || drained(&mut pipe, &mut stage, &mut left),
+            move || drained(&mut pipe, &mut staging, &mut left),
             || clock().is_some_and(|now| now < limit_us),
         )
     });
