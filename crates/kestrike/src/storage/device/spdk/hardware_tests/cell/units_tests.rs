@@ -278,16 +278,26 @@ fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_
         &start_record(&base, last, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
-    for name in ["cell-open.03", "cell-open.0"] {
+    for name in [
+        "cell-open.03",
+        "cell-open.0",
+        "cell-tenure.03",
+        "cell-tenure.0",
+    ] {
         std::fs::write(dir.join(name), "no record\n").unwrap();
         let refused = stop_exit(dir, &base, false).unwrap_err();
         assert!(refused.contains("InvalidData"), "{name}: {refused}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
-    std::fs::create_dir(dir.join("cell-open.2")).unwrap();
-    let refused = stop_exit(dir, &base, false).unwrap_err();
-    assert!(refused.contains("InvalidData"), "a directory: {refused}");
-    std::fs::remove_dir(dir.join("cell-open.2")).unwrap();
+    for name in ["cell-open.2", "cell-tenure.1"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            refused.contains("InvalidData"),
+            "a directory {name}: {refused}"
+        );
+        std::fs::remove_dir(dir.join(name)).unwrap();
+    }
     publish(
         dir,
         "open",
@@ -621,19 +631,21 @@ fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
 
 #[test]
 fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
-    let begun = Instant::now();
-    let ran = ran(
-        "sh",
-        shell("sleep 4 & echo listed"),
-        true,
-        (&mut clock_us, within(300)),
-    );
+    let scratch = Scratch::new();
+    let exiting = scratch.path().join("exiting");
+    let script = format!("sleep 4 & echo listed; : > '{}'", exiting.display());
+    // The clock starts when it first sees `exiting`, so startup delays do not consume the pipe timeout.
+    let mut opened = None::<Instant>;
+    let mut clock = || {
+        if opened.is_none() && exiting.exists() {
+            opened = Some(Instant::now());
+        }
+        Some(opened.map_or(0, |opened| opened.elapsed().as_micros() as u64))
+    };
+    let ran = ran("sh", shell(&script), true, (&mut clock, 300_000));
     assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
-    assert!(
-        begun.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        begun.elapsed()
-    );
+    let since = opened.unwrap().elapsed();
+    assert!(since < Duration::from_secs(3), "{since:?}");
 }
 
 #[test]
@@ -766,6 +778,7 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
 struct Watch {
     ran: Vec<&'static str>,
     exits_after: Option<u32>,
+    unkillable: bool,
 }
 
 impl Watched for Watch {
@@ -787,7 +800,10 @@ impl Watched for Watch {
 
     fn kill(&mut self) -> std::io::Result<()> {
         self.ran.push("kill");
-        Ok(())
+        match self.unkillable {
+            true => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+            false => Ok(()),
+        }
     }
 
     fn wait(&mut self) -> std::io::Result<ExitStatus> {
@@ -828,6 +844,31 @@ fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_kill
     let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
     assert!(matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished")));
     assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "wait"]);
+}
+
+#[test]
+fn a_refused_kill_in_ran_is_named_with_one_more_reading_of_the_child_and_no_wait_that_can_sleep() {
+    let unreached = "no kill reached it (PermissionDenied): it still runs";
+    let unkillable = || Watch {
+        exits_after: Some(9),
+        unkillable: true,
+        ..Watch::default()
+    };
+    let mut child = unkillable();
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
+    let late = format!("systemctl: unfinished at the limit; {unreached}");
+    assert_eq!(unfinished, Err(Ran::Unknown(late)));
+    assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "try_wait"]);
+    let mut child = unkillable();
+    let unread = reaped(
+        &mut child,
+        "systemctl",
+        (&mut clock(), u64::MAX),
+        &mut || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+    );
+    let broken = format!("systemctl: BrokenPipe; {unreached}");
+    assert_eq!(unread, Err(Ran::Unknown(broken)));
+    assert_eq!(child.ran, ["kill", "try_wait"]);
 }
 
 #[test]

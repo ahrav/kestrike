@@ -99,8 +99,19 @@ fn a_create_whose_directory_sync_fails_removes_its_name_and_a_retry_creates_it()
     let dir = scratch.path();
     let path = dir.join(LEDGER);
     let scripted = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    let (created, _) = steps_of(scripted, || Book::create(dir, &header()));
-    assert!(created.err().unwrap().contains("the ledger:"));
+    let (created, steps) = steps_of(scripted, || Book::create(dir, &header()));
+    assert_eq!(created.err().unwrap(), "the ledger: InputOutputError");
+    assert_eq!(
+        steps,
+        [
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync,
+            RecordStep::Unlink,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync
+        ],
+        "the removal syncs the directory"
+    );
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
     assert!(Book::open(dir, &header()).unwrap().is_none());
     let (created, steps) = steps_of(vec![], || Book::create(dir, &header()));
@@ -451,12 +462,14 @@ fn a_create_whose_directory_sync_and_unlink_fail_leaves_a_header_with_no_line_fe
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
-    let scripted = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    FAULT.set(Some(Fault::Unlink));
-    let (created, _) = steps_of(scripted, || Book::create(dir, &header()));
-    assert_eq!(FAULT.get(), None);
+    let scripted = vec![
+        (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
+    ];
+    let (created, steps) = steps_of(scripted, || Book::create(dir, &header()));
+    assert_eq!(steps.last(), Some(&RecordStep::Unlink));
     let failed = created.err().unwrap();
-    assert!(failed.contains("its removal failed"), "{failed}");
+    assert!(failed.contains("its removal is unproven"), "{failed}");
     let standing = std::fs::read_to_string(&path).unwrap();
     assert_eq!(standing, serde_json::to_string(&header()).unwrap());
     for _ in 0..2 {
@@ -465,4 +478,25 @@ fn a_create_whose_directory_sync_and_unlink_fail_leaves_a_header_with_no_line_fe
         assert_eq!(std::fs::read_to_string(&path).unwrap(), standing);
     }
     assert!(Book::create(dir, &header()).is_err(), "the name stands");
+}
+
+#[test]
+fn a_create_whose_removal_cannot_sync_the_directory_reports_the_removal_unproven() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (created, steps) = steps_of(vec![unsynced, unsynced], || Book::create(dir, &header()));
+    let failed = created.err().unwrap();
+    assert!(failed.contains("its removal is unproven"), "{failed}");
+    assert_eq!(
+        steps[2..],
+        [
+            RecordStep::Unlink,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync
+        ],
+        "the removal unlinks the name, then fails its directory sync"
+    );
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }

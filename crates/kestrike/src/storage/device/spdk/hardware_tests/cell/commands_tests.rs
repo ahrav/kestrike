@@ -10,10 +10,10 @@ use serde_json::Value;
 use super::binding::{OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, commanded,
-    custody_exit, custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
-    outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
-    ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stated, stop_as, stop_run,
+    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, check_as, checked,
+    custody_exit, custody_held, end_published, entered, fill_as, filled, lifecycle, mark_cleared,
+    opened_by, outside_state, owner_as, patterned, peer, prelaunch, refused_cleared, released_by,
+    remote, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stop_as, stop_run,
     stopped, taken, unit_env, within_state, yielded,
 };
 use super::exercise::{
@@ -319,6 +319,25 @@ fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
     assert_eq!(answering(dir), Ok(false), "a socket no owner listens on");
 }
 
+#[test]
+fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_stays_full() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    // SAFETY: `listener` keeps the socket descriptor open throughout the `listen` call.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _queued = UnixStream::connect(scratch.path().join(SOCKET)).unwrap();
+    let dir = scratch.path().to_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(answering(&dir));
+    });
+    let probed = told.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(probed, Ok(Ok(true)));
+    drop(listener);
+}
+
 fn euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
@@ -359,22 +378,28 @@ struct Effects {
     acts: u32,
 }
 
-fn tree(dir: &Path) -> Vec<std::path::PathBuf> {
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
     let mut names = Vec::new();
     let mut open = vec![dir.to_owned()];
     while let Some(level) = open.pop() {
         for entry in std::fs::read_dir(&level).unwrap() {
             let path = entry.unwrap().path();
-            if std::fs::symlink_metadata(&path).unwrap().is_dir() {
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = match meta.is_file() {
+                true => std::fs::read(&path).unwrap(),
+                false => Vec::new(),
+            };
+            if meta.is_dir() {
                 open.push(path.clone());
             }
-            names.push(path);
+            names.push((path, meta.permissions().mode(), bytes));
         }
     }
     names.sort();
     names
 }
 
+/// A nonzero `Effects` count of a run identifies a command entry that reached a monitored operation past its guard.
 fn guarded(
     vars: &HashMap<String, String>,
     caller: (u32, &super::binding::Host),
@@ -397,19 +422,33 @@ fn guarded(
     );
     effects.units += made.get();
     runs.push(("start", exit, effects));
-    for name in ["owner", "fill", "check"] {
-        let mut effects = Effects::default();
-        let exit = commanded(&var, (euid(), caller), |exercise| {
-            effects.acts += 1;
-            match name {
-                "fill" => filled(&exercise, |_, _, _| {
-                    Err::<&mut Mem, _>("no owner".to_owned())
-                }),
-                _ => 0,
-            }
-        });
-        runs.push((name, exit, effects));
-    }
+    let mut served = 0;
+    let exit = owner_as(&var, (euid(), caller), |_, _, _, _| {
+        served += 1;
+        0
+    });
+    let acts = |acts| Effects { units: 0, acts };
+    runs.push(("owner", exit, acts(served)));
+    let mut connected = 0;
+    let exit = fill_as(&var, (euid(), caller), |_, _, _| {
+        connected += 1;
+        Err::<&mut Mem, _>("no owner".to_owned())
+    });
+    runs.push(("fill", exit, acts(connected)));
+    let reached = std::cell::Cell::new(0);
+    let listening = |_: &Path| {
+        reached.set(reached.get() + 1);
+        Ok(true)
+    };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+        reached.set(reached.get() + 1);
+        Err::<&mut Mem, _>("no owner".to_owned())
+    };
+    let mut out = Vec::new();
+    let seams = (listening, connect);
+    let exit = check_as(&var, (euid(), caller), seams, &mut counting(), &mut out);
+    let printed = u32::try_from(out.len()).unwrap();
+    runs.push(("check", exit, acts(reached.get() + printed)));
     let (mut units, mut released) = (Counted(0), 0);
     let exit = match super::inputs::Reader(&var).base() {
         Ok(base) => stop_as(
@@ -468,24 +507,35 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     private(&state, 0o700);
     let held = {
         let vars = vars(&state);
-        let base = super::inputs::Reader(&|name| vars.get(name).cloned())
+        super::inputs::Reader(&|name| vars.get(name).cloned())
             .base()
-            .unwrap();
-        super::record::identity(&base, "vol-held", "nvme1n1")
+            .unwrap()
     };
-    state::publish(&state, super::record::IDENTITY, held.as_bytes()).unwrap();
+    let identity = super::record::identity(&held, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&held, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let open = open_record(&held, 1, &opened(Opened::Warm));
+    state::publish(&state, &record_name("open", 1), open.as_bytes()).unwrap();
     let shared = root.join("shared");
     private(&shared.join("state"), 0o700);
     std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
-    private(&root.join("open"), 0o750);
     std::os::unix::fs::symlink(&state, root.join("link")).unwrap();
     let set = |path: &Path| {
         let mut vars = vars(path);
         let input = |name: &str| inputs.join(name).to_str().unwrap().to_owned();
         vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
         vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
+        vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
         vars
     };
+    let header = {
+        let vars = set(&state);
+        Exercise::read(&|name| vars.get(name).cloned())
+            .unwrap()
+            .header()
+    };
+    Book::create(&state, &header).unwrap();
     let refused = |state: &Path, caller, why: &str, rows: &str| {
         let before = tree(root);
         let base = super::exercise_tests::base(state);
@@ -501,20 +551,20 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     refused(
         &state,
         (1000, &host),
-        ROOTED_WHY,
+        NOT_ROOT_WHY,
         "a caller that is not root",
     );
     refused(
         &state,
         (0, &foreign),
-        ROOTED_WHY,
+        NOT_HOST_PID_WHY,
         "a caller outside the host's PID namespace",
     );
     let fresh = root.join("fresh");
     refused(
         &fresh,
         (1000, &host),
-        ROOTED_WHY,
+        NOT_ROOT_WHY,
         "a missing state path and a caller that is not root",
     );
     if !(in_host && premise) {
@@ -535,7 +585,6 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             "NotFound",
             "a missing state path under a shared ancestor",
         ),
-        (root.join("open"), "mode 0700", "a leaf of mode 0750"),
         (root.join("link"), "mode 0700", "a final link"),
         (
             root.join("link/"),
@@ -551,7 +600,33 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     for (path, why, rows) in &rows {
         refused(path, (0, &host), why, rows);
     }
+    std::fs::set_permissions(&state, Permissions::from_mode(0o750)).unwrap();
+    refused(
+        &state,
+        (0, &host),
+        "mode 0700",
+        "a leaf of mode 0750 that holds the cycle's records",
+    );
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
+    let alias = run.join(format!("cell-guard-{}", std::process::id()));
+    match std::os::unix::fs::symlink(root, &alias) {
+        Ok(()) => {
+            let unlinked = Unlinked(alias.clone());
+            refused(
+                &alias.join("state"),
+                (0, &host),
+                "outside /run",
+                "a state path spelled under /run through a link to a private directory outside it",
+            );
+            drop(unlinked);
+        }
+        Err(error) => eprintln!(
+            "skipped: a state path spelled under /run through a link, for {} takes no link: {:?}",
+            run.display(),
+            error.kind()
+        ),
+    }
     match super::binding::private_state_dir(&run, euid()) {
         Ok(()) => {
             refused(&run, (0, &host), "outside /run", "a place under /run");
@@ -570,22 +645,31 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     refused(&fresh, (0, &host), "NotFound", "a missing state path");
     let before = tree(root);
     let runs = guarded(&set(&state), (0, &host));
-    let (_, exit, effects) = &runs[0];
-    assert_eq!(
-        (*exit, effects.units, effects.acts),
-        (0, 2, 1),
-        "start passes its guard"
-    );
-    for (name, _, effects) in &runs[1..] {
-        assert!(
-            effects.acts > 0 || effects.units > 0,
-            "{name} passes its guard"
-        );
-    }
+    let exits: Vec<_> = (runs.iter())
+        .map(|(name, exit, effects)| (*name, *exit, effects.acts))
+        .collect();
+    let reached = [
+        ("start", 0, 1),
+        ("owner", 0, 1),
+        ("fill", 1, 1),
+        ("check", 1, 1),
+        ("stop", 1, 1),
+    ];
+    assert_eq!(exits, reached, "each command passes its guard and acts");
+    assert_eq!(runs[0].2.units, 2, "start lists the units");
     assert_eq!(tree(root), before, "the guard writes nothing");
 }
 
-const ROOTED_WHY: &str = "the command runs as root in the host's PID namespace";
+struct Unlinked(std::path::PathBuf);
+
+impl Drop for Unlinked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+const NOT_ROOT_WHY: &str = "the command runs as root";
+const NOT_HOST_PID_WHY: &str = "the command runs in the host's PID namespace";
 
 #[test]
 fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
@@ -598,9 +682,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let vars = vars(&state);
-    let var = |name: &str| vars.get(name).cloned();
     let before = tree(scratch.path());
-    assert_eq!(stated(&var).map(drop), Err(ROOTED_WHY.to_owned()));
     let _quiet = super::binding::spawn_quiet();
     let executable = std::env::current_exe().unwrap();
     for name in ["start", "owner", "fill", "check", "stop"] {
@@ -621,7 +703,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
         let said = String::from_utf8_lossy(&ran.stderr);
         assert_eq!(ran.status.code(), Some(2), "{name}: {said}");
         assert!(
-            said.contains(&format!("cell: {ROOTED_WHY}")),
+            said.contains(&format!("cell: {NOT_ROOT_WHY}\n")),
             "{name}: {said}"
         );
     }
@@ -705,7 +787,9 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     let manifest = Record::sample().manifest();
     let bound = super::measure::bind(&device, &manifest, &binder, lock, limit, &base);
     assert!(bound.is_err(), "the fake host shows no volume");
-    let unasked = || -> bool { panic!("a bind that moved nothing asks no release") };
+    let unasked = |_: Option<&super::binding::Recorded>| -> bool {
+        panic!("a bind that moved nothing asks no release")
+    };
     assert_eq!(prelaunch(bound, || Ok(()), unasked), Some(1));
     for name in ["cell-record", "cell-samples"] {
         let kept = std::fs::read(dir.join(name)).unwrap();
@@ -717,7 +801,7 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
 fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let scratch = Scratch::new();
     let state = scratch.path().join("missing/../state");
-    let refused = prepared_by(&base(&state), euid()).unwrap_err();
+    let refused = ruled_by(&base(&state), euid()).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
     assert!(!scratch.path().join("missing").exists());
     assert!(!scratch.path().join("state").exists());
@@ -726,17 +810,25 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
 #[test]
 fn a_start_that_cannot_launch_hands_a_moved_volume_back() {
     let refused = |standing| Err::<(), _>(("bind: refused".to_owned(), standing));
+    let (wrote, _) = (Record::sample().standing(super::binding::Check::Current)).unwrap();
+    let misbound = Standing::Misbound(Box::new(wrote.clone()));
     for (bound, custody, exit, released) in [
-        (Ok(()), Ok(()), None, false),
-        (Ok(()), Err("cell-unstopped: Other"), Some(1), true),
-        (refused(Standing::Unrestored), Ok(()), Some(1), true),
-        (refused(Standing::Published), Ok(()), Some(1), false),
-        (refused(Standing::None), Ok(()), Some(1), false),
+        (Ok(()), Ok(()), None, None),
+        (Ok(()), Err("cell-unstopped: Other"), Some(1), Some(None)),
+        (refused(Standing::Unrestored), Ok(()), Some(1), Some(None)),
+        (
+            refused(misbound),
+            Ok(()),
+            Some(1),
+            Some(Some(wrote.clone())),
+        ),
+        (refused(Standing::Published), Ok(()), Some(1), None),
+        (refused(Standing::None), Ok(()), Some(1), None),
     ] {
-        let mut asked = false;
+        let mut asked = None;
         let custody = || custody.map_err(str::to_owned);
-        let got = prelaunch(bound.clone(), custody, || {
-            asked = true;
+        let got = prelaunch(bound.clone(), custody, |wrote| {
+            asked = Some(wrote.cloned());
             true
         });
         assert_eq!((got, asked), (exit, released), "{bound:?}");
@@ -782,7 +874,16 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
 
 #[test]
 fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_exits_1() {
-    for name in ["", "cell-open.03", "cell-open.0", "cell-end.2"] {
+    let names = [
+        "",
+        "cell-open.03",
+        "cell-open.0",
+        "cell-end.2",
+        "cell-tenure.03",
+        "cell-tenure.0",
+        "cell-tenure.1",
+    ];
+    for name in names {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         let line = super::record::identity(&base, "vol-held", "nvme1n1");
@@ -792,7 +893,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
         let end = end_record(1, Ended::Clean);
         state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
-        if name == "cell-end.2" {
+        if ["cell-end.2", "cell-tenure.1"].contains(&name) {
             std::fs::create_dir(dir.join(name)).unwrap();
         } else if !name.is_empty() {
             std::fs::write(dir.join(name), "no record\n").unwrap();
@@ -1263,6 +1364,20 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         let why = refused(run.clone());
         assert!(why.contains("outside /run"), "{why}");
     }
+    let alias = run.join(format!("cell-alias-{}", std::process::id()));
+    match std::os::unix::fs::symlink(scratch.path(), &alias) {
+        Ok(()) => {
+            let through = ruled_by(&base(&alias.join("state")), euid());
+            std::fs::remove_file(&alias).unwrap();
+            let why = through.unwrap_err();
+            assert!(why.contains("outside /run"), "a link under /run: {why}");
+        }
+        Err(error) => eprintln!(
+            "skipped: a link under /run to a directory outside it, for {} takes none: {:?}",
+            run.display(),
+            error.kind()
+        ),
+    }
 }
 const OWN: u64 = (3 << 32) + 2;
 
@@ -1599,6 +1714,10 @@ fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_
         let mut cell = Cell::new(Opened::Warm);
         succeeding(&mut cell, header, fills);
         let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{header:?}");
+        for written in [LEDGER, "cell-pattern"] {
+            assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
+        }
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
         assert!(!cell.dir().join(LEDGER).exists(), "{header:?}");
@@ -1610,6 +1729,21 @@ fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "{out}");
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
+}
+
+#[test]
+fn check_over_a_local_ledger_line_off_the_pattern_exits_1_with_no_request_and_no_output() {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (_, mut book) = Book::open(cell.dir(), &cell.exercise.header())
+        .unwrap()
+        .unwrap();
+    book.append(Op::Invalidate, 0, 1, OWN).unwrap();
+    drop(book);
+    let asked = mem.asked;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (1, "", asked));
 }
 
 /// `peer` validates the ledger against the open record's run and cycle. It reads through the final line feed even when the ledger exceeds `state::TEXT_LIMIT`, and names `KESTRIKE_CELL_PEER_OPEN` for an absent open record.
@@ -1862,7 +1996,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_it
     let order = [
         "letbinder=matchkind(binder(base)){",
         "Err(reason)=>returnusage(&reason),",
-        "prepared_by(base,0)",
+        "super::measure::settled(&base.state,0)",
         "letmutenv=unit_env(var,ordinal);",
         "env.extend(binder.passed());",
         "cased_words(&unit,base.limit_s,&env,&executable,binder.case())",

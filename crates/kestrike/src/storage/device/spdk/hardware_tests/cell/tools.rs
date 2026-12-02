@@ -434,7 +434,7 @@ pub(crate) fn read_apart(
 }
 
 /// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child, and names a wait that failed. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
-fn stopped(error: String, child: &mut dyn Watched) -> String {
+pub(crate) fn stopped(error: String, child: &mut dyn Watched) -> String {
     let Err(refused) = child.kill() else {
         return match child.wait() {
             Ok(_) => error,
