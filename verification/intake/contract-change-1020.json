@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-1020",
+  "kind": "contract-change",
+  "pull_request": 1020,
+  "changed": "The invariant and tests of the obligation record serving-one-loop-owns-sigterm.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "serving-one-loop-owns-sigterm",
+    "reason": "Its invariant gains one clause: a Serving's install opens SIGTERM on the installing thread, so a SIGTERM pending for that thread or the process under an inherited block sets the close request by the install's return, and its end blocks SIGTERM again on that thread where the install found it blocked and leaves every other bit of that thread's mask as the thread set it. Its earlier text stands as it was. Its tests gain the mask case, its control, the pending-signal case and the acceptance mode's child case; the mask case fails with either the unblock or the end's block taken out, the pending-signal case fails with either taken out, and the child case fails with the unblock taken out, as the pull request states."
+  }
+}
