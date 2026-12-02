@@ -190,6 +190,7 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
     // When `kept` holds a cut, a `Fenced` step with `durable: None` uses that cut as the expected
     // `Recovered.cut` for its tenure.
     let mut kept: Option<CutId> = None;
+    let mut retired: Vec<CutId> = Vec::new();
     let mut first = None;
     for (at, step) in steps.iter().enumerate() {
         let op = OpId(u32::try_from(at).unwrap_or(u32::MAX));
@@ -248,7 +249,11 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
             }
             Step::Recovered { tenure, cut } => {
                 let fence = fenced(&mut fences, *tenure).ok_or(malformed)?;
-                if *cut != fence.expected {
+                let recovered = match cut {
+                    Some(cut) => fence.durable == Some(*cut) && !retired.contains(cut),
+                    None => fence.expected.is_none(),
+                };
+                if !recovered {
                     first.get_or_insert(violation(O3));
                 }
             }
@@ -256,6 +261,7 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 let latest = fences.last_mut().ok_or(malformed)?;
                 if latest.tenure == *tenure && latest.durable == Some(*cut) {
                     kept = None;
+                    retired.push(*cut);
                 } else {
                     kept = kept.or(latest.expected);
                 }

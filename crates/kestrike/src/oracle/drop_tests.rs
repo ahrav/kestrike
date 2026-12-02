@@ -364,7 +364,9 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
             cut: Some(CUT),
         }],
     ]);
-    assert_eq!(judge(&warm_again), Ok(()));
+    assert_eq!(o3_at(&warm_again), 4);
+    let retired = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &warm(S2, CUT)]);
+    assert_eq!(o3_at(&retired), 4);
     let counted_first = steps(&[
         &warm(S1, CUT),
         &dropped(S1, CUT),
