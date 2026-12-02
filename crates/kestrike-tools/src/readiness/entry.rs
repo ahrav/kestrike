@@ -104,7 +104,8 @@ fn holds(value: &Value, item: &str) -> Option<bool> {
 /// status `VERIFIED` or `VERIFIED WITH LIMITATIONS` needs: a `MET` rehearsal, limitations exactly for
 /// `VERIFIED WITH LIMITATIONS`, the tabletop rung, a path, a digest and a revision. A `DRAFT` entry
 /// passes once the rehearsal and its paths pass. `check_rehearsal` reads `status` and `rehearsal`
-/// first, then `paths` and `file`.
+/// first, then `paths` and `file`. Every value of `entry` nests within [`crate::json::MAX_DEPTH`]
+/// levels, the JSON reader's limit, since a refusal writes a value by recursion.
 ///
 /// # Errors
 ///
@@ -120,19 +121,19 @@ pub fn check_rehearsal(
 ) -> Result<(), Refusal> {
     let (status, held) = (member(entry, "status")?, member(entry, "rehearsal")?);
     let rehearsal = match held {
-        Value::Object(rehearsal) if keyed(rehearsal, &REHEARSAL_KEYS) => Some(rehearsal),
-        Value::Null => None,
-        _ => {
-            return Err(refused(text!(
-                "runbook ",
-                name,
-                " rehearsal is neither null nor ",
-                listed(REHEARSAL_KEYS)
-            )));
-        }
+        Value::Object(rehearsal) => rehearsal_members(rehearsal),
+        _ => None,
     };
-    if let Some(rehearsal) = rehearsal {
-        rehearsed(name, rehearsal)?;
+    if rehearsal.is_none() && *held != Value::Null {
+        return Err(refused(text!(
+            "runbook ",
+            name,
+            " rehearsal is neither null nor ",
+            listed(REHEARSAL_KEYS)
+        )));
+    }
+    if let Some(members) = rehearsal {
+        rehearsed(name, members)?;
     }
     let paths = member(entry, "paths")?;
     let unknown = unanchored(name, paths, defined)?;
@@ -150,13 +151,40 @@ pub fn check_rehearsal(
     if matches!(status, Value::String(status) if *status == "DRAFT") {
         return Ok(());
     }
-    verified_status(name, entry, status, rehearsal, file)
+    verified_status(
+        name,
+        entry,
+        status,
+        rehearsal.map(|[.., result]| result),
+        file,
+    )
 }
 
-/// `unanchored` returns the distinct members of `paths` that are no text of `defined`, sorted as Python
-/// sorts them, where members that [`python::same`] holds equal count once as the first of them. It
-/// returns a fault where two members are of kinds Python cannot order, and where a `NaN` stands beside
-/// another number.
+/// `rehearsal_members` returns the members of `rehearsal` in the order of [`REHEARSAL_KEYS`] where
+/// `rehearsal` holds those keys and no other.
+fn rehearsal_members(rehearsal: &Object) -> Option<[&Value; 5]> {
+    if rehearsal.len() != REHEARSAL_KEYS.len() {
+        return None;
+    }
+    let [
+        Some(author),
+        Some(date),
+        Some(executor),
+        Some(record),
+        Some(result),
+    ] = REHEARSAL_KEYS.map(|key| rehearsal.get(key))
+    else {
+        return None;
+    };
+    Some([author, date, executor, record, result])
+}
+
+/// `unanchored` returns the distinct members of `paths` that are no text of `defined`: the texts in
+/// code point order, or the other members in the order [`python::less`] gives, where members that
+/// [`python::same`] holds equal count once as the first of them. It returns a fault where
+/// [`python::iterated`] cannot iterate `paths`, where `paths` holds a list or an object, and, among the
+/// members it would return, where two are of kinds Python cannot order (a text, null, and a number or
+/// a boolean) or where a `NaN` stands beside a number that is no `NaN`.
 fn unanchored(
     name: &Text,
     paths: &Value,
@@ -164,7 +192,8 @@ fn unanchored(
 ) -> Result<Vec<Value>, Refusal> {
     let fault = |rest: &str| Refusal::fault(text!("runbook ", name, " paths ", rest));
     let named = python::iterated(paths).ok_or_else(|| fault("are no iterable"))?;
-    let (mut texts, mut others): (BTreeSet<&Text>, Vec<&Value>) = (BTreeSet::new(), Vec::new());
+    let mut texts: BTreeSet<&Text> = BTreeSet::new();
+    let (mut null, mut numbers): (bool, Vec<&Value>) = (false, Vec::new());
     for path in named.iter() {
         match path {
             Value::Array(_) | Value::Object(_) => {
@@ -175,30 +204,25 @@ fn unanchored(
                     texts.insert(text);
                 }
             }
-            _ => {
-                if !others.iter().any(|held| python::same(held, path)) {
-                    others.push(path);
-                }
-            }
+            Value::Null => null = true,
+            Value::Bool(_) | Value::Integer(_) | Value::Float(_) => numbers.push(path),
         }
     }
-    let numbers = others
-        .iter()
-        .filter(|path| !matches!(path, Value::Null))
-        .count();
-    let kinds = usize::from(!texts.is_empty())
-        + usize::from(numbers > 0)
-        + usize::from(numbers < others.len());
+    let kinds =
+        usize::from(!texts.is_empty()) + usize::from(null) + usize::from(!numbers.is_empty());
     if kinds > 1 {
         return Err(fault("hold members that Python cannot order"));
     }
-    let nan = others
-        .iter()
-        .any(|path| matches!(path, Value::Float(float) if float.is_nan()));
-    if nan && others.len() > 1 {
-        return Err(fault("hold a NaN beside another number"));
+    let nan = |path: &&Value| matches!(path, Value::Float(float) if float.is_nan());
+    if numbers.iter().any(nan) {
+        if !numbers.iter().all(nan) {
+            return Err(fault("hold a NaN beside another number"));
+        }
+        numbers.truncate(1);
     }
-    others.sort_by(|left, right| {
+    // With no NaN among two or more members, `python::less` orders every pair of `numbers`, and the
+    // stable sort keeps members that `python::same` holds equal adjacent in their first order.
+    numbers.sort_by(|left, right| {
         if python::less(left, right) == Some(true) {
             std::cmp::Ordering::Less
         } else if python::less(right, left) == Some(true) {
@@ -207,26 +231,31 @@ fn unanchored(
             std::cmp::Ordering::Equal
         }
     });
+    numbers.dedup_by(|later, earlier| python::same(earlier, later));
+    let null = null.then_some(Value::Null);
     Ok(texts
         .into_iter()
         .map(|text| Value::String(text.clone()))
-        .chain(others.into_iter().cloned())
+        .chain(numbers.into_iter().cloned())
+        .chain(null)
         .collect())
 }
 
-fn rehearsed(name: &Text, rehearsal: &Object) -> Result<(), Refusal> {
+fn rehearsed(
+    name: &Text,
+    [author, date, executor, record, result]: [&Value; 5],
+) -> Result<(), Refusal> {
     let refusing = |rest: &str| text!("runbook ", name, rest);
-    need_index(digest(member(rehearsal, "record_sha256")?), || {
+    need_index(digest(record), || {
         refusing(" rehearsal record_sha256 is no SHA-256")
     })?;
-    let (executor, author) = (member(rehearsal, "executor")?, member(rehearsal, "author")?);
     need_index(filled(executor) && filled(author), || {
         refusing(" rehearsal names no executor and author handle")
     })?;
-    need_index(dated(member(rehearsal, "date")?), || {
+    need_index(dated(date), || {
         refusing(" rehearsal date is no YYYY-MM-DD calendar date")
     })?;
-    need_index(among(member(rehearsal, "result")?, &RESULTS), || {
+    need_index(among(result, &RESULTS), || {
         text!(
             "runbook ",
             name,
@@ -248,7 +277,7 @@ fn verified_status(
     name: &Text,
     entry: &Object,
     status: &Value,
-    rehearsal: Option<&Object>,
+    result: Option<&Value>,
     file: &Value,
 ) -> Result<(), Refusal> {
     let limited = match status {
@@ -269,9 +298,7 @@ fn verified_status(
     })?;
     let shown = python::str_of(status);
     let reads = |rest: &str| text!("runbook ", name, " reads ", &shown, rest);
-    let met = rehearsal.is_some_and(
-        |rehearsal| matches!(rehearsal.get("result"), Some(Value::String(result)) if *result == "MET"),
-    );
+    let met = matches!(result, Some(Value::String(result)) if *result == "MET");
     need_index(met, || reads(" without a MET rehearsal"))?;
     need_index(
         python::truthy(member(entry, "limitations")?) == limited,
@@ -315,7 +342,10 @@ fn verified_status(
 /// README's empty anchor among them: `readme` once for [`cited_sections`] and once more, for the stale
 /// reason where a cited anchor is missing, and otherwise ahead of one call of `sections` with the text
 /// that second call returned, for [`bound_sources`]. The caller keeps each function's result for one
-/// check and hands both the `seen` and `sources` of that check, whose root is `root`. `sources` reads
+/// check and hands both the `seen` and `sources` of that check. `root` and the root of `sources` are
+/// one absolute, resolved path, shared by the runbook's read and the repository's reads. A refusal
+/// writes a value of `entry` by recursion, so each value nests within [`crate::json::MAX_DEPTH`]
+/// levels, the JSON reader's limit. `sources` reads
 /// the repository: the actions' anchors can start Git, Cargo, the lister and the Python command on the
 /// conditions [`check_action`] states; [`cited_sources`] reads Git's listing through `sources`, which
 /// starts Git where `sources` holds no listing yet, and placing a cited Rust source in a build can start
