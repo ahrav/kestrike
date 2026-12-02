@@ -2,6 +2,7 @@
 //! scratch directory. `holds` compares an outcome with the row of `checkout_recorded.json` under the
 //! arrangement's name.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
@@ -14,11 +15,12 @@ use std::time::{Duration, Instant};
 
 use super::{checkout_commit, listed, modified_files};
 use crate::environ::{Environ, set};
-use crate::fixtures::tests::script;
+use crate::git::fed;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::tracked_tree::{commit, environ, git, refused, tracked_tree};
 use crate::paths::tests::Scratch;
+use crate::process_support::Stat;
 use crate::readiness::record_support::{CONTEXT, admitted_rows};
 use crate::restart::{Start, role_needs_its_token, started_again};
 use crate::text::Text;
@@ -92,6 +94,28 @@ fn read(root: &Path) -> Result<Vec<Text>, Refusal> {
 
 fn texts(names: &[&str]) -> Result<Vec<Text>, Refusal> {
     Ok(names.iter().map(|&name| Text::from(name)).collect())
+}
+
+fn script(path: &Path, text: &str) {
+    let writer = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"/usr/bin/cat > "$1" && /usr/bin/chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the stand-in's writer starts");
+    let output = fed(writer, text.as_bytes()).expect("the stand-in's writer is reaped");
+    assert!(
+        output.status.success(),
+        "the stand-in is written: {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// `stand_in` writes a `git` that runs the shell line `status` for `status` and the shell line
@@ -176,17 +200,12 @@ fn judge_refuses_a_checkout_with_a_tracked_file_that_differs_from_its_commit() {
     );
 }
 
-/// The absent-root refusal includes the root path; the startup refusal includes the OS error.
+/// For a directory outside a checkout, the refusal reports `git`'s diagnostic. If `git` fails to
+/// start, the refusal reports the OS error.
 #[test]
 fn a_root_git_cannot_read_and_a_git_that_cannot_start_are_refused() {
     let clean = tree("checkout-roots", &[b"tracked.txt"]);
     assert_eq!(read(&clean.0), texts(&[]));
-    let absent = clean.0.join("absent");
-    let sentence = holds("an absent root", read(&absent));
-    assert!(
-        sentence.contains(&absent.display().to_string()),
-        "{sentence}"
-    );
     let plain = Scratch::new("checkout-plain");
     holds("a directory that is no checkout", read(&plain.0));
     let empty = Scratch::new("checkout-no-git");
@@ -196,6 +215,36 @@ fn a_root_git_cannot_read_and_a_git_that_cannot_start_are_refused() {
         holds("no git to start", modified_files(&clean.0, &bare)),
         "the checkout's state cannot be read: No such file or directory (os error 2)"
     );
+}
+
+/// For an absent root, `//` and a trailing `/.` preserve the refusal: the diagnostic names the path
+/// in `pure_bytes` form. A NUL byte in `root` or an `environ` value yields `Kind::Fault`; failure to
+/// start `git` yields `Kind::Refused`.
+#[test]
+fn a_root_reaches_git_in_its_pure_spelling_and_a_nul_byte_is_a_fault() {
+    let clean = tree("checkout-spelled", &[b"tracked.txt"]);
+    let absent = clean.0.join("absent");
+    let pure = read(&absent);
+    let sentence = holds("an absent root", pure.clone());
+    assert!(
+        sentence.contains(&absent.display().to_string()),
+        "{sentence}"
+    );
+    let mut padded = clean.0.clone().into_os_string();
+    padded.push("//absent/.");
+    assert_eq!(read(Path::new(&padded)), pure);
+    let nul = clean.0.join(OsStr::from_bytes(b"a\0b"));
+    assert_eq!(
+        refused(read(&nul)),
+        (Kind::Fault, "nul byte found in provided data".to_owned())
+    );
+    let mut valued = environ();
+    set(&mut valued, "CHECKOUT_VALUE", OsString::from("a\0b"));
+    assert_eq!(refused(modified_files(&clean.0, &valued)).0, Kind::Fault);
+    let empty = Scratch::new("checkout-spelled-no-git");
+    let mut bare = environ();
+    set(&mut bare, "PATH", empty.0.clone().into_os_string());
+    assert_eq!(refused(modified_files(&clean.0, &bare)).0, Kind::Refused);
 }
 
 /// `GIT_DIR` and `GIT_WORK_TREE` can select a checkout other than the one at `root`.
@@ -223,20 +272,49 @@ fn the_environment_s_git_dir_selects_the_checkout_read() {
         ""
     );
     assert_eq!(read(&clean.0), texts(&[]));
+    let root = tree("checkout-named-root", &[b"tracked.txt", b"root-only.txt"]);
+    let other = tree("checkout-named-other", &[b"tracked.txt", b"index-only.txt"]);
+    git(
+        &other.0,
+        &["update-index", "--assume-unchanged", "index-only.txt"],
+    );
+    write(&other.0, b"tracked.txt", b"edited\n");
+    let index = other.0.join(".git").into_os_string();
+    let work_tree = other.0.clone().into_os_string();
+    for (name, variables) in [
+        (
+            "a GIT_DIR and a GIT_WORK_TREE of another checkout with an index of its own",
+            vec![
+                ("GIT_DIR", index.clone()),
+                ("GIT_WORK_TREE", work_tree.clone()),
+            ],
+        ),
+        (
+            "a GIT_WORK_TREE of another checkout alone",
+            vec![("GIT_WORK_TREE", work_tree.clone())],
+        ),
+        (
+            "a GIT_DIR of another checkout alone",
+            vec![("GIT_DIR", index.clone())],
+        ),
+    ] {
+        let mut named = environ();
+        for (variable, value) in variables {
+            set(&mut named, variable, value);
+        }
+        holds(name, modified_files(&root.0, &named));
+    }
 }
 
 /// `modified_files` faults on the name `GIT=DIR` before the stand-in `git` writes its marker. The
 /// control run replaces `GIT=DIR` with `GIT_DIR`, so the marker distinguishes name validation from a
 /// failure to launch the stand-in.
 #[test]
-fn a_name_with_an_equals_sign_starts_no_git() {
+fn an_environ_name_holding_an_equals_sign_faults_ahead_of_any_git() {
     let scratch = Scratch::new("checkout-equals");
     let marker = scratch.0.join("ran");
-    let mut environ = stand_in(
-        &scratch,
-        &format!("printf ran >> '{}'", marker.display()),
-        "exit 0",
-    );
+    let mut environ = stand_in(&scratch, "printf ran >> \"$MARKER\"", "exit 0");
+    environ.push((OsString::from("MARKER"), marker.clone().into_os_string()));
     let mut equals = environ.clone();
     equals.push((OsString::from("GIT=DIR"), OsString::from("x")));
     assert_eq!(
@@ -250,16 +328,8 @@ fn a_name_with_an_equals_sign_starts_no_git() {
 }
 
 fn runs(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("State:"))
-            .is_some_and(|state| !state.trim_start().starts_with('Z'))
-    })
-}
-
-fn running(child: &Child) -> bool {
-    runs(child.id())
+    let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
+    matches!(Stat::read(pid), Ok(Some(stat)) if stat.state != b'Z')
 }
 
 /// Redirecting both output streams lets the reader reach the wait while `git` is still running. The
@@ -274,8 +344,10 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
         "exit 0",
     );
     let mut pid = None;
+    let mut children = BTreeSet::new();
     let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
         pid = Some(child.id());
+        children.insert(child.id());
         Err(io::Error::other("the wait is interrupted"))
     });
     assert_eq!(
@@ -285,6 +357,7 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
             "the checkout's state cannot be read: the wait is interrupted".to_owned()
         )
     );
+    assert_eq!(children.len(), 1, "one git child started: {children:?}");
     let pid = pid.expect("the look saw the child");
     assert!(
         !Path::new(&format!("/proc/{pid}")).exists(),
@@ -294,7 +367,7 @@ fn a_wait_that_raises_ends_the_git_child_before_the_error_goes_on() {
     let outcome = listed(&scratch.0, &environ, &mut |child: &mut Child| {
         let found = child.try_wait()?;
         if found.is_none() && !seen {
-            seen = running(child);
+            seen = runs(child.id());
             child.kill()?;
         }
         Ok(found)
@@ -341,6 +414,7 @@ fn limited(root: &Path) -> Vec<u8> {
         .arg(std::env::current_exe().expect("the test executable is named"))
         .args(["--exact", LIMITED_ROLE, "--test-threads=1"])
         .env(LIMITED_TREE, root)
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -361,10 +435,33 @@ fn limited(root: &Path) -> Vec<u8> {
 /// Pipes carry `git`'s listing to the role under the zero-byte file size limit.
 #[test]
 fn a_checkout_is_read_under_a_file_size_limit_of_zero_bytes() {
+    let printed = |line: Vec<u8>| -> Result<Vec<Text>, Refusal> {
+        let line = String::from_utf8(line).expect("the role prints UTF-8");
+        let Ok(Value::Array(names)) = json::parse(&line) else {
+            panic!("the role prints a list: {line}");
+        };
+        Ok(names
+            .into_iter()
+            .map(|name| match name {
+                Value::String(name) => name,
+                other => panic!("the role prints names: {other:?}"),
+            })
+            .collect())
+    };
     let clean = tree("checkout-limited", &[b"tracked.txt"]);
-    assert_eq!(limited(&clean.0), b"[]\n");
+    let line = limited(&clean.0);
+    assert_eq!(line, b"[]\n");
+    holds(
+        "a clean tree under a file size limit of zero",
+        printed(line),
+    );
     write(&clean.0, b"tracked.txt", b"edited\n");
-    assert_eq!(limited(&clean.0), b"[\"tracked.txt\"]\n");
+    let line = limited(&clean.0);
+    assert_eq!(line, b"[\"tracked.txt\"]\n");
+    holds(
+        "a file edited under a file size limit of zero",
+        printed(line),
+    );
 }
 
 #[test]
@@ -383,59 +480,67 @@ fn the_limited_role_runs_only_with_the_token_of_its_start() {
     );
 }
 
-/// Each stand-in `git` starts a holder of its standard error, which runs while the file `live` stands,
-/// for at most 300 sleeps of 0.1 seconds each. With `Child::try_wait`, `modified_files` returns
-/// `seen.txt` in under 10 seconds while both holders still run. When the child-status check reports
-/// no exit, the read waits for the holders to exit after the test removes `live` at 1.5 seconds.
+/// Each stand-in `git` starts a holder of its standard error, which runs while the file that `LIVE`
+/// names stands, for at most 300 sleeps of 0.1 seconds each. With `Child::try_wait`, `modified_files`
+/// returns the recorded `seen.txt` in under 10 seconds while both holders still run. When the
+/// child-status check reports no exit, the read returns only after a thread sleeps 1.5 seconds and
+/// removes the file named by `LIVE`.
 #[test]
 fn a_process_that_git_leaves_holding_its_standard_error_is_not_waited_for() {
     let scratch = Scratch::new("checkout-holder");
-    let (live, started) = (scratch.0.join("live"), scratch.0.join("started"));
+    let started = scratch.0.join("started");
+    let [first_live, live] = [1, 2].map(|arm| scratch.0.join(format!("live-{arm}")));
     let holder = scratch.0.join("holder");
     script(
         &holder,
-        &format!(
-            "#!/bin/sh\nn=0\nwhile [ -e '{}' ] && [ $n -lt 300 ]; do\n  /usr/bin/sleep 0.1\n  n=$((n + 1))\ndone\n",
-            live.display()
-        ),
+        "#!/bin/sh\nn=0\nwhile [ -e \"$LIVE\" ] && [ $n -lt 300 ]; do\n  /usr/bin/sleep 0.1\n  n=$((n + 1))\ndone\n",
     );
-    let holds_stderr = format!(
-        "'{}' >/dev/null &\necho $! >> '{}'",
-        holder.display(),
-        started.display()
-    );
-    let environ = stand_in(
+    let holds_stderr = "\"$HOLDER\" >/dev/null &\necho $! >> \"$STARTED\"";
+    let base = stand_in(
         &scratch,
         &format!("{holds_stderr}\nprintf ' M seen.txt\\n'"),
-        &holds_stderr,
+        holds_stderr,
     );
-    fs::write(&live, "").expect("the holders' file is made");
+    let environ_of = |live: &Path| {
+        let mut environ = base.clone();
+        for (name, value) in [
+            ("HOLDER", holder.as_path()),
+            ("STARTED", started.as_path()),
+            ("LIVE", live),
+        ] {
+            environ.push((OsString::from(name), value.as_os_str().to_owned()));
+        }
+        environ
+    };
+    fs::write(&first_live, "").expect("the holders' file is made");
     let began = Instant::now();
-    let names = modified_files(&scratch.0, &environ);
+    let names = modified_files(&scratch.0, &environ_of(&first_live));
     let took = began.elapsed();
     let holders: Vec<u32> = fs::read_to_string(&started)
         .expect("the stand-ins recorded their holders")
         .split_whitespace()
         .map(|pid| pid.parse().expect("a holder's id is a number"))
         .collect();
-    assert_eq!((names, holders.len()), (texts(&["seen.txt"]), 2));
+    assert_eq!(holders.len(), 2);
+    holds("a git that leaves a holder of its standard error", names);
     assert!(took < Duration::from_secs(10), "{took:?}");
     for &pid in &holders {
         assert!(runs(pid), "the holder {pid} runs on behind the read");
     }
-    fs::remove_file(&live).expect("the first holders end");
+    fs::remove_file(&first_live).expect("the first holders end");
 
     fs::write(&live, "").expect("the holders' file is made");
-    let began = Instant::now();
+    let environ = environ_of(&live);
     let names = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(1500));
             fs::remove_file(&live).expect("the second holders end");
         });
-        listed(&scratch.0, &environ, &mut |_: &mut Child| Ok(None))
+        let names = listed(&scratch.0, &environ, &mut |_: &mut Child| Ok(None));
+        assert!(!live.exists(), "the read returned behind the release");
+        names
     });
-    assert!(began.elapsed() >= Duration::from_millis(1500));
-    assert_eq!(names, texts(&["seen.txt"]));
+    holds("a git that leaves a holder of its standard error", names);
 }
 
 /// `git` quotes non-UTF-8 pathnames by default and emits raw bytes with `core.quotePath` off or for
@@ -454,18 +559,27 @@ fn a_tracked_name_that_is_no_utf8_is_read_as_git_writes_it() {
     );
     commit(&named.0, "the edit of the name");
     assert_eq!(read(&named.0), texts(&[]));
-    let flagged = crate::git::command(&environ(), "git")
-        .arg("-C")
-        .arg(&named.0)
-        .args(["update-index", "--assume-unchanged"])
-        .arg(OsStr::from_bytes(NAME))
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    assert!(flagged.status.success(), "{flagged:?}");
+    let flag = |root: &Path| {
+        let flagged = crate::git::command(&environ(), "git")
+            .arg("-C")
+            .arg(root)
+            .args(["update-index", "--assume-unchanged"])
+            .arg(OsStr::from_bytes(NAME))
+            .stdin(Stdio::null())
+            .output()
+            .expect("git starts");
+        assert!(flagged.status.success(), "{flagged:?}");
+    };
+    flag(&named.0);
+    assert_eq!(
+        read(&named.0),
+        Ok(vec![Text::from_os(OsStr::from_bytes(NAME))])
+    );
+    let fresh = tree("checkout-name-flagged", &[NAME]);
+    flag(&fresh.0);
     holds(
         "a name that is no UTF-8 under --assume-unchanged",
-        read(&named.0),
+        read(&fresh.0),
     );
     let absent = named.0.join(OsStr::from_bytes(b"absent\xff"));
     let sentence = holds("an absent root whose name is no UTF-8", read(&absent));
@@ -496,6 +610,27 @@ fn a_failed_command_names_itself_and_escapes_its_standard_error() {
             &stand_in(&scratch, "printf ' M a\\n'", "printf 'boom\\n' >&2; exit 5"),
         ),
     );
+    let scratch = Scratch::new("checkout-truncated");
+    holds(
+        "standard error with a truncated sequence",
+        modified_files(
+            &scratch.0,
+            &stand_in(&scratch, "printf 'bad \\342\\202\\n' >&2; exit 3", "exit 0"),
+        ),
+    );
+}
+
+#[test]
+fn a_failed_status_starts_no_ls_files() {
+    for (status, ran) in [("exit 3", false), ("exit 0", true)] {
+        let scratch = Scratch::new("checkout-second");
+        let marker = scratch.0.join("ran");
+        let mut environ = stand_in(&scratch, status, "printf ran >> \"$MARKER\"");
+        environ.push((OsString::from("MARKER"), marker.clone().into_os_string()));
+        let outcome = modified_files(&scratch.0, &environ);
+        assert_eq!(outcome.is_ok(), ran, "{status}: {outcome:?}");
+        assert_eq!(marker.exists(), ran, "{status}");
+    }
 }
 
 /// Signal 9 yields code `-9`. The control uses a separate stand-in that exits 0 with empty stdout;
@@ -515,8 +650,10 @@ fn a_stand_in_a_signal_ends_gives_a_negative_code() {
 }
 
 /// `modified_files` splits `status` output at CR, CRLF, or LF; a tab in the same place leaves one
-/// line. A line shorter than three bytes and an entry of one byte give the empty name, an entry
-/// tagged `H` and an empty entry give none.
+/// line, and a last line with no line end is a line. A line shorter than three bytes and an entry of
+/// one byte give the empty name, each alone and together; an entry tagged `H` and an empty entry give
+/// none, and any other tag gives its name. A name in both outputs is listed once, names stand in code
+/// point order, and an `ls-files` output of 2,100,000 bytes is read to its last entry.
 #[test]
 fn the_outputs_split_at_their_line_ends_and_entries() {
     for (name, status, listing) in [
@@ -531,9 +668,50 @@ fn the_outputs_split_at_their_line_ends_and_entries() {
             "exit 0",
         ),
         (
+            "a last status line with no line end",
+            "printf ' M one\\n M two'",
+            "exit 0",
+        ),
+        (
             "short status lines and the tags of ls-files",
             "printf ' M\\n\\n M x\\n'",
             "printf 'H kept\\0S skipped\\0h assumed\\0\\0x\\0'",
+        ),
+        (
+            "a status line of two bytes alone",
+            "printf ' M\\n'",
+            "exit 0",
+        ),
+        ("an empty status line alone", "printf '\\n'", "exit 0"),
+        (
+            "an ls-files entry of one byte alone",
+            "exit 0",
+            "printf 'x\\0'",
+        ),
+        (
+            "ls-files tags other than H, S and h",
+            "exit 0",
+            "printf 's both\\0M merged\\0H kept\\0'",
+        ),
+        (
+            "a name in both outputs",
+            "printf ' M same\\n'",
+            "printf 'h same\\0'",
+        ),
+        (
+            "names whose byte order differs from their code point order",
+            "printf ' M \\200\\n M \\303\\251\\n'",
+            "exit 0",
+        ),
+        (
+            "a name in UTF-8 of two bytes",
+            "printf ' M caf\\303\\251\\n'",
+            "exit 0",
+        ),
+        (
+            "an ls-files output past a pipe's capacity",
+            "exit 0",
+            "/usr/bin/yes 'H kept' | /usr/bin/head -c 2100000 | /usr/bin/tr '\\n' '\\0'; printf 'h last\\0'",
         ),
     ] {
         let scratch = Scratch::new("checkout-lines");
@@ -606,6 +784,17 @@ fn a_commit_git_refuses_is_refused_and_one_it_cannot_give_is_a_fault() {
         refused(checkout_commit(
             top,
             &rev_parse(&undecodable, "printf 'abc\\377\\n'")
+        )),
+        (
+            Kind::Fault,
+            "git rev-parse HEAD wrote output that is no UTF-8".to_owned()
+        )
+    );
+    let refused_undecodable = Scratch::new("checkout-commit-undecodable-error");
+    assert_eq!(
+        refused(checkout_commit(
+            top,
+            &rev_parse(&refused_undecodable, "printf 'bad\\377\\n' >&2; exit 3")
         )),
         (
             Kind::Fault,

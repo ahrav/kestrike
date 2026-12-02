@@ -2,17 +2,19 @@
 //! exits.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 
 use crate::environ::{self, Environ};
 use crate::git::{command, drained};
 use crate::hardware_host::{RevisionError, git_revision};
 use crate::hit_gate::Refusal;
+use crate::paths::pure_bytes;
 use crate::python;
 use crate::text::{Text, strip_str, text};
 
@@ -20,15 +22,16 @@ use crate::text::{Text, strip_str, text};
 type Look<'a> = &'a mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>;
 
 /// `checkout_commit` returns the commit of the checkout at `top` as [`git_revision`] reads it in
-/// `environ`.
+/// `environ`, with `top` spelled in the form of [`pure_bytes`].
 ///
 /// # Errors
 ///
-/// A `git` that exits other than 0 is a refusal: `the checkout's commit cannot be read: ` and the
-/// text of [`RevisionError::Exited`]. A `git` that cannot start or be waited on, a refused
-/// environment and output that is no UTF-8 are faults with the text of their [`RevisionError`].
+/// A `git` that exits other than 0 with both outputs in UTF-8 is a refusal: `the checkout's commit
+/// cannot be read: ` and the text of [`RevisionError::Exited`]. Output that is no UTF-8 on either
+/// stream is a fault whatever the exit code, and so are a `git` that cannot start or be waited on and
+/// a refused environment, each with the text of its [`RevisionError`].
 pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal> {
-    git_revision(top, environ).map_err(|error| match error {
+    git_revision(&pure(top), environ).map_err(|error| match error {
         RevisionError::Exited { .. } => Refusal::refused(text!(
             "the checkout's commit cannot be read: ",
             error.to_string()
@@ -42,13 +45,16 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// `modified_files` returns the names from two `git` commands at `root`: each line of
 /// `git status --porcelain --untracked-files=no` after its first three bytes, and each entry of
 /// `git ls-files -v -z` after its first two bytes whose tag differs from `H`, which covers entries
-/// marked assume-unchanged or skip-worktree. [`Text::from_os`] decodes each name, and the list holds
-/// each name once, in [`Text`]'s order.
+/// marked assume-unchanged or skip-worktree. [`Text::from_os`] decodes each name as UTF-8, with each
+/// byte outside a well-formed sequence as its escape surrogate, and the list holds each name once, in
+/// [`Text`]'s order.
 ///
-/// [`command`] starts each child as `git --no-optional-locks -C <root> <args>` with the variables of
-/// `environ`, the caller's standard input and working directory, and a pipe for each output; the
-/// second starts once the first exits 0. A `GIT_DIR` or `GIT_WORK_TREE` in `environ` selects the
-/// repository `git` reads.
+/// [`command`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled in
+/// the form of [`pure_bytes`], the variables of `environ`, the caller's standard input and working
+/// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` or
+/// `GIT_WORK_TREE` in `environ` selects the repository `git` reads. Each child can run indefinitely,
+/// and `modified_files` holds every byte of each child's standard output and standard error in
+/// memory.
 ///
 /// # Errors
 ///
@@ -58,9 +64,11 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// standard error, stripped, where the code differs from 0. The code of a signal is its number
 /// negated, and `modified_files` decodes standard error as UTF-8 and renders each invalid byte as `\x`
 /// and two lowercase hexadecimal digits. If `git::drained` fails before any status is lost,
-/// `modified_files` kills and reaps the child, and a failed kill or wait replaces the read's error in
-/// the refusal. A name of `environ` that holds `=` after its first byte is a fault, and no `git`
-/// starts.
+/// `modified_files` calls [`Child::try_wait`] once, and kills and reaps the child where that call
+/// returns `Ok(None)` or an error other than `ECHILD`; a failed kill or wait replaces the read's error
+/// in the refusal. A name of `environ` that holds `=` after its first byte makes `modified_files`
+/// return a fault before it spawns `git`. A NUL byte in `root` or in `environ`, which the standard
+/// library refuses at the spawn, and a status that reports a stopped child are faults.
 pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
     listed(root, environ, &mut Child::try_wait)
 }
@@ -68,13 +76,14 @@ pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refus
 /// `listed` is [`modified_files`] with `look` as the look [`drained`] calls for each child.
 fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
     environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
+    let root = pure(root);
     let changed = printed(
-        root,
+        &root,
         environ,
         look,
         &["status", "--porcelain", "--untracked-files=no"],
     )?;
-    let entries = printed(root, environ, look, &["ls-files", "-v", "-z"])?;
+    let entries = printed(&root, environ, look, &["ls-files", "-v", "-z"])?;
     let mut names = BTreeSet::new();
     for line in lines(&changed) {
         names.insert(named(line.get(3..).unwrap_or_default()));
@@ -91,20 +100,26 @@ fn named(bytes: &[u8]) -> Text {
     Text::from_os(OsStr::from_bytes(bytes))
 }
 
+fn pure(path: &Path) -> PathBuf {
+    PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes())))
+}
+
 /// `lines` splits `bytes` at each line feed, each carriage return and each carriage return with the
 /// line feed behind it. A break at the end of `bytes` ends the last line and opens no further one.
-fn lines(bytes: &[u8]) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = bytes;
-    while let Some(at) = rest.iter().position(|&byte| matches!(byte, b'\n' | b'\r')) {
-        lines.push(&rest[..at]);
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let Some(at) = rest.iter().position(|&byte| matches!(byte, b'\n' | b'\r')) else {
+            return Some(std::mem::take(&mut rest));
+        };
+        let line = &rest[..at];
         let pair = rest[at] == b'\r' && rest.get(at + 1) == Some(&b'\n');
         rest = &rest[at + 1 + usize::from(pair)..];
-    }
-    if !rest.is_empty() {
-        lines.push(rest);
-    }
-    lines
+        Some(line)
+    })
 }
 
 /// `printed` returns the standard output of the `git` child for `args`. The first of `args` names the
@@ -125,9 +140,13 @@ fn printed(
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = git
-        .spawn()
-        .map_err(|error| unreadable(text!(error.to_string())))?;
+    let mut child = git.spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_none() {
+            Refusal::fault(text!(error.to_string()))
+        } else {
+            unreadable(text!(error.to_string()))
+        }
+    })?;
     let mut lost = false;
     let mut looked = |child: &mut Child| {
         let found = look(child);
@@ -151,6 +170,12 @@ fn printed(
             " was lost"
         )));
     };
+    if status.stopped_signal().is_some() {
+        return Err(Refusal::fault(text!(
+            "invalid wait status: ",
+            status.into_raw()
+        )));
+    }
     let code = python::returncode(status);
     if code != 0 {
         return Err(unreadable(text!(
@@ -165,9 +190,15 @@ fn printed(
     Ok(printed)
 }
 
-/// `ended` kills `child` and then reaps it. Its error is the wait's where the wait fails, and
-/// otherwise the kill's; `ESRCH` from the kill and `ECHILD` from the wait count as success.
+/// `ended` returns `Ok(())` where `child.try_wait()` reports an exit status or `ECHILD`. Otherwise it
+/// calls `child.kill()` and then `child.wait()`. A wait error takes precedence over a kill error;
+/// `ESRCH` from the kill and `ECHILD` from the wait count as success.
 fn ended(child: &mut Child) -> io::Result<()> {
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Ok(()),
+        Ok(None) | Err(_) => {}
+    }
     let killed = child.kill().or_else(|error| match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(()),
         _ => Err(error),

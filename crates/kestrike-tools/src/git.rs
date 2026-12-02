@@ -8,13 +8,18 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    fs::File,
+    io::Read,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    process::ExitStatus,
+};
 
 use crate::environ::{Environ, first_of_each, remove, set};
 use crate::text::{Text, strip_str};
@@ -378,11 +383,15 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 /// Each turn calls `look` while no status is known; an `ECHILD` from `look` marks the status lost,
 /// and no later turn calls `look`. The turn then polls the pipes still open, with a timeout of 50
 /// milliseconds while the status is pending and of zero once the status is known or lost, and reads
-/// each ready pipe once, up to 65,536 bytes; a read of no bytes closes that pipe. Once the status is
-/// known or lost, the first turn that finds no pipe ready ends the read, whatever process still holds
-/// a pipe open. Where both pipes close while the status is pending, one [`Child::wait`] reads it, and
-/// an `ECHILD` from that wait marks it lost. The status is `None` where it is lost. The function takes
-/// both pipes from `child` and closes them on return.
+/// each ready pipe once, up to 65,536 bytes; a read of no bytes closes that pipe, and a read that a
+/// signal interrupts or that finds the pipe empty takes no bytes and leaves it open. A poll that a
+/// signal interrupts ends the turn; the next turn calls `look` only while the status is pending, then
+/// polls again. Once the status is known or lost, the first turn that finds no pipe ready ends the
+/// read, whatever process still holds a pipe open. Where both pipes close while the status is pending,
+/// one [`Child::wait`] reads it, and an `ECHILD` from that wait marks it lost. The status is `None`
+/// where it is lost. The function takes both pipes from `child` and closes them on return. `drained`
+/// can run indefinitely: 50 milliseconds bounds one poll, and the final wait can block indefinitely.
+/// The returned vectors hold every byte read from both pipes.
 ///
 /// # Errors
 ///
@@ -390,6 +399,9 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 /// `child.stderr` unchanged. `drained` propagates other errors from `look`, the wait, `fcntl`,
 /// `poll`, or a read. On error, the caller terminates and reaps a child that still runs; after a look
 /// returned `ECHILD`, the child's pid can name another process, and the caller sends it no signal.
+/// The returned error is the same whether or not `look` returned `ECHILD` earlier, so a caller that
+/// sends a signal on error records that `ECHILD` in the `look` it passes.
+#[cfg(target_os = "linux")]
 pub(crate) fn drained(
     child: &mut Child,
     look: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
@@ -414,7 +426,8 @@ pub(crate) fn drained(
         nonblocking(pipe.as_fd())?;
     }
     let mut held = [Vec::new(), Vec::new()];
-    let mut settled = None;
+    // `None` while the status is pending, `Some(None)` once it is lost, `Some(Some(status))` once known.
+    let mut settled: Option<Option<ExitStatus>> = None;
     let mut chunk = vec![0; 1 << 16];
     while pipes.iter().any(Option::is_some) {
         if settled.is_none() {
@@ -430,7 +443,9 @@ pub(crate) fn drained(
             events: libc::POLLIN,
             revents: 0,
         });
-        let found = polled(&mut fds, if settled.is_some() { 0 } else { 50 })?;
+        let Some(found) = polled(&mut fds, if settled.is_some() { 0 } else { 50 })? else {
+            continue;
+        };
         for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
             if fd.revents == 0 {
                 continue;
@@ -438,16 +453,15 @@ pub(crate) fn drained(
             let Some(file) = pipe.as_mut() else {
                 continue;
             };
-            let count = loop {
-                match file.read(&mut chunk) {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    read => break read?,
-                }
-            };
-            if count == 0 {
-                *pipe = None;
-            } else {
-                bytes.extend_from_slice(&chunk[..count]);
+            match file.read(&mut chunk) {
+                Ok(0) => *pipe = None,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(error),
             }
         }
         if found == 0 && settled.is_some() {
@@ -468,6 +482,7 @@ pub(crate) fn drained(
 
 /// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd` and keeps its other status
 /// flags.
+#[cfg(target_os = "linux")]
 fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: `fd` is open for the borrow's lifetime, and `F_GETFL` reads no third argument.
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
@@ -483,22 +498,22 @@ fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
-/// `polled` calls `poll` on the two entries of `fds` with `timeout` in milliseconds and returns the
-/// count of entries whose `revents` it set. A call that a signal interrupts runs again with the same
-/// `timeout`; an entry whose descriptor is negative takes no part.
-fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<usize> {
-    loop {
-        // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for the
-        // call's duration.
-        let found = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
-        if let Ok(found) = usize::try_from(found) {
-            return Ok(found);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
+/// `polled` calls `poll` once on the two entries of `fds` with `timeout` in milliseconds and returns
+/// the count of entries whose `revents` it set, or `None` where a signal interrupts the call. An entry
+/// whose descriptor is negative takes no part.
+#[cfg(target_os = "linux")]
+fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Option<usize>> {
+    // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for the
+    // call's duration.
+    let found = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    if let Ok(found) = usize::try_from(found) {
+        return Ok(Some(found));
     }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::Interrupted {
+        return Ok(None);
+    }
+    Err(error)
 }
 
 /// `batch_texts` reads the reply of [`blob_texts`] for `specs`: a blob's text, and an empty text for a missing
