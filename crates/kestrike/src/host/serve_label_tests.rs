@@ -41,7 +41,7 @@ fn label(state: LabelState, id: FormatId) -> Option<Label> {
 }
 
 pub(super) fn bring_up_over(device: &Media, held: Option<Label>, fail: &[Option<Outcome>]) -> Run {
-    bring_up_after(device, (held, 0), fail)
+    bring_up_after(device, (held, u32::from(held.is_some())), fail)
 }
 
 pub(super) fn bring_up_after(

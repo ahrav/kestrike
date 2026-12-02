@@ -1778,6 +1778,7 @@ fn each_sequence_returns_the_label_of_its_last_shard_read() {
             ..single(fresh_fixture::shard_record(0), instance())
         };
         let store = fresh_store(record);
+        let version = shard_version(&store);
         let mut locals = Locals::default();
         let refused = activated(&store, &mut locals, &mut fresh_script())
             .map(drop)
@@ -1786,8 +1787,8 @@ fn each_sequence_returns_the_label_of_its_last_shard_read() {
         assert_eq!(refused.check, SingleReachCheck::Records(field), "{state:?}");
         assert_eq!(locals.persists, 0, "{state:?}: no local record is written");
         assert_eq!(
-            shard_now(&store),
-            record,
+            shard_version(&store),
+            version,
             "{state:?}: the record is unchanged"
         );
     }

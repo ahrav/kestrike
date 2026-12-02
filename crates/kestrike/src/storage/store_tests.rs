@@ -4792,6 +4792,7 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
         }
         assert_eq!(store.0.borrow().commit_count(&key), commits);
         crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            attempts: 1,
             label: Some(label),
             binding: Some(binding),
             ..record
@@ -4802,7 +4803,7 @@ fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request()
         let kept = *bumped.committed().value();
         assert_eq!(
             (kept.reach, kept.label, kept.binding, kept.attempts),
-            (reach, Some(label), Some(binding), 1)
+            (reach, Some(label), Some(binding), 2)
         );
     }
 }
@@ -4846,6 +4847,55 @@ fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
         );
         unused_arm(&store);
         assert_eq!(store.0.borrow().commit_count(&key), 0);
+    }
+}
+
+/// For a single-reach record with a pending or committed label and `attempts == 0`, `create_shard` returns
+/// `StoreError::Codec(CodecError::Field)` before issuing a store request, and a read of such stored bytes returns
+/// the same error. The same label at `attempts == 1` decodes, and a bump keeps it.
+#[test]
+fn a_label_at_attempt_zero_refuses_its_codec_error_at_the_create_and_at_the_read() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::storage::FormatId;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let labelled = ShardRecord {
+                attempts: 0,
+                label: Some(Label {
+                    state,
+                    id: FormatId([3; 16]),
+                }),
+                ..single_reach(reach)
+            };
+            let store = Shared::new();
+            store.schedule(Arm::Unavailable);
+            assert_eq!(
+                client(&store).create_shard(labelled).map(drop),
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} {state:?}"
+            );
+            unused_arm(&store);
+            let store = planted(&labelled);
+            assert_eq!(
+                client(&store).read::<ShardRecord>(key).map(drop),
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} {state:?}"
+            );
+            assert_eq!(store.0.borrow().commit_count(&key), 1, "no bump commits");
+            let store = planted(&ShardRecord {
+                attempts: 1,
+                ..labelled
+            });
+            let mut owner = client(&store);
+            let read = owner.read::<ShardRecord>(key).unwrap();
+            let bumped = *owner.bump(&read).unwrap().committed().value();
+            assert_eq!(
+                (bumped.attempts, bumped.label),
+                (2, labelled.label),
+                "{reach:?} {state:?}"
+            );
+        }
     }
 }
 
