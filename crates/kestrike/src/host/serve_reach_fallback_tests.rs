@@ -171,3 +171,57 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
         "the same generation and label, E two higher, no checkpoint"
     );
 }
+
+#[test]
+fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_cold() {
+    let rows = [
+        (false, "LoadRefusal::StaleWrite cause=Limit"),
+        (true, "LoadRefusal::Unrestorable cause=Limit"),
+    ];
+    for (several_extents, reason) in rows {
+        let (store, media) = crate::host::fallback::tests::limit_volume(several_extents);
+        let world = World::over(store);
+        assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+        let gate = HostGate::qualified();
+        let id = incarnation((&world, &media), Labeled::Shared, |_, owner, _, _| {
+            owner.volume_format_id().expect("the roots' format ID")
+        })
+        .expect_err("the refused load ends short of Live");
+        labeled(
+            &world,
+            Some(Label {
+                state: LabelState::Committed,
+                id,
+            }),
+        );
+        let before = shard_now(&world.store).1;
+        let fallen = incarnation(
+            (&world, &media),
+            Labeled::Committed(id),
+            |exit, owner, read, _| {
+                assert_eq!(owner.open_reason().to_string(), reason);
+                fall_back(&gate, (exit, owner), &mut client(&world.store), Some(read))
+            },
+        );
+        assert!(
+            matches!(fallen, Err(Fallback::Dropped(_))),
+            "{reason}: {fallen:?}"
+        );
+        let cold = incarnation((&world, &media), Labeled::Committed(id), |exit, _, _, _| {
+            panic!("{reason}: the cold incarnation ended {exit:?}")
+        });
+        let Ok((readiness, residents, _)) = cold;
+        assert_eq!((readiness, residents), (Readiness::Live, 0), "{reason}");
+        assert_eq!(
+            shard_now(&world.store).1,
+            ShardRecord {
+                attempts: before.attempts + 2,
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..before
+            },
+            "{reason}"
+        );
+    }
+}

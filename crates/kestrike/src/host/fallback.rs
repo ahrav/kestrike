@@ -158,4 +158,4 @@ fn planted() -> Option<Plant> {
 
 #[cfg(test)]
 #[path = "fallback_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -631,7 +631,7 @@ fn negative_control_a_cold_incarnation_over_an_empty_coverage_admits_a_covered_f
     );
 }
 
-fn limit_volume(several_extents: bool) -> (Shared, Media) {
+pub(crate) fn limit_volume(several_extents: bool) -> (Shared, Media) {
     use crate::failover::records::Suffix;
     use crate::host::serve::tests::content;
     use crate::storage::warm_sim::{
