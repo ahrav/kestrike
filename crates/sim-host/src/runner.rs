@@ -4,7 +4,10 @@
 //! their own threads beside the sweep, and a stint waits on the document
 //! read for at most its own short bound. A root is marked deleting, under
 //! its lock and with `state.json` saved, before any of its files is
-//! removed.
+//! removed. The health record and the `stopped` record state the
+//! assignment the runner works from and why: a stored copy that did not
+//! load, or a copy the runner refused, stays named until the runner
+//! accepts a copy, whatever the reads in between return.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -186,6 +189,14 @@ fn backlog_only(report: Option<&Report>, stderr: Option<&str>) -> bool {
         && refusals.iter().all(|refusal| is_backlog_hold(refusal))
 }
 
+/// `first` and `second` joined by `"; "`, or the one that is set.
+fn both(first: Option<&str>, second: Option<&str>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+        (first, second) => first.or(second).map(str::to_owned),
+    }
+}
+
 struct Confirming {
     child: Child,
     campaign: String,
@@ -216,7 +227,14 @@ pub struct Runner {
     latest: Option<(Document, Commit)>,
     fetched: Option<Commit>,
     assignment: Option<Assignment>,
-    assignment_error: Option<String>,
+    /// Why the runner works from an earlier copy or from none: the stored
+    /// copy did not load, or `compose` refused the copy of the latest read.
+    /// Only a copy that `compose` accepts clears it, so every health record
+    /// written until then, the `stopped` record included, names it.
+    copy_error: Option<String>,
+    /// The error of the last read of the store's documents. A read that
+    /// parses clears it and leaves `copy_error` as it is.
+    read_error: Option<String>,
     upload_error: Option<String>,
     fetch_error: Option<String>,
     cleanup_error: Option<String>,
@@ -318,7 +336,8 @@ fn start(options: Run) -> Result<Runner, String> {
         latest: None,
         fetched: None,
         assignment: None,
-        assignment_error: None,
+        copy_error: None,
+        read_error: None,
         upload_error: None,
         fetch_error: None,
         cleanup_error: None,
@@ -387,7 +406,7 @@ impl Runner {
     /// `confirm` starts before those waits are set.
     fn restore_assignment(&mut self) -> Result<(), String> {
         if let Err(error) = self.load_copy() {
-            self.assignment_error = Some(error);
+            self.copy_error = Some(error);
         }
         self.start_docs();
         let until = deadline(DOCS_WAIT);
@@ -469,6 +488,12 @@ impl Runner {
             .is_some_and(|fetching| fetching.commit.build == build)
     }
 
+    /// Puts in force the copy of the latest read's document with the
+    /// commit of the build to sweep, once the copy is stored and recorded.
+    /// With no read yet, or no build on disk and no earlier copy to take the
+    /// commit from, it changes nothing. A copy that is too long or cannot
+    /// be stored is refused: the previous copy stays in force, and
+    /// `copy_error` names the refusal until a later call accepts a copy.
     fn compose(&mut self) -> Result<(), String> {
         let Some((document, latest)) = self.latest.clone() else {
             return Ok(());
@@ -489,7 +514,7 @@ impl Runner {
         let assignment = Assignment { document, commit };
         let bytes = serde_json::to_vec(&assignment).map_err(|error| error.to_string())?;
         if bytes.len() as u64 > crate::assignment::COPY_BOUND {
-            self.assignment_error = Some(format!(
+            self.copy_error = Some(format!(
                 "the stored copy would hold {} bytes, past {}",
                 bytes.len(),
                 crate::assignment::COPY_BOUND
@@ -505,7 +530,7 @@ impl Runner {
         if (!recorded || stored.as_deref() != Some(bytes.as_slice()))
             && let Err(error) = file::replace(&copy, &bytes)
         {
-            self.assignment_error = Some(format!("{}: {error}", copy.display()));
+            self.copy_error = Some(format!("{}: {error}", copy.display()));
             return Ok(());
         }
         if !recorded {
@@ -513,7 +538,15 @@ impl Runner {
             self.save()?;
         }
         self.assignment = Some(assignment);
+        self.copy_error = None;
         Ok(())
+    }
+
+    /// The health record's `assignment_error`: the copy's error ahead of
+    /// the read's, so the record states why the assignment in force is not
+    /// a copy of the store's documents as they read now.
+    fn assignment_error(&self) -> Option<String> {
+        both(self.copy_error.as_deref(), self.read_error.as_deref())
     }
 
     fn assigned(&self) -> Option<String> {
@@ -664,10 +697,10 @@ impl Runner {
                     self.fetch_after = None;
                 }
                 self.latest = Some(docs);
-                self.assignment_error = None;
+                self.read_error = None;
             }
             Err(error) if signal::stopping() => drop(error),
-            Err(error) => self.assignment_error = Some(error),
+            Err(error) => self.read_error = Some(error),
         }
         Ok(())
     }
@@ -948,7 +981,7 @@ impl Runner {
             let reason = self
                 .fetch_error
                 .clone()
-                .or_else(|| self.assignment_error.clone())
+                .or_else(|| self.assignment_error())
                 .unwrap_or_else(|| "waiting for the assignment and its build".into());
             self.adopted = false;
             return self.pause(Phase::Blocked, reason, IDLE);
@@ -1510,11 +1543,8 @@ impl Runner {
             build: root.map(|root| root.build.clone()),
             root: current.clone(),
             assignment: self.state.assignment.clone(),
-            assignment_error: self.assignment_error.clone(),
-            upload_error: match (&self.upload_error, &self.record_error) {
-                (Some(roots), Some(record)) => Some(format!("{record}; {roots}")),
-                (roots, record) => record.clone().or_else(|| roots.clone()),
-            },
+            assignment_error: self.assignment_error(),
+            upload_error: both(self.record_error.as_deref(), self.upload_error.as_deref()),
             fetch_error: self.fetch_error.clone(),
             cleanup_error: self.cleanup_error.clone(),
             stint: root.map(|root| root.stints),
@@ -1671,11 +1701,11 @@ mod tests {
         Report, Runner, Usage, backlog_only, record_period, report, retry_wait, stop_deadlines,
         used,
     };
-    use crate::assignment::Document;
+    use crate::assignment::{Assignment, Document};
     use crate::build::{self, Commit};
     use crate::cgroup::Layout;
     use crate::cli::{Host, Run};
-    use crate::health::Phase;
+    use crate::health::{Health, Phase};
     use crate::state::{Confirmation, Retry, Root, State};
     use crate::store::Bucket;
 
@@ -1704,7 +1734,8 @@ mod tests {
             latest: None,
             fetched: None,
             assignment: None,
-            assignment_error: None,
+            copy_error: None,
+            read_error: None,
             upload_error: None,
             fetch_error: None,
             cleanup_error: None,
@@ -1810,6 +1841,38 @@ mod tests {
         root.confirmation = Confirmation::Failed("the archive was missing".into());
         assert!(runner.wants_confirm(&campaign));
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// The health record the state directory `state` holds.
+    fn health_record(state: &Path) -> Health {
+        let bytes = crate::file::read(&crate::health::path(state), crate::health::BOUND)
+            .expect("the record reads")
+            .expect("the record exists");
+        serde_json::from_slice(&bytes).expect("the record parses")
+    }
+
+    /// A helper thread that has returned `value`, as a poll finds one whose
+    /// work ended.
+    fn finished<T: Send + 'static>(value: T) -> std::thread::JoinHandle<T> {
+        let handle = std::thread::spawn(move || value);
+        while !handle.is_finished() {
+            std::thread::yield_now();
+        }
+        handle
+    }
+
+    fn document(profiles: Vec<String>) -> Document {
+        Document {
+            format: 1,
+            name: "sim".into(),
+            profiles,
+            counts: BTreeMap::new(),
+            batch: 30,
+            wall: 600,
+            memory: 1 << 30,
+            processes: 64,
+            stint: 600,
+        }
     }
 
     fn assign(runner: &mut Runner, stint: u64) {
@@ -1935,12 +1998,7 @@ mod tests {
                 deletable: Vec::new(),
             });
             runner.write_health();
-            let bytes = crate::file::read(&crate::health::path(&dir), crate::health::BOUND)
-                .expect("the record reads")
-                .expect("the record exists");
-            let health: crate::health::Health =
-                serde_json::from_slice(&bytes).expect("the record parses");
-            health.upload_error.unwrap_or_default()
+            health_record(&dir).upload_error.unwrap_or_default()
         };
         assert_eq!(saved(&mut runner, Vec::new()), record);
         let roots = "roots/sim/status.json: refused".to_owned();
@@ -2459,6 +2517,209 @@ mod tests {
             Some(&commit),
             "a returned fetch's build is adopted"
         );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// A build on disk and the commit record that names it.
+    fn installed(runner: &mut Runner) -> Commit {
+        let campaign = unconfirmed_root(runner, "00");
+        let build = runner.state.roots[&campaign].build.clone();
+        runner.state.roots.clear();
+        Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build,
+            campaign: crate::file::sha256(b"c"),
+        }
+    }
+
+    /// The two ways `compose` refuses a copy.
+    #[derive(Clone, Copy, Debug)]
+    enum Refusal {
+        TooLong,
+        NotStored,
+    }
+
+    /// A copy that `compose` refuses leaves the previous copy in force, and
+    /// every health record written until `compose` accepts a copy names the
+    /// refusal, so the record states the assignment the runner works from
+    /// and why. That holds for the record written in the poll that takes
+    /// the next read's result and for the one a fetch writes when it ends
+    /// in that poll. A read that fails adds its own error, and the next
+    /// read that parses clears that error alone.
+    #[test]
+    fn a_refused_copy_stays_named_until_a_copy_is_accepted() {
+        for refusal in [Refusal::TooLong, Refusal::NotStored] {
+            let dir = crate::file::scratch(&format!("refused-copy-{refusal:?}"));
+            let mut runner = runner(&dir);
+            crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+            let commit = installed(&mut runner);
+            runner.latest = Some((document(vec!["a".into()]), commit.clone()));
+            runner.compose().expect("the stint composes");
+            let previous = runner
+                .assignment
+                .clone()
+                .expect("the first copy is accepted");
+            let recorded = runner.state.assignment.clone();
+            let (next, blocked) = match refusal {
+                Refusal::TooLong => {
+                    let profile = "p".repeat(crate::assignment::PROFILE_MAX);
+                    (document(vec![profile; 5_000]), None)
+                }
+                Refusal::NotStored => {
+                    let next = document(vec!["c".into()]);
+                    let copy = Assignment {
+                        document: next.clone(),
+                        commit: commit.clone(),
+                    };
+                    let bytes = serde_json::to_vec(&copy).expect("the copy encodes");
+                    let digest = crate::file::sha256(&bytes);
+                    let path = crate::state::assignment_path(&dir, &digest);
+                    std::fs::create_dir(&path).expect("a directory at the copy's path");
+                    (next, Some(path))
+                }
+            };
+            let start = match &blocked {
+                Some(path) => format!("{}: ", path.display()),
+                None => "the stored copy would hold ".to_owned(),
+            };
+            runner.latest = Some((next.clone(), commit.clone()));
+            runner.compose().expect("the stint composes");
+            assert_eq!(
+                runner.assignment.as_ref(),
+                Some(&previous),
+                "{refusal:?}: the previous copy stays in force"
+            );
+            assert_eq!(runner.state.assignment, recorded, "{refusal:?}");
+            runner.write_health();
+            let refused = health_record(&dir).assignment_error;
+            assert!(
+                refused
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with(&start)),
+                "{refusal:?}: {refused:?}"
+            );
+            // No upload of the record is due, so a poll starts no store call.
+            runner.record_started = Some((Instant::now(), runner.stint_seconds()));
+            let record = crate::health::path(&dir);
+
+            // The heartbeat is due in the poll that takes the read's result.
+            runner.docs = Some(finished(Ok((next.clone(), commit.clone()))));
+            runner.health_written = None;
+            std::fs::remove_file(&record).expect("the earlier record is removed");
+            runner.tick().expect("the poll");
+            assert!(runner.docs.is_none(), "the poll took the read's result");
+            assert_eq!(
+                health_record(&dir).assignment_error,
+                refused,
+                "{refusal:?}: the record written in the poll that takes the read's result"
+            );
+
+            // The heartbeat is not due again, and a fetch that ends in the
+            // poll that takes a read's result writes the record.
+            runner.docs = Some(finished(Ok((next.clone(), commit.clone()))));
+            runner.fetch = Some(super::Fetching {
+                commit: commit.clone(),
+                handle: finished(Ok(())),
+            });
+            std::fs::remove_file(&record).expect("the earlier record is removed");
+            runner.tick().expect("the poll");
+            assert!(runner.docs.is_none(), "the poll took the read's result");
+            assert!(runner.fetch.is_none(), "the poll took the fetch's result");
+            assert_eq!(
+                health_record(&dir).assignment_error,
+                refused,
+                "{refusal:?}: the record of a fetch that ends in that poll"
+            );
+
+            runner.docs = Some(finished(Err("assignment.json: refused".to_owned())));
+            runner.tick().expect("the poll");
+            runner.write_health();
+            assert_eq!(
+                health_record(&dir).assignment_error,
+                refused
+                    .as_ref()
+                    .map(|refused| format!("{refused}; assignment.json: refused")),
+                "{refusal:?}: a failed read adds its error to the refusal"
+            );
+            runner.docs = Some(finished(Ok((next.clone(), commit.clone()))));
+            runner.tick().expect("the poll");
+            runner.write_health();
+            assert_eq!(
+                health_record(&dir).assignment_error,
+                refused,
+                "{refusal:?}: a read that parses clears the read's error alone"
+            );
+
+            let accepted = match blocked {
+                Some(path) => {
+                    std::fs::remove_dir(&path).expect("the copy's path is freed");
+                    next
+                }
+                None => document(vec!["c".into()]),
+            };
+            runner.latest = Some((accepted.clone(), commit));
+            runner.compose().expect("the stint composes");
+            assert_eq!(
+                runner
+                    .assignment
+                    .as_ref()
+                    .map(|assignment| &assignment.document),
+                Some(&accepted),
+                "{refusal:?}: the copy is accepted"
+            );
+            runner.write_health();
+            assert_eq!(
+                health_record(&dir).assignment_error,
+                None,
+                "{refusal:?}: an accepted copy ends the refusal"
+            );
+            runner.docs = Some(finished(Err("assignment.json: refused".to_owned())));
+            runner.tick().expect("the poll");
+            runner.write_health();
+            assert_eq!(
+                health_record(&dir).assignment_error.as_deref(),
+                Some("assignment.json: refused"),
+                "{refusal:?}: a failed read is named by itself"
+            );
+            assert!(runner.record.is_none(), "the polls started no upload");
+            std::fs::remove_dir_all(&dir).expect("cleanup");
+        }
+    }
+
+    /// A stored copy that does not load is named until `compose` accepts a
+    /// copy. A read that parses while its build is not on disk gives the
+    /// runner no assignment, and the health record still names why.
+    #[test]
+    fn a_stored_copy_that_does_not_load_stays_named_until_a_copy_is_accepted() {
+        let dir = crate::file::scratch("lost-copy");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let on_disk = installed(&mut runner);
+        let absent = Commit {
+            build: crate::file::sha256(b"absent"),
+            ..on_disk.clone()
+        };
+        runner.state.assignment = Some(crate::file::sha256(b"lost"));
+        runner.docs = Some(finished(Ok((document(vec!["a".into()]), absent))));
+        runner.restore_assignment().expect("the runner starts");
+        assert!(
+            runner.assignment.is_none(),
+            "no build is on disk for a copy"
+        );
+        runner.write_health();
+        let named = health_record(&dir).assignment_error;
+        assert!(
+            named
+                .as_deref()
+                .is_some_and(|error| error.ends_with(" is missing")),
+            "{named:?}"
+        );
+        runner.latest = Some((document(vec!["a".into()]), on_disk));
+        runner.compose().expect("the stint composes");
+        assert!(runner.assignment.is_some(), "the copy is written again");
+        runner.write_health();
+        assert_eq!(health_record(&dir).assignment_error, None);
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
