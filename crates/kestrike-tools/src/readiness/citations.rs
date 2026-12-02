@@ -299,8 +299,7 @@ fn continued(
 }
 
 /// `source_files` maps the name of each tracked file that ends in `.rs` or `.py` to its sorted
-/// repository paths. [`tracked`] reads the listing once per `Sources` instance, and runs Git's listing
-/// with unlimited runtime.
+/// repository paths. [`tracked`] reads the listing once per `Sources` instance.
 ///
 /// # Errors
 ///
