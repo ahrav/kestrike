@@ -934,6 +934,11 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn holds_device",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "pub fn owner_reclaim",
+     "sha256": null
     }
    ],
    "alarms": [
