@@ -2252,10 +2252,12 @@ pub(crate) mod tests {
             for name in NEXT_GENERATION_LOADS {
                 let run = format!("warm-loads: wl6: root {root}: {name}");
                 let listed = WARM_LOADS.iter().find(|history| history.name == name);
-                match listed.map(|history| fault(history, root)) {
+                let judged = |history| crate::sim::unwind::caught(|| fault(history, root));
+                match listed.map(judged) {
                     None => failed.push(format!("{run} is not listed")),
-                    Some(None) => line(format!("{run} ended as declared")),
-                    Some(Some(fault)) => failed.push(format!("{run} {fault}")),
+                    Some(Ok(None)) => line(format!("{run} ended as declared")),
+                    Some(Ok(Some(fault))) => failed.push(format!("{run} {fault}")),
+                    Some(Err(panic)) => failed.push(format!("{run} panicked at {panic}")),
                 }
             }
         }
@@ -2445,6 +2447,30 @@ pub(crate) mod tests {
         assert_eq!(declared.len(), 8, "{declared:?}");
         for line in &declared {
             assert!(!line.starts_with(run), "{line}");
+            assert!(line.ends_with(" ended as declared"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_panicking_run_is_reported_beside_the_run_that_failed_before_it() {
+        let faulted = |history: &History, root: u64| {
+            let case = history.name == NEXT_GENERATION_LOADS[0];
+            assert!(!case || root != ROOTS[1], "a planted panic");
+            (case && root == ROOTS[0]).then(|| String::from("ended other than declared"))
+        };
+        let mut declared = Vec::new();
+        let ended = reported(faulted, |line| declared.push(line)).expect_err("two failed runs");
+        let lines: Vec<&str> = ended.lines().collect();
+        let run = "wl6-next-generation-load-refused";
+        let first = format!("warm-loads: wl6: root 1: {run} ended other than declared");
+        let second = format!("warm-loads: wl6: root 2: {run} panicked at ");
+        assert_eq!(lines.len(), 2, "{ended}");
+        assert_eq!(lines[0], first);
+        assert!(lines[1].starts_with(&second), "{ended}");
+        assert!(lines[1].contains(file!()), "{ended}");
+        assert!(lines[1].ends_with(": a planted panic"), "{ended}");
+        assert_eq!(declared.len(), 7, "{declared:?}");
+        for line in &declared {
             assert!(line.ends_with(" ended as declared"), "{line}");
         }
     }
