@@ -996,16 +996,17 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   attaches no device of the mapped kind (`SingleReachCheck::Unsupplied`, refused before any store write) or where
   the fresh acquisition's admission refused the SPDK configuration before its bump (`SpdkAttachError::Config`),
   and a coverage refusal of the classes that [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No
-  retirement request stands behind a park, and no rerun follows it while its process lives: escalate to
-  `{escalation_owner}` with the entry and the shard record. A parked `confirm` reads one of two store classes.
+  retirement request stands behind a park: escalate to `{escalation_owner}` with the entry and the shard record. A parked `confirm` reads one of two store classes.
   With a read failure (`unavailable`, for example) the record is unread. With `successor` the read succeeded and
   found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
   Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
   it names a checkpoint or journal ancestry, since the same-host restart loads a checkpoint the record names.
-  The park lives for the process: it ends on a stop, on a role read that fails while the store client is
-  withdrawn, and on a changed role, and nothing holds it across the death of the process. Behind a park of
-  `named` or `confirm` at `E = 1` a new process runs the single-reach restart, whose warm load checks the named
-  slot against the name and not who published the name. A park at `E = 0` is entered again at every start.
+  A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
+  ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
+  single-reach restart at epoch 1 and takes the name as its warm source, with no operator's act; its warm load
+  checks the named slot against the name and not who published the name. The same holds behind a parked
+  `confirm`, and where the failed read itself withdrew the store client the park's first role read fails. A
+  park at `E = 0` is entered again at every start.
 - Every other refusal of the restart holds with the volume retained (`next` `hold`).
   Step 3 routes it by its check: `driver` and `ready` to
   [RB-hold-device](RB-hold-device.md#a-device-hold), a check with a store label to
