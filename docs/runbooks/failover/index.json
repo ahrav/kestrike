@@ -1762,6 +1762,16 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn owner_ready",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn protected",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn standing",
+     "sha256": null
     }
    ],
    "alarms": [

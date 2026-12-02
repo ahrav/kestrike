@@ -5530,6 +5530,58 @@ class Runbooks(unittest.TestCase):
             self.assertIn("and the host part of every host those records name standby reads "
                           "`detector.self_suspect_us` 0", reach)
 
+    def test_a_committed_return_lists_the_zones_volumes_in_error_behind_a_protected_row(self):
+        # A shard with `Instance` or `Attached` reach can show `Protected` even when its active volume is in state
+        # `error`.
+        compare = self.step("RB-zone-return.md", 2)
+        action = compare.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters "
+                     "Name=availability-zone,Values={zone_name} Name=status,Values=error`",
+                     "compare each with the active volumes the records name",
+                     "(`Zone::protected` in `failover/zone_loop/plan.rs`)"):
+            with self.subTest("step 2 Action", mark=mark):
+                self.assertIn(mark, action)
+        with self.subTest("step 2 Expected invariant"):
+            self.assertIn("the listing shows no record's active volume in state `error`",
+                          compare.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0])
+        stops = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        lost = ("A volume the listing shows in state `error` that a shard record names active stops the return "
+                "before step 3")
+        for mark in (lost, "whatever its shard's row reads",
+                     "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies",
+                     "A listing that fails or is cut short shows no volume's state"):
+            with self.subTest("step 2 Deviation", mark=mark):
+                self.assertIn(mark, stops)
+        with self.subTest("step 2 Deviation, the listed volume ahead of the rows' states"):
+            self.assertTrue(0 <= stops.find(lost) < stops.find("A shard row in another state than the six"))
+        with self.subTest("step 2 Evidence"):
+            self.assertIn("the listing of the zone's volumes in state `error`", compare.partition("**Evidence:**")[2])
+        clear = self.step("RB-zone-return.md", 5)
+        before = clear.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("(its rows, the count, its records and the listing of the zone's volumes in state `error`)",
+                     "A volume the listing shows in state `error` that a shard record names active, whatever its "
+                     "shard's row reads: step 2's Deviation."):
+            with self.subTest("step 5", mark=mark):
+                self.assertIn(mark, before)
+        with self.subTest("step 5 Evidence"):
+            self.assertIn("the listing of volumes in state `error`", clear.partition("**Evidence:**")[2])
+        text = (ROOT / rd.RUNBOOKS / "RB-zone-return.md").read_text(encoding="utf-8")
+        with self.subTest("the access of the listing"):
+            self.assertIn("`{ec2_read_role}` (steps 2 and 4)", access_row(text))
+        with self.subTest("the outcome row"):
+            self.assertIn("a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation",
+                          header_row(text, "Outcome"))
+        with self.subTest("the verification row"):
+            self.assertIn("A record's active volume that step 2's listing shows in state `error` is step 2's "
+                          "deviation, whatever its shard's row reads.", header_row(text, "Verification"))
+        with self.subTest("the section of RB-correlated-hold the step opens"):
+            self.assertIn("a-volume-lost-alone",
+                          rd.anchors((ROOT / rd.RUNBOOKS / "RB-correlated-hold.md").read_text(encoding="utf-8")))
+        plan = (ROOT / "crates/kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        protected = plan.partition("fn protected(&self, records: &ShardRecords) -> bool {")[2].partition("\n    }\n")[0]
+        with self.subTest("the plan's rule the step is written from"):
+            self.assertIn("record.reach != Reach::Shared\n            || record.standby.is_some_and(", protected)
+
     def test_a_committed_store_hold_says_which_held_restart_reaches_a_report(self):
         # A restart held on a store error other than `unknown` that ended `Exit::Held` hands over no final status:
         # `held_status` builds one for the unknown bump alone, and the process has ended. The agent then seals no
@@ -6931,6 +6983,42 @@ class Runbooks(unittest.TestCase):
             self.assertIn("entries.captures.refused", contract["nullable"])
             self.assertIn("entries.checkpoint", contract["units"])
 
+    def test_a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry(self):
+        _, _, _, read, procedure = self.guide_row("RB-route-deploy.md", "handoff-due")
+        with self.subTest("the row's state is no stand-in for the record's standby"):
+            self.assertNotIn("the row's state stands in for it", read)
+        for mark in ("A row that reads `Protected` does not decide it",
+                     "a record of shared reach that names a standby with a live attach of the active volume whose "
+                     "pair is enrolled",
+                     "a record of `Instance` or `Attached` reach past `E = 0`, which names no standby",
+                     "where no earlier rule of `assess` gives the row another state",
+                     "(`Zone::protected` and `assess` in `failover/zone_loop/plan.rs`)",
+                     "read whether a fresh report of another host holds an entry of the shard's active volume that "
+                     "reads `entries.role` `standby` and `entries.named` true",
+                     "(`standing` in `host/recover.rs`)"):
+            with self.subTest("the read behind a `Protected` row", mark=mark):
+                self.assertIn(mark, read)
+        for mark in ("its row reads `Protected` past `E = 0` while no fresh report of another host holds a `standby` "
+                     "entry of its active volume with `entries.named` true",
+                     "Escalate a `Protected` row with no such entry to `{escalation_owner}` with the owner's entry "
+                     "and the shard row",
+                     "A host of the zone whose report is missing or stale leaves the entry unread: read a later "
+                     "report first"):
+            with self.subTest("what the operator does", mark=mark):
+                self.assertIn(mark, procedure)
+        source = ROOT / "crates/kestrike/src"
+        for path, code in (("host/recover.rs", "named: Some(active && record.standby == Some(holder.host)),"),
+                           ("host/duties_roll.rs", "let named = record.standby.is_some();"),
+                           ("failover/zone_loop/plan.rs",
+                            "record.reach != Reach::Shared\n            || record.standby.is_some_and("),
+                           ("failover/rollout/grade.rs", "&& entry.named == Some(true)")):
+            with self.subTest("the code the row is written from", path=path, code=code):
+                self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        contract = json.loads((source / "failover/report/contract.json").read_text(encoding="utf-8"))
+        with self.subTest("the report's fields the row reads"):
+            self.assertIn("standby", contract["labels"]["role"])
+            self.assertIn("entries.named", json.dumps(contract))
+
     def test_a_committed_handoff_runbook_reads_handoff_due_as_a_bound_and_gives_no_owner_a_roll_it_starts_not(self):
         # The header's entry points tell the planned handoff from the bound the deploy row `handoff-due` reads.
         # ROLL-START starts the bound roll only under a roll cap and a capture policy, so the header gives the roll
@@ -8083,13 +8171,76 @@ class RouteGuides(unittest.TestCase):
             self.assertTrue(end < 0 or flat.find(counted) < end)
         cells = decision_cells(text, "volume-lost")
         assert cells is not None
-        row = "with the count above 0 and no row in a loss state, a row that reads `Protected` or `Initial`"
+        row = ("with the count above 0 or unread, no row in a loss state and none that reads `RetirementRequested`, "
+               "a row that reads `Protected` or `Initial`")
         with self.subTest("Read first"):
             self.assertIn(row, cells[3])
-        route = ("With the count above 0, a volume in state `error` and no row in a loss state, a row that reads "
-                 "`Protected` or `Initial`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone)")
+        route = ("With the count above 0 or unread, a volume in state `error`, no row in a loss state and none that "
+                 "reads `RetirementRequested`, a row that reads `Protected` or `Initial`: "
+                 "[RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone)")
         with self.subTest("Procedure"):
             self.assertIn(route, cells[4])
+
+    def test_the_committed_device_guide_keeps_a_lost_volume_page_open_on_a_count_it_cannot_read(self):
+        # Only `status.sealed` holds `zones.volumes.lost`. Healthy and retained single-reach shards can show the same
+        # row state, so `volume-lost` stays open when the count is unread or above 0.
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        row = next(row for row in json.loads(committed(ALARMS))["rows"] if row["id"] == "volume-lost")
+        with self.subTest("the signal the row reads"):
+            self.assertEqual(row["signal"], "zones.volumes.lost")
+        document = committed("crates/kestrike-reconciler/src/status.rs").partition("pub fn document(")[2]
+        document = document.partition("\n}\n")[0]
+        with self.subTest("`status.json` prints the listing's completeness and no volume count"):
+            self.assertIn('"volumes": complete.volumes,', document)
+            self.assertNotIn("lost", document.replace('"lost": verdicts.lost,', "", 1))
+        ended = step_field(text, "G1", "Deviation")
+        unread = "A count that was not read shows no end"
+        for mark in ("Only `status.sealed` holds that count", "`status.json` prints no volume count",
+                     "the alarm record carries none", f"the read of the sealed status is `{rd.TBD}`",
+                     "([reading the reconciler status](README.md#reading-the-reconciler-status))", unread,
+                     "keep the page open on it as on a count above 0",
+                     "record the alarm record and that the count was not read", "and escalate the same way"):
+            with self.subTest("step G1 Deviation", mark=mark):
+                self.assertIn(mark, ended)
+        with self.subTest("the unread count ahead of the step's last end"):
+            end = ended.find("On a status that reads none of these, record the condition as ended.")
+            self.assertTrue(0 <= ended.find(unread) < end)
+        cells = decision_cells(text, "volume-lost")
+        assert cells is not None
+        for mark in ("`zones.volumes.lost`, which only `status.sealed` holds", "`status.json` prints no volume count",
+                     f"the read of the sealed status is `{rd.TBD}`"):
+            with self.subTest("Read first", mark=mark):
+                self.assertIn(mark, cells[3])
+        with self.subTest("the page's procedure ends no branch at the blocked read"):
+            self.assertNotIn(rd.TBD, cells[4])
+
+    def test_the_committed_device_guide_reads_a_retirement_request_ahead_of_a_protected_single_reach_row(self):
+        # A healthy shared shard with a standby also reads `Protected`, so `RetirementRequested` takes precedence
+        # when both rows appear.
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        ended = step_field(text, "G1", "Deviation")
+        first = "So with both go to step G2 with that row and record the match as unread"
+        ahead = ("With a row that reads `RetirementRequested` beside the volume in state `error`, this field's first "
+                 "rule goes ahead of this one: go to step G2 with that row and keep the page open.")
+        escalation = "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies."
+        for mark in (first, ahead, escalation):
+            with self.subTest("step G1 Deviation", mark=mark):
+                self.assertIn(mark, ended)
+        with self.subTest("the request's place, behind the escalation it goes ahead of and ahead of the last end"):
+            end = ended.find("On a status that reads none of these, record the condition as ended.")
+            self.assertTrue(0 <= ended.find(first) < ended.find(escalation) < ended.find(ahead) < end)
+        cells = decision_cells(text, "volume-lost")
+        assert cells is not None
+        escalated = [part for part in sentences(cells[4]) if "`Protected` or `Initial`" in part]
+        with self.subTest("Procedure, one sentence escalates behind a `Protected` or `Initial` row"):
+            self.assertEqual(len(escalated), 1)
+        with self.subTest("Procedure, that sentence leaves out a zone with a retirement request"):
+            self.assertIn("none that reads `RetirementRequested`", "".join(escalated))
+        with self.subTest("Procedure, a loss alone behind the request follows RB-retirement alone"):
+            self.assertIn("stop that procedure there and follow [RB-retirement](RB-retirement.md) alone", cells[4])
+        with self.subTest("Read first"):
+            self.assertIn("none that reads `RetirementRequested`, a row that reads `Protected` or `Initial`",
+                          cells[3])
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
