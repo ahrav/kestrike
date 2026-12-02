@@ -1243,7 +1243,7 @@ pub use record::{
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::LSN_LIMIT;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{

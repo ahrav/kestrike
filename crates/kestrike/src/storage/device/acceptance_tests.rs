@@ -1209,7 +1209,6 @@ fn no_sealed_verdict_kind_attaches_so_the_recovery_block_writes_the_atomic_root_
     }
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
-    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
-    assert_eq!(versions.reads, (atomic, sealed));
+    assert_eq!(versions.reads, (atomic, atomic));
     assert_eq!(versions.writes, (atomic, atomic));
 }

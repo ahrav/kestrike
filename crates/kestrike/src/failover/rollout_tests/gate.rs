@@ -359,36 +359,47 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
 }
 
 #[test]
-fn a_writer_of_the_sealed_root_version_is_admitted_beside_this_build_in_both_directions() {
-    let reader = FormatSet::current();
+fn a_writer_of_the_sealed_root_version_is_refused_beside_this_build_in_both_directions() {
+    let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
     let with_recovery = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| reader.versions(family));
+        let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[unread.position()] = versions;
         FormatSet::new(rows).unwrap()
     };
-    let before = with_recovery(Versions::one(atomic));
+    let reader = with_recovery(Versions {
+        reads: (atomic, sealed),
+        writes: (atomic, atomic),
+    });
     let writer = with_recovery(Versions::both(atomic, sealed));
     for (what, present, target, expected) in [
-        ("the writer as the target", reader, writer, Ok(())),
-        ("the writer rolled back", writer, reader, Ok(())),
         (
-            "the writer over a reader of the atomic version alone",
-            before,
+            "the writer as the target",
+            current,
             writer,
             Err(FormatRefusal::PresentReads(unread)),
         ),
         (
-            "the writer rolled back to a reader of the atomic version alone",
+            "the writer rolled back",
             writer,
-            before,
+            current,
             Err(FormatRefusal::TargetReads(unread)),
+        ),
+        ("a reader of both as the target", current, reader, Ok(())),
+        ("a reader of both rolled back", reader, current, Ok(())),
+        ("the writer over a reader of both", reader, writer, Ok(())),
+        (
+            "the writer rolled back to a reader of both",
+            writer,
+            reader,
+            Ok(()),
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
+    assert_eq!(current.versions(unread), Versions::one(atomic));
 }
 
 #[test]
@@ -460,7 +471,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::ShardRecord => (range.0, u32::from(records::SINGLE_REACH_VERSION)),
             Family::VolumeRecord => (range.0, u32::from(records::STAMP_VERSION)),
-            Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             _ => range,
         };
         assert_eq!(
