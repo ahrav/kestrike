@@ -5401,10 +5401,27 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
 fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures_storage() {
     let generation = (2 << 32) | (LATER & u64::from(u32::MAX));
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let (store, mut host, second) = tenure(2, &[]);
+        let store = Shared::new();
+        let seeded = ShardRecord {
+            attempts: 2,
+            checkpoint: Some(prior()),
+            cut: 40,
+            ..record()
+        };
+        client(&store).create_shard(seeded).unwrap();
+        let mut host = client(&store);
+        let second = Target {
+            attempts: 2,
+            ..own()
+        };
         let layout = *suffix_set(2).layout();
         let mut possible = PossiblyNamed::new((shard(), LATER), layout, Some(prior()));
         let current = read(&mut host);
+        assert_eq!(
+            suffix_start(current.value()),
+            40,
+            "premise: a placed log reads 40"
+        );
         let before = record_state(&store, shard());
         for earlier in [SESSION, generation] {
             assert!(earlier < LATER, "premise: the storage's session precedes");
@@ -5432,8 +5449,11 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
             open_bounds(),
         );
         assert!(control.expect("the control opens").1, "{write:?}");
-        let (open, recorded) = log_state(&matching);
-        assert_eq!((open, recorded.session), (true, LATER), "{write:?}");
+        assert_eq!(
+            log_state(&matching),
+            (true, suffix(LATER, 40, 40, 44)),
+            "{write:?}"
+        );
     }
 }
 
