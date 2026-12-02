@@ -600,10 +600,11 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
 - the tenure holds its complete coverage fencing;
 - the cold root decision over the root pair this bootstrap probed would reset or format. On a sealed area the
   warm gate judges each slot on the 4096 bytes of its first read; where that pair would reset or format, or slot
-  A's first block records a longer unit that a cold bootstrap reads whole, the bootstrap then reads the root pair
-  as a cold bootstrap does (slot A at its recorded length, slot B, then each longer layout's slot B candidate)
-  and stores the cold decision over those reads. A pair that decision refuses, a whole root at a candidate, a
-  failed read of one and a slot the gate's own read left unread each hold.
+  A's first block records a longer unit that a cold bootstrap reads whole and the gate's read of slot B returned
+  a block, the bootstrap then reads the root pair as a cold bootstrap does (slot A at its recorded length, slot
+  B, then each longer layout's slot B candidate) and stores the cold decision over those reads. A pair that
+  decision refuses, a whole root at a candidate and a failed read of one each hold. A slot the gate's own read
+  left unread holds with no further root read.
 
 The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
 from (`Client::drop_checkpoint`): it clears checkpoint, cut and ancestry together, keeps `(g, owner, E)` and every

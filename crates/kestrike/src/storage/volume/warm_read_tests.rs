@@ -2444,7 +2444,7 @@ fn rooted_under(
             .expect("attach");
     PARK.with(|park| park.set(true));
     if unread {
-        fail_second_root_read(&mut volume, &control);
+        fail_root_read(&mut volume, &control, 0);
     }
     load(&mut volume, &control);
     PARK.with(|park| park.set(false));
@@ -2456,25 +2456,26 @@ fn rooted_under(
     )
 }
 
-fn fail_second_root_read(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+fn fail_root_read(volume: &mut TestVolume<'_, '_>, control: &SimControl, skip: usize) {
     use super::super::super::device::DeviceStatus;
     use super::super::super::device::sim::Fault;
     for _ in 0..64 {
         let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
         let reads = submitted(control, Operation::Read);
-        if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start != 0) {
+        let past = reads.iter().filter(|(_, start)| *start != 0).nth(skip);
+        if let Some(&(token, _)) = past {
             control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
             return;
         }
         control.tick(64);
     }
-    panic!("the attach issued no read past byte 0");
+    panic!("the attach issued no read {skip} past byte 0");
 }
 
 fn cold_under(
     store: &Media,
     (attempt, label): (u32, crate::storage::recovery::Labeled),
-    unread: bool,
+    unread: Option<usize>,
 ) -> MetadataOutcome {
     let copy: Media = Rc::new(std::cell::RefCell::new(store.borrow().clone()));
     let storage = sourced();
@@ -2484,8 +2485,8 @@ fn cold_under(
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, &copy, authority)
             .expect("attach");
-    if unread {
-        fail_second_root_read(&mut volume, &control);
+    if let Some(skip) = unread {
+        fail_root_read(&mut volume, &control, skip);
     }
     super::super::bootstrap_tests::run(&mut volume, &control)
 }
@@ -2531,7 +2532,7 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
                 rooted_under(&store, (named, layout), under, false);
             assert_eq!((warm, wrote), (MetadataOutcome::Open, 0), "{case}");
             assert!(*store.borrow() == before, "{case}: the media is unchanged");
-            let forced = cold_under(&store, under, false);
+            let forced = cold_under(&store, under, None);
             let (resets, expected) = match area {
                 BlockWrite::Sealed => (MetadataOutcome::Open, [&pair[..], &cold_pass[..]].concat()),
                 BlockWrite::Atomic => (MetadataOutcome::FormatMismatch, pair.to_vec()),
@@ -2555,8 +2556,18 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
             reads, pair,
             "{area:?}: an unread slot B ends the root reads"
         );
-        let forced = cold_under(&store, (ATTEMPT, Labeled::Shared), true);
-        assert_ne!(forced, MetadataOutcome::Open, "{area:?}: the cold attach");
+        let slot_b = match area {
+            BlockWrite::Sealed => 1,
+            BlockWrite::Atomic => 0,
+        };
+        let forced = cold_under(&store, (ATTEMPT, Labeled::Shared), Some(slot_b));
+        assert_eq!(
+            forced,
+            MetadataOutcome::SlotUnreadable {
+                slot: crate::storage::Slot::B
+            },
+            "{area:?}: the cold attach whose probe of slot B fails"
+        );
     }
 }
 
@@ -2638,7 +2649,7 @@ fn on_an_atomic_area_a_pair_the_cold_decision_refuses_passes_the_warm_gate_and_s
         );
         assert_eq!(reads, [(0, 4096), (4096, 4096)], "{case}");
         assert!(*store.borrow() == before, "{case}: the media is unchanged");
-        let forced = cold_under(&store, under, unread);
+        let forced = cold_under(&store, under, unread.then_some(0));
         assert_eq!(forced, cold, "{case}: the cold attach over the same bytes");
         assert_eq!(
             cold_root,
