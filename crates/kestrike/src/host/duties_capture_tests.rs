@@ -2791,3 +2791,6 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
         assert_eq!(quarantined, [0u32; 0], "no unit write exposed the slot");
     });
 }
+
+#[path = "duties_capture_fallback_tests.rs"]
+mod fallback_tests;

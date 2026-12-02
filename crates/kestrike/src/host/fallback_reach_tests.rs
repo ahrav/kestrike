@@ -33,7 +33,7 @@ use crate::storage::{
 type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
 
 /// Each `Host` runs one restart sequence and one `bring_up` over `storage`.
-struct Host<'w> {
+pub(crate) struct Host<'w> {
     store: &'w Shared,
     registry: &'w Control,
     media: &'w Media,
@@ -44,7 +44,7 @@ struct Host<'w> {
 }
 
 impl<'w> Host<'w> {
-    fn over(
+    pub(crate) fn over(
         (store, registry, media): (&'w Shared, &'w Control, &'w Media),
         storage: &'w Storage<TestPlatform>,
     ) -> Self {
@@ -74,7 +74,7 @@ impl<'w> Host<'w> {
         Self { change, ..self }
     }
 
-    fn run<R>(
+    pub(crate) fn run<R>(
         self,
         then: impl FnOnce(&mut Brought<'_, '_, '_>, &Read<ShardRecord>, &SimControl) -> R,
     ) -> R {

@@ -185,7 +185,7 @@ fn planted() -> Option<Plant> {
 
 #[cfg(test)]
 #[path = "fallback_reach_tests.rs"]
-mod reach_tests;
+pub(crate) mod reach_tests;
 #[cfg(test)]
 #[path = "fallback_tests.rs"]
 pub(crate) mod tests;
