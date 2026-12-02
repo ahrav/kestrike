@@ -22,6 +22,7 @@ mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
 mod rerun;
+mod runbooks;
 mod scan;
 mod sections;
 mod sources;
@@ -68,6 +69,7 @@ pub use record::{
     pin_digests, runbook_slug, same_person,
 };
 pub use rerun::{ended, judged_record, rerun};
+pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
