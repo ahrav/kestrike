@@ -126,8 +126,8 @@ impl<'c> Renewal<'c> {
         }
     }
 
-    pub(crate) fn enroll(&mut self, read: Option<Read<ShardRecord>>) {
-        self.enrolled = read;
+    pub(crate) fn enroll(&mut self, enrollment: Option<super::recover::Enrollment>) {
+        self.enrolled = enrollment.map(super::recover::Enrollment::into_read);
     }
 
     pub(crate) fn enrolled(&self) -> Option<&Read<ShardRecord>> {

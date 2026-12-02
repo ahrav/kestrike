@@ -75,7 +75,11 @@ fn bring_up_stepped(
         .labeled(crate::host::recover::labeled(read.value()));
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
-    renewal.enroll(stepping.enroll.then_some(read));
+    renewal.enroll(
+        stepping
+            .enroll
+            .then_some(crate::host::recover::Enrollment::planted(read)),
+    );
     world.timed.write_latency.set(stepping.write_latency);
     world.timed.fail.borrow_mut().extend(fail.iter().copied());
     let storage = storage(1);
@@ -331,11 +335,11 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
         .labeled(crate::host::recover::labeled(&named));
     tenure.enrolled = match handed {
         Handed::Nothing => None,
-        Handed::Named => Some(
+        Handed::Named => Some(crate::host::recover::Enrollment::planted(
             crate::storage::store_tests::client(&world.store)
                 .read::<ShardRecord>(key())
                 .expect("the bumped record"),
-        ),
+        )),
         Handed::Edited(edit) => {
             let edited = ShardRecord {
                 attempts: named.attempts,
@@ -346,11 +350,11 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
             };
             let planted = crate::storage::store_tests::planted(&edited);
             let key = crate::storage::store::Key::Shard(edited.shard);
-            Some(
+            Some(crate::host::recover::Enrollment::planted(
                 crate::storage::store_tests::client(&planted)
                     .read::<ShardRecord>(key)
                     .expect("the edited read"),
-            )
+            ))
         }
     };
     let commits = world.store.0.borrow().commit_count(&super::key());
@@ -623,7 +627,11 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
         let arena = arena_with(16, 9);
         let (recovery, control) = recovered(&store, (&device, true), &arena);
         let tenure = tenure(recovery);
-        let read = tenure.enrolled.clone().expect("the fresh sequence's read");
+        let read = tenure
+            .enrolled
+            .clone()
+            .expect("the fresh sequence's read")
+            .into_read();
         let (version, _) = shard_now(&store);
         assert_eq!(
             read.version(),
@@ -675,6 +683,51 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
 }
 
 #[test]
+fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_device_write() {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::tests::turns;
+    let store = single_store();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(&store, (&device, true), &arena);
+    let tenure = tenure(recovery);
+    crate::failover::takeover::tests::rewrite(&store, |record| record);
+    let commits = store.0.borrow().commit_count(&super::key());
+    let mut client = crate::storage::store_tests::client(&store);
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let before = device.borrow().clone();
+    let ended = inline(|| {
+        crate::host::serve::bring_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+            turns(&control),
+        )
+    });
+    let exit = ended
+        .map(drop)
+        .err()
+        .map(|unbrought| unbrought.exit.clone());
+    assert!(matches!(exit, Some(Exit::Held { .. })), "{exit:?}");
+    assert_eq!(control.accepted(Operation::Write), 0, "no device write");
+    assert!(*device.borrow() == before, "the device is unchanged");
+    assert_eq!(
+        store.0.borrow().commit_count(&super::key()),
+        commits,
+        "the pending write on the sequence's version loses its condition"
+    );
+    assert_eq!(shard_now(&store).1.label, None);
+}
+
+#[test]
 fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label() {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::tests::{fresh_store, single};
@@ -711,7 +764,11 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
             restarted.authority.warm().is_none(),
             "the restart builds no warm source"
         );
-        let bumped = restarted.enrolled.clone().expect("the bump's read");
+        let bumped = restarted
+            .enrolled
+            .clone()
+            .expect("the bump's read")
+            .into_read();
         assert_eq!(bumped.value().attempts, 2, "{reach:?}");
         let run = live_from(restarted, &control, &store);
         let id = enrolled(&run);

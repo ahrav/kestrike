@@ -262,7 +262,26 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) disk: D,
     pub(super) arena: &'a BufferArena<P>,
     pub(super) lineage: bool,
-    pub(super) enrolled: Option<Read<ShardRecord>>,
+    pub(super) enrolled: Option<Enrollment>,
+}
+
+/// `Enrollment` carries the shard read returned by a successful single-reach fresh or restart sequence.
+#[derive(Debug, Clone)]
+pub(crate) struct Enrollment(Read<ShardRecord>);
+
+impl Enrollment {
+    pub(crate) fn read(&self) -> &Read<ShardRecord> {
+        &self.0
+    }
+
+    pub(crate) fn into_read(self) -> Read<ShardRecord> {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(read)
+    }
 }
 
 impl<P: Platform, D> Tenure<'_, P, D> {
@@ -373,7 +392,7 @@ where
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
                     let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
-                    (enrolled(authority, &read), fencing, lineage, Some(read))
+                    (enrolled(authority, &read), fencing, lineage, Some(Enrollment(read)))
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -383,7 +402,7 @@ where
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (enrolled(authority, &read), fencing, false, Some(read))
+                    (enrolled(authority, &read), fencing, false, Some(Enrollment(read)))
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -867,7 +886,7 @@ impl Publisher<'_> {
 }
 
 /// The flag records whether the sequence used the restart's lineage arm ([`Restarted::lineage`]).
-type Taken = (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>);
+type Taken = (ServingAuthority, Fencing, bool, Option<Enrollment>);
 
 fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
     authority.labeled(labeled(read.value()))
