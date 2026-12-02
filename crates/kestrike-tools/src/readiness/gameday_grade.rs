@@ -4,7 +4,11 @@
 //! the verdict, the item's objective and the doubts into a grade that [`graded`] builds.
 //! [`confirmation`] is the function [`CONFIRMS`] holds for [`PACKAGE`]. [`unjudged`] demotes a
 //! `VERIFIED` grade of a game-day item whose package the table names no function for. Every error
-//! here is a [`Refusal::fault`].
+//! these functions make is a [`Refusal::fault`]; [`gameday_grade`] returns a confirming function's
+//! error as that function gives it. The functions take values nested at most
+//! [`crate::json::MAX_DEPTH`] levels, the depth the JSON reader admits.
+
+use std::collections::BTreeMap;
 
 use super::{GAMEDAY, VERDICT_GRADES, bound, filled, graded, same_person, unusable};
 use crate::gameday::PACKAGE;
@@ -21,6 +25,8 @@ use crate::text::{Text, text};
 pub type Confirm =
     fn(ev: &Value, identity: &Value) -> Result<(Option<Object>, Option<Text>), Refusal>;
 
+/// Given this table, [`unjudged`] demotes a `VERIFIED` grade of a game-day item whose package is any
+/// other than [`PACKAGE`].
 pub const CONFIRMS: &[(&str, Confirm)] = &[(PACKAGE, confirmation)];
 
 fn member<'v>(object: &'v Object, key: &str, owner: &str) -> Result<&'v Value, Refusal> {
@@ -67,7 +73,8 @@ fn verdict_grade(
         .map(|(_, _, grade)| *grade))
 }
 
-/// An id that is no text names no package of `confirms`; an array or an object faults.
+/// The first pair of `confirms` whose package is `id` names the function. An id that is no text
+/// names no package of `confirms`; an array or an object faults.
 fn confirming(confirms: &[(&str, Confirm)], id: &Value) -> Result<Option<Confirm>, Refusal> {
     hashable(id, "the catalog entry's id")?;
     Ok(match id {
@@ -161,7 +168,8 @@ fn summarized(
 /// `package.digest`, `ev.record` and `ev.identity` once `ev` is an object [`unusable`] passes,
 /// `ev.input` once the record's mode and id match the entry's, and `package.blocked` only where the
 /// grade of rule 8 is neither `FAILED` nor `MISSING`, and returns a fault where the member read is
-/// absent. The function propagates faults from [`unusable`], [`bound`] and the confirming function.
+/// absent. The function propagates faults from [`unusable`] and the errors of the confirming
+/// function.
 /// It also returns a fault for array or text evidence, a non-object record or inputs entry, an inputs
 /// entry without `catalog_sha256` or `package_sha256`, an array or an object as either
 /// `catalog_sha256`, `digest`, the entry's `id` or the verdict of rule 8, and a truthy `blocked` value
@@ -351,20 +359,19 @@ pub fn confirmation(
         );
         return Ok((Some(graded("MISSING", reason, identity.clone())), None));
     }
-    let mut keys: Vec<&Text> = run
-        .iter()
-        .chain(judged.iter())
-        .map(|(key, _)| key)
-        .collect();
-    keys.sort();
-    keys.dedup();
+    let mut keys: BTreeMap<&Text, [Option<&Value>; 2]> = BTreeMap::new();
+    for (side, record) in [run, judged].into_iter().enumerate() {
+        for (key, value) in record.iter() {
+            keys.entry(key).or_default()[side].get_or_insert(value);
+        }
+    }
     let differ: Vec<Value> = keys
         .into_iter()
-        .filter(|key| match (run.get_text(key), judged.get_text(key)) {
-            (Some(stated), Some(read)) => canonical(stated) != canonical(read),
+        .filter(|(_, values)| match values {
+            [Some(stated), Some(read)] => canonical(stated) != canonical(read),
             _ => true,
         })
-        .map(|key| Value::String(key.clone()))
+        .map(|(key, _)| Value::String(key.clone()))
         .collect();
     if differ.is_empty() {
         return Ok((None, None));

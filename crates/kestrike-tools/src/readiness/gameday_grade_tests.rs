@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::gameday::test_support::{
-    Fixture, Plant, blocked_catalog, field, field_mut, gd2, planted, profiles, set_catalog,
-    simulation, text as word, update,
+    Fixture, Plant, blocked_catalog, field, field_mut, gd2, int, planted, profiles, receipt,
+    set_catalog, simulation, text as word, update,
 };
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
@@ -324,6 +324,28 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
         admitted(ROWS, &other_context, inputs_support::ROWS)
             .is_err_and(|why| why.starts_with("the rows file names another context_sha256"))
     );
+    let other = "0123456789abcdef0123456789abcdef01234567";
+    for (key, value) in [
+        ("inputs", "inputs_recorded.json"),
+        ("inputs_commit", "474dc5570559d2a29fe01e3609c6d283f39ea316"),
+        ("commit", "474dc5570559d2a29fe01e3609c6d283f39ea316"),
+        ("script", "a9686c051b7a151b5ec3d2b864545f089ac57f5c"),
+        ("test", "7248b7de7514ef5b3fc64c02702450e1aace8a30"),
+    ] {
+        let member = format!("\"{key}\": \"{value}\"");
+        assert_eq!(ROWS.matches(&member).count(), 1, "{member}");
+        let replaced = if key == "inputs" {
+            "other_recorded.json"
+        } else {
+            other
+        };
+        let rows = ROWS.replacen(&member, &format!("\"{key}\": \"{replaced}\""), 1);
+        assert!(
+            admitted(&rows, CONTEXT, inputs_support::ROWS)
+                .is_err_and(|why| why.starts_with(&format!("the rows file names another {key}:"))),
+            "{key}"
+        );
+    }
 }
 
 #[test]
@@ -386,6 +408,8 @@ fn only_the_stated_differences_hold_a_library_outcome() {
         "confirmation: a rerun's missing a number",
         "confirmation: a rerun's missing a list",
         "confirmation: a rerun's missing true",
+        "confirmation: a record of a further key U+0378",
+        "an objective of a list of U+0378",
     ];
     assert_eq!(differing, stated);
     for row in rows()
@@ -502,7 +526,58 @@ fn the_lines_of_cases_carried_whole_elsewhere_hold() {
         lined.iter().map(|row| word_of(row, "case")).collect();
     assert_eq!(cases.len(), 8, "{cases:?}");
     assert_eq!(lined.len(), 25);
-    lined.into_iter().for_each(holds);
+}
+
+#[test]
+fn a_lifted_gate_whose_items_are_unresolved_is_contradicted() {
+    carried(
+        "a_lifted_gate_whose_items_are_unresolved_is_contradicted",
+        2,
+    );
+}
+
+#[test]
+fn an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged() {
+    carried(
+        "an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged",
+        3,
+    );
+}
+
+#[test]
+fn a_failed_injection_with_a_green_service_grades_missing() {
+    carried("a_failed_injection_with_a_green_service_grades_missing", 2);
+}
+
+#[test]
+fn a_tabletop_result_offered_for_a_staging_item_is_refused() {
+    carried("a_tabletop_result_offered_for_a_staging_item_is_refused", 4);
+}
+
+#[test]
+fn all_gates_lifted_and_every_item_passing_reads_ready() {
+    carried("all_gates_lifted_and_every_item_passing_reads_ready", 2);
+}
+
+#[test]
+fn each_grade_states_the_reason_its_evidence_gives() {
+    carried("each_grade_states_the_reason_its_evidence_gives", 6);
+}
+
+#[test]
+fn a_refused_run_record_grades_unverified_and_the_receipt_is_written() {
+    carried(
+        "a_refused_run_record_grades_unverified_and_the_receipt_is_written",
+        2,
+    );
+}
+
+#[test]
+fn objectives_off_their_shape_grade_unverified_and_list_no_refusal() {
+    carried(
+        "objectives_off_their_shape_grade_unverified_and_list_no_refusal",
+        4,
+    );
 }
 
 /// The package report entry of GD-2 that `check_gamedays` gives under `catalog`, the committed
@@ -510,9 +585,10 @@ fn the_lines_of_cases_carried_whole_elsewhere_hold() {
 fn report(catalog: &Value) -> Object {
     let mut ctx = record_support::context(top());
     let mut packages = Object::new();
-    for entry in items(field(catalog, "entries")) {
-        packages.insert(string(field(entry, "id")).clone(), entry.clone());
-    }
+    let entry = (items(field(catalog, "entries")).iter())
+        .find(|entry| *field(entry, "id") == word(PACKAGE))
+        .expect("the catalog holds GD-2");
+    packages.insert(PACKAGE, entry.clone());
     ctx.gamedays = Some(catalog.clone());
     ctx.fis = profiles();
     ctx.packages = Some(packages);
@@ -620,13 +696,7 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
         );
         assert!(reason.ends_with("is refused"), "{item}: {reason}");
     }
-    let receipt: Plant<'_> = &|fixture: &mut Fixture| {
-        let row = crate::gameday::test_support::value(
-            r#"{"time": 200, "shard": "s2", "principal": "reconciler"}"#,
-        );
-        fixture.rows("records/receipts.jsonl").push(row);
-    };
-    let (disproven, disproven_package) = rerun(catalog, &[receipt]);
+    let (disproven, disproven_package) = rerun(catalog, &[&receipt(int(200), "reconciler", "s2")]);
     assert_eq!(
         grade_words(&grades(catalog, &disproven, &disproven_package, None)),
         ["FAILED".to_owned()].into()
