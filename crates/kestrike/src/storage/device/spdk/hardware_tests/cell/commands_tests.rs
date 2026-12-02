@@ -236,7 +236,10 @@ fn stops_exit_is_one_wherever_the_release_refuses() {
             asked = true;
             freed
         };
-        assert_eq!(stopped(&base, &mut units, &mut clock, release), Ok(exit));
+        assert_eq!(
+            stopped(&base, &mut units, (&mut clock, false), release),
+            Ok(exit)
+        );
         assert!(asked);
     }
 }
@@ -305,6 +308,326 @@ fn an_owner_killed_ahead_of_its_open_record_on_a_host_with_an_iommu_reads_stop_0
     for boot in [Some("b1"), None] {
         assert_eq!(custody_exit(exit, dir, boot, false), 0, "{boot:?}");
     }
+}
+
+#[test]
+fn a_standing_mark_holds_stop_at_1_while_the_boot_id_is_unreadable() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(custody_exit(0, dir, None, false), 0, "no mark stands");
+    for held in [BOOT, EARLIER, "no boot's id"] {
+        super::measure::mark(dir, held).unwrap();
+        for no_iommu in [false, true] {
+            assert_eq!(custody_exit(0, dir, None, no_iommu), 1, "{held}");
+        }
+    }
+    std::fs::remove_file(dir.join("cell-unstopped")).unwrap();
+    std::fs::create_dir(dir.join("cell-unstopped")).unwrap();
+    assert_eq!(custody_exit(0, dir, None, false), 1, "an unreadable mark");
+}
+
+/// With `early` false, `taken` publishes the took record and leaves the custody mark unwritten. Behind a proven stop
+/// `yielded` then removes the took records for a known and an unknown boot id, and returns true only where the
+/// removal succeeded.
+#[test]
+fn a_proven_stop_on_a_host_with_an_iommu_removes_the_took_records() {
+    let _quiet = super::binding::spawn_quiet();
+    let took = record_name("took", 1);
+    for boot in [Some(BOOT.to_owned()), None] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        started(dir, 1);
+        taken(dir, 1, BOOT, false).unwrap();
+        assert!(dir.join(&took).is_file());
+        assert!(!custody_held(dir, BOOT), "the mark stays unwritten");
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let clean = super::measure::Stopped::Clean;
+        assert!(yielded(dir, (boot, false), clean, lock, || Ok(())));
+        assert!(!dir.join(&took).exists());
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    std::fs::create_dir(dir.join(&took)).unwrap();
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let (clean, mut released) = (super::measure::Stopped::Clean, false);
+    let release = || {
+        released = true;
+        Ok(())
+    };
+    let custody = (Some(BOOT.to_owned()), false);
+    assert!(!yielded(dir, custody, clean, lock, release));
+    assert!(released, "a took record whose removal fails");
+}
+
+const UNIT: &str = "made-run-1-4-1";
+
+fn identified(dir: &Path) {
+    let line = super::record::identity(&base(dir), "vol-held", "nvme1n1");
+    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+}
+
+fn stepping(step: u64) -> impl FnMut() -> Option<u64> {
+    let mut now = 0;
+    move || {
+        now += step;
+        Some(now)
+    }
+}
+
+/// `Gone` lists one unit at its first census and answers that unit's stop request with `Stopped::Absent`.
+struct Gone(u32);
+
+impl Units for Gone {
+    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+        self.0 += 1;
+        let live = Live {
+            unit: UNIT.to_owned(),
+            state: Some("active".to_owned()),
+        };
+        Ok(Vec::from_iter((self.0 == 1).then_some(live)))
+    }
+
+    fn stop(&mut self, _: &str) -> Result<Stopped, String> {
+        Ok(Stopped::Absent)
+    }
+}
+
+/// For an absent, a truncated and a foreign identity record, `stop_run` ends the cycle's unit and calls no release.
+/// It returns 1 where it ended a unit or the unit outlived its window, and 2 where it ended none.
+#[test]
+fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_nothing() {
+    for fault in ["absent", "truncated", "foreign"] {
+        for (live, lingering, exit) in [(true, 0, 1), (false, 3, 2), (true, u32::MAX, 1)] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), base(scratch.path()));
+            let written = match fault {
+                "truncated" => Some("{".to_owned()),
+                "foreign" => Some(super::record::identity(&base, "vol-held", "nvme2n1")),
+                _ => None,
+            };
+            if let Some(written) = written {
+                state::publish(dir, super::record::IDENTITY, written.as_bytes()).unwrap();
+            }
+            let mut units = Fake {
+                live: Vec::from_iter(live.then(|| UNIT.to_owned())),
+                stopped: Vec::new(),
+                lingering,
+            };
+            let step = if lingering == u32::MAX { 30_000_000 } else { 1 };
+            let mut released = false;
+            let release = |_: &str, _| {
+                released = true;
+                true
+            };
+            let row = format!("{fault}, live {live}, lingering {lingering}");
+            let got = stop_run(&base, &mut units, &mut stepping(step), release);
+            assert_eq!(got, exit, "{row}");
+            assert_eq!(units.stopped.len(), usize::from(live), "{row}");
+            assert!(live || units.lingering < 3, "{row}: stop lists the units");
+            assert!(!released, "{row}");
+        }
+    }
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mut gone = Gone(0);
+    let exit = stop_run(&base, &mut gone, &mut counting(), |_, _| true);
+    assert_eq!((exit, gone.0), (2, 2), "a unit gone at its stop request");
+    super::measure::mark(dir, "no boot's id").unwrap();
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let exit = stop_run(&base, &mut units, &mut counting(), |_, _| true);
+    assert_eq!(exit, 1, "a custody mark holds the exit at 1");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let base = super::exercise_tests::base(dir);
+    let mut units = Starting {
+        held: Some(lifecycle(dir).unwrap()),
+        census: 0,
+        appears: 1,
+        stopped: Vec::new(),
+    };
+    let mut released = false;
+    let release = |_: &str, _| {
+        released = true;
+        true
+    };
+    let exit = stop_run(&base, &mut units, &mut counting(), release);
+    let ended = (exit, units.stopped.len(), released);
+    assert_eq!(ended, (1, 1, false), "a unit ended ahead of the lock");
+}
+
+/// While a start keeps the lifecycle lock, `stop_run` ends the cycle's unit, and at the end of one window it exits 1
+/// with no release.
+#[test]
+fn stop_beside_a_start_that_keeps_its_lock_ends_the_units_and_releases_nothing() {
+    for live in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        identified(dir);
+        let _start = lifecycle(dir).unwrap();
+        let mut units = Fake {
+            live: Vec::from_iter(live.then(|| UNIT.to_owned())),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let mut released = false;
+        let release = |_: &str, _| {
+            released = true;
+            true
+        };
+        let exit = stop_run(&base, &mut units, &mut stepping(10_000_000), release);
+        assert_eq!(exit, 1, "live {live}");
+        assert_eq!(units.stopped.len(), usize::from(live), "live {live}");
+        assert!(!released, "live {live}");
+    }
+}
+
+/// `Starting` models a start that holds the lifecycle lock until its unit ends. The unit is live from census
+/// `appears` until its stop request.
+struct Starting {
+    held: Option<std::fs::File>,
+    census: u32,
+    appears: u32,
+    stopped: Vec<String>,
+}
+
+impl Units for Starting {
+    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+        self.census += 1;
+        let live = Live {
+            unit: UNIT.to_owned(),
+            state: Some("active".to_owned()),
+        };
+        let shown = self.census >= self.appears && self.stopped.is_empty();
+        Ok(Vec::from_iter(shown.then_some(live)))
+    }
+
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        self.held = None;
+        Ok(Stopped::Ended)
+    }
+}
+
+/// `stop_run` ends a unit that is live or appears while a start holds the lifecycle lock, takes the lock once the
+/// start frees it, and holds it across its release. A unit ended ahead of the lock counts as ended now: the exit is 0
+/// only behind a clean end record. With the lock free, `stop_run` holds it across its release as well.
+#[test]
+fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
+    let rows = [
+        (true, 1, false, 1),
+        (true, 2, false, 1),
+        (true, 1, true, 0),
+        (false, u32::MAX, false, 0),
+    ];
+    for (starting, appears, clean, exit) in rows {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        identified(dir);
+        if clean {
+            started(dir, 1);
+            let open = open_record(&base, 1, &opened(Opened::Warm));
+            state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+            let end = end_record(1, Ended::Clean);
+            state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+        }
+        let mut units = Starting {
+            held: starting.then(|| lifecycle(dir).unwrap()),
+            census: 0,
+            appears,
+            stopped: Vec::new(),
+        };
+        let mut released = Vec::new();
+        let release = |serial: &str, _| {
+            let second = lifecycle(dir).map(drop).map_err(|error| error.kind());
+            released.push((serial.to_owned(), second));
+            true
+        };
+        let row = format!("starting {starting}, appears {appears}, clean {clean}");
+        let got = stop_run(&base, &mut units, &mut counting(), release);
+        assert_eq!(got, exit, "{row}");
+        assert_eq!(units.stopped.len(), usize::from(starting), "{row}");
+        let held = ("vol-held".to_owned(), Err(std::io::ErrorKind::WouldBlock));
+        assert_eq!(released, [held], "{row}: one release under the lock");
+        assert!(lifecycle(dir).is_ok(), "{row}: stop frees the lock");
+    }
+}
+
+/// `shaped` and `patterned` take the bytes of one `snapshot`: behind a change of the workload file, the pattern and
+/// the record's digest are the snapshot's.
+#[test]
+fn the_pattern_and_its_records_digest_come_from_one_snapshot_of_the_workload() {
+    let cell = Cell::new(Opened::Warm);
+    let first = cell.exercise.snapshot().unwrap();
+    let (pattern, _) = cell.exercise.shaped(&first).unwrap();
+    let other = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
+    std::fs::write(&cell.exercise.workload, &other).unwrap();
+    assert_eq!(cell.exercise.shaped(&first).unwrap().0, pattern);
+    assert_ne!(cell.exercise.loaded().unwrap().0, pattern);
+    let (record, standing) = patterned(&cell.exercise, &first).unwrap();
+    assert!(!standing);
+    assert!(record.contains(&super::tools::sha256_of(&first)));
+    assert!(!record.contains(&super::tools::sha256_of(other.as_bytes())));
+}
+
+/// While another thread swaps the workload file between two workloads, each `filled` publishes a pattern record
+/// whose digest is of the workload its pattern came from.
+#[test]
+fn fill_beside_a_changing_workload_file_records_the_digest_of_the_workload_it_parsed() {
+    let first = include_str!("fixtures/workload.json").to_owned();
+    let second = first.replace("[1, 3]", "[3, 1]");
+    let cell = Cell::new(Opened::Warm);
+    let path = cell.exercise.workload.clone();
+    let root = path.parent().unwrap().to_owned();
+    let pattern_of = |text: &str| {
+        let mut exercise = cell.exercise.clone();
+        exercise.workload = root.join("probe.json");
+        std::fs::write(&exercise.workload, text).unwrap();
+        exercise.loaded().unwrap().0
+    };
+    let patterns = (pattern_of(&first), pattern_of(&second));
+    assert_ne!(patterns.0, patterns.1);
+    let digest = super::tools::sha256_of(first.as_bytes());
+    let done = Arc::new(AtomicBool::new(false));
+    let swapper = {
+        let (done, held) = (done.clone(), root.join("swap.json"));
+        std::thread::spawn(move || {
+            let mut turn = false;
+            while !done.load(Ordering::Relaxed) {
+                turn = !turn;
+                std::fs::write(&held, if turn { &first } else { &second }).unwrap();
+                std::fs::rename(&held, &path).unwrap();
+            }
+        })
+    };
+    let (mut compared, mut mismatched) = (0, 0);
+    for _ in 0..300 {
+        let _ = std::fs::remove_file(cell.dir().join("cell-pattern"));
+        let _ = std::fs::remove_file(cell.dir().join(LEDGER));
+        let mut mem = Mem {
+            granted: 0,
+            ..Mem::new()
+        };
+        let mut parsed = None;
+        filled(
+            &cell.exercise,
+            |_: &Exercise, pattern: &Pattern, _: &Opening| {
+                parsed = Some(pattern.clone());
+                Ok::<_, String>(&mut mem)
+            },
+        );
+        let record = state::read(cell.dir(), "cell-pattern").unwrap();
+        if let (Some(pattern), Some(record)) = (parsed, record) {
+            compared += 1;
+            mismatched += u32::from((pattern == patterns.0) != record.contains(&digest));
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    swapper.join().unwrap();
+    assert_eq!((compared, mismatched), (300, 0));
 }
 
 #[test]
@@ -536,6 +859,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             .header()
     };
     Book::create(&state, &header).unwrap();
+    drop(lifecycle(&state).unwrap());
     let refused = |state: &Path, caller, why: &str, rows: &str| {
         let before = tree(root);
         let base = super::exercise_tests::base(state);
@@ -867,7 +1191,7 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
         asked = Some(limit);
         true
     };
-    let stopped = stopped(&base, &mut units, &mut clock, release);
+    let stopped = stopped(&base, &mut units, (&mut clock, false), release);
     assert!(stopped.is_err_and(|why| why.contains("past the limit")));
     assert_eq!(asked, Some(180_000_000));
 }
@@ -1001,7 +1325,7 @@ fn stopped_behind(
             &mut out,
         )
     };
-    let exit = stopped(&base, &mut units, &mut clock, release);
+    let exit = stopped(&base, &mut units, (&mut clock, false), release);
     (settle, exit, String::from_utf8(out).unwrap())
 }
 
@@ -1556,7 +1880,7 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
         .unwrap();
     assert_eq!(ledger.lines.len(), pattern().acts().len());
     assert_eq!(
-        patterned(&cell.exercise).map(|(_, standing)| standing),
+        patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).map(|(_, standing)| standing),
         Ok(true)
     );
     for (seen, source, first_hit_ms) in [
