@@ -98,9 +98,6 @@ impl<'a> Sim<'a> {
         };
         let facts = facts_for(capacity, BUFFER_BYTES);
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
-        if let Some(reach) = &self.reach {
-            control.state_single_reach(reach.pair, reach.reach);
-        }
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
             control.set_quiesce(mode);
@@ -207,6 +204,9 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
+        if let (Some(reach), Some(control)) = (&self.reach, &self.control) {
+            control.state_single_reach(reach.pair, reach.reach);
+        }
         let attached = Volume::attach(
             storage,
             self.arena,

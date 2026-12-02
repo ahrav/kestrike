@@ -3603,3 +3603,27 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
         let _ = clean_stop(&mut rig, tenure);
     }
 }
+
+#[test]
+fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let state = setup.state.clone();
+    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    clean_stop(&mut rig, tenure).unwrap();
+    assert_eq!(zero(&mut rig, scratch.path(), &shape()), Ok(()));
+    std::fs::remove_dir_all(state.join(crate::soak::STORE_DIR)).unwrap();
+    let storages = Storages::default();
+    let (second, tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(
+        (second.open, second.reason_code.as_str()),
+        (Opened::Cold, "Open"),
+        "{second:?}"
+    );
+    clean_stop(&mut rig, tenure).unwrap();
+}
