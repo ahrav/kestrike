@@ -293,28 +293,39 @@ pub fn directory(path: &Path, mode: u32) {
     }
 }
 
+/// `probe` is [`probe_to`] with an empty remote name. With that name and an empty list of ref lines the
+/// tool judges the scratch directory, reads standard input and exits before its first Git command, so
+/// the run is the same in a checkout and in a directory outside a repository.
+pub fn probe(root: &Path) -> Run {
+    probe_to(root, "")
+}
+
+/// `probe_to` starts the built tool for a push to `remote` with an empty list of ref lines and returns
+/// the tool's run. The tool's working directory, its `TMPDIR` and its whole `PATH` are one new, empty
+/// directory below `root`. If the tool starts `git`, the lookup searches that directory alone and fails.
+pub fn probe_to(root: &Path, remote: &str) -> Run {
+    let probe = fresh(root, "scratch-root-");
+    let mut tool = Command::new(BINARY);
+    tool.arg(&probe)
+        .args(["pre-push-checks", remote, "url"])
+        .env("TMPDIR", &probe)
+        .env("PATH", &probe)
+        .current_dir(&probe);
+    let ran = finished(spawn_with_input(&mut tool, ""));
+    fs::remove_dir_all(&probe).expect("the probe's directory is removed");
+    ran
+}
+
 /// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
 /// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
 /// with a message that includes the matching line.
 pub fn scratch_root() -> &'static Path {
     static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let root = crate::scratch_support::scratch_root();
     CHECKED.get_or_init(|| {
-        directory(root, 0o755);
-        let probe = fresh(root, "scratch-root-");
-        let ran = Command::new(BINARY)
-            .arg(&probe)
-            .args(["pre-push-checks", "origin", "url"])
-            .env("TMPDIR", &probe)
-            .current_dir(&probe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .expect("the tool starts");
-        fs::remove_dir_all(&probe).expect("the probe's directory is removed");
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        let refusal = stderr
+        let ran = probe(root);
+        let refusal = ran
+            .stderr
             .lines()
             .find(|line| line.starts_with("pre-push: the scratch directory "));
         if let Some(refusal) = refusal {
