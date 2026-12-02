@@ -178,7 +178,10 @@ mod reach_tests {
         let cap = disk.geometry().capacity - IO_UNIT as u64;
         let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
         assert!(capped.single_reach().is_none());
-        control.state_single_reach(gate_fixture::own());
+        control.state_single_reach(
+            gate_fixture::own(),
+            crate::failover::records::Reach::Instance,
+        );
         let reach = capped.single_reach().map(|reach| reach.own());
         assert_eq!(reach, Some(gate_fixture::own()));
     }

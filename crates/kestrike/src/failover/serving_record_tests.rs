@@ -23,7 +23,7 @@ fn bounds() -> Bounds {
 
 fn record() -> Fenced {
     let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach(own());
+    control.state_single_reach(own(), crate::failover::records::Reach::Instance);
     let reach = disk
         .single_reach()
         .expect("premise: the disk states single reach");
