@@ -2224,3 +2224,60 @@ fn a_version_filled_ahead_of_the_last_invalidation_stays_covered_after_a_refill(
         "a second invalidation covers the fill between the two"
     );
 }
+
+#[test]
+fn the_checker_reads_a_pattern_at_the_key_bound_as_far_as_its_ledgers_lines() {
+    let most = 1u64 << 24;
+    let pattern = Pattern::new(SEED, most, classes(), &[1, 3]).unwrap();
+    let header = Header::new("made-run-1", 4, SEED, most);
+    let filled = |keys: std::ops::Range<u64>, version, session| {
+        let mut ledger = Ledger::parse(&format!("{}\n", serde_json::json!(header)), None).unwrap();
+        ledger.lines = (keys.enumerate())
+            .map(|(seq, key)| Line {
+                seq: seq as u64,
+                op: Op::Fill,
+                key,
+                version,
+                session,
+            })
+            .collect();
+        ledger
+    };
+    let mut ledger = filled(0..3, 1, session(3, 2));
+    assert!(follows(&pattern, &ledger));
+    assert_eq!(unjudged(&pattern, &ledger), Some(3));
+    ledger.lines.push(Line {
+        seq: 3,
+        ..ledger.lines[1]
+    });
+    assert!(follows(&pattern, &ledger), "a refill behind three fills");
+    assert_eq!(unjudged(&pattern, &ledger), Some(3));
+
+    let based = pattern.clone().starting_at(2).unwrap();
+    let own = filled(0..2, 2, session(3, 6));
+    let (cold, warm) = (
+        opening(Opened::Cold, session(3, 2)),
+        opening(Opened::Warm, session(3, 6)),
+    );
+    let case = Case {
+        pattern: &based,
+        ledger: &own,
+        open: &warm,
+        clean: false,
+        answers: &[],
+        event: Event::Successor,
+        peer: beside(&cold, &ledger),
+        boundary: Some(observed(&ledger)),
+    };
+    assert_eq!(case.history(), Ok(()));
+    let off = filled(1..3, 2, session(3, 6));
+    let strayed = Case {
+        ledger: &off,
+        ..case
+    };
+    assert!(strayed.history().is_err(), "the first line is of key 1");
+    assert!(
+        !include_str!("rules.rs").contains("acts()"),
+        "the rules read a pattern's acts through `Pattern::steps`"
+    );
+}
