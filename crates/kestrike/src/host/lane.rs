@@ -185,8 +185,9 @@ pub enum Done {
     Page {
         reply: PageReply,
     },
-    /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes,
-    /// `None` when the step's one try of the capture mutex failed and it sampled none.
+    /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
+    /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
+    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
