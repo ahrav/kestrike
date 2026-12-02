@@ -83,8 +83,15 @@ pub(crate) fn ruled(base: &Base, owner: u32, (euid, host): (u32, &Host)) -> Resu
 
 /// `stated` requires the command to run as root in the host's PID namespace.
 pub(crate) fn stated(var: Var<'_>) -> Result<Exercise, String> {
+    stated_as(var, (0, (own_euid(), &Host::system())))
+}
+
+pub(crate) fn stated_as(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+) -> Result<Exercise, String> {
     let exercise = Exercise::read(var)?;
-    ruled(&exercise.base, 0, (own_euid(), &Host::system()))?;
+    ruled(&exercise.base, owner, caller)?;
     Ok(exercise)
 }
 

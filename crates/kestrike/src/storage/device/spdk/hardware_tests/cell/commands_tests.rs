@@ -13,8 +13,8 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
     custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
     outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
-    ruled, ruled_by, settle_of, settle_step, settled_by, stated, stop_as, stop_run, stopped, taken,
-    unit_env, within_state, yielded,
+    ruled, ruled_by, settle_of, settle_step, settled_by, stated, stated_as, stop_as, stop_run,
+    stopped, taken, unit_env, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -414,10 +414,23 @@ fn stop_by_a_caller_that_is_not_root_or_outside_the_host_s_pid_namespace_exits_2
         (2, 0, false),
         "another PID namespace"
     );
-    if host.in_initial_pid_namespace().is_ok_and(|own| own) {
-        let (_, calls, released) = stopped_as((0, &host));
-        assert!(calls > 0 && released, "root in the host's PID namespace");
+    assert_eq!(
+        host.in_initial_pid_namespace().ok(),
+        Some(true),
+        "the cases run in the host's PID namespace"
+    );
+    let (_, calls, released) = stopped_as((0, &host));
+    assert!(calls > 0 && released, "root in the host's PID namespace");
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let vars = vars(&state);
+    let var = |name: &str| vars.get(name).cloned();
+    for caller in [(1000, &host), (0, &foreign)] {
+        let read = stated_as(&var, (euid(), caller)).map(drop);
+        assert_eq!(read, Err(refused.to_owned()), "owner, fill and check");
     }
+    assert!(stated_as(&var, (euid(), (0, &host))).is_ok());
 }
 
 fn started(dir: &std::path::Path, ordinal: u64) {
