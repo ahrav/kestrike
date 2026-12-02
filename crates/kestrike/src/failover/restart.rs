@@ -706,9 +706,10 @@ impl Restart<'_> {
         let recorded: Vec<Pair> = volume.admitted(report.entries).copied().collect();
         let fenced = Fenced::restarted(&report, own, &recorded, &self.bounds)
             .expect("admit accepted Report #2 under these admitted pairs");
-        // The self preempt names only the own key, and the bump changed `E` alone, so the step-1 read still names the
-        // shard, generation, pages and manifest. The arm's preempt named another host's key, and a takeover may have
-        // moved the record after the reread before it, so the arm reads the record again and fences from that read.
+        // The self preempt names only the own key, and the bump changed `E` alone, so the record the bump committed
+        // names the step-1 read's shard, generation, pages and manifest. The arm's preempt named another host's key,
+        // and a takeover can move the record between the earlier reread and the arm's preempt, so the arm rereads the
+        // record and fences from that read.
         let reread = arm;
         #[cfg(test)]
         let reread = reread && !tests::planted(tests::Plant::NoFinalReread);
