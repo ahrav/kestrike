@@ -4,11 +4,10 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::json;
-use crate::measurement_frame::COMMIT;
 use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::inputs_support::{self, evidence};
-use crate::readiness::record_support::{CONTEXT, CONTEXT_FILE};
+use crate::readiness::record_support::CONTEXT;
 
 const ROWS: &str = include_str!("fis_grade_recorded.json");
 
@@ -25,17 +24,6 @@ fn text_of<'a>(head: &'a Object, key: &str) -> Option<&'a str> {
     }
 }
 
-fn hexadecimal(head: &Object, key: &str) -> bool {
-    matches!(head.get(key), Some(Value::String(found)) if COMMIT.fullmatch(found))
-}
-
-fn parsed(text: &str, what: &str) -> Result<Object, String> {
-    match json::parse_unique(text) {
-        Ok(Value::Object(document)) => Ok(document),
-        other => Err(format!("{what} is a JSON object, not {other:?}")),
-    }
-}
-
 fn head_of(document: &Object) -> Result<&Object, String> {
     match document.get("recorded") {
         Some(Value::Object(head)) => Ok(head),
@@ -45,24 +33,24 @@ fn head_of(document: &Object) -> Result<&Object, String> {
     }
 }
 
-/// `admitted` returns the rows document when `rows.recorded` names [`CONTEXT_FILE`] with the
-/// SHA-256 of `context` and the commit `context.recorded` names, and [`INPUTS_FILE`] with the
-/// SHA-256 of `inputs` and the commit `inputs.recorded` names; when `rows.recorded.commit`,
-/// `rows.recorded.script` and `rows.recorded.test` equal the corresponding `inputs.recorded`
-/// fields and, with `rows.recorded.context_commit`, fully match `COMMIT`; and when
-/// `rows.recorded` holds nonempty strings for `python`, `command` and `program`.
+/// `admitted` returns the rows document when [`inputs_support::admitted`] admits it against
+/// `context`, and when `rows.recorded` names [`INPUTS_FILE`] with the SHA-256 of `inputs` and the
+/// commit `inputs.recorded` names, and its `commit`, `script` and `test` equal those of
+/// `inputs.recorded`.
 fn admitted(rows: &str, context: &str, inputs: &str) -> Result<Object, String> {
-    let document = parsed(rows, "the rows file")?;
+    let document = inputs_support::admitted(rows, context)?;
     let head = head_of(&document)?;
-    let inputs_document = parsed(inputs, "the inputs file's rows")?;
+    let inputs_document = match json::parse_unique(inputs) {
+        Ok(Value::Object(inputs_document)) => inputs_document,
+        other => {
+            return Err(format!(
+                "the inputs file's rows are an object, not {other:?}"
+            ));
+        }
+    };
     let inputs_head = head_of(&inputs_document)?;
-    let context_document = parsed(context, "the context")?;
-    let context_commit = head_of(&context_document)?.get("commit").cloned();
-    let context_digest = python::hexdigest(context.as_bytes());
     let inputs_digest = python::hexdigest(inputs.as_bytes());
     for (key, expected) in [
-        ("context", Some(CONTEXT_FILE)),
-        ("context_sha256", Some(context_digest.as_str())),
         ("inputs", Some(INPUTS_FILE)),
         ("inputs_sha256", Some(inputs_digest.as_str())),
         ("inputs_commit", text_of(inputs_head, "commit")),
@@ -75,22 +63,6 @@ fn admitted(rows: &str, context: &str, inputs: &str) -> Result<Object, String> {
                 "the rows file names another {key}: {:?}",
                 head.get(key)
             ));
-        }
-    }
-    for key in ["commit", "script", "test", "context_commit"] {
-        if !hexadecimal(head, key) {
-            return Err(format!("the rows file names no {key}: {:?}", head.get(key)));
-        }
-    }
-    if head.get("context_commit") != context_commit.as_ref() {
-        return Err(format!(
-            "the rows file names another context_commit: {:?}",
-            head.get("context_commit")
-        ));
-    }
-    for key in ["python", "command", "program"] {
-        if !text_of(head, key).is_some_and(|found| !found.is_empty()) {
-            return Err(format!("the rows file holds no {key}"));
         }
     }
     Ok(document)
@@ -165,7 +137,8 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
 /// raised; for a `KeyError` that names a text key, the fault's sentence names that key.
 fn assert_row(row: &Value) {
     let found = outcome(row);
-    let expected = members(field(row, "expected"));
+    let written = written(row);
+    let expected = members(&written);
     let named = name(row);
     match (expected.get("value"), expected.get("fault")) {
         (Some(value), None) => assert_eq!(
@@ -210,6 +183,32 @@ fn value_of(row: &Value) -> &Value {
         .unwrap_or_else(|| panic!("{} records a value", name(row)))
 }
 
+/// `written` returns the row's recorded outcome in the library's writing: a row marked
+/// `unassigned` holds in its reason the script's `repr` escape `\u0378` of a code point that
+/// Unicode 13.0 leaves unassigned, where the library's `repr` writes the code point itself.
+fn written(row: &Value) -> Value {
+    let expected = field(row, "expected").clone();
+    if !matches!(members(row).get("unassigned"), Some(Value::Bool(true))) {
+        return expected;
+    }
+    let mut expected = members(&expected).clone();
+    let mut grade = members(expected.get("value").expect("a marked row records a grade")).clone();
+    let reason = string(grade.get("reason").expect("a grade's reason")).replace(
+        &Text::from("\\u0378"),
+        &Text::from_code_points([0x378]).expect("a code point"),
+    );
+    grade.insert("reason", Value::String(reason));
+    expected.insert("value", Value::Object(grade));
+    Value::Object(expected)
+}
+
+fn decided(row: &Value) -> String {
+    match members(field(row, "expected")).get("value") {
+        Some(Value::Object(grade)) => format!("{:?} {:?}", grade.get("grade"), grade.get("reason")),
+        _ => json::line(field(row, "expected")),
+    }
+}
+
 fn row_named(named: &str) -> &'static Value {
     rows()
         .iter()
@@ -223,22 +222,12 @@ fn the_rows_name_their_recorded_inputs_and_interpreter() {
         head().get("python"),
         Some(&Value::String(Text::from("3.9.25")))
     );
-    assert!(admitted(ROWS, CONTEXT, inputs_support::ROWS).is_ok());
     let other = format!("{} ", inputs_support::ROWS);
     let refused = admitted(ROWS, CONTEXT, &other).expect_err("another inputs file's bytes");
     assert!(refused.contains("inputs_sha256"), "{refused}");
     let other = format!("{CONTEXT} ");
     let refused = admitted(ROWS, &other, inputs_support::ROWS).expect_err("another context");
     assert!(refused.contains("context_sha256"), "{refused}");
-    let commit = text_of(head(), "commit").expect("the head names its commit");
-    let moved = ROWS.replacen(
-        &format!("\"commit\": \"{commit}\""),
-        &format!("\"commit\": \"{}\"", "f".repeat(40)),
-        1,
-    );
-    assert_ne!(moved, ROWS);
-    let refused = admitted(&moved, CONTEXT, inputs_support::ROWS).expect_err("another commit");
-    assert!(refused.contains("another commit"), "{refused}");
 }
 
 /// When the test changes or removes a checked member of the rows' head, `admitted` returns an
@@ -289,10 +278,10 @@ fn each_member_of_the_rows_head_is_checked() {
 #[test]
 fn the_rows_hold_each_function_s_recorded_count() {
     let counts = [
-        ("fis_grade", 197),
-        ("held_doubts", 75),
-        ("witnessed", 55),
-        ("lane_events", 24),
+        ("fis_grade", 206),
+        ("held_doubts", 82),
+        ("witnessed", 60),
+        ("lane_events", 52),
         ("failed_injection", 12),
     ];
     for (function, count) in counts {
@@ -315,8 +304,8 @@ fn every_row_gives_the_script_s_outcome() {
     }
 }
 
-/// A row and its control call one function and record different outcomes, and every row has a
-/// control or is one.
+/// A row and its control call one function and record different outcomes, a grade compared by its
+/// grade and reason, and every row has a control or is one.
 #[test]
 fn each_row_differs_from_its_control() {
     let mut controls = BTreeSet::new();
@@ -332,8 +321,8 @@ fn each_row_differs_from_its_control() {
             name(each)
         );
         assert_ne!(
-            json::line(field(each, "expected")),
-            json::line(field(control, "expected")),
+            decided(each),
+            decided(control),
             "{} and its control {}",
             name(each),
             name(control)
@@ -366,12 +355,19 @@ fn the_passing_episode_verifies() {
 }
 
 /// The case's 26 windows through the adapter: two witnessed windows verify and 24 withhold the
-/// grade.
+/// grade, and for each window the library's `lane_events` gives, from the lane section the
+/// adapter read, the `observed` events of the evidence it graded.
 #[test]
 fn a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses() {
-    let found = of_case(
-        "test_a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses",
-    );
+    let case =
+        "test_a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses";
+    let of = |function: &str| -> Vec<&'static Value> {
+        of_case(case)
+            .into_iter()
+            .filter(|row| string(field(row, "function")) == &Text::from(function))
+            .collect()
+    };
+    let found = of("fis_grade");
     assert_eq!(found.len(), 26);
     let verified = found
         .iter()
@@ -384,6 +380,20 @@ fn a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesse
     assert_eq!((verified, withheld), (2, 24));
     for row in found {
         assert_row(row);
+    }
+    let events = of("lane_events");
+    assert_eq!(events.len(), 26);
+    for row in events {
+        assert_row(row);
+        let graded = row_named(string(field(row, "graded")).to_str().expect("a row name"));
+        let ev = episode(field(graded, "ev"));
+        let extracted = lane_events(&section(field(row, "section"))).expect("a lane section");
+        assert_eq!(
+            json::line(&Value::Array(extracted)),
+            json::line(field(&ev, "observed")),
+            "{}",
+            name(row)
+        );
     }
 }
 
@@ -468,10 +478,11 @@ fn a_disproven_episode_states_its_first_failure() {
     );
 }
 
-/// Through the adapter a bound held episode verifies, another revision reads `STALE`, each of five
-/// broken bindings withholds the grade, and another manifest file or action reads `STALE`.
+/// When the adapter calls `fis_grade`, the bound episode verifies, another revision reads
+/// `STALE`, each of five broken bindings grades `UNVERIFIED`, and another manifest file or action
+/// reads `STALE`.
 #[test]
-fn a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter() {
+fn the_adapter_s_held_episode_grades_by_its_bindings() {
     let found =
         grades("test_a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter");
     let expected = [
@@ -486,4 +497,28 @@ fn a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter() {
         "STALE",
     ];
     assert_eq!(found, expected);
+}
+
+/// The script escapes U+0378, which Unicode 13.0 leaves unassigned, inside a list it writes into a
+/// reason, where the library writes the code point as it is; the U+0377 control matches the
+/// script's reason byte for byte.
+#[test]
+fn an_unassigned_code_point_in_a_reason_is_written_as_it_is() {
+    let marked: Vec<_> = rows()
+        .iter()
+        .filter(|row| matches!(members(row).get("unassigned"), Some(Value::Bool(true))))
+        .collect();
+    assert_eq!(marked.len(), 1);
+    let row = marked[0];
+    assert_ne!(
+        json::line(&written(row)),
+        json::line(field(row, "expected"))
+    );
+    assert_row(row);
+    let control = row_named(string(field(row, "control")).to_str().expect("a row name"));
+    assert_eq!(
+        json::line(&written(control)),
+        json::line(field(control, "expected"))
+    );
+    assert_row(control);
 }

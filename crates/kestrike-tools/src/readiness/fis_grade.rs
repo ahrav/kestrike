@@ -17,6 +17,8 @@ const SECTION: &str = "the episode's section";
 
 const EVENT: &str = "an observed event";
 
+const LANE: &str = "the lane receipt's section";
+
 const EVIDENCE: &str = "the fault-injection evidence";
 
 const IDENTITY: &str = "the episode's identity";
@@ -60,16 +62,18 @@ pub fn failed_injection(section: &Value) -> Result<bool, Refusal> {
 }
 
 /// `lane_events` returns, in order, each member of each case's `observed` that is an object whose
-/// `kind` is `observed`. Where `cases` is no array it gives none, and a case that is no object, or
-/// whose `observed` is no array, gives none.
+/// `kind` is `observed`. `section` is the lane receipt's section that holds `cases`. Where `cases`
+/// is no array it gives none, and a case that is no object, or whose `observed` is no array, gives
+/// none.
 ///
 /// # Errors
 ///
 /// A fault for a section that is no object.
 pub fn lane_events(section: &Value) -> Result<Vec<Value>, Refusal> {
-    let Value::Array(cases) = got(object(section, SECTION)?, "cases") else {
+    let Value::Array(cases) = got(object(section, LANE)?, "cases") else {
         return Ok(Vec::new());
     };
+    let kind = Value::String(Text::from("observed"));
     Ok(cases
         .iter()
         .filter_map(|case| match case {
@@ -82,17 +86,20 @@ pub fn lane_events(section: &Value) -> Result<Vec<Value>, Refusal> {
         })
         .flatten()
         .filter(
-            |event| matches!(event, Value::Object(event) if reads(got(event, "kind"), "observed")),
+            |event| matches!(event, Value::Object(event) if python::equal(got(event, "kind"), &kind)),
         )
         .cloned()
         .collect())
 }
 
 /// `witnessed` reads `start_ordinal` and `end_ordinal` from an `effect_window` object and uses
-/// null for both marks otherwise. It returns `false` when no `timeout` is past the start mark.
-/// Otherwise it returns `true` when the end mark exceeds the least such timeout ordinal and a
-/// `restored` is past the end mark, or when `stop_under_fault` exceeds that ordinal and equals
-/// the ordinal of a `stop` past the start mark.
+/// null for both marks otherwise. An event stands past a mark where its `after` holds that mark
+/// under [`ROLE`], the controller's latest mark when the lane appended the event; the event's
+/// ordinal, the mark and the held mark must each satisfy `ordinal`, and the event's ordinal may be
+/// less than, equal to or greater than the mark. `witnessed` returns `false` when no `timeout` is
+/// past the start mark. Otherwise it returns `true` when the end mark exceeds the least such
+/// timeout ordinal and a `restored` is past the end mark, or when `stop_under_fault` exceeds that
+/// ordinal and equals the ordinal of a `stop` past the start mark.
 ///
 /// # Errors
 ///
@@ -123,9 +130,10 @@ fn past<'a>(events: &[&'a Object], name: &str, mark: &Value) -> Vec<&'a Integer>
     let Some(mark) = ordinal(mark) else {
         return Vec::new();
     };
+    let name = Value::String(Text::from(name));
     events
         .iter()
-        .filter(|event| reads(got(event, "name"), name))
+        .filter(|event| python::equal(got(event, "name"), &name))
         .filter_map(|event| {
             let found = ordinal(got(event, "ordinal"))?;
             let Value::Object(after) = got(event, "after") else {
@@ -143,6 +151,7 @@ fn past<'a>(events: &[&'a Object], name: &str, mark: &Value) -> Vec<&'a Integer>
 /// `ev.lane_manifest`; a `lane_receipt_sha256` that differs from `ev.identity.lane_sha256`; and a
 /// `profile_sha256` or `fis_profiles_sha256` that differs from the same field of `ev`. Each
 /// digest comparison uses [`python::equal`]. `held_doubts` reads missing section members as null.
+/// `section` and `ev` nest within [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -157,9 +166,20 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
     if !matches!(got(fields, "release_proof"), Value::Bool(true)) {
         doubts.push(Text::from("records no release proof"));
     }
-    let observed = python::iterated(subscript(ev, "observed", EVIDENCE)?)
-        .ok_or_else(|| Refusal::fault(Text::from("the evidence's observed events are no list")))?;
-    if !witnessed(section, &observed)? {
+    let observed = match subscript(ev, "observed", EVIDENCE)? {
+        Value::Array(events) => events.as_slice(),
+        Value::String(text) if text.is_empty() => &[],
+        Value::Object(members) if members.is_empty() => &[],
+        Value::String(_) | Value::Object(_) => {
+            return Err(Refusal::fault(text!(EVENT, " is no object")));
+        }
+        _ => {
+            return Err(Refusal::fault(Text::from(
+                "the evidence's observed events are no list",
+            )));
+        }
+    };
+    if !witnessed(section, observed)? {
         doubts.push(Text::from(
             "names a fault window its lane receipt's observed events do not witness",
         ));
@@ -199,8 +219,8 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
             "names no SHA-256 of the pinned fault-injection manifest file",
         ),
     ];
-    for (key, bound, doubt) in bindings {
-        if !python::equal(got(fields, key), bound) {
+    for (key, pinned, doubt) in bindings {
+        if !python::equal(got(fields, key), pinned) {
             doubts.push(Text::from(doubt));
         }
     }
@@ -232,11 +252,10 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
 /// lacks it, or truthy reasons are a number, a boolean or an object; and when rule 8 reads a
 /// verdict that is an array or an object.
 pub fn fis_grade(ev: Option<&Value>, revision: &Text) -> Result<Object, Refusal> {
-    let ev = match (unusable(ev, Text::from(ABSENT))?, ev) {
-        (Some(stopped), _) => return Ok(stopped),
-        (None, Some(ev)) => ev,
-        (None, None) => return Err(Refusal::fault(Text::from(ABSENT))),
-    };
+    if let Some(stopped) = unusable(ev, Text::from(ABSENT))? {
+        return Ok(stopped);
+    }
+    let ev = ev.unwrap_or(&Value::Null);
     let section = subscript(ev, "episode", EVIDENCE)?;
     let identity = subscript(ev, "identity", EVIDENCE)?;
     let status = subscript(section, "status", SECTION)?;
@@ -342,13 +361,16 @@ fn joined(value: &Value) -> Result<Text, Refusal> {
 /// `first` returns the first member of a true `reasons`: an array's first element or a text's
 /// first code point.
 fn first(reasons: &Value) -> Result<Value, Refusal> {
-    match reasons {
-        Value::Array(_) | Value::String(_) => {
-            python::iterated(reasons).and_then(|members| members.first().cloned())
-        }
+    let found = match reasons {
+        Value::Array(items) => items.first().cloned(),
+        Value::String(text) => text
+            .code_points()
+            .next()
+            .and_then(|code| Text::from_code_points([code]))
+            .map(Value::String),
         _ => None,
-    }
-    .ok_or_else(|| Refusal::fault(Text::from("the evidence's reasons hold no first member")))
+    };
+    found.ok_or_else(|| Refusal::fault(Text::from("the evidence's reasons hold no first member")))
 }
 
 #[cfg(test)]
