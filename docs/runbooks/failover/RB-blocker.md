@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -980,8 +980,10 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   covers a later tenure, and also a record of the same generation, owner and attempt whose label or binding
   changed, which is no later tenure. A coverage refusal on a newer fence of an activated session ends `Deposed`
   too ([a coverage fencing refusal](#a-coverage-fencing-refusal)). Read the shard record before standing down.
-  Where it names another owner, another active volume, a later generation or a later attempt, a later tenure
-  exists and there is nothing to do. Where it still names this host, this volume and the refused attempt, the
+  Where it names another owner, a later generation or a later attempt, a later tenure exists: confirm on a
+  later report that the owner the record names reads `serving`, and stand down. Where it names another active
+  volume, this host's volume is no longer the shard's, and the next incarnation reads `Retired` and parks with
+  `entries.ended` `retired`. Where it still names this host, this volume and the refused attempt, the
   next incarnation runs the same-host restart at that `E`: return to step 2 on the next report, and escalate to
   `{escalation_owner}` with the record and the entry where that owner does not reach `serving`.
 - `records`, `fresh`, `restart` and an unreadable host-local record (`local`) end it `Rerun::Records`, and the
@@ -992,15 +994,25 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   `suffix-only`, `origin`, every other host-local refusal (`local`), `enroll-refused`, `persist` on a retained
   refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's read of the shard record behind a
   confirming write that was refused or whose reply was lost did not judge the record
-  (`SingleReachCheck::Reread`; a `confirm` that reruns reads `entries.ended` `rerun`), `driver` where this build
-  attaches no device of the mapped kind (`SingleReachCheck::Unsupplied`, refused before any store write) or where
+  (`SingleReachCheck::Reread`; a `confirm` that reruns reads `entries.ended` `rerun`), `driver` where
   the fresh acquisition's admission refused the SPDK configuration before its bump (`SpdkAttachError::Config`),
   and a coverage refusal of the classes that [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No
   retirement request stands behind a park: escalate to `{escalation_owner}` with the entry and the shard record. A parked `confirm` reads one of two store classes.
   With a read failure (`unavailable`, for example) the record is unread. With `successor` the read succeeded and
   found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
   Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
-  it names a checkpoint or journal ancestry, since the same-host restart loads a checkpoint the record names.
+  it names a checkpoint or journal ancestry. The same-host restart loads a checkpoint the record names only
+  where its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
+  above zero, and a slot and a unit count inside the volume record's layout. The fresh acquisition reads the
+  record once with no retry, so one failed read (`unavailable`) on an otherwise healthy store parks the first
+  acquisition, and that class leaves the store client usable: the park then holds until a stop or a changed
+  role. To end it, read the shard record, and where it is as the acquisition's bump left it, stop the owner
+  process under the approvals of [step T2](#step-t2-stop-the-stalled-owner-process); its next start runs the
+  single-reach restart. A `coverage` park that a single-reach sequence took in its record step, before any
+  device call, names no malformed page: the shard record's `page_cap` is below the encoded empty page
+  (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped kind this build
+  attaches no device of refuses where the fencer is built, before any sequence runs, and no composition
+  publishes an entry for it at this head.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
   ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
   single-reach restart at epoch 1 and takes the name as its warm source, with no operator's act; its warm load
