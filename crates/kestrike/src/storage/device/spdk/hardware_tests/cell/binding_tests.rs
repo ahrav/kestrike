@@ -1607,11 +1607,19 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         format!("{format_3}nvme.serial={SERIAL}\n"),
         format_3.replace("nvme.capacity=68719476736\n", ""),
         format_3.replace("vol-0123456789abcdef0", "vol-x"),
+        format!("{format_3}eni.id=eni-0123456789abcdef0\n"),
+        format_3.replace("nvme.nsid=1", "nvme.nsid=one"),
+        format_3.replace("nvme.bdf=0000:00:1f.0", "nvme.bdf=0000:00:1F.0"),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver="),
+        format_3.replace("instance=i-0123456789abcdef0\n", ""),
+        format_3.replace("nvme.capacity=68719476736", "nvme.capacity=68719476736=0"),
     ];
     for text in broken {
         std::fs::write(&path, &text).unwrap();
         assert!(read().is_err(), "{text}");
     }
+    Record::sample().with_eni().write(state);
+    assert!(read().is_err(), "a record with a volume and an ENI");
     Record::sample().with_eni().without_volume().write(state);
     assert!(read().is_err(), "a record with no volume");
     std::fs::remove_file(&path).unwrap();
