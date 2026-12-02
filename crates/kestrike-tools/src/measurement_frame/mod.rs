@@ -8,6 +8,7 @@ mod cell;
 mod check;
 pub(crate) mod child;
 mod columns;
+mod command;
 mod comparison;
 mod controls;
 mod declarations;
@@ -69,6 +70,7 @@ pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registrat
 pub use cell::{Summarized, judge_cell, platform_problem};
 pub use check::check;
 pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
+pub use command::{checkout_sources, run};
 pub use comparison::check_comparison;
 pub use declarations::python_declarations;
 pub use floors::floor_kind;
