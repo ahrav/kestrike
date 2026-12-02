@@ -28,6 +28,7 @@ const OPEN: &str =
     "net::serving_tests::a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end";
 const PENDING: &str = "net::serving_tests::a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_return";
 const UNBLOCK_REFUSED: &str = "net::serving_tests::a_refused_unblock_returns_its_errno_restores_the_inherited_action_and_releases_sigterm";
+const ORDER: &str = "net::serving_tests::a_guard_s_end_restores_the_action_with_sigterm_blocked_again_and_ownership_held";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -469,6 +470,7 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
             "the refused install left the thread's mask as it was"
         );
         assert_eq!(sigterm_action(), inherited);
+        mask_one(libc::SIG_UNBLOCK, libc::SIGTERM);
         let later = Serving::try_installed().expect("the refused install released SIGTERM");
         let held = sigterm_action();
         assert_ne!(held.0, inherited.0, "the later install holds SIGTERM");
@@ -493,6 +495,17 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
             "the later guard's end left the thread's mask as the thread set it"
         );
         assert_eq!(sigterm_action(), inherited);
+        answered(libc::SYS_rt_sigaction, libc::SIGTERM, REFUSED_EPERM);
+        let refused = Serving::try_installed().map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EPERM))
+        );
+        assert_eq!(
+            thread_mask(),
+            blocked,
+            "a sigaction refused under a blocked SIGTERM left the thread's mask as it was"
+        );
     });
 }
 
@@ -581,17 +594,23 @@ fn a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end() {
         let inherited = sigterm_action();
         mask_one(libc::SIG_UNBLOCK, libc::SIGTERM);
         mask_one(libc::SIG_BLOCK, libc::SIGUSR1);
+        mask_one(libc::SIG_UNBLOCK, libc::SIGUSR2);
         let before = thread_mask();
+        assert!(
+            !before[bit(libc::SIGTERM)] && before[bit(libc::SIGUSR1)],
+            "the premise: SIGTERM open and SIGUSR1 blocked"
+        );
         let guard = Serving::try_installed().unwrap();
         assert!(
             !thread_blocks(libc::SIGTERM),
             "the live guard keeps SIGTERM open"
         );
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR2);
         drop(guard);
         assert_eq!(
             thread_mask(),
-            before,
-            "the guard's end leaves SIGTERM open and SIGUSR1 blocked"
+            with(before, libc::SIGUSR2, true),
+            "the guard's end leaves SIGTERM open, SIGUSR1 blocked and the thread's block of SIGUSR2"
         );
         assert_eq!(sigterm_action(), inherited);
     });
@@ -620,9 +639,11 @@ fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_
     });
 }
 
-/// Puts the calling thread under a seccomp filter that fails each `rt_sigprocmask` whose `how`
-/// is `SIG_UNBLOCK` with `EPERM` and allows every other system call.
-fn unblock_refused() {
+const REFUSED_EPERM: u32 = libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA);
+
+/// The calling thread's seccomp filter returns `verdict` for each system call `call` whose first
+/// argument is `first` and allows every other system call.
+fn answered(call: libc::c_long, first: libc::c_int, verdict: u32) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: code as u16,
         jt: 0,
@@ -639,34 +660,30 @@ fn unblock_refused() {
     // argument at offset 16 on little-endian x86-64 and aarch64.
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-        equal(libc::SYS_rt_sigprocmask as u32, 0, 3),
+        equal(call as u32, 0, 3),
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 16),
-        equal(libc::SIG_UNBLOCK as u32, 0, 1),
-        statement(
-            libc::BPF_RET,
-            libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA),
-        ),
+        equal(first as u32, 0, 1),
+        statement(libc::BPF_RET, verdict),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ];
     let program = libc::sock_fprog {
         len: filter.len() as u16,
         filter: filter.as_mut_ptr(),
     };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let address = (&raw const program) as usize as libc::c_long;
     // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel copies the filter
     // `program` points at during the call.
     let (unprivileged, installed) = unsafe {
         (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                0,
-                &raw const program,
-            ),
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused),
+            libc::syscall(libc::SYS_seccomp, mode, flags, address),
         )
     };
-    assert!(
-        unprivileged == 0 && installed == 0,
+    assert_eq!(unprivileged, 0, "premise: this thread sets no_new_privs");
+    assert_eq!(
+        installed, 0,
         "premise: this thread installs a seccomp filter"
     );
 }
@@ -674,12 +691,28 @@ fn unblock_refused() {
 #[test]
 fn a_refused_unblock_returns_its_errno_restores_the_inherited_action_and_releases_sigterm() {
     crate::exact_child::run(UNBLOCK_REFUSED, DEADLINE, || {
-        reinstall_inherited(libc::SIGTERM);
+        // SAFETY: `planted` is a zeroed `sigaction` filled before the call, and a null old action is valid.
+        unsafe {
+            let mut planted: libc::sigaction = std::mem::zeroed();
+            planted.sa_sigaction =
+                record_sigterm_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            planted.sa_flags = libc::SA_NODEFER;
+            libc::sigemptyset(&mut planted.sa_mask);
+            libc::sigaddset(&mut planted.sa_mask, libc::SIGUSR1);
+            assert_eq!(
+                libc::sigaction(libc::SIGTERM, &planted, std::ptr::null_mut()),
+                0
+            );
+        }
         let inherited = sigterm_action();
-        mask_one(libc::SIG_BLOCK, libc::SIGTERM);
-        let before = thread_mask();
-        unblock_refused();
-        for install in ["first", "second"] {
+        mask_one(libc::SIG_UNBLOCK, libc::SIGTERM);
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR1);
+        answered(libc::SYS_rt_sigprocmask, libc::SIG_UNBLOCK, REFUSED_EPERM);
+        for install in ["first", "second", "third", "fourth"] {
+            if install == "third" {
+                mask_one(libc::SIG_BLOCK, libc::SIGTERM);
+            }
+            let before = thread_mask();
             let refused = Serving::try_installed().map(drop);
             assert_eq!(
                 refused.map_err(|error| (error.raw_os_error(), error.to_string())),
@@ -700,5 +733,52 @@ fn a_refused_unblock_returns_its_errno_restores_the_inherited_action_and_release
                 "the {install} install left the thread's mask as it was"
             );
         }
+    });
+}
+
+static AT_RESTORE: AtomicUsize = AtomicUsize::new(UNSET);
+
+extern "C" fn record_restore(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // SAFETY: the kernel passes the `ucontext_t` of the trapped call, and `sigismember` reads the thread's mask at that call from its `uc_sigmask`.
+    let blocked = unsafe {
+        let mask = &raw const (*context.cast::<libc::ucontext_t>()).uc_sigmask;
+        libc::sigismember(mask, libc::SIGTERM) == 1
+    };
+    let owned =
+        Serving::installed_on(libc::SIGKILL).is_err_and(|held| held.raw_os_error().is_none());
+    AT_RESTORE.store(
+        usize::from(blocked) | usize::from(owned) << 1,
+        Ordering::Relaxed,
+    );
+}
+
+#[test]
+fn a_guard_s_end_restores_the_action_with_sigterm_blocked_again_and_ownership_held() {
+    crate::exact_child::run(ORDER, DEADLINE, || {
+        mask_one(libc::SIG_BLOCK, libc::SIGTERM);
+        let guard = Serving::try_installed().unwrap();
+        // SAFETY: `action` is a zeroed `sigaction` filled before the call, and a null old action is valid. The trap raises
+        // SIGSYS on this thread when the guard calls `rt_sigaction` for SIGTERM.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = record_restore as extern "C" fn(_, _, _) as libc::sighandler_t;
+            action.sa_flags = libc::SA_SIGINFO;
+            libc::sigemptyset(&mut action.sa_mask);
+            assert_eq!(
+                libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        answered(
+            libc::SYS_rt_sigaction,
+            libc::SIGTERM,
+            libc::SECCOMP_RET_TRAP,
+        );
+        drop(guard);
+        assert_eq!(
+            AT_RESTORE.load(Ordering::Relaxed),
+            0b11,
+            "the end's restore ran with SIGTERM blocked again (bit 0) and ownership held (bit 1)"
+        );
     });
 }
