@@ -160,6 +160,13 @@ pub(super) enum Target {
     UnitRead { slot: u32, unit: u32 },
 }
 
+pub(super) fn root_area_len(area: &Area, label: Labeled) -> usize {
+    match area.block_write() {
+        BlockWrite::Atomic if label != Labeled::Shared => ROOT_AREA,
+        _ => 0,
+    }
+}
+
 fn invalid(probe: &Probed) -> bool {
     matches!(probe, Some(Err(Undecodable::Invalid)))
 }
@@ -217,7 +224,8 @@ pub(super) enum Phase {
 }
 
 impl<'a> Metadata<'a> {
-    pub(super) fn new(area: Area, retries: u32, cells: usize) -> Self {
+    pub(super) fn new(area: Area, retries: u32, cells: usize, label: Labeled) -> Self {
+        let root_area = root_area_len(&area, label);
         Self {
             area,
             retries,
@@ -230,7 +238,7 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             held: None,
-            root_area: None,
+            root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -667,11 +675,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
                 let unit = metadata.area.layout().unit as usize;
                 let block = &done.bytes()[..unit];
-                if self.authority.label != Labeled::Shared
-                    && metadata.area.block_write() == BlockWrite::Atomic
-                {
-                    let read = (metadata.root_area)
-                        .get_or_insert_with(|| vec![0; ROOT_AREA].into_boxed_slice());
+                if let Some(read) = metadata.root_area.as_deref_mut() {
                     let at = usize::try_from(recorded.block)
                         .ok()
                         .and_then(|block| block.checked_mul(unit))

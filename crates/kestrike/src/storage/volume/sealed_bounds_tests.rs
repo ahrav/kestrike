@@ -3,10 +3,10 @@
 use super::super::device::BlockWrite;
 use super::super::device::sim::{Media, media};
 use super::super::recovery::io_share::IGNORE;
-use super::super::recovery::{HostShare, MetadataOutcome, Slot};
+use super::super::recovery::{HostShare, Labeled, MetadataOutcome, ROOT_AREA, Slot};
 use super::super::volume_fixture::{MEDIA, OneBlock};
 use super::RecoveryReport;
-use super::bootstrap_tests::{arena, attach, over, read_starts};
+use super::bootstrap_tests::{FORMAT, arena, attach_with, over, read_starts};
 use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, wide_root};
 use super::volume_tests::storage as plain;
 
@@ -40,11 +40,16 @@ impl Polled {
 /// Attaches cold over `store` under `share` and polls at ticks 1, 2 and so on; the device completes every command it
 /// holds before each poll.
 fn polled(store: &Media, share: HostShare) -> Polled {
+    polled_under(store, share, Labeled::Shared)
+}
+
+fn polled_under(store: &Media, share: HostShare, label: Labeled) -> Polled {
     let mut storage = plain(2);
     storage.recovery.io = share;
     let buffers = arena();
     let (disk, control) = over(store);
-    let mut volume = attach(&storage, &buffers, disk);
+    let authority = crate::storage::ServingAuthority::fixture().labeled(label);
+    let mut volume = attach_with(&storage, &buffers, disk, authority);
     let mut out = Vec::with_capacity(16);
     let (mut reads, mut allocations) = (Vec::new(), 0);
     for now in 1..=ROUNDS as u64 {
@@ -211,4 +216,64 @@ fn each_tick_of_a_sealed_cold_bootstrap_makes_zero_heap_allocations() {
     let atomic = polled(&valid_pair(BlockWrite::Atomic), AMPLE);
     assert_eq!(atomic.outcome, MetadataOutcome::Open);
     assert_eq!(atomic.allocations, 0, "an atomic area: a tick allocated");
+}
+
+#[test]
+fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_attach_charges_its_root_area()
+ {
+    for (label, store, outcome) in [
+        (
+            Labeled::Committed(FORMAT),
+            valid_pair(BlockWrite::Atomic),
+            MetadataOutcome::Open,
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            valid_pair(BlockWrite::Atomic),
+            MetadataOutcome::Open,
+        ),
+        (
+            Labeled::Unlabeled,
+            media(MEDIA),
+            MetadataOutcome::Unformatted,
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            media(MEDIA),
+            MetadataOutcome::Unformatted,
+        ),
+    ] {
+        let labeled = polled_under(&store, AMPLE, label);
+        assert_eq!(labeled.outcome, outcome, "{label:?}");
+        assert_eq!(
+            labeled.starts().len(),
+            8,
+            "{label:?}: the scan read the root area"
+        );
+        assert_eq!(labeled.allocations, 0, "{label:?}: a tick allocated");
+    }
+    let storage = plain(2);
+    let buffers = arena();
+    let (disk, _control) = over(&media(MEDIA));
+    let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+    let charge = |label| {
+        super::attach::Volume::attach_charge(
+            &storage,
+            &buffers,
+            &disk,
+            &*clock,
+            &crate::storage::ServingAuthority::fixture().labeled(label),
+            super::super::volume_fixture::DEPTH,
+            super::super::volume_fixture::TICK,
+        )
+        .expect("a charge")
+    };
+    let shared = charge(Labeled::Shared);
+    for label in [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Committed(FORMAT),
+    ] {
+        assert_eq!(charge(label), shared + ROOT_AREA, "{label:?}");
+    }
 }
