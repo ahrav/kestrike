@@ -2184,11 +2184,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                     None => record.checkpoint != seed.checkpoint && !published(record),
                 }
             });
-            unpublished || earlier
+            let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
+            unpublished || earlier || receipts != usize::from(dropped.is_some())
         });
-        if changed {
+        let unlisted =
+            versions.is_empty() && (report.evidence.drops.iter()).any(|drop| drop.shard == *shard);
+        if changed || unlisted {
             return Err(Verdict::Fail(CHECKPOINT, format!("shard {}", shard.get())));
         }
+    }
+    if let Some(orphan) = (report.evidence.drops.iter())
+        .find(|drop| !(report.evidence.histories.iter()).any(|(shard, _)| *shard == drop.shard))
+    {
+        let at = format!("shard {}", orphan.shard.get());
+        return Err(Verdict::Fail(CHECKPOINT, at));
     }
     if log.refused > 0 {
         return Err(Verdict::Fail(
@@ -3039,7 +3048,9 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
             (last.sweep).is_some_and(|(eligible, served)| eligible > 0 && served == eligible);
         served && bump.is_some_and(certified)
     });
-    vec![(drop.is_none() && restored, SUFFIX_RESTORED)]
+    let cleared = (versions.windows(2))
+        .any(|pair| pair[0].checkpoint.is_some() && pair[1].checkpoint.is_none());
+    vec![(!cleared && restored, SUFFIX_RESTORED)]
 }
 
 /// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
@@ -3086,7 +3097,10 @@ fn stored_versions(
     let (Some((_, stored)), None) = (rows.next(), rows.next()) else {
         return None;
     };
-    (stored.len() == records).then_some(&stored[..])
+    let consecutive = stored
+        .windows(2)
+        .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
+    (stored.len() == records && consecutive).then_some(&stored[..])
 }
 
 fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {

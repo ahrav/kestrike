@@ -232,7 +232,38 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         second.version = last + 2;
         report.evidence.drops.push(second);
     };
+    let orphan: Edit<'_> = &|report| {
+        let mut extra = report.evidence.drops[0];
+        extra.version = *report.evidence.shard_versions[FAULTED]
+            .1
+            .last()
+            .expect("a version");
+        report.evidence.drops.push(extra);
+    };
+    let unlisted: Edit<'_> = &|report| {
+        let mut extra = report.evidence.drops[0];
+        extra.shard = crate::net::ownership::Shard::new(u32::MAX).expect("a shard id");
+        report.evidence.drops.push(extra);
+    };
+    let apart: Edit<'_> = &|report| {
+        for version in &mut report.evidence.shard_versions[FAULTED].1[2..] {
+            *version += 1;
+        }
+        report.evidence.drops[0].version += 1;
+    };
     let edits = [
+        (
+            "a clear whose store version does not follow the named version",
+            apart,
+        ),
+        (
+            "an extra recorded drop at a version that cleared nothing",
+            orphan,
+        ),
+        (
+            "an extra recorded drop of a shard with no history",
+            unlisted,
+        ),
         ("a second recorded clear behind the first", twice_cleared),
         ("a clear with no recorded drop", unrecorded),
         ("a drop recorded twice", twice_recorded),
@@ -389,6 +420,13 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             assert_eq!(fleet.store.release().len(), 1, "the parked drop");
             return fleet.run_hosts(live, slots);
         }
+        let recorded = fleet.drops[0];
+        let world = &fleet.cells[FAULTED].world;
+        let step = crate::oracle::ownership::Step::Dropped {
+            tenure: recorded.tenure,
+            cut: world.cut_of(recorded.checkpoint),
+        };
+        assert!(world.steps.borrow().list.contains(&step), "{step:?}");
         let serving = live[FAULTED].as_mut().expect("the cold tenure");
         let tenure = serving.tenure;
         match then {
@@ -513,11 +551,10 @@ fn a_cold_sweep_of_a_dropped_cell_counts_an_object_the_cold_tenure_served() {
         assert_eq!((cold.tenure, cold.sweep), (again.tenure, Some((0, 0))));
         again.sweep
     };
-    let Some((0, served)) = again(Then::Refill(2)) else {
-        panic!("a completed sweep with no eligible object");
-    };
-    assert!(served > 0, "the sweep counts the served object");
+    let fresh = Config::cold_fallback(1, false).shape.objects + 2;
+    let refilled = again(Then::Refill(fresh));
+    assert_eq!(refilled, Some((0, 1)), "the sweep counts the served object");
     assert_eq!(again(Then::RefusedSweep), None, "a sweep of refused GETs");
-    let captured = again(Then::Captured(2));
-    assert_eq!(captured, Some((served, served)), "the captured object");
+    let captured = again(Then::Captured(fresh));
+    assert_eq!(captured, Some((1, 1)), "the captured object");
 }

@@ -529,7 +529,12 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
                 row.outcome,
                 Some(Outcome::Hit | Outcome::Missing | Outcome::Expired)
             );
-        (restored || answered) && row.records_event() && log.tag(row) == tenure
+        let wrote = !row.evidence.is_recovery()
+            && matches!(
+                row.kind,
+                ActionKind::Publish | ActionKind::Replace | ActionKind::Invalidate
+            );
+        (restored || answered || wrote) && row.records_event() && log.tag(row) == tenure
     });
     if used {
         return None;

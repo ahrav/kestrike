@@ -946,6 +946,9 @@ impl World {
             Event::Read {
                 tenure: by, answer, ..
             } => by == tenure && !matches!(answer, Answer::Refused),
+            Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
+                *by == Some(*tenure)
+            }
             _ => false,
         })
     }
@@ -3052,7 +3055,11 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         tenure,
         cut: CUT,
     };
-    for used in [restore, missed(1, tenure)] {
+    let invalidated = Event::Invalidate {
+        n: 1,
+        tenure: Some(tenure),
+    };
+    for used in [restore, missed(1, tenure), invalidated] {
         let mut world = refused();
         world.events.push(used);
         world.events.push(Event::Dropped {

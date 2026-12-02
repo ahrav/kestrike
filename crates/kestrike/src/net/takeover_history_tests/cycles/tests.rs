@@ -1525,7 +1525,7 @@ fn a_refused_slot_reuse_recovery_is_an_error_that_names_its_step() {
 }
 
 #[test]
-#[should_panic(expected = "a seeded cycle's world records no checkpoint drop below a window")]
+#[should_panic(expected = "a seeded cycle's world records no checkpoint drop")]
 fn a_window_behind_a_recorded_drop_is_refused() {
     let mut world = World::new(4, false);
     let tenure = Tenure { g: 3, a: 10 };

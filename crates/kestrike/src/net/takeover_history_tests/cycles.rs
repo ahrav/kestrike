@@ -2573,13 +2573,13 @@ fn windowed(
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
         }
+        assert!(!matches!(event, Event::Dropped { .. }), "{UNWINDOWED_DROP}");
         if at >= window.start {
             event.record(&mut script, true);
             continue;
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
-            Event::Dropped { .. } => panic!("{UNWINDOWED_DROP}"),
             Event::Publish { n, label, .. } => {
                 let tenure = None;
                 Event::Publish { n, label, tenure }.record(&mut script, true);
@@ -2593,7 +2593,7 @@ fn windowed(
     script.finish()
 }
 
-const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop below a window";
+const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop";
 
 /// The oracle's judgment of a run.
 struct Judgment {

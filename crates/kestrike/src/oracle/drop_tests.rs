@@ -40,6 +40,7 @@ enum Refused {
     RestoredBoth,
     ServedOne,
     MissedOne,
+    InvalidatedOne,
     LateDrop,
 }
 
@@ -70,6 +71,10 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
         Refused::NoDrop | Refused::BeforeActivation | Refused::LateDrop => {}
         Refused::MissedOne => {
             s.lookup(K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::InvalidatedOne => {
+            s.invalidate(K, Outcome::Acknowledged);
             s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
         }
         Refused::OtherTenure => s.dropped(RECOVERED, (Tenure::INITIAL, CUT), LoadCause::Saved),
@@ -183,6 +188,7 @@ fn a_tenure_that_restored_or_served_an_entry_keeps_its_retained_set() {
         Refused::RestoredOne,
         Refused::ServedOne,
         Refused::MissedOne,
+        Refused::InvalidatedOne,
         Refused::LateDrop,
     ] {
         let used = history(refused, None, After::Served);
@@ -378,6 +384,42 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
         &cold(S2),
     ]);
     assert_eq!(judge(&counted_last), Ok(()));
+    let repeated = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(o3_at(&repeated), 6);
+    let doubled = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(
+        o3_at(&doubled),
+        5,
+        "a repeated drop of a retired cut counts no second time"
+    );
+    let fenced = [Step::Fenced {
+        tenure: S1,
+        durable: Some(CUT),
+    }];
+    let premature = steps(&[&fenced, &dropped(S1, CUT), &cold(S2)]);
+    assert_eq!(o3_at(&premature), 3);
+    let again = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &dropped(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&again), 6);
 }
 
 #[test]

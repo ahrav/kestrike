@@ -5077,7 +5077,8 @@ impl<'c> Fleet<'c> {
         );
         let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
         assert_eq!(
-            tenure, attempt.tenure,
+            (tenure, record.owner),
+            (attempt.tenure, self.topology.members[member].host),
             "the drop cleared a record of the issuing owner's tenure"
         );
         let checkpoint = attempt
