@@ -7278,8 +7278,14 @@ fn a_path_attribute_that_names_a_link_declares_the_file_the_link_leads_to() {
     let live = "#[path = \"alias.rs\"]\nmod live;\n";
     let one: &[(&str, &str)] = &[("alias.rs", "real/target.rs")];
     type Row<'r> = (&'r str, String, &'r [(&'r str, &'r str)], bool);
-    let rows: [Row<'_>; 8] = [
+    let rows: [Row<'_>; 9] = [
         ("the link alone", live.to_owned(), one, true),
+        (
+            "a bare declaration of the link alone",
+            "mod alias;\n".to_owned(),
+            one,
+            true,
+        ),
         (
             "the link beside a test-only path attribute",
             format!("{live}{tested}"),
