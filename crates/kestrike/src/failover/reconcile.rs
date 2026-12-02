@@ -1729,13 +1729,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if evidence.owner().is_some_and(|host| host != successor.host) {
             return Err(ReconcileError::Conflict);
         }
-        successor.check()?;
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         match single_reach(read.value(), &evidence) {
-            Decision::Provision(request) if request.generation == successor.generation => {}
+            Decision::Provision(request) if request.generation == successor.generation => {
+                successor.check()?;
+            }
             Decision::Provision(_) => return Err(ReconcileError::Stale),
             Decision::Hold(_) => return Err(ReconcileError::Exhausted),
             Decision::Retain if successor.started(read.value()) => {
+                successor.check()?;
                 return self.create_successor(shard, successor);
             }
             Decision::Retain => return Ok(Supersession::Retained),

@@ -10,6 +10,7 @@ use crate::failover::records::{Reach, Record, ShardRecord};
 use crate::failover::standbys::{Attach, Census, Entry, Population};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::evidence::{VolumeJudgement, loss_run};
+use crate::failover::zone_loop::observe::ShardRecords;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::ShardState;
@@ -88,15 +89,27 @@ fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)>
     let unread = (zone.shards.iter())
         .filter(|view| view.unread(census))
         .count();
-    let view = zone.shards.iter().find(|view| view.shard == id(1)).unwrap();
-    let records = view.records.as_ref().unwrap().as_ref().unwrap();
+    let records = records(survey, 1);
     Evidence::volume(records, ticks, unread).map(|evidence| (records.record, evidence))
+}
+
+fn records(survey: &Survey, number: u32) -> &ShardRecords {
+    let zone = survey.observation.zone.as_ref().unwrap();
+    let view = zone.shards.iter().find(|view| view.shard == id(number));
+    view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
 
 #[test]
 fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_for_that_shard_alone()
  {
-    let mut cell = lost_owner(Reach::Attached, false);
+    let mut cell = Cell::new(HOSTS, 2);
+    for shard in [1, 2] {
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(shard)), |record| ShardRecord {
+            reach: Reach::Attached,
+            ..record
+        });
+    }
+    cell.fixture.world.volume(volume(1), error());
     let ticks = cell.bounds.config().loss_ticks;
     let first = cell.tick().0;
     assert!(
@@ -104,15 +117,22 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
         "one view is no complete run: {:?}",
         judgement(&first)
     );
-    let made = (0..TICKS).find_map(|_| loss_evidence(&cell.tick().0, ticks));
-    let (record, evidence) = made.expect("a complete isolated run gives evidence");
+    let made = (0..TICKS).find_map(|_| {
+        let survey = cell.tick().0;
+        let neighbor = records(&survey, 2).record;
+        loss_evidence(&survey, ticks).map(|made| (made, neighbor))
+    });
+    let ((record, evidence), neighbor) = made.expect("a complete isolated run gives evidence");
     assert_eq!(record.active, volume(1));
-    let neighbor = ShardRecord {
-        shard: id(2),
-        active: volume(2),
-        ..record
-    };
-    assert_eq!(single_reach(&neighbor, &evidence), Decision::Retain);
+    assert_eq!(
+        (neighbor.shard, neighbor.active, neighbor.reach),
+        (id(2), volume(2), Reach::Attached)
+    );
+    assert_eq!(
+        single_reach(&neighbor, &evidence),
+        Decision::Retain,
+        "the healthy shard of the same observation retains"
+    );
     assert!(matches!(
         single_reach(&record, &evidence),
         Decision::Provision(request) if request.generation.get() == record.generation.get() + 1

@@ -712,7 +712,7 @@ fn the_step_writes_the_generation_its_successor_names_and_no_other() {
 }
 
 #[test]
-fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_request() {
+fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write() {
     let read = populated(Reach::Instance);
     let store = store_of(read);
     let next = successor("vol-0c");
@@ -727,7 +727,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_request(
         era: super::records::MIN_ERA - 1,
         ..next
     };
-    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    let before = commits(&store);
     assert!(matches!(
         reconciler(&store).supersede(shard(), ended(b"incarn-7"), short),
         Err(ReconcileError::Layout(_))
@@ -736,9 +736,40 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_request(
         reconciler(&store).supersede(shard(), ended(b"incarn-7"), early),
         Err(ReconcileError::Conflict)
     );
-    assert_eq!(store.0.borrow().requests(&Key::Shard(shard())), requests);
+    assert_eq!(commits(&store), before);
     assert_eq!(stored(&store).1, read, "the shard record stays at g");
     assert!(!volume_held(&store, next.volume));
+    for refused in [short, early] {
+        assert_eq!(
+            reconciler(&store).supersede(shard(), ended(b"incarn-9"), refused),
+            Ok(Supersession::Retained),
+            "evidence the rule retains ends Retained whatever the creation inputs"
+        );
+    }
+    let crashed = store_of(read);
+    let mut writer = client(&crashed);
+    let held = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    writer.supersede(&held, next.volume, next.host).unwrap();
+    assert!(matches!(
+        reconciler(&crashed).supersede(shard(), ended(b"incarn-9"), short),
+        Err(ReconcileError::Layout(_))
+    ));
+    assert!(
+        !volume_held(&crashed, next.volume),
+        "a rerun with a refused layout creates no volume record"
+    );
+    let last = store_of(ShardRecord {
+        generation: ShardGeneration::new(u64::from(u32::MAX - 1)).unwrap(),
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..read
+    });
+    assert_eq!(
+        reconciler(&last).supersede(shard(), ended(b"incarn-7"), short),
+        Err(ReconcileError::Exhausted),
+        "a hold ends Exhausted whatever the creation inputs"
+    );
 }
 
 fn attach_era(store: &Shared, volume: VolumeId) -> Vec<u32> {
@@ -798,16 +829,48 @@ fn an_unknown_successor_write_that_did_not_commit_cannot_commit_behind_the_call(
         let (store, ended, before) = unknown(arm);
         assert_eq!(ended, Err(ReconcileError::Retry), "{arm:?}");
         assert_eq!(commits(&store), before + 1, "{arm:?}: the write-back");
-        let released = store.release();
-        assert!(
-            released
-                .iter()
-                .all(|outcome| *outcome == Outcome::NotCommitted(Refusal::Condition)),
-            "{arm:?}: {released:?}"
+        let parked: &[Outcome] = match arm {
+            Arm::Hold => &[Outcome::NotCommitted(Refusal::Condition)],
+            _ => &[],
+        };
+        assert_eq!(
+            store.release(),
+            parked,
+            "{arm:?}: a parked successor write refuses at its release"
         );
         assert_eq!(stored(&store).1, populated(Reach::Instance), "{arm:?}");
         assert!(!volume_held(&store, successor("vol-0c").volume), "{arm:?}");
     }
+}
+
+#[test]
+fn a_second_call_behind_an_unsettled_unknown_write_commits_its_successor_and_the_first_write_refuses()
+ {
+    let read = populated(Reach::Instance);
+    let store = store_of(read);
+    let before = commits(&store);
+    let armed = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        armed.schedule(Arm::Hold);
+        armed.schedule(Arm::Hold);
+    });
+    let next = successor("vol-0c");
+    let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+    assert_eq!(
+        decider.supersede(shard(), ended(b"incarn-7"), next),
+        Err(ReconcileError::Store(StoreError::Unknown)),
+        "the successor write and its write-back both end unknown"
+    );
+    assert_eq!(commits(&store), before);
+    let second = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert!(matches!(second, Ok(Supersession::Started(_))), "{second:?}");
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition); 2],
+        "the first call's two parked writes refuse behind the second call's commit"
+    );
+    assert_eq!(commits(&store), before + 1);
+    assert_eq!(stored(&store).1, expected(&read, next));
 }
 
 #[test]

@@ -454,7 +454,19 @@ fn negative_control_a_successor_write_that_keeps_the_label() {
 fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits() {
     for reach in [Reach::Instance, Reach::Attached] {
         let arena = arena_with(16, 9);
-        let (lost, next) = lost_then(reach, &arena, superseded);
+        let (lost, next) = lost_then(reach, &arena, |lost, evidence| {
+            let next = superseded(lost, evidence);
+            let again = Evidence::opened(lost.outcome, lost.held.label, Target::of(&lost.held));
+            let written = commits(&lost.store);
+            let rerun =
+                reconciler(&lost.store).supersede(shard(), again.unwrap(), successor(&lost.held));
+            assert!(
+                matches!(rerun, Ok(Supersession::Started(_))),
+                "the refusal used a second time under custody finds its successor started: {rerun:?}"
+            );
+            assert_eq!(commits(&lost.store), written, "and writes no shard record");
+            next
+        });
         let mut local = Locals::default();
         let roots = lost.old.borrow().clone();
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
@@ -488,7 +500,7 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         assert_eq!(
             reconciler(&lost.store).supersede(shard(), stale, successor(&lost.held)),
             Ok(Supersession::Retained),
-            "evidence about the superseded tenure retains the successor"
+            "a made value that repeats the superseded tenure's refusal retains the successor"
         );
         assert_eq!(shard_now(&lost.store), now);
     }
