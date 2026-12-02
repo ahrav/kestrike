@@ -24,10 +24,12 @@ fn hexadecimal(value: Option<&Value>) -> bool {
 }
 
 /// `admitted` returns the rows document when its `recorded` member names [`CONTEXT_FILE`] with the
-/// SHA-256 of `context`'s bytes, a commit and a script blob of 40 lowercase hexadecimal digits, and
-/// nonempty strings under `test`, `python`, `command` and `program`. If `rows` fails to parse as an
-/// object, the error reports the parse result. Otherwise, the error names the first member that
-/// fails validation.
+/// SHA-256 of `context`'s bytes and, under `context_commit`, the commit that `context` records; a
+/// commit and a script blob of 40 lowercase hexadecimal digits; and nonempty strings under `test`,
+/// `python`, `command` and `program`. If `rows` or `context` fails to parse as an object, the error
+/// reports its parse result. Member validation stops at the first failing member and names it in
+/// the error. The digest and commit comparisons establish consistency between the supplied
+/// documents.
 pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
     let document = match json::parse_unique(rows) {
         Ok(Value::Object(document)) => document,
@@ -52,6 +54,20 @@ pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
         if !hexadecimal(head.get(key)) {
             return Err(format!("the rows file names no {key}: {:?}", head.get(key)));
         }
+    }
+    let recorded = match json::parse_unique(context) {
+        Ok(Value::Object(recorded)) => recorded,
+        other => return Err(format!("the context is a JSON object, not {other:?}")),
+    };
+    let commit = match recorded.get("recorded") {
+        Some(Value::Object(recorded)) => recorded.get("commit"),
+        _ => None,
+    };
+    if !hexadecimal(commit) || head.get("context_commit") != commit {
+        return Err(format!(
+            "the rows file names another context_commit: {:?}",
+            head.get("context_commit")
+        ));
     }
     for key in ["test", "python", "command", "program"] {
         if !matches!(head.get(key), Some(Value::String(found)) if !found.is_empty()) {
@@ -111,10 +127,16 @@ pub(crate) fn passing_steps() -> &'static Object {
     members(passing_member("context"))
 }
 
+static PASSING_CONTEXT: LazyLock<Context> = LazyLock::new(stepped_context);
+
 /// `passing_context` returns the recorded context with each member's passing steps applied:
 /// `files`, `acceptance`, `acceptance_cited`, `catalog`, `fis` and `gamedays`. It panics on a step
 /// member outside those six.
 pub(crate) fn passing_context() -> Context {
+    PASSING_CONTEXT.clone()
+}
+
+fn stepped_context() -> Context {
     let mut ctx = context(top());
     for (name, steps) in passing_steps().iter() {
         match name.to_str() {

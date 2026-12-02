@@ -1,8 +1,11 @@
 //! This module checks the shape of a readiness inputs file and defines the readiness grades and the
 //! rules that assign them. [`check_inputs`] refuses through [`need`] under the subject `inputs file`
-//! at the first of its ten rules that fails; every other error here is a [`Refusal::fault`].
+//! at the first of its ten rules that fails; every other error here is a [`Refusal::fault`]. The
+//! `*_KEYS` arrays stand for sets and hold their members in code point order; every other array
+//! keeps the order in which a rule reads or reports it.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 use super::{Context, GAMEDAYS, dated, filled, need};
 use crate::acceptance::demoted;
@@ -52,6 +55,7 @@ pub const ORDER: [&str; 6] = [
     "FAILED",
 ];
 
+/// The grades that resolve an item.
 pub const RESOLVED: [&str; 2] = ["VERIFIED", "NOT APPLICABLE"];
 
 /// Maps an acceptance cell's verdict to a grade.
@@ -70,7 +74,8 @@ pub const HIT_GRADES: [(&str, &str); 4] = [
     ("inconclusive", "UNVERIFIED"),
 ];
 
-/// Maps an episode's causal flag and verdict to a grade.
+/// Maps a run's causal flag and its verdict to a grade. A fault-injection episode reads the rows
+/// under `true`, and a game-day run those under whether its package's mode is causal.
 pub const VERDICT_GRADES: [(bool, &str, &str); 7] = [
     (true, "HELD", "VERIFIED"),
     (true, "DISPROVEN", "FAILED"),
@@ -100,13 +105,16 @@ pub const EXCEPTION_KEYS: [&str; 6] = [
     "risk_owner",
 ];
 
+/// The id of the gate that a preservation handoff of the hit gate fails.
 pub const PRESERVATION: &str = "suffix-damage";
 
+/// The id of the gate whose grade the hit gate qualifies.
 pub const REAL_PATH: &str = "real-path";
 
 /// The prefixes of the item sources whose evidence carries a date.
 pub const DATED: [&str; 2] = ["gameday:", "runbook:"];
 
+/// The members of a `HELD` fault-injection episode that keep it unverified where they are true.
 pub const FIS_DOUBTS: [&str; 3] = ["quarantine", "custody_unknown", "fault_end_unconfirmed"];
 
 const WHAT: &str = "inputs file";
@@ -123,15 +131,20 @@ fn fault(sentence: &str) -> Refusal {
 
 /// Applies ten rules in order: keys, revision, date, `acceptance` and `hit_gate`, `lanes`, `fis`,
 /// `gamedays`, `runbooks`, `reviews`, `exceptions`. An absent member of the last six reads as
-/// empty; a null one fails its rule. Every key of `runbooks` must be in `ids`.
+/// empty; a null one fails its rule. Every key of `runbooks` must be in `ids`, which the caller
+/// takes from the runbook index that `ctx` pins and that the caller has checked with the record and
+/// the context.
 ///
 /// # Errors
 ///
-/// Returns the first failed rule's refusal. While `inputs.fis` is absent or an object, returns a
-/// fault where `ctx.fis` is no object, or its `profiles` is missing, cannot be iterated or holds an
-/// array or object member. Returns a fault where `record.items` is missing or cannot be iterated,
-/// where one of its items is no object or lacks `source`, where an item whose source is `review`
-/// lacks `id` or holds an array or object `id`, and where a review's `item` is an array or object.
+/// Returns the first failed rule's refusal; a refusal of an earlier rule comes ahead of a fault of
+/// a later one. At the `fis` rule, while `inputs.fis` is absent or an object, returns a fault where
+/// `ctx.fis` is no object, or its `profiles` is missing, cannot be iterated or holds an array or
+/// object member. At the `reviews` rule, whatever `inputs.reviews` holds, returns a fault where
+/// `record.items` is missing or cannot be iterated, where one of its items is no object or lacks
+/// `source`, and where an item whose source is `review` lacks `id` or holds an array or object
+/// `id`. It returns a fault where a review of exactly [`REVIEW_KEYS`], behind reviews that pass,
+/// names an array or object `item`.
 pub fn check_inputs(
     inputs: &Value,
     record: &Object,
@@ -139,7 +152,7 @@ pub fn check_inputs(
     ids: &BTreeSet<Text>,
 ) -> Result<(), Refusal> {
     let inputs = match inputs {
-        Value::Object(inputs) if keyed(inputs) => inputs,
+        Value::Object(inputs) if keys_within(inputs) => inputs,
         _ => {
             return ok(false, || {
                 text!("keys within ", bracketed("{", texts_of(&INPUT_KEYS), "}"))
@@ -199,7 +212,7 @@ pub fn check_inputs(
     })
 }
 
-fn keyed(inputs: &Object) -> bool {
+fn keys_within(inputs: &Object) -> bool {
     inputs
         .iter()
         .all(|(key, _)| INPUT_KEYS.iter().any(|name| *key == *name))
@@ -272,15 +285,13 @@ fn fis_held(fis: Option<&Value>, ctx: &Context) -> Result<bool, Refusal> {
         Some(_) => return Ok(false),
     };
     let profiles = profiles(ctx)?;
-    Ok(fis.into_iter().flat_map(Object::iter).all(|(name, files)| {
-        profiles
-            .iter()
-            .any(|profile| matches!(profile, Value::String(profile) if profile == name))
-            && files_held(files)
-    }))
+    Ok(fis
+        .into_iter()
+        .flat_map(Object::iter)
+        .all(|(name, files)| profiles.contains(name) && files_held(files)))
 }
 
-fn profiles(ctx: &Context) -> Result<Vec<Value>, Refusal> {
+fn profiles(ctx: &Context) -> Result<BTreeSet<Text>, Refusal> {
     let Value::Object(fis) = &ctx.fis else {
         return Err(fault("the fault-injection profiles are no object"));
     };
@@ -297,7 +308,13 @@ fn profiles(ctx: &Context) -> Result<Vec<Value>, Refusal> {
             "the fault-injection profiles' profiles hold an array or an object",
         ));
     }
-    Ok(members.into_owned())
+    Ok(members
+        .iter()
+        .filter_map(|member| match member {
+            Value::String(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect())
 }
 
 fn files_held(files: &Value) -> bool {
@@ -318,13 +335,15 @@ fn gameday_held(gameday: &Value) -> Option<&Text> {
     let Value::Object(gameday) = gameday else {
         return None;
     };
-    let id = at(gameday, "id");
-    let rerun = is_text(id, &[PACKAGE]);
+    let Some(Value::String(id)) = gameday.get("id") else {
+        return None;
+    };
+    let rerun = *id == PACKAGE;
     let mut keys = GAMEDAY_INPUT_KEYS.to_vec();
     if rerun {
         keys.extend(RERUN_KEYS);
     }
-    (is_text(id, &GAMEDAYS)
+    (GAMEDAYS.iter().any(|name| *id == *name)
         && exactly(gameday, &keys)
         && digest(at(gameday, "package_sha256"))
         && digest(at(gameday, "catalog_sha256"))
@@ -333,10 +352,6 @@ fn gameday_held(gameday: &Value) -> Option<&Text> {
             || digest(at(gameday, "seal_sha256"))
                 && given(gameday.get("evidence")).is_none_or(text)))
     .then_some(id)
-    .and_then(|id| match id {
-        Value::String(id) => Some(id),
-        _ => None,
-    })
 }
 
 fn unknown_runbooks<'a>(runbooks: Option<&'a Value>, ids: &BTreeSet<Text>) -> BTreeSet<&'a Text> {
@@ -358,14 +373,51 @@ fn runbooks_held(runbooks: Option<&Value>) -> bool {
     }
 }
 
-fn reviewed(record: &Object) -> Result<Vec<Value>, Refusal> {
-    let items = record
-        .get("items")
-        .ok_or_else(|| fault("the readiness record holds no items"))?;
-    let items = python::iterated(items)
-        .ok_or_else(|| fault("the readiness record's items cannot be iterated"))?;
-    let mut ids = Vec::new();
-    for item in items.iter() {
+/// A set of values that compare by [`python::same`]; `texts` holds the text members, since a text
+/// equals no value of another kind.
+#[derive(Default)]
+struct Members<'a> {
+    texts: BTreeSet<&'a Text>,
+    others: Vec<&'a Value>,
+}
+
+impl<'a> Members<'a> {
+    fn contains(&self, value: &Value) -> bool {
+        match value {
+            Value::String(text) => self.texts.contains(text),
+            value => self.others.iter().any(|other| python::same(other, value)),
+        }
+    }
+
+    fn insert(&mut self, value: &'a Value) {
+        if !self.contains(value) {
+            match value {
+                Value::String(text) => {
+                    self.texts.insert(text);
+                }
+                value => self.others.push(value),
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.texts.len() + self.others.len()
+    }
+}
+
+fn reviewed(record: &Object) -> Result<Members<'_>, Refusal> {
+    let items = match record.get("items") {
+        None => return Err(fault("the readiness record holds no items")),
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(Value::String(items)) if items.is_empty() => &[],
+        Some(Value::Object(items)) if items.is_empty() => &[],
+        Some(Value::String(_) | Value::Object(_)) => {
+            return Err(fault("an item of the readiness record is no object"));
+        }
+        Some(_) => return Err(fault("the readiness record's items cannot be iterated")),
+    };
+    let mut ids = Members::default();
+    for item in items {
         let Value::Object(item) = item else {
             return Err(fault("an item of the readiness record is no object"));
         };
@@ -380,30 +432,28 @@ fn reviewed(record: &Object) -> Result<Vec<Value>, Refusal> {
                         "a reviewed item of the readiness record holds an array or object id",
                     ));
                 }
-                Some(id) => ids.push(id.clone()),
+                Some(id) => ids.insert(id),
             }
         }
     }
     Ok(ids)
 }
 
-fn reviews_held(reviews: Option<&Value>, reviewed: &[Value]) -> Result<bool, Refusal> {
+fn reviews_held(reviews: Option<&Value>, reviewed: &Members) -> Result<bool, Refusal> {
     let Some(reviews) = list_of(reviews) else {
         return Ok(false);
     };
-    let mut items: Vec<&Value> = Vec::new();
+    let mut items = Members::default();
     for review in reviews {
         let Some(item) = review_held(review, reviewed)? else {
             return Ok(false);
         };
-        if !items.iter().any(|seen| python::same(seen, item)) {
-            items.push(item);
-        }
+        items.insert(item);
     }
     Ok(items.len() == reviews.len())
 }
 
-fn review_held<'a>(review: &'a Value, reviewed: &[Value]) -> Result<Option<&'a Value>, Refusal> {
+fn review_held<'a>(review: &'a Value, reviewed: &Members) -> Result<Option<&'a Value>, Refusal> {
     let Value::Object(review) = review else {
         return Ok(None);
     };
@@ -414,7 +464,7 @@ fn review_held<'a>(review: &'a Value, reviewed: &[Value]) -> Result<Option<&'a V
     if matches!(item, Value::Array(_) | Value::Object(_)) {
         return Err(fault("a review names an array or object item"));
     }
-    Ok((reviewed.iter().any(|id| python::same(id, item))
+    Ok((reviewed.contains(item)
         && filled(at(review, "reviewer"))
         && revision(at(review, "revision"))
         && dated(at(review, "date"))
@@ -511,7 +561,7 @@ const NO_OBJECT: &str = "the evidence is no object";
 
 fn bound_object(evidence: &Object, revision: &Text, identity: Option<&Value>) -> Option<Object> {
     let cited = at(evidence, "revision");
-    let identity = match identity {
+    let identity = || match identity {
         Some(identity) if python::truthy(identity) => identity.clone(),
         _ => at(evidence, "identity").clone(),
     };
@@ -520,7 +570,7 @@ fn bound_object(evidence: &Object, revision: &Text, identity: Option<&Value>) ->
             graded(
                 "STALE",
                 text!("the evidence names revision ", cited, ", not ", revision),
-                identity,
+                identity(),
             )
         }),
         _ => Some(graded(
@@ -529,7 +579,7 @@ fn bound_object(evidence: &Object, revision: &Text, identity: Option<&Value>) ->
                 "the evidence names no 40-hex revision: ",
                 python::repr(cited)
             ),
-            identity,
+            identity(),
         )),
     }
 }
@@ -539,41 +589,49 @@ const NO_ACCEPTANCE: &str = "no acceptance inputs";
 /// `acceptance_stop` returns the grade [`unusable`] gives `accepted` with the reason
 /// `no acceptance inputs`. If [`unusable`] returns `None`, `acceptance_stop` returns [`bound`]'s
 /// result, including `None` for a matching revision.
+///
+/// # Errors
+///
+/// `acceptance_stop` returns a fault for an `accepted` that is a number, a boolean, or an array or
+/// a string, whether or not it holds `"missing"`. `None`, null and every object return a grade or
+/// `None`.
 pub fn acceptance_stop(
     accepted: Option<&Value>,
     revision: &Text,
 ) -> Result<Option<Object>, Refusal> {
-    Ok(stop_or_receipt(accepted, revision)?.err())
+    Ok(stop_or_receipt(accepted, revision)?.break_value())
 }
 
 fn stop_or_receipt<'a>(
     accepted: Option<&'a Value>,
     revision: &Text,
-) -> Result<Result<&'a Object, Object>, Refusal> {
+) -> Result<ControlFlow<Object, &'a Object>, Refusal> {
     if let Some(stopped) = unusable(accepted, Text::from(NO_ACCEPTANCE))? {
-        return Ok(Err(stopped));
+        return Ok(ControlFlow::Break(stopped));
     }
     let Some(Value::Object(receipt)) = accepted else {
         return Err(fault(NO_OBJECT));
     };
-    Ok(bound_object(receipt, revision, None).map_or(Ok(receipt), Err))
+    Ok(bound_object(receipt, revision, None)
+        .map_or(ControlFlow::Continue(receipt), ControlFlow::Break))
 }
 
 /// `acceptance_cell` returns any grade from [`acceptance_stop`]. Otherwise it reads
-/// `kinds[kind].verdict` from the structural cell for `class` and `column`, using `unrun` if
-/// `kinds` lacks `kind` or the kind lacks `verdict`. If [`demoted`] demotes `pass` for the cell's
-/// `reasons`, `acceptance_cell` grades the verdict as `inconclusive` and cites the first reason.
-/// It returns the [`CELL_GRADES`] match or `UNVERIFIED` for an unknown verdict, with the
-/// receipt's `identity`.
+/// `kinds[kind].verdict` from the cell `accepted.receipt.classes[class].columns[column].structural`,
+/// using `unrun` if `kinds` lacks `kind` or the kind lacks `verdict`. If [`demoted`] demotes `pass`
+/// for the cell's `reasons`, `acceptance_cell` grades the verdict as `inconclusive` and cites the
+/// first reason. It returns the [`CELL_GRADES`] match or `UNVERIFIED` for an unknown verdict, with
+/// `accepted.identity`. `acceptance_cell` reads the first reason when [`demoted`]'s result compares
+/// unequal to the raw verdict, including when the raw verdict is `NaN`.
 ///
 /// # Errors
 ///
 /// `acceptance_cell` propagates faults from [`acceptance_stop`]. It returns a fault if any member
-/// along `receipt.classes[class].columns[column].structural` is missing or has a non-object type,
-/// if the structural cell lacks an object-valued `kinds`, if the receipt lacks `identity`, or if
-/// the selected `kind` has a non-object type. It also returns a fault if `verdict` is an array or
-/// object, or if demotion requires the first reason and `reasons` has a type other than array or
-/// text.
+/// along `accepted.receipt.classes[class].columns[column].structural` is missing or has a
+/// non-object type, if that cell lacks an object-valued `kinds`, if `accepted` lacks `identity`, or
+/// if the selected `kind` has a non-object type. It also returns a fault if `verdict` is an array
+/// or object. When `acceptance_cell` reads the first reason, it requires `reasons` to be a nonempty
+/// array or nonempty text.
 pub fn acceptance_cell(
     accepted: Option<&Value>,
     class: &Text,
@@ -582,9 +640,53 @@ pub fn acceptance_cell(
     revision: &Text,
 ) -> Result<Object, Refusal> {
     let accepted = match stop_or_receipt(accepted, revision)? {
-        Ok(receipt) => receipt,
-        Err(stopped) => return Ok(stopped),
+        ControlFlow::Continue(receipt) => receipt,
+        ControlFlow::Break(stopped) => return Ok(stopped),
     };
+    let cell = structural_cell(accepted, class, column)?;
+    let Some(Value::Object(kinds)) = cell.get("kinds") else {
+        return Err(fault("the acceptance cell holds no object kinds"));
+    };
+    let unrun = Value::String(Text::from("unrun"));
+    let raw = match kinds.get_text(kind) {
+        None => None,
+        Some(Value::Object(kind)) => kind.get("verdict"),
+        Some(_) => return Err(fault("a kind of the acceptance cell is no object")),
+    }
+    .unwrap_or(&unrun);
+    if matches!(raw, Value::Array(_) | Value::Object(_)) {
+        return Err(fault("an acceptance verdict is an array or an object"));
+    }
+    let reasons = at(cell, "reasons");
+    let demoting: &[Value] = if python::truthy(reasons) {
+        std::slice::from_ref(reasons)
+    } else {
+        &[]
+    };
+    let verdict = demoted(raw, demoting);
+    let mut reason = text!("the acceptance cell reads ", python::str_of(raw));
+    if !python::equal(&verdict, raw) {
+        reason.push_str(", demoted by ");
+        reason.push_text(&first_reason(reasons)?);
+    }
+    let grade = match &verdict {
+        Value::String(verdict) => CELL_GRADES
+            .iter()
+            .find(|(name, _)| *verdict == *name)
+            .map_or("UNVERIFIED", |(_, grade)| grade),
+        _ => "UNVERIFIED",
+    };
+    let identity = accepted
+        .get("identity")
+        .ok_or_else(|| fault("the acceptance receipt holds no identity"))?;
+    Ok(graded(grade, reason, identity.clone()))
+}
+
+fn structural_cell<'a>(
+    accepted: &'a Object,
+    class: &Text,
+    column: &Text,
+) -> Result<&'a Object, Refusal> {
     let mut cell = accepted;
     for key in [
         Text::from("receipt"),
@@ -604,43 +706,7 @@ pub fn acceptance_cell(
             }
         };
     }
-    let Some(Value::Object(kinds)) = cell.get("kinds") else {
-        return Err(fault("the acceptance cell holds no object kinds"));
-    };
-    let raw = match kinds.get_text(kind) {
-        None => Value::String(Text::from("unrun")),
-        Some(Value::Object(kind)) => kind
-            .get("verdict")
-            .cloned()
-            .unwrap_or_else(|| Value::String(Text::from("unrun"))),
-        Some(_) => return Err(fault("a kind of the acceptance cell is no object")),
-    };
-    let reasons = at(cell, "reasons");
-    let demoting: &[Value] = if python::truthy(reasons) {
-        std::slice::from_ref(reasons)
-    } else {
-        &[]
-    };
-    let verdict = demoted(&raw, demoting);
-    let mut reason = text!("the acceptance cell reads ", python::str_of(&raw));
-    if !python::equal(&verdict, &raw) {
-        reason.push_str(", demoted by ");
-        reason.push_text(&first_reason(reasons)?);
-    }
-    let grade = match &verdict {
-        Value::Array(_) | Value::Object(_) => {
-            return Err(fault("an acceptance verdict is an array or an object"));
-        }
-        Value::String(verdict) => CELL_GRADES
-            .iter()
-            .find(|(name, _)| *verdict == *name)
-            .map_or("UNVERIFIED", |(_, grade)| grade),
-        _ => "UNVERIFIED",
-    };
-    let identity = accepted
-        .get("identity")
-        .ok_or_else(|| fault("the acceptance receipt holds no identity"))?;
-    Ok(graded(grade, reason, identity.clone()))
+    Ok(cell)
 }
 
 fn first_reason(reasons: &Value) -> Result<Text, Refusal> {

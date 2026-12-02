@@ -3,9 +3,7 @@ use crate::hit_gate::Kind;
 use crate::json;
 use crate::measurement_frame::edits_support::{name, string};
 use crate::measurement_frame::test_support::{items, members};
-use crate::readiness::inputs_support::{
-    accepted, arranged, evidence, head, passing_ids, rows, vocabulary,
-};
+use crate::readiness::inputs_support::{accepted, arranged, evidence, head, rows, vocabulary};
 
 fn row(named: &str) -> &'static Value {
     rows()
@@ -96,22 +94,54 @@ fn expected_sentence(row: &Value) -> Option<&Text> {
     ))
 }
 
+/// The expected value as the library writes it: a row marked `unassigned` holds the script's
+/// `repr` escape `\u0378` of a code point that Unicode 13.0 leaves unassigned, where the library's
+/// `repr` writes the code point itself.
+fn as_written(row: &Value, expected: &Value) -> Value {
+    if !matches!(members(row).get("unassigned"), Some(Value::Bool(true))) {
+        return expected.clone();
+    }
+    match expected {
+        Value::String(text) => Value::String(text.replace(
+            &Text::from("\\u0378"),
+            &Text::from_code_points([0x378]).expect("a code point"),
+        )),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| as_written(row, item)).collect())
+        }
+        Value::Object(object) => {
+            let mut written = Object::new();
+            for (key, member) in object.iter() {
+                written.insert(key.clone(), as_written(row, member));
+            }
+            Value::Object(written)
+        }
+        other => other.clone(),
+    }
+}
+
 fn assert_row(row: &Value) {
     let found = outcome(row);
     let expected = members(field(row, "expected"));
     let named = name(row);
-    match (
-        expected.get("value"),
-        expected_sentence(row),
-        expected.get("fault"),
-    ) {
+    let sentence = expected_sentence(row).map(|sentence| {
+        match as_written(row, &Value::String(sentence.clone())) {
+            Value::String(sentence) => sentence,
+            _ => unreachable!("as_written keeps a text a text"),
+        }
+    });
+    match (expected.get("value"), sentence, expected.get("fault")) {
         (Some(value), None, None) => {
-            assert_eq!(found.as_ref().ok(), Some(value), "{named}: {found:?}")
+            assert_eq!(
+                found.as_ref().ok(),
+                Some(&as_written(row, value)),
+                "{named}: {found:?}"
+            )
         }
         (None, Some(sentence), None) => match &found {
             Err(refusal) => {
                 assert_eq!(refusal.kind(), Kind::Refused, "{named}: {refusal}");
-                assert_eq!(refusal.sentence(), sentence, "{named}");
+                assert_eq!(refusal.sentence(), &sentence, "{named}");
             }
             Ok(value) => panic!("{named}: passed with {value:?}, not {sentence}"),
         },
@@ -147,6 +177,66 @@ fn the_rows_file_names_another_context_as_refused() {
     let other = format!("{CONTEXT} ");
     let refused = admitted(ROWS, &other).expect_err("another context's bytes");
     assert!(refused.contains("context_sha256"), "{refused}");
+    let commit = format!("\"context_commit\": \"{}\"", "f".repeat(40));
+    let named = ROWS.replacen(
+        "\"context_commit\": \"fb5eb21674ef48188a8ad726825696081420d71c\"",
+        &commit,
+        1,
+    );
+    assert_ne!(named, ROWS);
+    let refused = admitted(&named, CONTEXT).expect_err("another context commit");
+    assert!(refused.contains("context_commit"), "{refused}");
+}
+
+#[test]
+fn the_rows_hold_each_function_s_recorded_count() {
+    let counts = [
+        ("check_inputs", 260),
+        ("graded", 2),
+        ("unusable", 21),
+        ("bound", 28),
+        ("acceptance_stop", 7),
+        ("acceptance_cell", 61),
+        ("dated_source", 20),
+        ("worst", 8),
+    ];
+    for (function, count) in counts {
+        let found = rows()
+            .iter()
+            .filter(|row| string(field(row, "function")) == &Text::from(function))
+            .count();
+        assert_eq!(found, count, "{function}");
+    }
+    assert_eq!(
+        counts.iter().map(|(_, count)| count).sum::<usize>(),
+        rows().len()
+    );
+}
+
+/// The script escapes U+0378, which Unicode 13.0 leaves unassigned, where the library writes it as
+/// it is; each such row's U+0377 control matches the script's sentence byte for byte.
+#[test]
+fn an_unassigned_code_point_is_written_as_it_is() {
+    let marked: Vec<_> = rows()
+        .iter()
+        .filter(|row| matches!(members(row).get("unassigned"), Some(Value::Bool(true))))
+        .collect();
+    assert_eq!(marked.len(), 3);
+    for row in marked {
+        let expected = field(row, "expected");
+        assert_ne!(&as_written(row, expected), expected, "{}", name(row));
+        assert_row(row);
+        let control = row_named(string(field(row, "control")));
+        assert!(!matches!(
+            members(control).get("unassigned"),
+            Some(Value::Bool(true))
+        ));
+        assert_row(control);
+    }
+}
+
+fn row_named(named: &Text) -> &'static Value {
+    row(named.to_str().expect("a row name"))
 }
 
 #[test]
@@ -393,7 +483,6 @@ fn the_passing_context_holds_every_passing_step() {
 #[test]
 fn the_passing_index_holds_the_recorded_runbook_ids() {
     let (_, _, ctx, ids) = arranged(row("the passing inputs"));
-    assert_eq!(ids, passing_ids());
     let (_, index) = ctx
         .files
         .iter()
