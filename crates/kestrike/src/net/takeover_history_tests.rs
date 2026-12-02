@@ -3070,6 +3070,52 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     }
 }
 
+#[test]
+fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_history() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let tenure = Tenure { g: 3, a: 10 };
+    let next = Tenure { g: 3, a: 12 };
+    for cold in [false, true] {
+        let mut world = World::new(4, false);
+        let (n, label) = (200, first(200));
+        world.events.push(Event::Publish {
+            n,
+            label,
+            tenure: None,
+        });
+        world.objects.push(Object {
+            n,
+            units: None,
+            later: None,
+        });
+        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        let cut = Some(CUT);
+        world.events.push(Event::Activate { tenure, cut });
+        world.events.push(Event::Read {
+            n,
+            tenure,
+            high_water: Some(tenure),
+            accepted: true,
+            answer: Answer::Hit(label, content(n, label)),
+        });
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        if cold {
+            let (tenure, cut) = (next, None);
+            world.events.push(Event::Activate { tenure, cut });
+        }
+        assert_eq!(
+            violated(world.judged()),
+            (Obligation::Restart, lost),
+            "cold successor {cold}"
+        );
+    }
+}
+
 /// The seeded cut's record lets a group that holds none of its keys judge an activation of it. Before the host loss
 /// the history gains object 200, which the seeded checkpoint does not hold and which stands alone in its group, and
 /// a second recorded cut that captured it. C's takeover reads a record that names the seeded checkpoint, loads it
