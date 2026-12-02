@@ -1270,6 +1270,14 @@ fn begin_replay_ahead_of_loaded_writes_no_label() {
         assert!(pending(lock), "the label stays pending ahead of Loaded");
         assert_eq!(shard_now(lock).attempts, before.attempts);
         assert_eq!(scene.soak.volume.readiness(), State::Loading);
+        scene.now.set(2 * WIDE);
+        assert!(!super::open::window_open(&mut scene.soak.volume), "premise");
+        assert_eq!(
+            super::open::begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
+            Ok(Some(false)),
+            "the refusal stands under a closed window"
+        );
+        assert!(pending(lock));
     })
     .unwrap();
     drop(run);
