@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::records::{Reach, Record, ShardRecord};
 use crate::failover::report::VolumeEntry;
-use crate::failover::report::status::{BLOCKERS, STANDBYS, Standby, health_at};
+use crate::failover::report::status::{BLOCKERS, STANDBYS, Standby};
 use crate::failover::standbys::{Attach, Census, Entry, Need, Population};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -898,10 +898,10 @@ fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
     assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
 }
 
-fn without_a_candidate(reach: Reach) -> Cell {
+fn without_a_candidate() -> Cell {
     let mut cell = Cell::new(HOSTS, 1);
-    with_reach(&cell, reach);
     let record = cell.shard(1);
+    assert_eq!(record.reach, Reach::Shared);
     assert!(record.attempts > 0 && record.standby.is_none());
     for number in (1..=HOSTS).map(crate::failover::sim::host) {
         if number != record.owner {
@@ -940,6 +940,7 @@ struct Reading {
 }
 
 fn reading(cell: &Cell, tick: &Tick) -> Reading {
+    let [_available, _impaired, lost, _unjudged] = tick.part.volumes;
     let rows = &tick.survey.status.shards;
     let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
     Reading {
@@ -954,7 +955,7 @@ fn reading(cell: &Cell, tick: &Tick) -> Reading {
             .find(|row| row.shard == id(1))
             .map(|row| row.standby),
         reserves: reserves(&tick.survey, 1),
-        lost: tick.part.volumes[health_at(Some(Health::Lost))],
+        lost,
     }
 }
 
@@ -1109,13 +1110,17 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
     use crate::storage::store_tests::OWNER;
     let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
     let held = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
-    let views = [(false, 0, false), (true, 1, false), (true, 2, true)];
+    let views = [
+        (false, 0, false),
+        (true, 1, false),
+        (true, 2, true),
+        (false, 0, true),
+    ];
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         for (attempts, others) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             for (complete, streak, confirmed) in views {
-                let case = format!(
-                    "{reach:?} E = {attempts} others {others} complete {complete} streak {streak}"
-                );
+                let view = format!("complete {complete} streak {streak} confirmed {confirmed}");
+                let case = format!("{reach:?} E = {attempts} others {others} {view}");
                 let mut read = records(1, OWNER, None, volume_record());
                 read.record.reach = reach;
                 read.record.attempts = attempts;
@@ -1130,7 +1135,11 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
                 let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
                 let read = (row.state, row.blocker);
                 assert_eq!(row.protected, reach != Reach::Shared, "{case}");
-                match (confirmed, reach, attempts) {
+                let decided = match others {
+                    0 => complete && streak >= 2,
+                    _ => confirmed,
+                };
+                match (decided, reach, attempts) {
                     (false, _, _) => assert_eq!(read, unconfirmed, "{case}"),
                     (true, Reach::Shared, _) if others > 0 => assert_eq!(read, held, "{case}"),
                     (true, Reach::Shared, _) => {
@@ -1164,7 +1173,7 @@ fn an_owner_entrys_hold_or_retirement_request_keeps_a_single_reach_shard_protect
             Blocker::RetirementRequested,
         ),
     ];
-    for reach in [Reach::Instance, Reach::Attached] {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         for (change, state, blocker) in cases {
             let case = format!("{reach:?} {blocker:?}");
             let mut held = records(1, OWNER, None, volume_record());
@@ -1175,6 +1184,15 @@ fn an_owner_entrys_hold_or_retirement_request_keeps_a_single_reach_shard_protect
             restart.held = true;
             let plan = Scene::new(vec![held]).plan_under(&bounds_with(|_| {}));
             let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+            if reach == Reach::Shared {
+                let enrolls = matches!(row.state, ShardState::Enrolling { .. });
+                let requested = state == ShardState::RetirementRequested;
+                assert_eq!(row.blocker, Some(blocker), "{case}");
+                assert_eq!(row.state == state, requested, "{case}: {:?}", row.state);
+                assert!(requested || enrolls, "{case}: {:?}", row.state);
+                assert!(!row.protected, "{case}");
+                continue;
+            }
             assert_eq!((row.state, row.blocker), (state, Some(blocker)), "{case}");
             assert!(row.protected, "{case}");
             assert!(
@@ -1195,7 +1213,7 @@ fn an_owner_entrys_hold_or_retirement_request_keeps_a_single_reach_shard_protect
 #[test]
 fn a_clock_a_shared_record_opened_closes_at_the_first_survey_that_reads_single_reach() {
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        let mut cell = without_a_candidate(Reach::Shared);
+        let mut cell = without_a_candidate();
         let mut opened = None;
         for _ in 0..3 {
             let tick = super::slot_host::part_tick(&mut cell);
@@ -1234,7 +1252,8 @@ fn enters_impaired(cell: &mut Cell, reach: Reach) -> Reading {
 
 fn enters_requested(cell: &mut Cell, reach: Reach) -> Reading {
     let record = cell.shard(1);
-    let mut entry = super::observe::entry("vol-0a", 1, record.generation.get(), 1);
+    let attempts = record.attempts;
+    let mut entry = super::observe::entry("vol-0a", 1, record.generation.get(), attempts);
     entry.volume = volume(1);
     entry.serving = Some(crate::failover::serving::State::Serving);
     entry.flip = true;
@@ -1261,28 +1280,30 @@ fn enters_unconfirmed(cell: &mut Cell, reach: Reach) -> Reading {
 #[test]
 fn a_clock_a_shared_record_opened_closes_where_the_first_single_reach_survey_reads_an_earlier_state()
  {
-    let entries: [(Enters, ShardState, Blocker); 3] = [
-        (
-            enters_impaired,
-            ShardState::VolumeImpaired,
-            Blocker::VolumeImpaired,
-        ),
-        (
-            enters_requested,
-            ShardState::RetirementRequested,
-            Blocker::RetirementRequested,
-        ),
-        (
-            enters_unconfirmed,
-            ShardState::LossUnconfirmed,
-            Blocker::LossUnconfirmed,
-        ),
+    let impaired = (ShardState::VolumeImpaired, Blocker::VolumeImpaired);
+    let requested = (
+        ShardState::RetirementRequested,
+        Blocker::RetirementRequested,
+    );
+    let unconfirmed = (ShardState::LossUnconfirmed, Blocker::LossUnconfirmed);
+    let entries: [(Enters, (ShardState, Blocker), &[bool]); 3] = [
+        (enters_impaired, impaired, &[false, true]),
+        (enters_requested, requested, &[false]),
+        (enters_unconfirmed, unconfirmed, &[false, true]),
     ];
-    for (enters, state, blocker) in entries {
-        for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-            let case = format!("{reach:?} {state:?}");
+    let reaches = [Reach::Shared, Reach::Instance, Reach::Attached];
+    for (enters, (state, blocker), starts) in entries {
+        for (reach, first) in reaches
+            .into_iter()
+            .flat_map(|reach| starts.iter().map(move |first| (reach, *first)))
+        {
+            let case = format!("{reach:?} {state:?} first attempt {first}");
             let mut cell = Cell::new(HOSTS, 2);
-            assert!(cell.shard(1).attempts > 0, "{case}");
+            rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+                attempts: if first { 0 } else { record.attempts },
+                ..record
+            });
+            assert_eq!(cell.shard(1).attempts == 0, first, "{case}");
             let read = enters(&mut cell, reach);
             assert_eq!((read.state, read.blocker), (state, Some(blocker)), "{case}");
             cell.now_us += 10 * S;
@@ -1316,7 +1337,7 @@ fn tick_with_shard_1_unread(cell: &mut Cell) -> Reading {
 #[test]
 fn a_survey_that_leaves_the_shard_unread_keeps_an_open_clock_counting_and_opens_none() {
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        let mut cell = without_a_candidate(Reach::Shared);
+        let mut cell = without_a_candidate();
         let tick = super::slot_host::part_tick(&mut cell);
         assert_eq!(reading(&cell, &tick).clock_us, Some(0), "{reach:?}");
         with_reach(&cell, reach);
@@ -1333,6 +1354,22 @@ fn a_survey_that_leaves_the_shard_unread_keeps_an_open_clock_counting_and_opens_
             Reach::Shared => {
                 assert_eq!(read.clock_us, Some(20 * S), "{read:?}");
                 assert_eq!(unread.clock_us, Some(30 * S), "{unread:?}");
+                let slot = |label| STANDBYS.iter().position(|listed| *listed == label);
+                let (past, unknown) = (
+                    slot(Standby::Past).unwrap(),
+                    slot(Standby::Unknown).unwrap(),
+                );
+                cell.now_us += cell.bounds.config().standby_target_us;
+                let unread = tick_with_shard_1_unread(&mut cell);
+                assert!(unread.overdue, "{unread:?}");
+                let counted = (unread.standby[past], unread.standby[unknown]);
+                assert_eq!(counted, (0, 1), "{unread:?}");
+                cell.now_us += 10 * S;
+                let tick = super::slot_host::part_tick(&mut cell);
+                let read = reading(&cell, &tick);
+                assert!(read.overdue, "{read:?}");
+                let counted = (read.standby[past], read.standby[unknown]);
+                assert_eq!(counted, (1, 0), "{read:?}");
             }
             _ => {
                 let row = (read.state, read.exposure_us, read.clock_us);
