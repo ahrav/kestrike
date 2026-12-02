@@ -683,7 +683,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   verdict, apart from a failed checkpoint's `stale-write`. A device verdict that changed between attaches is one
   cause of such a block; the check observes the block's encoding and reads no earlier verdict. This refusal holds at this head as every unloadable warm state does: the
   readiness is withheld, the bring-up ends held with the checkpoint still named, the refused load writes neither the device nor the shard record,
-  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone whose unit 0 was read in full and failed its header or chunk check loads warm, since unit 0 holds counts alone and that damage loses no entry (rows `unit-header` and `unit-chunk`). A unit 0 that went unread refuses `Unloadable(Unreadable)` (row `unit-unread`), and a unit 0 that passes its checks and contradicts the named unit count or its own counts refuses `Unloadable(StaleWrite)` (rows `unit-count` and `unit-0-counts`). A
+  and each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone whose unit 0 was read in full and failed its header or chunk check loads warm only where its suffix refuses nothing, since unit 0 holds counts alone and that damage loses no entry (rows `unit-header` and `unit-chunk`); beside a suffix block of the other encoding at or above the certified end the load ends `Unloadable(OtherEncoding)`, and a suffix's other refusals stand as well. A unit 0 that went unread refuses `Unloadable(Unreadable)` (row `unit-unread`), and a unit 0 that passes its checks and contradicts the named unit count or its own counts refuses `Unloadable(StaleWrite)` (rows `unit-count` and `unit-0-counts`). A
   suffix whose failed blocks lie at or above the certified end, verify under neither encoding and come after every
   block of their suffix that passed its checks loads warm without those blocks' records. A unit or block that went unread refuses `Unloadable(Unreadable)` ahead of this refusal. The limit of the check: a sector that holds bytes of
   no write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the
@@ -748,7 +748,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   area started its slots at unit 1, and its region held `ROOT_UNITS` (8) more blocks. A named checkpoint of one
   unit, which an empty capture writes, loses no entry to a unit that was read in full and failed its header or
   chunk check: with no missing block below a certified
-  end and no suffix longer than the region the load opens with an empty cache, the owner reaches `Live` and its
+  end, no suffix block of the other encoding at or above one and no suffix longer than the region the load opens with an empty cache, the owner reaches `Live` and its
   entry reads `serving`, so no hold arises for that volume and step M2's list does not show it. Where that unit
   went unread the load refuses `Unloadable(Unreadable)`, and where it passes its checks and contradicts the named
   unit count or its own counts the load refuses `Unloadable(StaleWrite)`; the bring-up holds in both. At a 16384-byte
@@ -858,8 +858,11 @@ While the remedy is open, the operator does not:
   and [RB-retirement](RB-retirement.md) step 2 reads its cause from `entries.withdrawal`. A withdrawal submits no
   further root probe: where it lands before slot B's probe is submitted, the entry reads `entries.metadata`
   `bootstrapping` beside `entries.serving` `withdrawn` and is no entry of this step. A `foreign-format` entry whose version reads
-  `0x8005` (`SECTORED`): the root is this build's other encoding, the sealed root that this build writes on a device
-  admitted as sealed blocks, on a device whose attach now admits it as atomic. The refusing attach wrote nothing,
+  `0x8005` (`SECTORED`): the root carries this build's sealed encoding version. On an area admitted as atomic it
+  is the sealed root that this build writes on a device admitted as sealed blocks, read where the atomic layout
+  reads that slot. On a sealed area a cold attach reads the same label where slot A's header claims `0x8005`
+  under a longer recorded unit and the crc matches over that length (`Fold::begin` in
+  `storage/recovery/block.rs`); this build's sealed writer records the unit 4096 alone. The refusing attach wrote nothing,
   and an attach that admits the device as sealed reads the roots again, so step M3 and
   [RB-retirement](RB-retirement.md) exit B do not serve this entry, with a rollback open or without. The entry is
   no reading of "a volume of another format" and takes neither step M2 nor step M3: hold it here, with the
