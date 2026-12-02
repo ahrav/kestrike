@@ -88,8 +88,18 @@ fn errno<T>(result: io::Result<T>) -> Result<T, Option<i32>> {
     result.map_err(|error| error.raw_os_error())
 }
 
-/// `soft_limit` sets the soft limit of `resource` to `soft` and returns the soft limit it replaced.
-fn soft_limit(resource: libc::__rlimit_resource_t, soft: libc::rlim_t) -> libc::rlim_t {
+#[derive(Clone, Copy)]
+enum Limit {
+    Descriptors,
+    FileSize,
+}
+
+/// `soft_limit` sets the soft limit of `which` to `soft` and returns the soft limit it replaced.
+fn soft_limit(which: Limit, soft: libc::rlim_t) -> libc::rlim_t {
+    let resource = match which {
+        Limit::Descriptors => libc::RLIMIT_NOFILE,
+        Limit::FileSize => libc::RLIMIT_FSIZE,
+    };
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -113,7 +123,7 @@ fn no_free_slot() -> (libc::rlim_t, Option<i32>) {
         .find(|&slot| unsafe { libc::fcntl(slot, libc::F_GETFD) } < 0)
         .expect("a slot is free");
     let held = libc::rlim_t::try_from(held).expect("a slot's number is a limit");
-    let replaced = soft_limit(libc::RLIMIT_NOFILE, held);
+    let replaced = soft_limit(Limit::Descriptors, held);
     // SAFETY: `fcntl` with `F_DUPFD` takes a descriptor and an integer and touches no memory of the
     // caller.
     let duplicate = unsafe { libc::fcntl(0, libc::F_DUPFD, 0) };
@@ -220,7 +230,7 @@ fn role_with_no_free_descriptor_slot() {
         .zip(&files)
         .map(|((_, write), file)| format!("{:?}", write(file.as_fd(), TEXT)))
         .collect();
-    soft_limit(libc::RLIMIT_NOFILE, soft);
+    soft_limit(Limit::Descriptors, soft);
     write!(result, "{refused:?} {}", wrote.join(" ")).expect("the result is written");
 }
 
@@ -415,7 +425,8 @@ fn interrupted(write: Writer) -> String {
     wait(&|| handled(2));
     let (mut taken, mut piece) = (Vec::new(), [0_u8; 1000]);
     while taken.len() <= text.len() {
-        let count = reader.read(&mut piece).expect("the pipe reads");
+        let most = piece.len().min(text.len() + 1 - taken.len());
+        let count = reader.read(&mut piece[..most]).expect("the pipe reads");
         if count == 0 {
             break;
         }
@@ -472,7 +483,7 @@ fn a_write_past_the_soft_file_size_limit_keeps_its_first_bytes_and_returns_efbig
 
 /// The role catches SIGXFSZ and lowers its soft file size limit to four bytes. A whole write of a
 /// longer text puts four bytes and returns `EFBIG`. One `write` of `Unbuffered` returns 4, the count
-/// of that call, and its next `write` returns `EFBIG` with the file still at four bytes.
+/// of that call, and `write_all` of the rest returns `EFBIG` with the file still at four bytes.
 #[test]
 fn role_past_the_file_size_limit() {
     let Some(scratch) = playing("role_past_the_file_size_limit") else {
@@ -481,7 +492,7 @@ fn role_past_the_file_size_limit() {
     let caught = super::catch_file_size_signal();
     let files = WRITERS.map(|(name, _)| created(&scratch.join(name)));
     let direct = created(&scratch.join("direct"));
-    let soft = soft_limit(libc::RLIMIT_FSIZE, 4);
+    let soft = soft_limit(Limit::FileSize, 4);
     let mut wrote: Vec<String> = WRITERS
         .iter()
         .zip(&files)
@@ -489,9 +500,9 @@ fn role_past_the_file_size_limit() {
         .collect();
     let mut writer = Unbuffered(direct.as_fd());
     wrote.push(format!("{:?}", errno(writer.write(TEXT.as_bytes()))));
-    let rest = writer.write(&TEXT.as_bytes()[4..]).map(drop);
+    let rest = writer.write_all(&TEXT.as_bytes()[4..]);
     wrote.push(format!("{:?}", errno(rest)));
-    soft_limit(libc::RLIMIT_FSIZE, soft);
+    soft_limit(Limit::FileSize, soft);
     noted(
         &scratch.join("result"),
         &format!("{caught:?} {}", wrote.join(" ")),
@@ -585,7 +596,7 @@ fn role_of_the_commands_on_two_files() {
         ));
         found.push(line);
     }
-    soft_limit(libc::RLIMIT_NOFILE, soft);
+    soft_limit(Limit::Descriptors, soft);
     placed(kept[0].as_fd(), 1);
     placed(kept[1].as_fd(), 2);
     result

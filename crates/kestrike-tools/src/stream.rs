@@ -118,9 +118,9 @@ impl Write for Unbuffered<'_> {
 /// closed and returns the length of `bytes`. In all other cases, `put` returns the `write` error.
 fn put(stream: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
     // On an Apple target `write(2)` fails with `EINVAL` for a count above `INT_MAX`, so one call there
-    // asks for at most `INT_MAX - 1` bytes, the standard library's own limit for a write.
+    // asks for at most `INT_MAX` bytes, the standard library's own limit for a write.
     let most = if cfg!(target_vendor = "apple") {
-        0x7fff_fffe
+        0x7fff_ffff
     } else {
         usize::MAX
     };
