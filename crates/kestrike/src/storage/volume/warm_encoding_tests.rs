@@ -46,6 +46,7 @@ enum Failed {
     Unit,
     Block,
     Candidate,
+    ShortCandidate,
 }
 
 impl Failed {
@@ -54,7 +55,7 @@ impl Failed {
         match self {
             Failed::Unit => start >= ROOT_BYTES && unit < u64::from(block_unit(0)),
             Failed::Block => unit == u64::from(block_unit(1)),
-            Failed::Candidate => start == CANDIDATES[0],
+            Failed::Candidate | Failed::ShortCandidate => start == CANDIDATES[0],
         }
     }
 }
@@ -237,7 +238,11 @@ fn recovered_by(case: Case) -> Seen {
                 && let Some(&(token, start)) = (submitted(&control, Operation::Read).iter())
                     .find(|(_, start)| failed.reads(*start))
             {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                let fault = match failed {
+                    Failed::ShortCandidate => Fault::Short { units: 0 },
+                    _ => Fault::Status(DeviceStatus::Kernel(-5)),
+                };
+                control.fault(token, fault);
                 faulted = Some(start);
             }
             tick(&mut volume, &control);
@@ -466,6 +471,36 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
             seen.record_kept,
             "{case}: the shard record and the media are unchanged"
         );
+    }
+}
+
+#[test]
+fn a_sealed_warm_load_opens_behind_a_failed_or_a_short_completion_of_a_cold_candidate_read() {
+    let through = root_reads_of(BlockWrite::Sealed);
+    let ended = through
+        .iter()
+        .position(|(start, _)| *start == CANDIDATES[0]);
+    let ended = ended.expect("the first candidate is a root read");
+    for failed in [Failed::Candidate, Failed::ShortCandidate] {
+        let seen = recovered_by(Case {
+            failed: Some(failed),
+            ..Case::of(BlockWrite::Sealed, Tail::Own)
+        });
+        assert_eq!(seen.faulted, Some(CANDIDATES[0]), "{failed:?}: {seen:?}");
+        assert_eq!(seen.warm, MetadataOutcome::Open, "{failed:?}: {seen:?}");
+        assert_eq!(seen.found, usize::from(COUNT) - 1, "{failed:?}: {seen:?}");
+        assert_eq!(
+            seen.removed,
+            Some(Err(LookupError::Missing)),
+            "{failed:?}: {seen:?}"
+        );
+        assert!(!seen.cold_root, "{failed:?}: {seen:?}");
+        assert_eq!(
+            seen.root_reads,
+            through[..=ended],
+            "{failed:?}: the faulted candidate ends the root reads"
+        );
+        assert_eq!(seen.wrote, [0u64; 0], "{failed:?}: {seen:?}");
     }
 }
 
