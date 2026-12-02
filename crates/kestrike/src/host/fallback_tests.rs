@@ -11,6 +11,7 @@ use crate::host::{Exit, HostGate};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, Stage};
 use crate::storage::gate_fixture::{Control, Reserving, Ticking, arena_with};
+use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Key, Read, Refusal, StoreError};
 use crate::storage::store_tests::client;
@@ -18,7 +19,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
 use crate::storage::{
     CacheVersion, DeviceStatus, EngineBudget, FormatId, IO_UNIT, LoadCause, LoadRefusal,
-    MetadataOutcome, Readiness, Storage,
+    MetadataOutcome, PhysicalClock, Readiness, Storage,
 };
 
 const UNLOADABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
@@ -206,8 +207,17 @@ fn incarnation<R>(
 }
 
 fn incarnation_failing<R>(
+    world: (&Shared, &Control, &Media),
+    failing: Option<u32>,
+    then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
+) -> R {
+    incarnation_clocked(world, failing, ScriptedClock::trusted(), then)
+}
+
+fn incarnation_clocked<R>(
     (store, registry, media): (&Shared, &Control, &Media),
     failing: Option<u32>,
+    physical: Box<dyn PhysicalClock>,
     then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
 ) -> R {
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
@@ -235,7 +245,10 @@ fn incarnation_failing<R>(
         bring_up(
             &HostGate::qualified(),
             tenure,
-            attachment(&volume_storage),
+            crate::host::Attachment {
+                clock: physical,
+                ..attachment(&volume_storage)
+            },
             endpoint(&wire, &receive),
             &mut budget,
             None,
@@ -988,5 +1001,53 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drop
         ends,
         [(true, false), (false, true)],
         "the first refused entry decides: the clock's holds and the limit's drops"
+    );
+}
+
+#[test]
+fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_successor_reaches_live() {
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    let before = shard_now(&store);
+    let world = (&store, &registry, &media);
+    let fallen = incarnation_clocked(world, None, ScriptedClock::untrusted(), |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let (_, owner) = held(unbrought);
+        assert_eq!(
+            owner.open_reason().to_string(),
+            "LoadRefusal::StaleWrite cause=Saved"
+        );
+        fall_back(&gate, unbrought, &mut client(&store))
+    });
+    assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    incarnation_clocked(
+        world,
+        None,
+        ScriptedClock::untrusted(),
+        |brought, _, cold| {
+            let Ok(owner) = brought else {
+                panic!("the cold incarnation ended short of Live");
+            };
+            assert_eq!(
+                (owner.readiness(), owner.volume_metadata_outcome()),
+                (Readiness::Live, MetadataOutcome::Open)
+            );
+            let report = owner.recovery_report();
+            assert_eq!(report.warm.installed, 0);
+            assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
+        },
+    );
+    assert_eq!(
+        shard_now(&store),
+        ShardRecord {
+            attempts: before.attempts + 2,
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..before
+        }
     );
 }
