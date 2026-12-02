@@ -672,3 +672,55 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
         }
     }
 }
+
+#[test]
+fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
+    use crate::storage::warm_sim::{SECOND, cold_tenure, storage_sampled, wall};
+    let gate = HostGate::qualified();
+    let (store, media, deadline) = cold_tenure();
+    let registry = own_holds();
+    let world = (&store, &registry, &media);
+    let ordinary = 200 * SECOND + SECOND / 10;
+    let clamped = (u64::from(u32::MAX) + 100) * SECOND + SECOND / 10;
+    let rows = [
+        (clamped, 5 * SECOND, false),
+        (clamped, 6 * SECOND / 10, false),
+        (ordinary, 5 * SECOND, true),
+    ];
+    for (sample, left, restores) in rows {
+        let before = shard_now(&store);
+        let volume = storage_sampled(sample);
+        let reading = wall(deadline - left, (0, 0));
+        let host = Host::over(world, &volume).clocked(reading);
+        let fallen = host.run(|brought, _, _| {
+            let unbrought = match brought {
+                Ok(owner) => {
+                    assert_eq!(owner.readiness(), Readiness::Live);
+                    assert_eq!(owner.recovery_report().warm.installed, 1);
+                    return None;
+                }
+                Err(unbrought) => unbrought,
+            };
+            let (_, owner) = held(unbrought);
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::Unrestorable cause=Clock"
+            );
+            let warm = owner.recovery_report().warm;
+            assert_eq!(warm.cause, Some(LoadCause::Clock));
+            assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
+            assert!(warm.cold_root && owner.covered());
+            let at = requests(&store);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store));
+            assert_eq!(requests(&store), at, "a hold issues no shard request");
+            Some(fallen)
+        });
+        let held = (!restores).then_some(Fallback::Held(Held::Cause));
+        assert_eq!(fallen, held, "{left} ns of life at sample {sample}");
+        assert_eq!(
+            shard_now(&store),
+            bumped(before),
+            "the checkpoint stays named"
+        );
+    }
+}
