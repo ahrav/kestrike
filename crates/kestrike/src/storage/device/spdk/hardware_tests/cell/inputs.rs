@@ -53,6 +53,9 @@ at most 2^25 rows of one measure. A workload is refused here where sizes.populat
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
 or where rates.concurrency times the largest record of a class, weighted or not, is above 2^30 bytes,
 the owner's bound on the bytes of the fills in flight.
+The saturation's count of hits depends on the measured throughput, is not checked ahead of the run and falls
+under the judge's limit of 2^25 rows of one measure, so a run whose saturation passes it ends at the judge
+with exit 1 behind all five phases.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
 The tools binary is copied once, ahead of the bind, into a memory file that the kernel seals against every

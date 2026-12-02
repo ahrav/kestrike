@@ -518,8 +518,10 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     let samples = scratch.path().join("cell-samples");
     let judge = || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX));
+    let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
     let run = Provenance {
         samples_sha256: stored,
+        wc_manifest_sha256: Some(sha256_of(manifest)),
         ..provenance()
     };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
@@ -529,9 +531,12 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     let handed = std::fs::read(&seen).unwrap();
     assert_eq!(handed, ran.samples.text().as_bytes());
-    let hashed: String = (Sha256::digest(&handed).iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hex = |bytes: &[u8]| -> String {
+        (Sha256::digest(bytes).iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let hashed = hex(&handed);
     let record = &end.record;
     for (key, value) in [
         ("commit", inputs.commit.as_str()),
@@ -543,6 +548,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         ("load_start", "0.10 0.20 0.30"),
         ("load_end", "0.40 0.50 0.60"),
         ("workload_sha256", &digest()),
+        ("wc_manifest_sha256", &hex(manifest)),
         ("kernel_read", "ok"),
         ("run", "made-run-1"),
         ("kind", "made"),
@@ -558,6 +564,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
+    let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
+    assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let handed = format!(
         "measure-judge samples --workload {} --samples {}",
@@ -874,9 +882,9 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     }
 }
 
-/// The mappings file's states give their four steps, and the identity line differs in each of run, cycle, byte count, serial and namespace.
+/// The identity line holds the form, the run, the cycle, the byte count, the serial and the namespace, and differs where any of the last five differs.
 #[test]
-fn the_mappings_file_and_the_identity_record_decide_the_bind() {
+fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespace() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let line = identity(&inputs, "vol0abc", "nvme1n1");
