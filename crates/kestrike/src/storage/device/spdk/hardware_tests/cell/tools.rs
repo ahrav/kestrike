@@ -287,7 +287,7 @@ pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
     }
 }
 
-/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither, so its caller reads the clock between any two of them: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. At the pipe's end it returns `Ended` at once, so its caller reads the clock with no wait behind that end.
+/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. The reader of `read_apart` calls it again at once behind a `Quiet`, whether or not the capture's thread took that `Quiet`, and behind a `Staged` only once the capture's thread has taken it, which that thread follows with a clock reading. At the pipe's end it returns `Ended` at once, so its caller reads the clock with no wait behind that end.
 pub(crate) fn drained(
     pipe: &mut PipeReader,
     stage: &mut File,
