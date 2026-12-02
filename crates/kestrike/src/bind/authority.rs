@@ -255,6 +255,20 @@ impl OwnerLock {
         removed.map_err(|_| AdmissionError::DurableWrite)
     }
 
+    fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        let owner = self.check_authority_directory()?;
+        let stored = self
+            .read_local(owner)?
+            .ok_or(AdmissionError::Record)?
+            .map_err(AdmissionError::RecordCodec)?;
+        if stored.binding() != record.binding()
+            || stored.pair().key.incarnation() != record.pair().key.incarnation()
+        {
+            return Err(AdmissionError::Binding);
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         authority_directory(self.state_dir())
     }
@@ -495,10 +509,17 @@ impl crate::failover::restart::LocalSource for OwnerLock {
     }
 
     fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        use crate::failover::restart::Local;
+        self.stored_identity(record).map_err(|error| match error {
+            AdmissionError::Binding => Local::Binding,
+            AdmissionError::Record => Local::Absent,
+            _ => Local::Unreadable,
+        })?;
         self.hold_stands(record)
     }
 
     fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.stored_identity(record)?;
         self.discard_hold(record)
     }
 }

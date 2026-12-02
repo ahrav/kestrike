@@ -3026,6 +3026,137 @@ fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_st
     }
 }
 
+/// The owner lock answers a hold read or release only for the binding and key incarnation of the stored local
+/// record. With holds of attachments A and B at one key incarnation, a restart admitted under A whose stored
+/// record changes to B refuses `Binding` at the read and at the release, and B's hold keeps its bytes.
+#[test]
+fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::failover::restart::LocalSource;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script as Device, fresh_for, fresh_store, instance, restart_for, single,
+    };
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, shard};
+    struct Admitted<'a>(&'a OwnerLock, LocalRecord);
+    impl LocalSource for Admitted<'_> {
+        fn local(&self) -> Result<LocalRecord, Local> {
+            Ok(self.1.clone())
+        }
+        fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
+            self.0.held(record)
+        }
+        fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+            self.0.release_held(record)
+        }
+    }
+    let shard_now = crate::failover::fresh::tests::shard_now;
+    let own = crate::failover::fresh::tests::local_record();
+    let mut replaced = own.binding().clone();
+    replaced.attachment = "attach-replacement".into();
+    let other =
+        LocalRecord::fresh(replaced, own.pair().key, || Some(own.pair().exhid.bytes())).unwrap();
+    assert_eq!(other.pair().key.incarnation(), own.pair().key.incarnation());
+    for (switch_at_the_connect, named) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let setup = owner_setup();
+        let store = fresh_store(single(
+            crate::failover::fresh::tests::shard_record(0),
+            instance(),
+        ));
+        fresh_for(instance())
+            .run(
+                &mut client(&store),
+                &mut owner_records(&setup),
+                &mut Device::new(own.pair()),
+            )
+            .map(drop)
+            .expect("the fresh sequence enrolls the pair");
+        owner_records(&setup).hold(&own).unwrap();
+        let theirs = hold_path(&setup, &other);
+        assert_ne!(theirs, hold_path(&setup, &own));
+        fs::write(&theirs, [0x5a; 64]).unwrap();
+        assert_eq!(setup.lock.held(&other), Err(Local::Binding));
+        assert_eq!(
+            setup.lock.release_held(&other),
+            Err(AdmissionError::Binding),
+            "the stored record is A's, so a release for B is refused before its unlink"
+        );
+        assert_eq!(setup.lock.held(&own), Ok(true));
+        if named {
+            let mut racer = client(&store);
+            let read = racer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let held = *read.value();
+            let checkpoint = NamedCheckpoint {
+                slot: 1,
+                session: crate::net::ownership::session_of(held.generation.get() as u32, 2),
+                capture: 1,
+                units: 2,
+            };
+            let next = ShardRecord {
+                checkpoint: Some(checkpoint),
+                cut: 5,
+                ..held
+            };
+            racer.replace(&read, next).unwrap();
+        }
+
+        let authority = setup.state.join("authority");
+        let stored = other.encode().unwrap();
+        let switch = move || fs::write(&authority, stored).unwrap();
+        let mut script = Device::new(own.pair());
+        if switch_at_the_connect {
+            script = script.on("start", switch);
+        } else {
+            switch();
+        }
+        let refused = restart_for(crate::failover::fresh::tests::holder(), instance())
+            .run(
+                &mut client(&store),
+                &Admitted(&setup.lock, own.clone()),
+                &mut script,
+            )
+            .map(drop);
+        let (check, attempts) = match (switch_at_the_connect, named) {
+            (false, _) => (SingleReachCheck::Local(Local::Binding), 1),
+            (true, false) => (SingleReachCheck::Release(AdmissionError::Binding), 2),
+            (true, true) => (SingleReachCheck::Unconfirmed, 1),
+        };
+        assert_eq!(
+            refused.map_err(|refused| refused.check),
+            Err(check),
+            "named: {named}"
+        );
+        assert_eq!(shard_now(&store).attempts, attempts);
+        assert_eq!(
+            script.calls().is_empty(),
+            !switch_at_the_connect || named,
+            "a changed identity at the read, and a name under A's standing hold, refuse before any device call"
+        );
+        assert!(!script.calls().contains(&"mint"), "{:?}", script.calls());
+        if switch_at_the_connect && named {
+            assert_eq!(setup.lock.held(&own), Ok(true), "the stored record is A's");
+            assert_eq!(hold_files(&setup), 2);
+            continue;
+        }
+        assert_eq!(setup.lock.held(&own), Err(Local::Binding));
+        assert_eq!(
+            setup.lock.release_held(&own),
+            Err(AdmissionError::Binding),
+            "the stored record is B's, so a release for A is refused"
+        );
+        assert_eq!(hold_files(&setup), 2, "neither hold was removed");
+        assert_eq!(fs::read(&theirs).unwrap(), [0x5a; 64]);
+        assert_eq!(
+            LocalRecord::decode(&fs::read(hold_path(&setup, &own)).unwrap()),
+            Ok(own.clone())
+        );
+    }
+}
+
 /// A state directory that fails its check reads no hold: each source refuses `Unreadable`, and the single-reach
 /// restart over it ends `Local(Unreadable)` before any device call.
 #[test]
