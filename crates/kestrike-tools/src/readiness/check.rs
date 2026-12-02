@@ -6,8 +6,9 @@
 //! `readiness record`. A read of a member from a value of another shape, or from a value that lacks
 //! it, is [`Refusal::fault`].
 //!
-//! The three functions need every value they read to nest within `json::MAX_DEPTH` levels, the JSON
-//! reader's limit, and compare and write such a value as far as the thread's stack holds.
+//! The three functions need every value they read to nest within [`crate::json::MAX_DEPTH`]
+//! levels, the JSON reader's limit: writing a value into a reason and copying a value recurse once
+//! per level of its nesting.
 
 use std::collections::BTreeSet;
 
@@ -188,14 +189,17 @@ fn store_column() -> Result<&'static str, Refusal> {
 /// null `judged` holds the gate with an array. Each gate of [`OWNER_INPUTS`] takes the value `judged`
 /// holds for it.
 ///
-/// `deferred` pairs a gate id with the reason its lift stays deferred; a pair whose gate stands
-/// outside [`GATES`] stays in the result, and [`check_gates`] faults on it.
+/// `deferred` pairs a gate id with the reason its lift stays deferred, and a gate that two pairs name
+/// takes both reasons in the pairs' order; a pair whose gate stands outside [`GATES`] stays in the
+/// result, and [`check_gates`] faults on it. Every value `record`, `ctx` and `judged` hold nests
+/// within [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
 /// `contradictions` returns a fault when `judged` lacks a required gate, when its value under a null
-/// pin is a number, a boolean or null, when its value under any other pin is no array, and when a
-/// member of `ctx` or `record` the steps read is of another type or absent.
+/// pin is a number, a boolean or null, when its value under any other pin is no array, when
+/// `ctx.context.files` holds the key of a null pin twice, and when a member of `ctx` or `record` the
+/// steps read is of another type or absent.
 pub fn contradictions(
     record: &Object,
     ctx: &Committed,
@@ -501,12 +505,15 @@ fn extend_members(found: &mut Object, name: &Text, whys: &Value) -> Result<(), R
             ", which gives no members"
         ))
     })?;
-    extend(found, name, members.iter().cloned())
+    extend(found, name, members.into_owned())
 }
 
-/// `reason_texts` returns the texts a join of `whys` reads: an array's members, an object's keys or
-/// a text's code points. A number, a boolean, null, or a member that is no text is a fault.
-fn reason_texts(name: &Text, whys: &Value) -> Result<Vec<Text>, Refusal> {
+/// `reason_members` returns the members a join of `whys` reads: an array's members, an object's
+/// keys or a text's code points. A number, a boolean, null, or a member that is no text is a fault.
+fn reason_members<'w>(
+    name: &Text,
+    whys: &'w Value,
+) -> Result<std::borrow::Cow<'w, [Value]>, Refusal> {
     let unjoined = |kind: &str| {
         fault(text!(
             "the reasons of gate ",
@@ -517,26 +524,28 @@ fn reason_texts(name: &Text, whys: &Value) -> Result<Vec<Text>, Refusal> {
         ))
     };
     let members = python::iterated(whys).ok_or_else(|| unjoined(python::type_name(whys)))?;
-    members
-        .iter()
-        .map(|why| match why {
-            Value::String(why) => Ok(why.clone()),
-            other => Err(unjoined(python::type_name(other))),
-        })
-        .collect()
+    match members.iter().find(|why| !matches!(why, Value::String(_))) {
+        Some(other) => Err(unjoined(python::type_name(other))),
+        None => Ok(members),
+    }
 }
 
 /// `check_gates` requires `gates` to be an object whose keys match [`GATES`] in order. Each gate
 /// must be an object with exactly the keys in [`GATE_KEYS`], [`filled`] values for `owner` and
-/// `lifts_when`, and a boolean `lifted`. `check_gates` then refuses any lifted gate named by
-/// [`contradictions`], with its reasons joined by `; `. It returns the gates [`contradictions`]
-/// names with their reasons, in the order of [`GATES`].
+/// `lifts_when`, and a boolean `lifted`. `check_gates` then takes each gate [`contradictions`] names,
+/// in the order it gives them, and refuses the first that is lifted, with its reasons joined by `; `.
+/// It returns the gates [`contradictions`] names with their reasons, in the order of [`GATES`].
+///
+/// `judged` and `deferred`, whose pairs hold a gate id and then a reason, pass to [`contradictions`]
+/// unchanged, and every value `record`, `ctx` and `judged` hold nests within
+/// [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
 /// `check_gates` passes on the faults of [`contradictions`]. A record without `gates`, a named gate
-/// outside the gate map, and a named gate whose reasons hold a value other than a text are faults;
-/// `check_gates` checks each named gate's reasons before checking `lifted`.
+/// outside the gate map, and a named gate whose reasons are a number, a boolean or null or hold a
+/// member that is no text are faults; `check_gates` checks a named gate's reasons before its lift,
+/// one gate at a time.
 pub fn check_gates(
     record: &Object,
     ctx: &Committed,
@@ -583,10 +592,16 @@ pub fn check_gates(
             .get_text(name)
             .ok_or_else(|| fault(text!("the gate map holds no gate ", name)))?;
         let lifted = lifted(gate);
-        let texts = reason_texts(name, whys)?;
+        let members = reason_members(name, whys)?;
         need(
             !lifted,
-            || text!("gate ", name, " is lifted while ", Text::join("; ", &texts)),
+            || {
+                let texts = members.iter().filter_map(|why| match why {
+                    Value::String(why) => Some(why),
+                    _ => None,
+                });
+                text!("gate ", name, " is lifted while ", Text::join("; ", texts))
+            },
             SUBJECT,
         )?;
     }
@@ -651,6 +666,9 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
     )
 }
 
+/// `check` first compares `sources.root()` with `ctx.context.root` as given and returns a fault
+/// naming both paths if they differ.
+///
 /// `check` runs the readiness record's rules in order to the first refusal: the record's keys, kind,
 /// version and parent; [`check_pins`]; the kinds; [`check_alarms`], [`check_runbooks`] over
 /// `sources`, [`check_fis`], [`check_gameday_catalog`] over the runbook ids and `owners`,
@@ -665,18 +683,19 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
 /// check; `gamedays`; `runbooks`, the runbooks' statuses; `alarm_cross_check`; and `verdict`,
 /// `NOT READY`.
 ///
+/// The caller builds `sources` and `ctx.context` over one absolute, resolved checkout path. Through
+/// [`check_runbooks`], `sources` can start Git, Cargo, the lister and the Python command.
+/// `deferred` pairs a gate id with the reason its lift stays deferred, a gate that two pairs name
+/// taking both reasons, and `owners` pairs a package id with its owning judge's key, the first pair
+/// for an id naming its judge; a caller usually passes [`super::DEFERRED`] and
+/// [`super::GAMEDAY_JUDGES`]. Every value `record` and `ctx` hold nests within
+/// [`crate::json::MAX_DEPTH`] levels.
+///
 /// # Errors
 ///
 /// `check` propagates each check's refusals and faults. A missing `parent` in
-/// `ctx.context.acceptance`, a missing `digest` in that parent, or a missing `contract` when the
-/// digests are equal, is a fault. The caller builds `sources` and `ctx.context` over one absolute,
-/// resolved checkout path. If `sources.root()` and `ctx.context.root` differ, `check` returns a
-/// fault naming both paths before any check reads through either root. Through
-/// [`check_runbooks`], `sources` can start Git, Cargo, the lister and the Python command.
-///
-/// `deferred` pairs a gate id with the reason its lift stays deferred, and `owners` pairs a package
-/// id with its owning judge's key; a caller usually passes [`super::DEFERRED`] and
-/// [`super::GAMEDAY_JUDGES`].
+/// `ctx.context.acceptance`, a missing `digest` in that parent, a missing `contract` when the
+/// digests are equal, and an acceptance record or a parent that is no object are faults.
 pub fn check(
     record: &Value,
     ctx: &Committed,
@@ -724,9 +743,12 @@ pub fn check(
     let mut judged = Object::new();
     judged.insert("monitors", texts(monitors(alarms.as_ref())?));
     let launch = check_launch(record)?;
-    for reasons in [&runbook_reasons, &launch, &item_reasons, &staged] {
-        for (name, whys) in reasons.iter() {
-            extend_members(&mut judged, name, whys)?;
+    for reasons in [runbook_reasons, launch, item_reasons, staged] {
+        for (name, whys) in reasons.into_members() {
+            match whys {
+                Value::Array(whys) => extend(&mut judged, &name, whys)?,
+                other => extend_members(&mut judged, &name, &other)?,
+            }
         }
     }
     let mut found = check_gates(record, ctx, &judged, deferred)?;

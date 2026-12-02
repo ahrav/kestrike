@@ -29,7 +29,7 @@ const STAND_INS: [&str; 3] = ["cargo", "lister", "python"];
 
 /// The library's own sentence for each row whose recorded outcome is a fault of the script: the
 /// sentence names the member read and the step reading it, which a fault's kind leaves open.
-const FAULTS: [(&str, &str); 51] = [
+const FAULTS: [(&str, &str); 55] = [
     (
         "a prefixed platform row a list",
         "platform row aarch64-r8gb-4xlarge-ebs of type list reads no member by name",
@@ -147,6 +147,10 @@ const FAULTS: [(&str, &str); 51] = [
         "the acceptance record holds no member parent",
     ),
     (
+        "the acceptance record without a parent beside a parent member extra",
+        "the acceptance record holds no member parent",
+    ),
+    (
         "the acceptance record without unrun",
         "the acceptance record holds no member unrun",
     ),
@@ -211,6 +215,14 @@ const FAULTS: [(&str, &str); 51] = [
         "the hardware manifest's profiles of type str holds no member 0",
     ),
     (
+        "the profiles without the qualification's profile can't, over one supported row",
+        "the hardware manifest's profiles of type dict holds no member \"can't\"",
+    ),
+    (
+        "the profiles without the qualification's profile of a line feed, over one supported row",
+        "the hardware manifest's profiles of type dict holds no member 'a\\nb'",
+    ),
+    (
         "the profiles without the qualification's profile, over one supported row",
         "the hardware manifest's profiles of type dict holds no member 'absent'",
     ),
@@ -221,6 +233,10 @@ const FAULTS: [(&str, &str); 51] = [
     (
         "the qualification without a profile, over one supported row",
         "the hardware manifest's qualification holds no member profile",
+    ),
+    (
+        "the qualification's profile a list, over one supported row",
+        "the hardware manifest's profiles of type dict holds no member of type list",
     ),
     (
         "the qualification's profile a number, over one supported row",
@@ -435,14 +451,34 @@ fn shaped(report: Object, members: Option<&Value>) -> Value {
     Value::Object(found)
 }
 
-/// When `row` names a runbooks' row, `lay` writes that row's documents. Otherwise, `lay` removes
-/// `docs` and `elsewhere.json` under `planted.root` where present, then creates the files listed in
-/// the row's `docs`.
+/// When `row` names a runbooks' row, `lay` writes that row's documents. Otherwise, `lay` checks the
+/// path and text of every document in the row's `docs`, then removes `docs` and `elsewhere.json`
+/// under `planted.root` where present, then creates those documents.
 fn lay(planted: &Planted, row: &Row, runbook_rows: &[runbooks::Row]) {
     if let Some(name) = row.value.get("runbooks") {
         assert!(row.value.get("docs").is_none(), "{}", row.name);
         laid(planted, named(runbook_rows, word(Some(name), row.name)));
         return;
+    }
+    let mut documents = Vec::new();
+    if let Some(docs) = row.value.get("docs") {
+        for (path, content) in object(Some(docs), "the documents").iter() {
+            let relative = path.to_os().expect("a document path has an encoding");
+            let content = word(Some(content), "a document");
+            assert!(
+                Path::new(&relative)
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && (path.starts_with(&Text::from("docs/")) || *path == "elsewhere.json")
+                    && !path.ends_with(&Text::from(".rs"))
+                    && !path.ends_with(&Text::from(".py"))
+                    && content.is_ascii()
+                    && !content.starts_with('<'),
+                "{}: the document {path:?}",
+                row.name
+            );
+            documents.push((relative, content));
+        }
     }
     for gone in ["docs", "elsewhere.json"] {
         let at = planted.root.join(gone);
@@ -453,24 +489,7 @@ fn lay(planted: &Planted, row: &Row, runbook_rows: &[runbooks::Row]) {
             Err(error) => panic!("{}: {error}", at.display()),
         }
     }
-    let Some(docs) = row.value.get("docs") else {
-        return;
-    };
-    for (path, content) in object(Some(docs), "the documents").iter() {
-        let relative = path.to_os().expect("a document path has an encoding");
-        let content = word(Some(content), "a document");
-        assert!(
-            Path::new(&relative)
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-                && (path.starts_with(&Text::from("docs/")) || *path == "elsewhere.json")
-                && !path.ends_with(&Text::from(".rs"))
-                && !path.ends_with(&Text::from(".py"))
-                && content.is_ascii()
-                && !content.starts_with('<'),
-            "{}: the document {path:?}",
-            row.name
-        );
+    for (relative, content) in documents {
         let at = planted.root.join(relative);
         fs::create_dir_all(at.parent().expect("a document has a directory"))
             .expect("the document's directory is made");
@@ -556,7 +575,9 @@ fn outcome(row: &Row) -> (&'static str, &'static Value) {
 }
 
 /// `holds` asserts the recorded outcome: the value, the refusal with its sentence, or a fault with
-/// the library's sentence of [`FAULTS`], which ends in the key a recorded `KeyError` names.
+/// the library's sentence of [`FAULTS`]. A recorded `KeyError` names a key that the sentence ends in
+/// behind `no member` or `no gate`, bare or as [`Text::repr`] writes it; every other recorded class
+/// is `TypeError`, `AttributeError` or `IndexError`.
 fn holds(row: &Row, got: &Result<Value, Refusal>) {
     let (key, value) = outcome(row);
     match (key, got) {
@@ -578,11 +599,30 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
                 .map(|(_, sentence)| *sentence)
                 .unwrap_or_else(|| panic!("{}: the fault's sentence is listed", row.name));
             assert_eq!(refusal.sentence(), &Text::from(sentence), "{}", row.name);
-            if let Some(key) = word(Some(value), row.name).strip_prefix("KeyError ") {
+            let Value::String(raised) = value else {
+                panic!("{}: the raised class is a text", row.name);
+            };
+            if raised.starts_with(&Text::from("KeyError ")) {
+                let (_, key) = raised.partition(b' ');
+                let sentence = Text::from(sentence);
                 assert!(
-                    sentence.ends_with(&format!(" {key}"))
-                        || sentence.ends_with(&format!(" '{key}'")),
-                    "{}: {sentence} names the key {key}",
+                    !key.is_empty()
+                        && [key.clone(), Text::from(key.repr())].iter().any(|shown| {
+                            [" no member ", " no gate "].iter().any(|lead| {
+                                let mut tail = Text::from(*lead);
+                                tail.push_text(shown);
+                                sentence.ends_with(&tail)
+                            })
+                        }),
+                    "{}: {sentence:?} names the key {key:?}",
+                    row.name
+                );
+            } else {
+                assert!(
+                    ["TypeError", "AttributeError", "IndexError"]
+                        .iter()
+                        .any(|class| *raised == *class),
+                    "{}: the raised class {raised:?}",
                     row.name
                 );
             }
@@ -928,42 +968,156 @@ fn a_pinned_file_held_twice_is_a_fault_beside_one_held_once() {
 }
 
 /// A check whose `Sources` stands over another scratch root than its context's is a fault naming
-/// both roots, and starts no stand-in for an index entry that anchors an action; the same row over
-/// one root starts the Python stand-in and gives the recorded report.
+/// both roots, for an index entry that anchors an action and for a record the keys rule refuses, and
+/// returns before launching a stand-in or Git; over one root, the anchored row starts the Python
+/// stand-in and Git's listing and gives the recorded report, and the other row gives the recorded
+/// refusal.
 #[test]
 fn a_check_over_two_roots_is_a_fault() {
     let rows = rows();
     let runbook_rows = runbooks::rows();
     let arrangement = "the_index_is_judged_from_the_bytes_its_pin_covers 1";
-    let name = format!("{arrangement}: the whole check");
-    let row = rows
-        .iter()
-        .find(|row| row.name == name)
-        .expect("the anchored row");
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("the row {name}"))
+    };
+    let (anchored, keyed) = (
+        row(&format!("{arrangement}: the whole check")),
+        row("record: a key extra"),
+    );
     let (one, other) = (planted(), planted());
     laid(&one, named(&runbook_rows, arrangement));
     laid(&other, named(&runbook_rows, arrangement));
-    let (record, ctx) = world(row, &one.root);
-    let mut sources = built(&other.root, &other.tools);
-    let refusal =
-        check(&record, &ctx, &mut sources, &DEFERRED, &GAMEDAY_JUDGES).expect_err("two roots");
-    assert_eq!(refusal.kind(), Kind::Fault);
-    assert_eq!(
-        refusal.sentence(),
-        &crate::text::text!(
-            "the sources' root ",
-            other.root.as_path(),
-            " is not the context's root ",
-            one.root.as_path()
-        )
+    let trace = one.scratch.0.join("git.trace");
+    let traced = |planted: &Planted| {
+        let mut environ = tracked_tree::environ();
+        environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
+        Sources::new(planted.root.clone(), planted.root.clone(), environ)
+            .with_cargo(planted.tools.cargo.clone())
+            .with_python(planted.tools.python.clone())
+    };
+    let two_roots = crate::text::text!(
+        "the sources' root ",
+        other.root.as_path(),
+        " is not the context's root ",
+        one.root.as_path()
     );
+    for row in [anchored, keyed] {
+        let (record, ctx) = world(row, &one.root);
+        let refusal = check(
+            &record,
+            &ctx,
+            &mut traced(&other),
+            &DEFERRED,
+            &GAMEDAY_JUDGES,
+        )
+        .expect_err("two roots");
+        assert_eq!(refusal.kind(), Kind::Fault, "{}", row.name);
+        assert_eq!(refusal.sentence(), &two_roots, "{}", row.name);
+    }
     assert_eq!(starts(&other.tools.log), Vec::<String>::new());
     assert_eq!(starts(&one.tools.log), Vec::<String>::new());
-    holds(
-        row,
-        &whole(row, &one.root, &mut built(&one.root, &one.tools)),
-    );
+    assert_eq!(starts(&trace), Vec::<String>::new());
+    holds(keyed, &whole(keyed, &one.root, &mut traced(&one)));
+    holds(anchored, &whole(anchored, &one.root, &mut traced(&one)));
     assert!(starts(&one.tools.log).iter().any(|start| start == "python"));
+    let traced_starts = starts(&trace);
+    assert!(
+        traced_starts.iter().any(|line| line.contains("ls-files")),
+        "{traced_starts:?}"
+    );
+}
+
+/// A gate that two pairs of `deferred` name takes both reasons in the pairs' order, and its lift is
+/// refused with both joined; one pair gives its reason alone.
+#[test]
+fn a_gate_deferred_twice_takes_both_reasons() {
+    let rows = rows();
+    let row = rows
+        .iter()
+        .find(|row| row.name == "contradictions: no evidence contradicts")
+        .expect("the quiet row");
+    let (record, ctx) = world(row, Path::new(NO_ROOT));
+    let judged = object(row.value.get("judged"), row.name);
+    let (first, second) = ("a first reason", "a second reason");
+    let reasons = |deferred: &[(&str, &str)]| {
+        contradictions(object(Some(&record), row.name), &ctx, judged, deferred)
+            .expect("the contradictions")
+            .get("models")
+            .cloned()
+    };
+    let listed = |names: &[&str]| {
+        Value::Array(
+            names
+                .iter()
+                .map(|name| Value::String(Text::from(*name)))
+                .collect(),
+        )
+    };
+    assert_eq!(reasons(&[("models", first)]), Some(listed(&[first])));
+    let twice = [("models", first), ("models", second)];
+    assert_eq!(reasons(&twice), Some(listed(&[first, second])));
+    let mut lifted = object(Some(&record), row.name).clone();
+    let Some(Value::Object(gates)) = lifted.get_mut("gates") else {
+        panic!("the record holds its gates");
+    };
+    let Some(Value::Object(models)) = gates.get_mut("models") else {
+        panic!("the gates hold models");
+    };
+    models.insert("lifted", Value::Bool(true));
+    let refusal = check_gates(&lifted, &ctx, judged, &twice).expect_err("a deferred lift");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from(
+            "malformed readiness record: gate models is lifted while a first reason; a second reason"
+        )
+    );
+}
+
+#[test]
+fn the_first_owners_pair_for_a_package_names_its_judge() {
+    let rows = rows();
+    let runbook_rows = runbooks::rows();
+    let row = rows
+        .iter()
+        .find(|row| {
+            row.case == Some("a_paging_runbook_rehearsed_at_the_tabletop_alone_never_reads_ready")
+        })
+        .expect("the tabletop row");
+    let owners = table(row.value.get("owners"), &GAMEDAY_JUDGES);
+    let (id, _) = *owners
+        .iter()
+        .find(|(_, judge)| *judge == "scripts/stand-in-judge.py")
+        .expect("a stand-in judge's pair");
+    let another = (id, "scripts/another-judge.py");
+    let planted = planted();
+    lay(&planted, row, &runbook_rows);
+    let deferred = table(row.value.get("deferred"), &DEFERRED);
+    let (record, ctx) = world(row, &planted.root);
+    let run = |owners: &[(&str, &str)]| {
+        let mut sources = built(&planted.root, &planted.tools);
+        let got = check(&record, &ctx, &mut sources, &deferred, owners)
+            .map(|report| shaped(report, row.value.get("members")));
+        rooted(got, &planted.root)
+    };
+    let behind: Vec<_> = owners.iter().copied().chain([another]).collect();
+    holds(row, &run(&behind));
+    let ahead: Vec<_> = [another]
+        .into_iter()
+        .chain(owners.iter().copied())
+        .collect();
+    let refusal = run(&ahead).expect_err("another judge first");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from(
+            "malformed game-day catalog: GD-1 judge is not 'scripts/another-judge.py', the owning \
+             judge GAMEDAY_JUDGES fixes: a package names its owning judge by the receipt's key, that \
+             of the judge `judge` reruns over its records, or null when none does"
+        )
+    );
 }
 
 #[test]
@@ -994,7 +1148,7 @@ fn the_recorded_deferred_gates_and_owning_judges_are_the_library_s() {
 fn each_row_of_no_carried_case_gives_the_script_s_result() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 168);
+    assert_eq!(held.len(), 188);
     checked(&held);
 }
 
@@ -1125,6 +1279,8 @@ fn a_check_starts_the_stand_ins_alone() {
     .expect("the path joins");
     environ.retain(|(name, _)| name != "PATH");
     environ.push(("PATH".into(), path));
+    let trace = planted.scratch.0.join("git.trace");
+    environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
     let by_name = || Sources::new(planted.root.clone(), planted.root.clone(), environ.clone());
     let by_path = || {
         by_name()
@@ -1133,7 +1289,13 @@ fn a_check_starts_the_stand_ins_alone() {
     };
     holds(base, &whole(base, &planted.root, &mut by_path()));
     assert_eq!(starts(&planted.tools.log), Vec::<String>::new());
+    assert_eq!(starts(&trace), Vec::<String>::new());
     holds(entry, &whole(entry, &planted.root, &mut by_path()));
+    let traced = starts(&trace);
+    assert!(
+        traced.iter().any(|line| line.contains("ls-files")),
+        "{traced:?}"
+    );
     let logged = starts(&planted.tools.log);
     assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
     assert!(
