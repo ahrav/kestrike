@@ -362,11 +362,11 @@ fn commanded(
         }
         .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))
     };
-    let read = Read {
+    let shared = || Shared {
         records: &records,
         log: &log,
         document: &document,
-        manifest_sha256: &Text::from(manifest_sha256),
+        manifest_sha256: Text::from(manifest_sha256.as_str()),
         ids: &ids,
     };
     match word {
@@ -378,50 +378,89 @@ fn commanded(
             floors(values, sources, &records, &log, qualification()?)?,
             0,
         )),
-        "report" | "ticket" => derived(word, values, sources, reporter, &read),
+        "report" => reported(values, sources, reporter, &shared()),
+        "ticket" => ticketed(values, sources, reporter, &shared()),
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
 }
 
-/// `Read` holds what `commanded` reads ahead of every word.
-struct Read<'r> {
+/// `Shared` holds the reads of `commanded` that `report` and `ticket` pass to the reporter.
+struct Shared<'r> {
     records: &'r Records,
     log: &'r Value,
     document: &'r Value,
-    manifest_sha256: &'r Text,
+    manifest_sha256: Text,
     ids: &'r ObligationIds,
 }
 
-/// `derived` reads the gate head and the receipt file for `ticket`, then the campaign file, and has
-/// `reporter` derive the campaign's receipt under the frame's build-time digest. For `report` it
-/// returns the receipt's text with exit 1, or an empty text once it writes the receipt to a nonempty
-/// `--output` other than `--`. For `ticket` it refuses a receipt file whose bytes differ from that
-/// text, and returns the ticket block with exit 0 for a `PASS` verdict and 1 for another.
-fn derived(
-    word: &str,
+/// `reported` derives the campaign's receipt and returns its text with exit 1, or an empty text once
+/// it writes the receipt to a nonempty `--output` other than `--`.
+fn reported(
     values: &Values,
     sources: &mut Sources,
     reporter: &mut Reporter<'_>,
-    read: &Read<'_>,
+    shared: &Shared<'_>,
+) -> Result<(String, u8), Refusal> {
+    let (_, out) = derived(values, sources, reporter, shared)?;
+    match values
+        .get("--output")
+        .filter(|output| !output.is_empty() && *output != "--")
+    {
+        Some(output) => {
+            hit_gate::write_receipt(Path::new(output), &out)?;
+            Ok((String::new(), 1))
+        }
+        None => Ok((out, 1)),
+    }
+}
+
+/// `ticketed` refuses a gate head that `COMMIT` does not match whole, then reads the receipt file,
+/// both ahead of the campaign file. It refuses receipt bytes that differ from the text of the
+/// receipt the campaign derives, and returns the ticket block of the derived receipt with exit 0 for
+/// a `PASS` verdict and 1 for another. The comparison and the block's digest read the one buffer of
+/// the receipt file's one read.
+fn ticketed(
+    values: &Values,
+    sources: &mut Sources,
+    reporter: &mut Reporter<'_>,
+    shared: &Shared<'_>,
 ) -> Result<(String, u8), Refusal> {
     let given = |name: &str| values.get(name).unwrap_or_default();
-    let held = match word {
-        "ticket" => {
-            let head = Text::from_os(given("--gate-head"));
-            if !COMMIT.fullmatch(&head) {
-                return Err(Refusal::refused(text!(
-                    "gate head ",
-                    head.repr(),
-                    " is no 40-hex commit"
-                )));
-            }
-            let receipt = Path::new(given("--receipt"));
-            let bytes = hit_gate::read_file(receipt, Form::Text, &Text::from("receipt"), None)?;
-            Some((head, receipt, bytes))
-        }
-        _ => None,
-    };
-    let path = Path::new(given("--campaign"));
+    let head = Text::from_os(given("--gate-head"));
+    if !COMMIT.fullmatch(&head) {
+        return Err(Refusal::refused(text!(
+            "gate head ",
+            head.repr(),
+            " is no 40-hex commit"
+        )));
+    }
+    let path = Path::new(given("--receipt"));
+    let bytes = hit_gate::read_file(path, Form::Text, &Text::from("receipt"), None)?;
+    let (receipt, out) = derived(values, sources, reporter, shared)?;
+    if bytes != out.as_bytes() {
+        return Err(Refusal::refused(text!(
+            "receipt ",
+            path,
+            " is not the bytes campaign ",
+            Path::new(given("--campaign")),
+            " derives under this script, the hit gate, the committed records, the manifest and the \
+             evidence files"
+        )));
+    }
+    let block = ticket(&receipt, &Text::from(python::hexdigest(&bytes)), &head)?;
+    Ok((block.to_string(), verdict_exit(&receipt)))
+}
+
+/// `derived` reads the campaign file once, parses it and digests those bytes, and has `reporter`
+/// derive the campaign's receipt under the frame's build-time digest. It returns the receipt and its
+/// rendered text.
+fn derived(
+    values: &Values,
+    sources: &mut Sources,
+    reporter: &mut Reporter<'_>,
+    shared: &Shared<'_>,
+) -> Result<(Value, String), Refusal> {
+    let path = Path::new(values.get("--campaign").unwrap_or_default());
     let data = hit_gate::read_file(path, Form::Text, &Text::from("campaign"), None)?;
     let campaign = hit_gate::parse(&data, &text!("campaign ", path))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
@@ -433,42 +472,19 @@ fn derived(
     })?;
     let receipt = reporter(
         sources,
-        read.records,
-        read.log,
+        shared.records,
+        shared.log,
         &campaign,
         &campaign_sha256,
-        read.document,
-        read.manifest_sha256,
-        read.ids,
+        shared.document,
+        &shared.manifest_sha256,
+        shared.ids,
         &lane,
         &Text::from(judge_sha256),
     )?;
     drop(campaign);
     let out = hit_gate::render(&receipt);
-    let Some((head, receipt_path, bytes)) = held else {
-        return match values
-            .get("--output")
-            .filter(|output| !output.is_empty() && *output != "--")
-        {
-            Some(output) => {
-                hit_gate::write_receipt(Path::new(output), &out)?;
-                Ok((String::new(), 1))
-            }
-            None => Ok((out, 1)),
-        };
-    };
-    if bytes != out.as_bytes() {
-        return Err(Refusal::refused(text!(
-            "receipt ",
-            receipt_path,
-            " is not the bytes campaign ",
-            path,
-            " derives under this script, the hit gate, the committed records, the manifest and the \
-             evidence files"
-        )));
-    }
-    let block = ticket(&receipt, &Text::from(python::hexdigest(&bytes)), &head)?;
-    Ok((block.to_string(), verdict_exit(&receipt)))
+    Ok((receipt, out))
 }
 
 /// `verdict_exit` is 0 where the receipt's `comparison.ticket.verdict` is [`PASS`], and 1 otherwise.

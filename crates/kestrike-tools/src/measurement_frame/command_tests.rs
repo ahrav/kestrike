@@ -9,12 +9,18 @@ use std::time::Duration;
 
 use super::{
     CHECK_HELP, CHECK_USAGE, FLOORS_HELP, FLOORS_USAGE, HELP, REPORT_HELP, REPORT_USAGE, Reporter,
-    Standard, TICKET_HELP, TICKET_USAGE, USAGE, checkout_sources, command, refused, unresolved,
+    Standard, TICKET_HELP, TICKET_USAGE, USAGE, checkout_sources, command, lane, refused,
+    unresolved,
 };
 use crate::environ::set;
 use crate::fixtures::tests::script;
-use crate::hit_gate::test_support::top;
-use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document};
+use crate::hardware_lane::ENVELOPE;
+use crate::hit_gate::run_support::{Arranged, EPISODE, text as gate_text};
+use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, top};
+use crate::hit_gate::{
+    Form, Lane, MANIFEST, OBLIGATIONS, ObligationIds, READ_LIMIT, Refusal, obligation_ids,
+    read_document,
+};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::binding::tests::COMMIT;
@@ -662,15 +668,29 @@ fn the_committed_records_check_and_a_report_writes_no_pass() {
     assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
     let mut controls = campaign.value.clone();
     object(&mut controls).insert("controls", Value::Array(Vec::new()));
-    for bad in [
-        "[]".to_owned(),
-        r#"{"campaign": 5}"#.to_owned(),
-        json::line(&controls),
+    let keys = "the campaign is not an object of the keys ['baseline', 'blocks', 'calibration', \
+                'campaign', 'cells', 'contrast', 'controls', 'frame', 'header', 'hit_gate', 'hosts', \
+                'policy', 'revision', 'safety', 'statistics', 'target']";
+    let types = |key: &str| {
+        format!(
+            "the campaign's ['{key}'] are off their types (hosts and cells at most 4096 and 4096, \
+             hosts with distinct ids and instances)"
+        )
+    };
+    for (bad, sentence) in [
+        ("[]".to_owned(), keys.to_owned()),
+        (r#"{"campaign": 5}"#.to_owned(), types("campaign")),
+        (json::line(&controls), types("controls")),
     ] {
         replaced(&path, bad.as_bytes());
-        refused_with(
-            &ran(&args, &mut tree.sources()),
-            "measurement-frame: refused: ",
+        assert_eq!(
+            ran(&args, &mut tree.sources()),
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!("measurement-frame: refused: {sentence}\n"),
+            },
+            "{bad}"
         );
         assert_eq!(
             std::fs::read(&output).expect("the receipt reads"),
@@ -1014,6 +1034,10 @@ fn a_unique_prefix_selects_its_option_and_each_command_takes_its_own_options() {
 fn an_attached_value_of_two_dashes_is_the_value_itself() {
     let tree = tree(&[]);
     let mut sources = tree.sources();
+    assert!(
+        !Path::new("--").exists(),
+        "the rows read the path -- of the test's directory"
+    );
     let usage = format!(
         "{FLOORS_USAGE}\nmeasurement-frame floors: error: argument --requests: invalid int value: '--'\n"
     );
@@ -1218,34 +1242,40 @@ impl Twin {
         self.scratch.0.join("receipt.json")
     }
 
-    /// `args` writes the campaign in the layout of Python's `json.dumps` and returns the arguments of
-    /// `name` over the campaign and the records directory. For `report`, `args` gives `self.receipt()`
-    /// as `--output`; for every other `name`, `receipt` as `--receipt` and `head` as `--gate-head`.
-    fn args(&self, name: &str, receipt: &Path, head: &str) -> Vec<OsString> {
+    /// `staged` writes the campaign in the layout of Python's `json.dumps`, as each call of the
+    /// self-test's `command` writes it, and returns `word` followed by the `--records` and
+    /// `--campaign` arguments.
+    fn staged(&self, word: &str) -> Vec<OsString> {
         let campaign = self.scratch.0.join("campaign.json");
         replaced(&campaign, json::line(&self.campaign.value).as_bytes());
-        let mut args: Vec<OsString> = vec![
-            name.into(),
+        vec![
+            word.into(),
             "--records".into(),
             self.scratch.0.join("records").into(),
             "--campaign".into(),
             campaign.into(),
-        ];
-        if name == "report" {
-            args.extend(["--output".into(), self.receipt().into()]);
-        } else {
-            args.extend([
-                "--receipt".into(),
-                receipt.into(),
-                "--gate-head".into(),
-                head.into(),
-            ]);
-        }
+        ]
+    }
+
+    fn ticket_args(&self, receipt: &Path, head: &str) -> Vec<OsString> {
+        let mut args = self.staged("ticket");
+        args.extend([
+            "--receipt".into(),
+            receipt.into(),
+            "--gate-head".into(),
+            head.into(),
+        ]);
         args
     }
 
-    fn command(&self, name: &str, head: &str, reporter: &mut Reporter<'_>) -> Ran {
-        let args = self.args(name, &self.receipt(), head);
+    fn report(&self, reporter: &mut Reporter<'_>) -> Ran {
+        let mut args = self.staged("report");
+        args.extend(["--output".into(), self.receipt().into()]);
+        ran_by(&args, &mut self.tree.sources(), reporter)
+    }
+
+    fn ticket(&self, head: &str, reporter: &mut Reporter<'_>) -> Ran {
+        let args = self.ticket_args(&self.receipt(), head);
         ran_by(&args, &mut self.tree.sources(), reporter)
     }
 
@@ -1270,8 +1300,8 @@ fn refused_with(found: &Ran, sentence: &str) {
 #[test]
 fn the_verdict_is_recorded_above_gate_head_with_the_retained_receipts_digest() {
     let twin = Twin::new(&valued(regressing));
-    assert_eq!(twin.command("report", COMMIT, &mut standing).exit, 1);
-    let found = twin.command("ticket", COMMIT, &mut standing);
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let found = twin.ticket(COMMIT, &mut standing);
     assert_eq!((found.exit, found.err.as_str()), (1, ""));
     let lines: Vec<&str> = found.out.lines().collect();
     let cited = string(at(
@@ -1318,7 +1348,7 @@ fn the_verdict_is_recorded_above_gate_head_with_the_retained_receipts_digest() {
             && line.ends_with(" | UNACCEPTABLE_REGRESSION |")
     }));
     let other = "a".repeat(40);
-    let found = twin.command("ticket", &other, &mut standing);
+    let found = twin.ticket(&other, &mut standing);
     refused_with(
         &found,
         &format!("gate head {other} is not the unpatched candidate {COMMIT} the campaign measured"),
@@ -1332,25 +1362,25 @@ fn a_receipt_the_campaign_does_not_derive_is_refused() {
         "receipt {} is not the bytes campaign",
         twin.receipt().display()
     );
-    twin.command("report", COMMIT, &mut standing);
-    assert_eq!(twin.command("ticket", COMMIT, &mut standing).exit, 1);
+    twin.report(&mut standing);
+    assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
     let mut receipt = twin.read_receipt();
     let ticket = object(at_mut(at_mut(&mut receipt, "comparison"), "ticket"));
     ticket.insert("verdict", word("PASS"));
     ticket.insert("merges", Value::Bool(true));
     replaced(&twin.receipt(), json::line(&receipt).as_bytes());
-    refused_with(&twin.command("ticket", COMMIT, &mut standing), &sentence);
-    twin.command("report", COMMIT, &mut standing);
-    assert_eq!(twin.command("ticket", COMMIT, &mut standing).exit, 1);
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
+    twin.report(&mut standing);
+    assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
     let indented = format!("{}\n", json::indented_by_nonfinite(&twin.read_receipt(), 2));
     replaced(&twin.receipt(), indented.as_bytes());
-    refused_with(&twin.command("ticket", COMMIT, &mut standing), &sentence);
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
 }
 
 #[test]
 fn a_malformed_head_or_receipt_path_is_refused_before_the_campaign_is_reported() {
     let twin = Twin::new(&valued(regressing));
-    twin.command("report", COMMIT, &mut standing);
+    twin.report(&mut standing);
     let calls = std::cell::Cell::new(0);
     let mut counting = |sources: &mut Sources,
                         records: &Records,
@@ -1376,16 +1406,20 @@ fn a_malformed_head_or_receipt_path_is_refused_before_the_campaign_is_reported()
             judge_sha256,
         )
     };
-    let found = twin.command("ticket", "HEAD", &mut counting);
+    let found = twin.ticket("HEAD", &mut counting);
     refused_with(&found, "gate head 'HEAD' is no 40-hex commit");
     let absent = twin.scratch.0.join("absent.json");
-    let args = twin.args("ticket", &absent, COMMIT);
-    assert_eq!(
-        ran_by(&args, &mut twin.tree.sources(), &mut counting).exit,
-        2
+    let args = twin.ticket_args(&absent, COMMIT);
+    let sentence = format!(
+        "receipt '{}' is unreadable: No such file or directory",
+        absent.display()
+    );
+    refused_with(
+        &ran_by(&args, &mut twin.tree.sources(), &mut counting),
+        &sentence,
     );
     assert_eq!(calls.get(), 0);
-    assert_eq!(twin.command("ticket", COMMIT, &mut counting).exit, 1);
+    assert_eq!(twin.ticket(COMMIT, &mut counting).exit, 1);
     assert_eq!(calls.get(), 1);
 }
 
@@ -1404,8 +1438,8 @@ fn a_line_separator_in_a_campaign_value_is_refused() {
         for position in &mut positions[..2] {
             object(position).insert("run", run.clone());
         }
-        assert_eq!(twin.command("report", COMMIT, &mut standing).exit, 1);
-        let found = twin.command("ticket", COMMIT, &mut standing);
+        assert_eq!(twin.report(&mut standing).exit, 1);
+        let found = twin.ticket(COMMIT, &mut standing);
         if separator == ' ' {
             assert_eq!((found.exit, found.err.as_str()), (1, ""));
         } else {
@@ -1417,8 +1451,8 @@ fn a_line_separator_in_a_campaign_value_is_refused() {
 #[test]
 fn the_exit_status_is_zero_only_for_pass() {
     let twin = Twin::new(&valued(noise));
-    assert_eq!(twin.command("report", COMMIT, &mut standing).exit, 1);
-    let found = twin.command("ticket", COMMIT, &mut standing);
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let found = twin.ticket(COMMIT, &mut standing);
     assert_eq!(found.exit, 1);
     assert!(
         found
@@ -1428,8 +1462,8 @@ fn the_exit_status_is_zero_only_for_pass() {
     );
     let row = passing_row();
     let head = string(at(row, "head")).to_string();
-    assert_eq!(twin.command("report", &head, &mut passing).exit, 1);
-    let found = twin.command("ticket", &head, &mut passing);
+    assert_eq!(twin.report(&mut passing).exit, 1);
+    let found = twin.ticket(&head, &mut passing);
     assert_eq!((found.exit, found.err.as_str()), (0, ""));
     let line = |digest: &str| format!("Retained receipt SHA-256: {digest}\n");
     let retained = hexdigest(&std::fs::read(twin.receipt()).expect("the receipt reads"));
@@ -1448,10 +1482,11 @@ fn the_exit_status_is_zero_only_for_pass() {
     );
 }
 
+/// Tests in the [`ticket`] module cover the refusal of forged lines.
 #[test]
 fn ticket_renders_the_verdict_and_refuses_what_would_forge_a_line() {
     let twin = Twin::new(&valued(noise));
-    assert_eq!(twin.command("report", COMMIT, &mut standing).exit, 1);
+    assert_eq!(twin.report(&mut standing).exit, 1);
     let mut flagged = twin.read_receipt();
     object(at_mut(at_mut(&mut flagged, "comparison"), "ticket"))
         .insert("merges", Value::Bool(true));
@@ -1482,12 +1517,16 @@ fn every_row_the_entry_takes_as_the_script_gives_it_is_replayed_byte_for_byte() 
         );
         count += 1;
     }
-    assert_eq!(count, 73);
+    assert_eq!(count, 77);
 }
 
 #[test]
 fn help_of_report_and_ticket_prints_the_recorded_text_and_starts_nothing() {
-    idle(&["report help", "ticket help"], "report to standard output");
+    idle(&["report help"], "report to standard output");
+    idle(
+        &["ticket help"],
+        "ticket over the receipt the campaign derives",
+    );
 }
 
 #[test]
@@ -1498,17 +1537,20 @@ fn a_missing_required_option_or_an_ambiguous_prefix_is_the_script_s_usage_fault(
             "ticket with no campaign",
             "ticket with no receipt",
             "ticket with no gate head",
-            "an ambiguous prefix of the receipt",
-            "another ambiguous prefix of the receipt",
         ],
-        "ticket by unique prefixes",
+        "ticket over the receipt the campaign derives",
     );
     idle(
         &[
-            "report with no campaign",
-            "an ambiguous prefix of the output",
+            "an ambiguous prefix of the receipt",
+            "another ambiguous prefix of the receipt",
         ],
-        "report by unique prefixes",
+        "a unique prefix of the receipt",
+    );
+    idle(&["report with no campaign"], "report to a file");
+    idle(
+        &["an ambiguous prefix of the output"],
+        "a unique prefix of the output",
     );
 }
 
@@ -1522,6 +1564,20 @@ fn a_gate_head_that_is_no_40_hex_commit_is_refused_ahead_of_both_files() {
             "a malformed gate head over two absent files",
         ],
         "ticket over the receipt the campaign derives",
+    );
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let head = replayed("a malformed gate head", &mut sources, "");
+    let record = replayed(
+        "a malformed gate head over a refused record",
+        &mut sources,
+        "",
+    );
+    assert!(head.err.contains("gate head 'HEAD'"), "{}", head.err);
+    assert!(
+        record.err.contains("is not a regular file"),
+        "{}",
+        record.err
     );
 }
 
@@ -1557,6 +1613,7 @@ fn an_absent_receipt_or_campaign_is_refused_with_the_system_s_text_alone() {
         assert_eq!(tree.unread(), replies, "{name}");
         assert_eq!(starts.lines(), Vec::<String>::new(), "{name}");
     }
+    replayed("report to standard output", &mut sources, "");
     replayed(
         "ticket over the receipt the campaign derives",
         &mut sources,
@@ -1576,12 +1633,16 @@ fn report_writes_a_receipt_of_the_frame_s_build_time_digest_to_its_output_or_to_
     assert_ne!(gate, judge());
     let receipt = json::parse(&printed.out).expect("the receipt is JSON");
     assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
+    let dashes = Path::new("--");
+    assert!(!dashes.exists());
     for name in [
         "report with an empty output",
         "report to an output of two dashes attached",
     ] {
         assert_eq!(replayed(name, &mut sources, ""), printed, "{name}");
+        assert!(!dashes.exists(), "{name}");
     }
+    replayed("report to an output named two dashes", &mut sources, "");
     let row = row("report to a file");
     let inputs = Inputs::of(row);
     let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
@@ -1647,8 +1708,8 @@ fn a_failed_write_of_the_receipt_or_the_ticket_block_exits_120() {
         "measurement-frame: standard output: No space left on device (os error 28)\n"
     );
     let twin = Twin::new(&valued(regressing));
-    assert_eq!(twin.command("report", COMMIT, &mut standing).exit, 1);
-    let args = twin.args("ticket", &twin.receipt(), COMMIT);
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let args = twin.ticket_args(&twin.receipt(), COMMIT);
     let mut sources = twin.tree.sources();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
@@ -1678,5 +1739,179 @@ fn a_failed_write_of_the_receipt_or_the_ticket_block_exits_120() {
     assert_eq!(
         String::from_utf8(err).expect("the error stream is UTF-8"),
         "measurement-frame: standard output: No space left on device (os error 28)\n"
+    );
+}
+
+#[test]
+fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
+    let twin = Twin::new(&valued(regressing));
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let read = std::fs::read(twin.receipt()).expect("the receipt reads");
+    let control = twin.ticket(COMMIT, &mut standing);
+    assert_eq!((control.exit, control.err.as_str()), (1, ""));
+    let path = twin.receipt();
+    let mut rewriting = |sources: &mut Sources,
+                         records: &Records,
+                         log: &Value,
+                         campaign: &Value,
+                         campaign_sha256: &Text,
+                         document: &Value,
+                         manifest_sha256: &Text,
+                         ids: &ObligationIds,
+                         lane: &Lane<'_>,
+                         judge_sha256: &Text| {
+        replaced(&path, b"{}\n");
+        standing(
+            sources,
+            records,
+            log,
+            campaign,
+            campaign_sha256,
+            document,
+            manifest_sha256,
+            ids,
+            lane,
+            judge_sha256,
+        )
+    };
+    let found = twin.ticket(COMMIT, &mut rewriting);
+    assert_eq!(std::fs::read(&path).expect("the receipt reads"), b"{}\n");
+    assert_eq!(found, control);
+    let line = format!("Retained receipt SHA-256: {}\n", hexdigest(&read));
+    assert!(found.out.contains(&line), "{}", found.out);
+}
+
+#[test]
+fn the_reporter_takes_the_manifest_and_the_catalog_the_entry_read() {
+    let twin = Twin::new(&valued(regressing));
+    let (document, digest) =
+        read_document(&top().join(MANIFEST), Form::Text).expect("the committed manifest reads");
+    let ids = obligation_ids(&top().join(OBLIGATIONS), Form::Text).expect("the catalog reads");
+    let calls = std::cell::Cell::new(0);
+    let mut checking = |sources: &mut Sources,
+                        records: &Records,
+                        log: &Value,
+                        campaign: &Value,
+                        campaign_sha256: &Text,
+                        given: &Value,
+                        manifest_sha256: &Text,
+                        given_ids: &ObligationIds,
+                        lane: &Lane<'_>,
+                        judge_sha256: &Text| {
+        calls.set(calls.get() + 1);
+        assert_eq!(json::line(given), json::line(&document));
+        assert_eq!(manifest_sha256, &Text::from(digest.as_str()));
+        assert_eq!(format!("{given_ids:?}"), format!("{ids:?}"));
+        assert_eq!(judge_sha256, &Text::from(judge()));
+        standing(
+            sources,
+            records,
+            log,
+            campaign,
+            campaign_sha256,
+            given,
+            manifest_sha256,
+            given_ids,
+            lane,
+            judge_sha256,
+        )
+    };
+    assert_eq!(twin.report(&mut checking).exit, 1);
+    assert_eq!(twin.ticket(COMMIT, &mut checking).exit, 1);
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn a_campaign_that_is_no_json_is_refused_under_its_path_with_the_reader_s_own_reason() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    for name in [
+        "report over a campaign that is no JSON",
+        "ticket over a campaign that is no JSON",
+    ] {
+        let row = row(name);
+        let inputs = Inputs::of(row);
+        let script = expected(row, &inputs.path(), "");
+        let prefix = format!(
+            "measurement-frame: refused: campaign {}/campaign.json is not JSON: ",
+            inputs.path()
+        );
+        assert!(script.err.starts_with(&prefix), "{}", script.err);
+        let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+        assert_eq!((found.exit, found.out.as_str()), (2, ""), "{name}");
+        assert!(found.err.starts_with(&prefix), "{}", found.err);
+        assert_ne!(found.err, script.err, "{name}");
+    }
+}
+
+#[test]
+fn a_campaign_nested_past_the_interpreter_s_recursion_limit_is_reported() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let row = row("report over a campaign nested past the interpreter's recursion limit");
+    let inputs = Inputs::of(row);
+    let script = expected(row, &inputs.path(), "");
+    assert_eq!(script.exit, 2);
+    assert!(
+        script.err.contains("maximum recursion depth exceeded"),
+        "{}",
+        script.err
+    );
+    let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let receipt = json::parse(&found.out).expect("the receipt is JSON");
+    assert_eq!(at(&receipt, "verdict"), &word("exploratory"));
+    let campaign = std::fs::read(inputs.0.0.join("campaign.json")).expect("the campaign reads");
+    assert_eq!(
+        at(&receipt, "campaign_sha256"),
+        &word(&hexdigest(&campaign))
+    );
+}
+
+/// `lane_reasons` returns the reasons of the entry's `lane` under `revision` for the owner and client
+/// receipts of run 0, each with the profile `hit-gate`, the manifest digest `DIGEST` and `ENVELOPE`.
+fn lane_reasons(revision: &str) -> Vec<String> {
+    let arranged = Arranged::new();
+    let samples = arranged.samples_text(200, gate_text("none"), None, &[]);
+    arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
+    let receipts: Vec<Value> = ["owner", "client"]
+        .iter()
+        .map(|role| {
+            arranged.edit_receipt(EPISODE, role, |hardware| {
+                object(hardware).insert("profile", gate_text("hit-gate"));
+                object(hardware).insert("manifest_sha256", gate_text(DIGEST));
+            });
+            let path = arranged.receipt_path(EPISODE, role);
+            let text = std::fs::read_to_string(path).expect("the receipt reads");
+            let mut receipt = json::parse_unique(&text).expect("the receipt is JSON");
+            object(&mut receipt).insert("envelope", ENVELOPE.clone());
+            receipt
+        })
+        .collect();
+    let name = string(at(at(&arranged.document, "qualification"), "profile"));
+    let profile = at(at(&arranged.document, "profiles"), &name.to_string());
+    lane(
+        at(&arranged.document, "platforms"),
+        name,
+        profile,
+        &receipts,
+        &Text::from(DIGEST),
+        &Text::from(revision),
+    )
+    .expect("the lane judges the receipts")
+    .iter()
+    .map(Text::to_string)
+    .collect()
+}
+
+#[test]
+fn the_lane_judges_receipts_under_the_revision_the_gate_names() {
+    let named = lane_reasons(CANDIDATE);
+    let reason = format!("the receipts name revision ['{MAIN}'], not {CANDIDATE}");
+    assert!(named.contains(&reason), "{named:?}");
+    let control = lane_reasons(MAIN);
+    assert!(
+        control.iter().all(|reason| !reason.contains("revision")),
+        "{control:?}"
     );
 }
