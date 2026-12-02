@@ -3209,6 +3209,11 @@
      "path": "crates/kestrike/src/storage/store/client.rs",
      "symbol": "pub struct Client",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn volume_health",
+     "sha256": null
     }
    ],
    "alarms": [],

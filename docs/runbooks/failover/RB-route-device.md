@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -24,7 +24,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
-| `volume-lost` | page | The loop reads an active volume lost: EC2 state `error` on `loss_ticks` (2) consecutive complete observations. A loss alone provisions a replacement while the shard's generation is below the last one a replacement can activate, and none at that generation; a loss beside another impaired or lost volume holds it. The alarm reads a zone count (`zones.volumes.lost`), which counts all three cases, and names no volume. The count takes the active volume of every shard the tick read by that volume's health, whatever state the shard's row reads (`Builder::shard` in `failover/report/status/build.rs`), and the plan reads a retirement request ahead of the receipt and of the volume's health (`assess` in `failover/zone_loop/plan.rs`). So a lost volume whose owner's entry requests retirement counts here while its row reads `RetirementRequested`, and while the row reads so the plan advances no replacement for the shard (`replacements` in the same file). | the shard rows' `state` (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, or `RetirementRequested` in front of a lost volume); the zone's volumes in state `error` (step G1); with the count above 0 or unread, no row in a loss state and none that reads `RetirementRequested`, a row that reads `Protected` or `Initial`, which a retained single-reach shard reads (step G1); the count is `zones.volumes.lost`, which only `status.sealed` holds: `status.json` prints no volume count, and the read of the sealed status is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)) | A row that reads `Replacing` or `LossUnconfirmed`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone). A row that reads `ReplacementHeld`: [RB-correlated-hold](RB-correlated-hold.md), from its step 1. A row that reads `ReplacementExhausted`, which `replacement-exhausted` pages as well: [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation). With the count above 0 or unread, a volume in state `error`, no row in a loss state and none that reads `RetirementRequested`, a row that reads `Protected` or `Initial`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. A row that reads `RetirementRequested`: the lost volume can be its active volume, and no replacement advances while the request stands, so [RB-retirement](RB-retirement.md) serves the request, which its Entry conditions admit by the row's state, and whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or unread, or a newer build's root while a rollback is open, at no exit, whatever the list reads. Step 1 of [RB-correlated-hold](RB-correlated-hold.md) lists the row with the zone's impaired and lost volumes and reads `replacement#<shard>` behind it: for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and record only, release nothing and escalate, and its step 4 leaves the shard's receipt held; for every other request, with two or more volumes in that list, or with a receipt that reads `held: true`, that procedure goes on from its step 1 beside the retirement. With the row's volume alone in the list and no held receipt, step 1's invariant of two volumes does not hold and its Deviation, which speaks of a held replacement, does not apply: record the list, stop that procedure there and follow [RB-retirement](RB-retirement.md) alone. |
+| `volume-lost` | page | The loop reads an active volume lost: EC2 state `error` on `loss_ticks` (2) consecutive complete observations. A loss alone provisions a replacement while the shard's generation is below the last one a replacement can activate, and none at that generation; a loss beside another impaired or lost volume holds it. The alarm reads a zone count (`zones.volumes.lost`), which counts all three cases, and names no volume. The count takes the active volume of every shard the tick read by that volume's health, whatever state the shard's row reads (`Builder::shard` in `failover/report/status/build.rs`), and the plan reads a retirement request ahead of the receipt and of the volume's health (`assess` in `failover/zone_loop/plan.rs`). So a lost volume whose owner's entry requests retirement counts here while its row reads `RetirementRequested`, and while the row reads so the plan advances no replacement for the shard (`replacements` in the same file). | the shard rows' `state` (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, or `RetirementRequested` in front of a lost volume); the zone's volumes in state `error`, their status checks and the zone's full listing (step G1); with a volume in state `error` and the count above 0 or unread, or with that volume's status row missing or `insufficient-data` whatever the count reads, each row that reads `Protected` or `Initial`, which a retained single-reach shard reads, whatever the other rows read (step G1); the count is `zones.volumes.lost`, which only `status.sealed` holds: `status.json` prints no volume count, and the read of the sealed status is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)) | A row that reads `Replacing` or `LossUnconfirmed`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone). A row that reads `ReplacementHeld`: [RB-correlated-hold](RB-correlated-hold.md), from its step 1. A row that reads `ReplacementExhausted`, which `replacement-exhausted` pages as well: [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation). With a volume in state `error`, the count above 0 or unread and a row that reads `Protected` or `Initial`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies while the volume-to-shard match is unread, behind the procedure of each row in a loss state and of each row that reads `RetirementRequested`, which goes first. With a volume in state `error` whose status row is missing or reads `insufficient-data`, whatever the count reads: record the status as missing, keep the page open and read the next status (step G1), and where it stays missing open [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. With a volume that stood in state `error` and that the zone's full listing no longer shows: keep the page open and open [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies (step G1). A row that reads `RetirementRequested`: the lost volume can be its active volume, and no replacement advances while the request stands, so [RB-retirement](RB-retirement.md) serves the request, which its Entry conditions admit by the row's state, and whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or unread, or a newer build's root while a rollback is open, at no exit, whatever the list reads. Step 1 of [RB-correlated-hold](RB-correlated-hold.md) lists the row with the zone's impaired and lost volumes and reads `replacement#<shard>` behind it: for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and record only, release nothing and escalate, and its step 4 leaves the shard's receipt held; for every other request, with two or more volumes in that list, or with a receipt that reads `held: true`, that procedure goes on from its step 1 beside the retirement. With the row's volume alone in the list and no held receipt, step 1's invariant of two volumes does not hold and its Deviation, which speaks of a held replacement, does not apply: record the list, stop that procedure there and follow [RB-retirement](RB-retirement.md) alone. |
 | `read-defect` | ticket | A read of the tenure failed its header or chunk check, apart from a first extent's key mismatch. | `entries.read_defects` | Observation; escalate to `{escalation_provider}` with the volume when the count keeps rising. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). |
 
 ### Step G1: Read the alarm's series
@@ -37,7 +37,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   [reading a host report](README.md#reading-a-host-report)). For `volume-lost`, which reads a zone count, list the
   zone's volumes in state `error`:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=status,Values=error`
-  and their status checks with `describe-volume-status` under the same zone filter; a `Replacing` row's `volume`
+  and their status checks with `describe-volume-status` under the same zone filter, and list the zone's volumes
+  without the status filter, the full listing the Deviation reads a volume's presence from; a `Replacing` row's
+  `volume`
   names the created replacement, not the lost volume, and matching a shard record's volume id waits for the
   decoder (`TBD - BLOCKS EXECUTION`). For `read-defect`, the alarm's series names the volume:
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
@@ -58,27 +60,44 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   stood (`failover/report/alarms.json`), so the alarm has not ended. A tick whose `complete.volumes` reads false
   holds no whole volume listing and judges no volume's health (`VolumeMemory::health` in
   `failover/zone_loop/evidence.rs`), so it counts none as lost while the volume stands as it was. With both
-  true and no volume in state `error` in the listing, record the condition as ended. With both true, the
-  alarm's count above 0, a volume in state `error` and no row in a loss state, keep the page open whatever the
-  other rows read: a shard of `Instance` or `Attached` reach whose active volume is lost is retained, and the
+  true, the
+  alarm's count above 0 and a volume in state `error`, keep the page open whatever the
+  rows read: a shard of `Instance` or `Attached` reach whose active volume is lost is retained, and the
   survey reads its row `Protected` past `E = 0` (`Zone::protected` in `failover/zone_loop/plan.rs`), with a
   blocker only where the owner's side gives one, or `Initial` at `E = 0`, while `zones.volumes.lost` counts that
-  volume. Record the volume-to-shard match as unread and go on to
+  volume. Record the volume-to-shard match as unread and take the volume, beside any row that reads `Protected`
+  or `Initial`, to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. Only
   `status.sealed` holds that count: `status.json` prints no volume count, the alarm record carries none, and the
   read of the sealed status is `TBD - BLOCKS EXECUTION`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). A count that was not read shows no
   end: keep the page open on it as on a count above 0, record the alarm record and that the count was not read,
   and escalate the same way. With a row that reads `RetirementRequested` beside the volume in state `error`,
-  this field's first rule goes ahead of this one: go to step G2 with that row and keep the page open. With both
-  true, a volume in
-  state `error` and no such row, a status does not show the end where a row reads `Unobserved` or
+  this field's first rule goes ahead of this one: go to step G2 with that row and keep the page open. A row in
+  a loss state opens its own procedure the same way. Each such procedure goes first and ends nothing for the
+  volume: while the match is unread, record each volume in state `error` as unmatched, keep the page open and
+  take it, beside any row that reads `Protected` or `Initial`, to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies.
+  With both true, a volume in
+  state `error` and no row that reads `RetirementRequested`, a status does not show the end where a row reads
+  `Unobserved` or
   `VolumeImpaired`: keep the page open and read the next status. A shard whose records the tick did not read
   has a row that reads `Unobserved` (`plan` in `failover/zone_loop/plan.rs`), and the count leaves its active
   volume out (`Builder::shard`), so a lost volume behind that row is not counted. The listings behind a tick
   with no whole listing start the volume's run in `error` again, and the volume reads impaired, and its row
   `VolumeImpaired`, until `loss_ticks` complete listings in a row show it in `error` (`volume_health` in
-  `failover/zone_loop/evidence.rs`). On a status that reads none of these, record the condition as ended.
+  `failover/zone_loop/evidence.rs`). A volume the listing shows in state `error` whose row of
+  `describe-volume-status` is missing or reads `insufficient-data` has no health value on the tick
+  (`volume_health`), so the count leaves it out and shows no end whatever it reads: record the status as missing,
+  keep the page open and read the next status. Where `loss_ticks` (2) further listings in a row still show the
+  volume so, keep the page open and take it to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. With both true and no volume in state `error` in the listing, the status reads none of these,
+  except for a volume that stood in state `error` in a listing this page recorded and that the zone's full
+  listing no longer shows: the active volume of a record of `Attached` reach that a complete listing leaves out
+  has no health value, the count leaves it out and its shard's row reads `Protected` or `Initial`, so the
+  condition is not ended. Record the volume as unlisted, keep the page open and take it to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies; which record names
+  it active waits for the decoder. On a status that reads none of these, record the condition as ended.
   `read-defect` fires on a rise of its count: a count that stands still shows no new defect, and the defects it
   counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.
