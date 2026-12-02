@@ -2560,6 +2560,94 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
     }
 }
 
+#[test]
+fn on_an_atomic_area_a_pair_the_cold_decision_refuses_passes_the_warm_gate_and_stores_false() {
+    use super::super::super::recovery::{FormatId, Labeled, Layout as Blocks, Root, Slot, encode};
+    use super::super::super::volume_fixture::decoded_roots;
+    const ATTEMPT: u32 = 40;
+    let under = (ATTEMPT, Labeled::Shared);
+    let session = crate::storage::recovery::session_at(1, ATTEMPT).get();
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let narrow = Blocks {
+        unit: 4096,
+        metadata_units: layout.units,
+    };
+    let [Some((format, root)), Some(peer)] = decoded_roots(&store, narrow) else {
+        panic!("premise: both slots hold the tenure's root")
+    };
+    assert_eq!((format, &root), (peer.0, &peer.1), "premise: one root");
+    assert!(root.generation < session, "premise: below the session");
+    let clean = store.borrow().clone();
+    let place = |format: FormatId, root: &Root, slot: Slot| {
+        let mut block = vec![0; IO_UNIT];
+        encode(Crc32c::detect(), narrow, format, root, slot, &mut block);
+        let at = slot.block() as usize * IO_UNIT;
+        store.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    };
+    let tied = Root {
+        journal: 0..1,
+        ..root.clone()
+    };
+    let at_the_session = Root {
+        generation: session,
+        history: session,
+        ..root.clone()
+    };
+    type Plant<'p> = &'p dyn Fn();
+    let rows: [(&str, Plant<'_>, bool, MetadataOutcome); 5] = [
+        (
+            "one root in both slots",
+            &|| {},
+            false,
+            MetadataOutcome::Open,
+        ),
+        (
+            "tied roots",
+            &|| place(format, &tied, Slot::B),
+            false,
+            MetadataOutcome::TiedRoots,
+        ),
+        (
+            "a root at the session",
+            &|| place(format, &at_the_session, Slot::A),
+            false,
+            MetadataOutcome::StaleSession,
+        ),
+        (
+            "two format IDs",
+            &|| place(FormatId([0x42; 16]), &root, Slot::A),
+            false,
+            MetadataOutcome::FormatMismatch,
+        ),
+        (
+            "an unread slot B",
+            &|| {},
+            true,
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        ),
+    ];
+    for (case, plant, unread, cold) in rows {
+        *store.borrow_mut() = clean.clone();
+        plant();
+        let before = store.borrow().clone();
+        let (warm, cold_root, reads, wrote) = rooted_under(&store, (named, layout), under, unread);
+        assert_eq!(
+            (warm, wrote),
+            (MetadataOutcome::Open, 0),
+            "{case}: the pair passes the warm gate and the load opens"
+        );
+        assert_eq!(reads, [(0, 4096), (4096, 4096)], "{case}");
+        assert!(*store.borrow() == before, "{case}: the media is unchanged");
+        let forced = cold_under(&store, under, unread);
+        assert_eq!(forced, cold, "{case}: the cold attach over the same bytes");
+        assert_eq!(
+            cold_root,
+            forced == MetadataOutcome::Open,
+            "{case}: the stored answer is the cold attach's"
+        );
+    }
+}
+
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
 /// the refusal a failed data unit brings: the replay lists the region's end unread, and the stage reads an unread
 /// block before it reads the loss. The media holds its slots from unit 1 under a `0x8003` root whose version field is

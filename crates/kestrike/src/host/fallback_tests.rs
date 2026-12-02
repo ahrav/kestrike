@@ -1136,6 +1136,49 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
     }
 }
 
+#[test]
+fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() {
+    let gate = HostGate::qualified();
+    for refusing in [true, false] {
+        let row = format!("two format IDs {refusing}");
+        let (store, media, _) = warm_volume_with(true);
+        if refusing {
+            crate::storage::volume_fixture::place_second_format(&media);
+        }
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let fallen = incarnation(world, |brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("{row}: the load reached Live");
+            };
+            let (_, owner) = held(unbrought);
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::StaleWrite cause=Saved",
+                "{row}"
+            );
+            let warm = owner.recovery_report().warm;
+            assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0), "{row}");
+            assert_eq!(warm.cold_root, !refusing, "{row}");
+            let at = commits(&store);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store));
+            assert_eq!(commits(&store), at + usize::from(!refusing), "{row}");
+            fallen
+        });
+        if refusing {
+            assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(shard_now(&store), bumped, "{row}");
+            continue;
+        }
+        assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+    }
+}
+
 fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
     use crate::host::serve::tests::content;
     use crate::storage::device::BlockWrite;
