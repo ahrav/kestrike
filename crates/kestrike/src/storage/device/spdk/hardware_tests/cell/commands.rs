@@ -156,6 +156,10 @@ pub(crate) trait Owner: Steps {
 
     fn passed(&self) -> Vec<(String, String)>;
 
+    fn serial_held(&self, base: &Base) -> Result<String, String> {
+        serial_held(self.state_dir(), base)
+    }
+
     fn releases_whole(&self) -> bool {
         true
     }
@@ -714,26 +718,41 @@ fn owner_command(var: Var<'_>) -> i32 {
 
 pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    owner_as(var, caller, |exercise, ordinal, serial, shape| {
-        served(exercise, (ordinal, serial, shape), kind)
-    })
+    owner_by(var, caller, kind, served)
 }
 
 pub(crate) fn owner_as(
     var: Var<'_>,
-    (owner, caller): (u32, (u32, &Host)),
+    caller: (u32, (u32, &Host)),
     serve: impl FnOnce(&Exercise, u64, &str, &Shape) -> i32,
+) -> i32 {
+    owner_by(
+        var,
+        caller,
+        &ebs,
+        |exercise, (ordinal, serial, shape), _| serve(exercise, ordinal, serial, shape),
+    )
+}
+
+pub(crate) fn owner_by(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    kind: Kind<'_>,
+    serve: impl FnOnce(&Exercise, (u64, &str, &Shape), &dyn Owner) -> i32,
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             let (_, shape) = exercise.loaded()?;
-            let serial = serial_held(&exercise.base.state, &exercise.base)?;
+            let binder = kind(binder(&exercise.base))?;
+            let serial = binder.serial_held(&exercise.base)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
-            Ok((ordinal, shape, serial))
+            Ok((ordinal, shape, serial, binder))
         });
         match read {
-            Ok((ordinal, shape, serial)) => serve(&exercise, ordinal, &serial, &shape),
+            Ok((ordinal, shape, serial, binder)) => {
+                serve(&exercise, (ordinal, &serial, &shape), &*binder)
+            }
             Err(reason) => usage(&reason),
         }
     })
@@ -742,14 +761,10 @@ pub(crate) fn owner_as(
 fn served(
     exercise: &Exercise,
     (ordinal, serial, shape): (u64, &str, &Shape),
-    kind: Kind<'_>,
+    binder: &dyn Owner,
 ) -> i32 {
-    let binder = match kind(binder(&exercise.base)) {
-        Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
-    };
     let serving = Serving::start(Duration::MAX);
-    let ended = match tenure(exercise, ordinal, serial, shape, &*binder) {
+    let ended = match tenure(exercise, ordinal, serial, shape, binder) {
         true => Ended::Clean,
         false => Ended::Failed,
     };
