@@ -965,7 +965,10 @@ fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
         assert!(scene.until(400, live));
         let control = scene.soak.device.clone().unwrap();
         let token = staged_fill(scene).expect("a staged fill's write");
-        control.fault(token, Fault::Status(crate::storage::DeviceStatus::Kernel(-5)));
+        control.fault(
+            token,
+            Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
+        );
         scene.step();
         assert_eq!(scene.soak.failure(), None, "premise: the failure is unseen");
         close_by_an_unavailable_read(scene, lock);

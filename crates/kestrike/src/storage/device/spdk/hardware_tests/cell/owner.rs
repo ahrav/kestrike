@@ -527,35 +527,43 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
     }
 }
 
+enum Replayed {
+    Live,
+    Refused(String),
+    Terminal(String),
+}
+
 fn replayed<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     out: &mut Vec<ReadEvent<'a>>,
-) -> Option<Result<(), String>> {
+) -> Option<Replayed> {
     if let Some(failure) = rig.read_failure() {
-        return Some(Err(failure));
+        return Some(Replayed::Terminal(failure));
     }
+    let refused = || Some(Replayed::Refused("Replay".to_owned()));
     match volume.readiness() {
-        Readiness::Live => Some(Ok(())),
+        Readiness::Live => Some(Replayed::Live),
         Readiness::Loaded => match crate::soak::begin_replay(volume, rig.records()) {
-            Err(failure) => Some(Err(format!("{failure:?}"))),
+            Err(failure) => Some(Replayed::Terminal(format!("{failure:?}"))),
             Ok(true) => replayed(rig, volume, out),
+            Ok(false) if crate::soak::window_open(volume) => refused(),
             Ok(false) => {
                 idle(rig, volume, out);
                 None
             }
         },
         Readiness::Replaying if crate::soak::window_open(volume) => {
-            Some(match volume.complete_replay() {
-                Ok(Readiness::Live) => Ok(()),
-                _ => Err("Replay".to_owned()),
-            })
+            match volume.complete_replay() {
+                Ok(Readiness::Live) => Some(Replayed::Live),
+                _ => refused(),
+            }
         }
         Readiness::Replaying => {
             idle(rig, volume, out);
             None
         }
-        _ => Some(Err("Replay".to_owned())),
+        _ => refused(),
     }
 }
 
@@ -585,7 +593,12 @@ fn cold<'s, 'a, R: CellRig<'a>>(
             idle(rig, &mut volume, &mut out);
         }
         match volume.metadata_outcome() {
-            MetadataOutcome::Open => replayed(rig, &mut volume, &mut out),
+            MetadataOutcome::Open => {
+                replayed(rig, &mut volume, &mut out).map(|replayed| match replayed {
+                    Replayed::Live => Ok(()),
+                    Replayed::Refused(code) | Replayed::Terminal(code) => Err(code),
+                })
+            }
             MetadataOutcome::Bootstrapping | MetadataOutcome::Unformatted => None,
             outcome => Some(Err(label(&outcome))),
         }
@@ -609,36 +622,34 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     attach()?;
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
-    let loaded = waited::<R, _>(|| {
-        if rig.read_failure().is_some() {
-            return Some(());
+    let opened = waited::<R, _>(|| {
+        if let Some(failure) = rig.read_failure() {
+            return Some(Replayed::Terminal(failure));
         }
         if volume.readiness().initializing() {
             idle(rig, &mut volume, &mut out);
+            return None;
         }
-        (!volume.readiness().initializing()).then_some(())
+        let outcome = volume.metadata_outcome();
+        let warm = volume.recovery_report().warm;
+        if outcome != MetadataOutcome::Open {
+            Some(Replayed::Refused(label(&outcome)))
+        } else if warm.first_damage.is_some() {
+            Some(Replayed::Refused("Damage".to_owned()))
+        } else if warm.installed != entries as u64 {
+            Some(Replayed::Refused("Installed".to_owned()))
+        } else {
+            replayed(rig, &mut volume, &mut out)
+        }
     });
-    let outcome = volume.metadata_outcome();
-    let warm = volume.recovery_report().warm;
-    let refusal = if let Some(failure) = rig.read_failure() {
-        return Err(Refused::new(failure).behind(shut(rig, volume)));
-    } else if loaded.is_none() {
-        "Bootstrapping".to_owned()
-    } else if outcome != MetadataOutcome::Open {
-        label(&outcome)
-    } else if warm.first_damage.is_some() {
-        "Damage".to_owned()
-    } else if warm.installed != entries as u64 {
-        "Installed".to_owned()
-    } else {
-        match waited::<R, _>(|| replayed(rig, &mut volume, &mut out)) {
-            Some(Ok(())) => return Ok(Ok(volume)),
-            Some(Err(code)) if rig.read_failure().is_some() => {
-                return Err(Refused::new(code).behind(shut(rig, volume)));
-            }
-            Some(Err(code)) => code,
-            None => "Replay".to_owned(),
+    let refusal = match opened {
+        Some(Replayed::Live) => return Ok(Ok(volume)),
+        Some(Replayed::Terminal(code)) => {
+            return Err(Refused::new(code).behind(shut(rig, volume)));
         }
+        Some(Replayed::Refused(code)) => code,
+        None if volume.readiness().initializing() => "Bootstrapping".to_owned(),
+        None => "Replay".to_owned(),
     };
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),
