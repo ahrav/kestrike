@@ -1,5 +1,6 @@
 //! The rules that hold the failover readiness record to its pins, class rows, items, floors, launch plan, game-day catalog and runbook index.
 
+mod check;
 mod checkout;
 mod citations;
 mod classes;
@@ -17,6 +18,7 @@ mod inputs;
 #[cfg(test)]
 pub(crate) mod inputs_support;
 mod items;
+mod judges;
 mod marks;
 mod pin;
 mod reads;
@@ -32,6 +34,7 @@ mod verdict;
 #[cfg(test)]
 pub(crate) mod verdict_support;
 
+pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
@@ -58,6 +61,7 @@ pub use inputs::{
     unusable, worst,
 };
 pub use items::{check_item, check_items, check_launch, item_source};
+pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };

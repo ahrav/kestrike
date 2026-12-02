@@ -4,8 +4,8 @@
 //! the verdict, the item's objective and the doubts into a grade that [`graded`] builds.
 //! [`confirmation`] is the function [`CONFIRMS`] holds for [`PACKAGE`]. [`unjudged`] demotes a
 //! `VERIFIED` grade of a game-day item whose package the table names no function for. Every error
-//! these functions make is a [`Refusal::fault`]; [`gameday_grade`] returns a confirming function's
-//! error as that function gives it. The functions take values nested at most
+//! these functions return is a [`Refusal::fault`]; [`gameday_grade`] returns a confirming function's
+//! error as a fault with that function's sentence. The functions take values nested at most
 //! [`crate::json::MAX_DEPTH`] levels, the depth the JSON reader admits.
 
 use std::collections::BTreeMap;
@@ -25,8 +25,9 @@ use crate::text::{Text, text};
 pub type Confirm =
     fn(ev: &Value, identity: &Value) -> Result<(Option<Object>, Option<Text>), Refusal>;
 
-/// Given this table, [`unjudged`] demotes a `VERIFIED` grade of a game-day item whose package is any
-/// other than [`PACKAGE`].
+/// The committed table of confirming functions: one pair for each package that a game-day judge
+/// reruns, naming the packages that [`super::GAMEDAY_JUDGES`] names. Given this table, [`unjudged`]
+/// demotes a `VERIFIED` grade of a game-day item whose package is any other than [`PACKAGE`].
 pub const CONFIRMS: &[(&str, Confirm)] = &[(PACKAGE, confirmation)];
 
 fn member<'v>(object: &'v Object, key: &str, owner: &str) -> Result<&'v Value, Refusal> {
@@ -86,14 +87,15 @@ fn confirming(confirms: &[(&str, Confirm)], id: &Value) -> Result<Option<Confirm
     })
 }
 
-/// The reason a `blocked` gives: an array's first member or a text's first code point, none for a
-/// falsy `blocked`.
-fn blocked_reason(blocked: &Value) -> Result<Option<Value>, Refusal> {
+/// The reason a `blocked` gives as text: an array's first member written by [`str_of`] or a text's
+/// first code point, none for a falsy `blocked`.
+fn blocked_reason(blocked: &Value) -> Result<Option<Text>, Refusal> {
     match blocked {
-        Value::Array(reasons) => Ok(reasons.first().cloned()),
-        Value::String(reasons) => Ok(reasons.code_points().next().map(|code| {
-            Value::String(Text::from_code_points([code]).expect("a code point of a text"))
-        })),
+        Value::Array(reasons) => Ok(reasons.first().map(str_of)),
+        Value::String(reasons) => Ok(reasons
+            .code_points()
+            .next()
+            .map(|code| Text::from_code_points([code]).expect("a code point of a text"))),
         blocked if !python::truthy(blocked) => Ok(None),
         _ => Err(Refusal::fault(Text::from(
             "the package report entry's blocked holds no first member",
@@ -116,23 +118,24 @@ fn summarized(
     }
     if (is(verdict, "MET") || is(verdict, "PARTIAL")) && *objectives != Value::Null {
         let objective = match objectives {
-            Value::Object(objectives) => objectives
-                .get_text(item)
-                .cloned()
-                .unwrap_or_else(|| verdict.clone()),
-            _ => Value::Null,
+            Value::Object(objectives) => objectives.get_text(item).unwrap_or(verdict),
+            _ => &Value::Null,
         };
         let clause = text!(
             " and its objective for ",
             item,
             " reads ",
-            str_of(&objective)
+            str_of(objective)
         );
         let decided = ["MET", "NOT_MET", "INVALID"]
             .iter()
-            .any(|word| is(&objective, word));
+            .any(|word| is(objective, word));
         return (
-            if decided { objective } else { inconclusive() },
+            if decided {
+                objective.clone()
+            } else {
+                inconclusive()
+            },
             Some(clause),
         );
     }
@@ -150,7 +153,8 @@ fn summarized(
 /// 3. `STALE` unless the inputs entry's `catalog_sha256` and the record's both equal `digest`.
 /// 4. Return the grade [`bound`] gives the record, `revision` and `ev.identity`, where it gives one.
 /// 5. `UNVERIFIED` for a record whose `package_sha256` differs from the inputs entry's.
-/// 6. Return the grade from the [`Confirm`] paired with the entry's `id` if it gives one.
+/// 6. Return the refusal grade of the [`Confirm`] in the first pair of `confirms` whose package is
+///    the entry's `id`, where that grade is nonempty.
 /// 7. `MISSING` for a `run_status` of `FAILED_TO_INJECT` or a verdict of `INVALID`.
 /// 8. The grade [`VERDICT_GRADES`] gives the entry's causal mode and the verdict, `UNVERIFIED` where
 ///    it gives none. Outside the causal mode, an item's objective decides a `MET` or `PARTIAL`
@@ -160,7 +164,8 @@ fn summarized(
 ///    `COMPLETED`, the confirming function's doubt, a tabletop record that is not [`independent`],
 ///    and a truthy `blocked`, whose first array member or first code point of text is the reason.
 ///
-/// Rules 2, 3, 5, 7, 8 and 9 carry `ev.identity`.
+/// Rules 2, 3, 5, 7, 8 and 9 carry `ev.identity`. The function takes `ev`, `entry` and `package`
+/// each nested at most [`crate::json::MAX_DEPTH`] levels from its own top, a bound its caller holds.
 ///
 /// # Errors
 ///
@@ -168,8 +173,8 @@ fn summarized(
 /// `package.digest`, `ev.record` and `ev.identity` once `ev` is an object [`unusable`] passes,
 /// `ev.input` once the record's mode and id match the entry's, and `package.blocked` only where the
 /// grade of rule 8 is neither `FAILED` nor `MISSING`, and returns a fault where the member read is
-/// absent. The function propagates faults from [`unusable`] and the errors of the confirming
-/// function.
+/// absent. The function propagates faults from [`unusable`], and returns an error of the confirming
+/// function as a fault with that error's sentence.
 /// It also returns a fault for array or text evidence, a non-object record or inputs entry, an inputs
 /// entry without `catalog_sha256` or `package_sha256`, an array or an object as either
 /// `catalog_sha256`, `digest`, the entry's `id` or the verdict of rule 8, and a truthy `blocked` value
@@ -232,7 +237,8 @@ pub fn gameday_grade(
         return Ok(graded("UNVERIFIED", reason, identity.clone()));
     }
     let (refused, unconfirmed) = match confirming(confirms, id)? {
-        Some(confirm) => confirm(ev_value, identity)?,
+        Some(confirm) => confirm(ev_value, identity)
+            .map_err(|refusal| Refusal::fault(refusal.sentence().clone()))?,
         None => (None, None),
     };
     if let Some(refused) = refused
@@ -278,7 +284,7 @@ pub fn gameday_grade(
     }
     let blocked = member(package, "blocked", "the package report entry")?;
     if let Some(first) = blocked_reason(blocked)? {
-        doubts.push(text!("the committed package is blocked: ", str_of(&first)));
+        doubts.push(text!("the committed package is blocked: ", first));
     }
     if !doubts.is_empty() && grade == "VERIFIED" {
         let reason = text!(reason, ", but ", Text::join("; ", &doubts));
@@ -295,7 +301,9 @@ pub fn gameday_grade(
 /// where a key of either record is absent from the other or holds another [`canonical`] value
 /// there, a refusal that names those keys in code point order, `FAILED` where the rerun's verdict
 /// grades `FAILED` under the causal mode and `MISSING` otherwise. A record the rerun reproduces
-/// under the pinned seal yields `(None, None)`. Each refusal carries `identity`.
+/// under the pinned seal yields `(None, None)`. Each refusal carries `identity`. The function takes
+/// `ev` and `identity` each nested at most [`crate::json::MAX_DEPTH`] levels from its own top, a
+/// bound its caller holds.
 ///
 /// # Errors
 ///
@@ -362,7 +370,7 @@ pub fn confirmation(
     let mut keys: BTreeMap<&Text, [Option<&Value>; 2]> = BTreeMap::new();
     for (side, record) in [run, judged].into_iter().enumerate() {
         for (key, value) in record.iter() {
-            keys.entry(key).or_default()[side].get_or_insert(value);
+            keys.entry(key).or_default()[side] = Some(value);
         }
     }
     let differ: Vec<Value> = keys
@@ -420,7 +428,8 @@ pub fn independent(run: &Value) -> Result<bool, Refusal> {
 /// head before its first `:` is [`GAMEDAY`], and `confirms` holds no function for the name behind
 /// that `:`. Then `unjudged` sets `result["grade"]` to `UNVERIFIED`, appends to `reason` that no
 /// script re-derives that package's result, and sets `result["unjudged"]` to `true`. A falsy
-/// `source` reads as an empty text.
+/// `source` reads as an empty text. The function takes `result` nested at most
+/// [`crate::json::MAX_DEPTH`] levels from its top, a bound its caller holds.
 ///
 /// # Errors
 ///

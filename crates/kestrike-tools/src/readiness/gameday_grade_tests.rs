@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::gameday::test_support::{
-    Fixture, Plant, blocked_catalog, field, field_mut, gd2, int, planted, profiles, receipt,
-    set_catalog, simulation, text as word, update,
+    Edit, Fixture, Judging, Plant, edits, field, gd2, int, planted, profiles, receipt, simulation,
+    text as word, update,
 };
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
@@ -15,6 +15,7 @@ use crate::readiness::record_support::{self, CONTEXT};
 use crate::readiness::{Context, check_gamedays};
 
 const ROWS: &str = include_str!("gameday_grade_recorded.json");
+const READINESS_RECORD: &str = include_str!("../../../../verification/readiness/failover.json");
 const INPUTS_FILE: &str = "inputs_recorded.json";
 
 fn object_of(text: &str, what: &str) -> Result<Object, String> {
@@ -140,12 +141,16 @@ fn refusing_nothing(_: &Value, _: &Value) -> Confirmed {
     Ok((Some(Object::new()), None))
 }
 
-/// The table of confirming functions that `row` names: each stand-in's recorded doubt or refusal is
-/// the one its function here gives.
+fn refusing_and_doubting(ev: &Value, identity: &Value) -> Confirmed {
+    Ok((refusing(ev, identity)?.0, doubting(ev, identity)?.1))
+}
+
+/// The table of confirming functions that `row` names, one pair for each package id: each
+/// stand-in's recorded doubt or refusal is the one its function here gives.
 fn table(row: &'static Value) -> Vec<(&'static str, Confirm)> {
     let given =
         |confirm: Confirm| confirm(&Value::Null, &Value::Null).expect("a stand-in confirms");
-    (items(field_of(row, "confirms")).iter())
+    let listed: Vec<(&'static str, Confirm)> = (items(field_of(row, "confirms")).iter())
         .map(|pair| {
             let pair = items(pair);
             let package = string(&pair[0]).to_str().expect("a package id of UTF-8");
@@ -162,38 +167,60 @@ fn table(row: &'static Value) -> Vec<(&'static str, Confirm)> {
                         assert_eq!(Some(members(refusal).clone()), given(refusing).0);
                         refusing
                     }
+                    (Some(doubt), Some(refusal)) => {
+                        let (refused, doubted) = given(refusing_and_doubting);
+                        assert_eq!(Some(members(refusal).clone()), refused);
+                        assert_eq!(Some(string(doubt).clone()), doubted);
+                        refusing_and_doubting
+                    }
                     other => panic!("no stand-in gives {other:?}"),
                 },
                 other => panic!("no confirming function is named {other:?}"),
             };
             (package, confirm)
         })
-        .collect()
+        .collect();
+    let ids: std::collections::BTreeSet<_> = listed.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        ids.len(),
+        listed.len(),
+        "{} names a package once",
+        name(row)
+    );
+    listed
+}
+
+fn grade_of(
+    row: &'static Value,
+    ev: Option<&Value>,
+    confirms: &[(&str, Confirm)],
+) -> Result<Object, Refusal> {
+    let package = word_of(row, "package");
+    let entry = owned(stepped(base_entry(package), field_of(row, "entry")));
+    let report = owned(stepped(
+        base_of("packages", package),
+        field_of(row, "report"),
+    ));
+    gameday_grade(
+        string(field_of(row, "item")),
+        &entry,
+        ev,
+        string(field_of(row, "revision")),
+        &report,
+        confirms,
+    )
+}
+
+fn ev_of_row(row: &'static Value) -> Option<Value> {
+    match field_of(row, "ev") {
+        Value::Null => None,
+        steps => Some(stepped(base_of("gamedays", word_of(row, "package")), steps)),
+    }
 }
 
 fn outcome(row: &'static Value) -> Result<Value, Refusal> {
     match word_of(row, "function") {
-        "gameday_grade" => {
-            let package = word_of(row, "package");
-            let ev = match field_of(row, "ev") {
-                Value::Null => None,
-                steps => Some(stepped(base_of("gamedays", package), steps)),
-            };
-            let entry = owned(stepped(base_entry(package), field_of(row, "entry")));
-            let report = owned(stepped(
-                base_of("packages", package),
-                field_of(row, "report"),
-            ));
-            gameday_grade(
-                string(field_of(row, "item")),
-                &entry,
-                ev.as_ref(),
-                string(field_of(row, "revision")),
-                &report,
-                &table(row),
-            )
-            .map(Value::Object)
-        }
+        "gameday_grade" => grade_of(row, ev_of_row(row).as_ref(), &table(row)).map(Value::Object),
         "confirmation" => {
             let ev = stepped(
                 base_of("gamedays", word_of(row, "package")),
@@ -325,21 +352,16 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
             .is_err_and(|why| why.starts_with("the rows file names another context_sha256"))
     );
     let other = "0123456789abcdef0123456789abcdef01234567";
-    for (key, value) in [
-        ("inputs", "inputs_recorded.json"),
-        ("inputs_commit", "474dc5570559d2a29fe01e3609c6d283f39ea316"),
-        ("commit", "474dc5570559d2a29fe01e3609c6d283f39ea316"),
-        ("script", "a9686c051b7a151b5ec3d2b864545f089ac57f5c"),
-        ("test", "7248b7de7514ef5b3fc64c02702450e1aace8a30"),
-    ] {
+    let head = members(
+        DOCUMENT
+            .get("recorded")
+            .expect("the rows file holds recorded"),
+    );
+    for key in ["inputs", "inputs_commit", "commit", "script", "test"] {
+        let value = string(head.get(key).expect("the head names the binding"));
         let member = format!("\"{key}\": \"{value}\"");
         assert_eq!(ROWS.matches(&member).count(), 1, "{member}");
-        let replaced = if key == "inputs" {
-            "other_recorded.json"
-        } else {
-            other
-        };
-        let rows = ROWS.replacen(&member, &format!("\"{key}\": \"{replaced}\""), 1);
+        let rows = ROWS.replacen(&member, &format!("\"{key}\": \"{other}\""), 1);
         assert!(
             admitted(&rows, CONTEXT, inputs_support::ROWS)
                 .is_err_and(|why| why.starts_with(&format!("the rows file names another {key}:"))),
@@ -441,84 +463,208 @@ fn the_committed_table_confirms_the_rerun_s_package_alone() {
     assert_eq!(listed[0].0, PACKAGE);
 }
 
-fn carried(case: &str, count: usize) {
-    let rows = of_case(case);
-    assert_eq!(rows.len(), count, "{case}");
-    rows.into_iter().for_each(holds);
+fn row_named(named: &str) -> &'static Value {
+    (rows().iter())
+        .find(|row| word_of(row, "name") == named)
+        .unwrap_or_else(|| panic!("the rows hold {named}"))
+}
+
+const STOPPING: &str = "the stand-in judge stops";
+
+fn stopping(_: &Value, _: &Value) -> Confirmed {
+    Err(Refusal::refused(Text::from(STOPPING)))
 }
 
 #[test]
-fn a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified() {
-    carried(
+fn the_first_pair_of_a_package_confirms_and_its_error_returns_as_a_fault() {
+    let row = row_named("GD-9 graded VERIFIED");
+    let ev = ev_of_row(row);
+    let grade = |confirms: &[(&str, Confirm)]| {
+        grade_of(row, ev.as_ref(), confirms).expect("the record grades")
+    };
+    let refusal = refusing(&Value::Null, &Value::Null)
+        .expect("the stand-in refuses")
+        .0
+        .expect("a refusal");
+    let recorded = |named: &str| {
+        members(
+            expected(row_named(named))
+                .get("value")
+                .expect("a recorded grade"),
+        )
+        .clone()
+    };
+    assert_eq!(refusal, recorded("a stand-in of refusal for GD-9"));
+    assert_eq!(grade(&[("GD-9", refusing), ("GD-9", neither)]), refusal);
+    let passed = grade(&[("GD-9", neither), ("GD-9", refusing)]);
+    assert_eq!(passed, recorded("a stand-in of neither for GD-9"));
+    assert_eq!(*string(passed.get("grade").expect("a grade")), "VERIFIED");
+    let error = grade_of(row, ev.as_ref(), &[("GD-9", stopping)])
+        .expect_err("the stand-in's error returns");
+    assert_eq!(error.kind(), Kind::Fault);
+    assert_eq!(*error.sentence(), Text::from(STOPPING));
+    let refused = grade_of(row, ev.as_ref(), &[("GD-9", refusing)]).expect("the record grades");
+    assert_eq!(refused, refusal);
+}
+
+fn nested(depth: usize, leaf: Value) -> Value {
+    (0..depth).fold(leaf, |inner, _| Value::Array(vec![inner]))
+}
+
+fn object_at<'v>(value: &'v mut Value, path: &[&str]) -> &'v mut Object {
+    let at = path.iter().fold(value, |at, key| match at {
+        Value::Object(object) => object
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("the value holds {key}")),
+        other => panic!("an object, not {other:?}"),
+    });
+    match at {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn within_the_reader_s_bound(value: &Value) -> bool {
+    json::parse_unique(&json::text(value)).is_ok()
+}
+
+/// Runs on a thread of 2 MiB of stack, the test harness's default. `confirmation` reads the
+/// records as matching where their `note` values agree through `json::MAX_DEPTH - 3` array levels,
+/// which puts the evidence at the reader's bound, and names `note` where the leaves differ;
+/// `gameday_grade` writes the nested `wave-halt` objective into its reason at that bound.
+#[test]
+fn evidence_at_the_reader_s_nesting_bound_compares_and_writes() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let depth = json::MAX_DEPTH - 3;
+            let row = row_named("confirmation: a record the rerun reproduces");
+            let identity = field_of(row, "identity");
+            let noted = |stated: Value, read: Value| {
+                let mut ev = stepped(base_of("gamedays", PACKAGE), field_of(row, "ev"));
+                object_at(&mut ev, &["record"]).insert("note", stated);
+                object_at(&mut ev, &["rerun", "record"]).insert("note", read);
+                ev
+            };
+            let equal = noted(nested(depth, int(1)), nested(depth, int(1)));
+            assert!(within_the_reader_s_bound(&equal));
+            assert!(!within_the_reader_s_bound(&noted(
+                int(1),
+                nested(depth + 1, int(1))
+            )));
+            assert_eq!(
+                confirmation(&equal, identity).expect("the records compare"),
+                (None, None)
+            );
+            let differing = noted(nested(depth, int(1)), nested(depth, int(2)));
+            let (refusal, doubt) = confirmation(&differing, identity).expect("the records compare");
+            let refusal = refusal.expect("a refusal");
+            assert_eq!(doubt, None);
+            assert_eq!(*string(refusal.get("grade").expect("a grade")), "MISSING");
+            let reason = string(refusal.get("reason").expect("a reason")).to_string();
+            assert!(reason.ends_with("['note'] and is refused"), "{reason}");
+
+            let row = row_named("an objective of a list of U+0377");
+            let graded_at = |depth: usize| {
+                let mut ev = ev_of_row(row).expect("the row holds evidence");
+                let mut objectives = Object::new();
+                objectives.insert("wave-halt", nested(depth, int(1)));
+                object_at(&mut ev, &["record"]).insert("objectives", Value::Object(objectives));
+                assert!(within_the_reader_s_bound(&ev));
+                grade_of(row, Some(&ev), &table(row)).expect("the record grades")
+            };
+            let (shallow, deep) = (graded_at(1), graded_at(depth));
+            let written = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+            let reason =
+                |grade: &Object| string(grade.get("reason").expect("a reason")).to_string();
+            assert!(
+                reason(&shallow).contains("reads [1]"),
+                "{}",
+                reason(&shallow)
+            );
+            assert!(reason(&deep).contains(&written));
+            assert_eq!(reason(&deep), reason(&shallow).replace("[1]", &written));
+            assert_eq!(deep.get("grade"), shallow.get("grade"));
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the case passes on its thread");
+}
+
+const CASES: [(&str, usize); 16] = [
+    (
         "a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified",
         61,
-    );
-}
-
-#[test]
-fn a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged() {
-    carried(
+    ),
+    (
         "a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged",
         2,
-    );
-}
-
-#[test]
-fn a_game_day_record_reads_verified_only_through_its_packages_confirming_call() {
-    carried(
+    ),
+    (
         "a_game_day_record_reads_verified_only_through_its_packages_confirming_call",
         6,
-    );
-}
-
-#[test]
-fn a_record_of_another_catalog_entry_or_revision_grades_stale() {
-    carried(
+    ),
+    (
         "a_record_of_another_catalog_entry_or_revision_grades_stale",
         4,
-    );
-}
-
-#[test]
-fn a_partial_rehearsal_grades_each_objective_on_its_own_result() {
-    carried(
+    ),
+    (
         "a_partial_rehearsal_grades_each_objective_on_its_own_result",
         4,
-    );
-}
-
-#[test]
-fn a_tabletop_record_offered_under_a_causal_package_is_refused() {
-    carried(
+    ),
+    (
         "a_tabletop_record_offered_under_a_causal_package_is_refused",
         2,
-    );
-}
-
-#[test]
-fn a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing() {
-    carried(
+    ),
+    (
         "a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing",
         8,
-    );
+    ),
+    ("each_evidence_verdict_maps_to_its_grade", 126),
+    (
+        "a_lifted_gate_whose_items_are_unresolved_is_contradicted",
+        2,
+    ),
+    (
+        "an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged",
+        3,
+    ),
+    ("a_failed_injection_with_a_green_service_grades_missing", 2),
+    ("a_tabletop_result_offered_for_a_staging_item_is_refused", 4),
+    ("all_gates_lifted_and_every_item_passing_reads_ready", 2),
+    ("each_grade_states_the_reason_its_evidence_gives", 6),
+    (
+        "a_refused_run_record_grades_unverified_and_the_receipt_is_written",
+        2,
+    ),
+    (
+        "objectives_off_their_shape_grade_unverified_and_list_no_refusal",
+        4,
+    ),
+];
+
+fn carried(case: &str) -> Vec<&'static Value> {
+    let (_, count) = (CASES.iter())
+        .find(|(named, _)| *named == case)
+        .unwrap_or_else(|| panic!("{case} stands in CASES"));
+    let rows = of_case(case);
+    assert_eq!(rows.len(), *count, "{case}");
+    rows
 }
 
-/// The case covers 42 distinct `row` values for `gameday_grade`; a row of the table graded twice
-/// counts once.
 #[test]
-fn each_evidence_verdict_maps_to_its_grade() {
-    let case = of_case("each_evidence_verdict_maps_to_its_grade");
-    let graded: std::collections::BTreeSet<_> = (case.iter())
-        .filter(|row| word_of(row, "function") == "gameday_grade")
-        .map(|row| json::text(field_of(row, "row")))
+fn every_row_of_a_case_runs_under_the_test_of_its_name() {
+    let cased: Vec<_> = (rows().iter())
+        .filter(|row| members(row).get("case").is_some())
         .collect();
-    assert_eq!(graded.len(), 42);
-    assert_eq!(case.len(), 126);
-    case.into_iter().for_each(holds);
-}
-
-#[test]
-fn the_lines_of_cases_carried_whole_elsewhere_hold() {
+    let named: std::collections::BTreeSet<_> =
+        cased.iter().map(|row| word_of(row, "case")).collect();
+    let listed: std::collections::BTreeSet<_> = CASES.iter().map(|(case, _)| *case).collect();
+    assert_eq!(named, listed);
+    assert_eq!(
+        cased.len(),
+        CASES.iter().map(|(_, count)| count).sum::<usize>()
+    );
     let lined: Vec<_> = (rows().iter())
         .filter(|row| members(row).get("lines").is_some())
         .collect();
@@ -529,70 +675,134 @@ fn the_lines_of_cases_carried_whole_elsewhere_hold() {
 }
 
 #[test]
+fn a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified() {
+    carried("a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified")
+        .into_iter()
+        .for_each(holds);
+}
+
+#[test]
+fn a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged() {
+    carried("a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged").into_iter().for_each(holds);
+}
+
+#[test]
+fn a_game_day_record_reads_verified_only_through_its_packages_confirming_call() {
+    carried("a_game_day_record_reads_verified_only_through_its_packages_confirming_call")
+        .into_iter()
+        .for_each(holds);
+}
+
+#[test]
+fn a_record_of_another_catalog_entry_or_revision_grades_stale() {
+    carried("a_record_of_another_catalog_entry_or_revision_grades_stale")
+        .into_iter()
+        .for_each(holds);
+}
+
+#[test]
+fn a_partial_rehearsal_grades_each_objective_on_its_own_result() {
+    carried("a_partial_rehearsal_grades_each_objective_on_its_own_result")
+        .into_iter()
+        .for_each(holds);
+}
+
+#[test]
+fn a_tabletop_record_offered_under_a_causal_package_is_refused() {
+    carried("a_tabletop_record_offered_under_a_causal_package_is_refused")
+        .into_iter()
+        .for_each(holds);
+}
+
+#[test]
+fn a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing() {
+    carried("a_budget_change_stales_its_runs_and_a_blocked_package_earns_nothing")
+        .into_iter()
+        .for_each(holds);
+}
+
+/// The case covers 42 distinct `row` values for `gameday_grade`; a row of the table graded twice
+/// counts once.
+#[test]
+fn each_evidence_verdict_maps_to_its_grade() {
+    let case = carried("each_evidence_verdict_maps_to_its_grade");
+    let graded: std::collections::BTreeSet<_> = (case.iter())
+        .filter(|row| word_of(row, "function") == "gameday_grade")
+        .map(|row| json::text(field_of(row, "row")))
+        .collect();
+    assert_eq!(graded.len(), 42);
+    case.into_iter().for_each(holds);
+}
+
+#[test]
 fn a_lifted_gate_whose_items_are_unresolved_is_contradicted() {
-    carried(
-        "a_lifted_gate_whose_items_are_unresolved_is_contradicted",
-        2,
-    );
+    carried("a_lifted_gate_whose_items_are_unresolved_is_contradicted")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged() {
-    carried(
-        "an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged",
-        3,
-    );
+    carried("an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn a_failed_injection_with_a_green_service_grades_missing() {
-    carried("a_failed_injection_with_a_green_service_grades_missing", 2);
+    carried("a_failed_injection_with_a_green_service_grades_missing")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn a_tabletop_result_offered_for_a_staging_item_is_refused() {
-    carried("a_tabletop_result_offered_for_a_staging_item_is_refused", 4);
+    carried("a_tabletop_result_offered_for_a_staging_item_is_refused")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn all_gates_lifted_and_every_item_passing_reads_ready() {
-    carried("all_gates_lifted_and_every_item_passing_reads_ready", 2);
+    carried("all_gates_lifted_and_every_item_passing_reads_ready")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn each_grade_states_the_reason_its_evidence_gives() {
-    carried("each_grade_states_the_reason_its_evidence_gives", 6);
+    carried("each_grade_states_the_reason_its_evidence_gives")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn a_refused_run_record_grades_unverified_and_the_receipt_is_written() {
-    carried(
-        "a_refused_run_record_grades_unverified_and_the_receipt_is_written",
-        2,
-    );
+    carried("a_refused_run_record_grades_unverified_and_the_receipt_is_written")
+        .into_iter()
+        .for_each(holds);
 }
 
 #[test]
 fn objectives_off_their_shape_grade_unverified_and_list_no_refusal() {
-    carried(
-        "objectives_off_their_shape_grade_unverified_and_list_no_refusal",
-        4,
-    );
+    carried("objectives_off_their_shape_grade_unverified_and_list_no_refusal")
+        .into_iter()
+        .for_each(holds);
 }
 
 /// The package report entry of GD-2 that `check_gamedays` gives under `catalog`, the committed
-/// fault-injection profiles and the recorded readiness record.
+/// fault-injection profiles and the checkout's readiness record.
 fn report(catalog: &Value) -> Object {
     let mut ctx = record_support::context(top());
+    let mut catalog = catalog.clone();
     let mut packages = Object::new();
-    let entry = (items(field(catalog, "entries")).iter())
-        .find(|entry| *field(entry, "id") == word(PACKAGE))
-        .expect("the catalog holds GD-2");
-    packages.insert(PACKAGE, entry.clone());
-    ctx.gamedays = Some(catalog.clone());
+    packages.insert(PACKAGE, gd2(&mut catalog).clone());
+    ctx.gamedays = Some(catalog);
     ctx.fis = profiles();
     ctx.packages = Some(packages);
-    let (judged, _) = check_gamedays(&record_support::record(), &ctx).expect("the catalog checks");
+    let record =
+        object_of(READINESS_RECORD, "the readiness record").unwrap_or_else(|why| panic!("{why}"));
+    let (judged, _) = check_gamedays(&record, &ctx).expect("the catalog checks");
     members(judged.get(PACKAGE).expect("the report holds GD-2")).clone()
 }
 
@@ -657,20 +867,23 @@ fn grade_words(grades: &[(Text, Object)]) -> std::collections::BTreeSet<String> 
         .collect()
 }
 
-fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
+fn reads_the_held_record_by_the_package_state(judging: &Judging) {
+    let (catalog, blocked) = (&judging.catalog, judging.blocked);
     let (held, package) = rerun(catalog, &[]);
     assert_eq!(
         python::truthy(report(catalog).get("blocked").expect("a report's blocked")),
         blocked
     );
     let graded = grades(catalog, &held, &package, None);
-    let names: Vec<_> = graded.iter().map(|(item, _)| item.to_string()).collect();
+    let mut names: Vec<_> = graded.iter().map(|(item, _)| item.to_string()).collect();
+    names.sort();
     assert_eq!(
         names,
         [
             "host-loss-multi-shard-staging",
             "host-loss-multi-shard-staging-safety"
-        ]
+        ],
+        "blocked {blocked}"
     );
     for (item, grade) in &graded {
         let reason = string(grade.get("reason").expect("a reason")).to_string();
@@ -678,12 +891,12 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
         assert_eq!(
             *string(grade.get("grade").expect("a grade")),
             expected,
-            "{item}: {reason}"
+            "blocked {blocked}, {item}: {reason}"
         );
         assert_eq!(
             reason.contains("the committed package is blocked"),
             blocked,
-            "{item}: {reason}"
+            "blocked {blocked}, {item}: {reason}"
         );
     }
     let (simulated, simulated_package) = rerun(catalog, &[&simulation]);
@@ -692,25 +905,25 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
         assert_eq!(
             *string(grade.get("grade").expect("a grade")),
             "MISSING",
-            "{item}"
+            "blocked {blocked}, {item}"
         );
-        assert!(reason.ends_with("is refused"), "{item}: {reason}");
+        assert!(
+            reason.ends_with("is refused"),
+            "blocked {blocked}, {item}: {reason}"
+        );
     }
     let (disproven, disproven_package) = rerun(catalog, &[&receipt(int(200), "reconciler", "s2")]);
     assert_eq!(
         grade_words(&grades(catalog, &disproven, &disproven_package, None)),
-        ["FAILED".to_owned()].into()
+        ["FAILED".to_owned()].into(),
+        "blocked {blocked}"
     );
-    let unstood: Plant<'_> = &|fixture: &mut Fixture| match field_mut(fixture.roles(), "standbys") {
-        Value::Object(standbys) => {
-            standbys.remove("h3").expect("the roles name a standby h3");
-        }
-        other => panic!("the standbys are an object, not {other:?}"),
-    };
-    let (failed, failed_package) = rerun(catalog, &[unstood]);
+    let unstood = edits(vec![Edit::Remove("injection/roles.json", "standbys:h3")]);
+    let (failed, failed_package) = rerun(catalog, &[&unstood]);
     assert_eq!(
         grade_words(&grades(catalog, &failed, &failed_package, None)),
-        ["MISSING".to_owned()].into()
+        ["MISSING".to_owned()].into(),
+        "blocked {blocked}"
     );
     let other = "0000000000000000000000000000000000000002";
     let moved_to: Plant<'_> = &|fixture: &mut Fixture| {
@@ -722,17 +935,20 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
     let (moved, moved_package) = rerun(catalog, &[moved_to]);
     assert_eq!(
         (field(&moved, "revision"), field(&moved, "date")),
-        (&word(other), &word("2026-12-01"))
+        (&word(other), &word("2026-12-01")),
+        "blocked {blocked}"
     );
     let expected = if blocked { "UNVERIFIED" } else { "VERIFIED" };
     assert_eq!(
         grade_words(&grades(catalog, &moved, &moved_package, None)),
-        [expected.to_owned()].into()
+        [expected.to_owned()].into(),
+        "blocked {blocked}"
     );
     let at_held = string(field(&held, "revision")).to_string();
     assert_eq!(
         grade_words(&grades(catalog, &moved, &moved_package, Some(&at_held))),
-        ["STALE".to_owned()].into()
+        ["STALE".to_owned()].into(),
+        "blocked {blocked}"
     );
     let noted: Plant<'_> = &|fixture: &mut Fixture| {
         update(
@@ -746,28 +962,25 @@ fn reads_the_held_record_by_the_package_state(catalog: &Value, blocked: bool) {
         assert_eq!(
             *string(grade.get("grade").expect("a grade")),
             "UNVERIFIED",
-            "{item}"
+            "blocked {blocked}, {item}"
         );
         assert!(
             reason.contains("another filled package"),
-            "{item}: {reason}"
+            "blocked {blocked}, {item}: {reason}"
         );
     }
 }
 
 /// Under the committed catalog with GD-2's two budgets null, the held record reads `UNVERIFIED` for
-/// the blocked package. The simulation record reads `MISSING` as refused, the record of a receipt
-/// in its window `FAILED`, the record of a removed standby `MISSING`, the record of another
-/// revision `UNVERIFIED` at its own revision and `STALE` at the held one, and the held record
-/// against another filled package `UNVERIFIED`.
+/// the blocked package; under a catalog with both budgets set, the prerequisites met and a runbook
+/// named, the package is unblocked and the held record reads `VERIFIED`. Under each, the simulation
+/// record reads `MISSING` as refused, the record of a receipt in its window `FAILED`, the record of
+/// a removed standby `MISSING`, the record of another revision the held record's grade at its own
+/// revision and `STALE` at the held one, and the held record against another filled package
+/// `UNVERIFIED`.
 #[test]
 fn the_readiness_grader_reads_the_held_record_by_the_package_state_and_refuses_a_simulation_one() {
-    reads_the_held_record_by_the_package_state(&blocked_catalog(), true);
-}
-
-/// With both budgets set, the prerequisites met and a runbook named, the package is unblocked and
-/// the held record reads `VERIFIED`.
-#[test]
-fn the_readiness_grader_reads_the_held_record_under_a_set_catalog() {
-    reads_the_held_record_by_the_package_state(&set_catalog(), false);
+    for judging in Judging::both() {
+        reads_the_held_record_by_the_package_state(&judging);
+    }
 }
