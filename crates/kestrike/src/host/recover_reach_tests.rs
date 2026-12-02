@@ -1576,6 +1576,30 @@ fn a_single_reach_restart_s_connector_takes_the_entry_the_fencer_was_built_from(
 }
 
 #[test]
+fn an_admitted_connector_handed_no_entry_refuses_and_stays_uncalled() {
+    use super::fencer::Connect;
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::SpdkAttachError;
+    use crate::storage::device::connect::ConnectError;
+    let called = std::cell::Cell::new(false);
+    let connect = super::fencer::Admitted(|_| -> super::fencer::Connected<SimDisk> {
+        called.set(true);
+        Err(ConnectError::Attach(SpdkAttachError::Config))
+    });
+    let refused = connect.connect(None);
+    assert!(
+        matches!(
+            refused,
+            Err(ConnectError::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding
+            )))
+        ),
+        "a fencer that keeps no entry hands none"
+    );
+    assert!(!called.get());
+}
+
+#[test]
 fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     use crate::failover::single_reach::tests::restart_for;
     let record = single(crate::failover::restart::tests::shard_record(3), instance());
