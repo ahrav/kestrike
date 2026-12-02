@@ -811,11 +811,8 @@ fn a_full_standard_output_exits_120_on_either_side_of_the_scripts_buffer() {
     for (over, exit) in &sides {
         assert_eq!(*exit, if *over { 2 } else { 120 }, "{sides:?}");
     }
-    assert_eq!(
-        sides.iter().filter(|(over, _)| *over).count(),
-        1,
-        "{sides:?}"
-    );
+    let over: Vec<bool> = sides.iter().map(|(over, _)| *over).collect();
+    assert_eq!(over, [false, false, true], "{sides:?}");
 }
 
 #[test]
