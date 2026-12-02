@@ -2120,6 +2120,22 @@ impl SimControl {
         Rc::clone(&self.0.borrow().store)
     }
 
+    /// `reattach` drops every pending or posted command on the old controller. Pending commands may already have
+    /// moved bytes. `reattach` flushes any write cache before returning a device under `config` over the same medium.
+    pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
+        let store = {
+            let mut core = self.0.borrow_mut();
+            core.drop_all();
+            let written = core.cache.as_mut().map(Cache::write_back_all);
+            for token in written.into_iter().flatten() {
+                core.log(Event::WrittenBack(token));
+            }
+            core.log(Event::Stopped);
+            Rc::clone(&core.store)
+        };
+        sim_over(config, store)
+    }
+
     /// Pending commands whose bytes already moved.
     pub(crate) fn executed_unposted(&self) -> usize {
         let core = self.0.borrow();
