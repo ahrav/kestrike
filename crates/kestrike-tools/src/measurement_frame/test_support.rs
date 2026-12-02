@@ -67,8 +67,12 @@ impl Opens {
         Self(File::from(queue))
     }
 
-    /// `opened` returns the names of the entries opened since its last call, in order; a read that
-    /// fails other than with `WouldBlock` fails the case.
+    /// `opened` reads the queue until a read returns `WouldBlock` and returns, in queue order, the
+    /// names of the `IN_OPEN` events it reads. The same call can read events that arrive before a
+    /// read returns `WouldBlock`. `opened` skips an event whose mask contains `IN_ISDIR`: an open
+    /// of the watched directory itself, which carries no name, and an open of a directory inside
+    /// it. A walk of the watched directory makes both. A read that fails other than with
+    /// `WouldBlock` fails the case.
     pub(crate) fn opened(&mut self) -> Vec<String> {
         let mut names = Vec::new();
         let mut records = vec![0_u8; 1 << 16];
@@ -90,7 +94,7 @@ impl Opens {
                 let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
                     .expect("a name length fits in usize");
                 let name = &records[at + head..at + head + length];
-                if mask & libc::IN_OPEN != 0 {
+                if mask & libc::IN_OPEN != 0 && mask & libc::IN_ISDIR == 0 {
                     let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
                     names.push(String::from_utf8_lossy(&name[..end]).into_owned());
                 }
@@ -99,3 +103,7 @@ impl Opens {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "test_support_tests.rs"]
+mod tests;
