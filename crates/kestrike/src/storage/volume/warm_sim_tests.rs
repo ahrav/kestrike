@@ -81,6 +81,11 @@ pub(crate) fn storage(commands: u32) -> Storage<TestPlatform> {
     storage_with(commands, None)
 }
 
+pub(crate) fn insertion_steps_left(storage: &Storage<TestPlatform>, left: u64) {
+    let step = &storage.pool().insert_step;
+    step.store(u64::MAX - left, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// [`storage`] with maintenance under `maintenance`'s watermarks.
 pub(super) fn storage_with(
     commands: u32,

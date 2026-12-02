@@ -22,7 +22,10 @@ use crate::storage::store::{Key, Read};
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, row_unit, storage};
-use crate::storage::{CacheVersion, DeviceStatus, EngineBudget, LoadCause, PhysicalClock, Storage};
+use crate::storage::{
+    CacheVersion, DeviceStatus, EngineBudget, LoadCause, LoadRefusal, MetadataOutcome,
+    PhysicalClock, Storage,
+};
 
 type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
 
@@ -517,5 +520,71 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
             None => assert_eq!(fallen, Fallback::Held(Held::Unread)),
             Some(_) => assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}"),
         }
+    }
+}
+
+#[test]
+fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
+    use crate::storage::warm_sim::{insertion_steps_left, storage_of};
+    let gate = HostGate::qualified();
+    let rows: [(LoadRefusal, fn() -> Storage<TestPlatform>); 3] = [
+        (LoadRefusal::Limits, || storage_of(64, [1, 32])),
+        (LoadRefusal::Limits, || storage_of(64, [32, 1])),
+        (LoadRefusal::Slot, || {
+            let storage = storage(1);
+            insertion_steps_left(&storage, 1);
+            storage
+        }),
+    ];
+    for (at, (refusal, make)) in rows.into_iter().enumerate() {
+        let (store, media) = warm_volume();
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let volume = make();
+        let host = Host::over((&store, &registry, &media), &volume);
+        let fallen = host.run(|brought, read, _| {
+            let Err(unbrought) = brought else {
+                panic!("row {at}: the load reached Live");
+            };
+            let hold = Exit::Held {
+                recovery: Target::of(read.value()),
+            };
+            let (exit, owner) = held(unbrought);
+            assert_eq!(*exit, hold, "row {at}");
+            let outcome = MetadataOutcome::Unloadable(refusal);
+            assert_eq!(owner.volume_metadata_outcome(), outcome, "row {at}");
+            let warm = owner.recovery_report().warm;
+            assert_eq!(warm.cause, None, "row {at}");
+            let bare = format!("LoadRefusal::{refusal:?}");
+            assert_eq!(owner.open_reason().to_string(), bare, "row {at}");
+            assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
+            assert!(warm.cold_root && owner.covered(), "row {at}");
+            assert_eq!(owner.authority_state(), State::Recovering, "row {at}");
+            let requested = requests(&store);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store));
+            assert_eq!(requests(&store), requested, "row {at}");
+            fallen
+        });
+        assert_eq!(fallen, Fallback::Held(Held::Cause), "row {at}");
+        assert_eq!(shard_now(&store), bumped(before), "row {at}");
+    }
+    let controls: [fn() -> Storage<TestPlatform>; 2] = [
+        || storage_of(64, [2, 2]),
+        || {
+            let storage = storage(1);
+            insertion_steps_left(&storage, 4);
+            storage
+        },
+    ];
+    for (at, make) in controls.into_iter().enumerate() {
+        let (store, media) = warm_volume();
+        let registry = own_holds();
+        let volume = make();
+        Host::over((&store, &registry, &media), &volume).run(|brought, _, _| {
+            let Ok(owner) = brought else {
+                panic!("control {at}: a load at its limit ended short of Live");
+            };
+            assert_eq!(owner.recovery_report().warm.installed, 4, "control {at}");
+        });
     }
 }
