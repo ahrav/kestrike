@@ -209,7 +209,11 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         .as_deref()
         .and_then(Renewal::enrolled)
         .is_some_and(|read| read.names_tenure(owner.tenure()));
-    if owner.volume_label() != Labeled::Shared && !enrolled {
+    let labeled = owner.volume_label() != Labeled::Shared;
+    if labeled && records.is_none() {
+        return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
+    }
+    if labeled && !enrolled {
         return Rising::Short(Exit::Held {
             recovery: owner.tenure().target(),
         });
@@ -246,9 +250,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
                     }
                 }
                 None if owner.window_basis() == Some(Basis::Record) => {
-                    return Rising::Short(Exit::Fault(
-                        "renewal: a record-basis tenure with no store handle".to_owned(),
-                    ));
+                    return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
                 }
                 None => {}
             }
@@ -311,6 +313,8 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// When an enrollment exists, `labeled_format` binds the pending label and the volume format to the same
 /// `FormatId`: it writes the label pending first and formats only behind the write's acknowledgment. A refused or
 /// unanswered write returns [`Exit::Held`] at the tenure before any device write.
+const NO_STORE_HANDLE: &str = "renewal: a record-basis tenure with no store handle";
+
 fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     records: Option<&mut Renewal<'_>>,

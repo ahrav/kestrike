@@ -663,6 +663,14 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
         let commits = world.store.0.borrow().commit_count(&super::key());
         let mut other = world.client();
         let mut fresh = Renewal::new(&mut other);
+        let handless = inline(|| turn(&mut owner, &control, &gate, None, &world));
+        assert_eq!(
+            handless,
+            Rising::Short(Exit::Fault(
+                "renewal: a record-basis tenure with no store handle".to_owned()
+            )),
+            "{state:?}: a turn handed no handle keeps its fault"
+        );
         let mut rising = Rising::Initializing;
         inline(|| {
             for _ in 0..4_000 {
