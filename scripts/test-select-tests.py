@@ -2079,6 +2079,7 @@ class SelectTests(unittest.TestCase):
             edits += [(f"another cycle of {seed}", line, line.replace(f"before cycle {cycle};", f"before cycle {int(cycle) + 1};")),
                       (f"a loss of 2 units of {seed}", line, line.replace("counted 1 failed unit", "counted 2 failed unit")),
                       (f"a loss of 0 units of {seed}", line, line.replace("counted 1 failed unit", "counted 0 failed unit")),
+                      (f"an exposed entry of {seed}", line, line.replace("exposed none", "exposed 1")),
                       (f"another entry count of {seed}", line, line.replace("its 41 entries", "its 40 entries"))]
         edits.append(("a seed fewer", closing, closing.replace("3 seeds", "2 seeds")))
         for name, before, after in edits:
