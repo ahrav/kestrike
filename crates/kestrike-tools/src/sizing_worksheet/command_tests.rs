@@ -675,11 +675,13 @@ fn idle(rows: &[&str], control: &str) {
     assert_eq!(tree.unread(), Vec::<String>::new(), "{control}");
     let lines = starts.lines();
     assert!(!lines.is_empty(), "{control}");
-    assert_eq!(
-        lines.iter().filter(|line| *line == "git").count(),
-        1,
-        "{control}: {lines:?}"
-    );
+    for program in ["git", "cargo"] {
+        assert_eq!(
+            lines.iter().filter(|line| *line == program).count(),
+            1,
+            "{control}: {lines:?}"
+        );
+    }
 }
 
 #[test]
@@ -919,7 +921,12 @@ fn a_manifest_the_hit_gate_refuses_is_refused_by_the_frame_s_check() {
     );
     let (manifest, _) = read_document(&edited.scratch.0.join("manifest.json"), Form::Text)
         .expect("the edited manifest reads");
-    assert!(crate::hit_gate::check(&manifest, &IDS).is_err());
+    let refusal = crate::hit_gate::check(&manifest, &IDS).expect_err("the hit gate refuses");
+    assert!(refusal.to_string().contains("p99_ms over 5.0"), "{refusal}");
+    let plain = Inputs::of(row("check"), Receipt::Admitted);
+    let (manifest, _) = read_document(&plain.scratch.0.join("manifest.json"), Form::Text)
+        .expect("the recorded manifest reads");
+    crate::hit_gate::check(&manifest, &IDS).expect("the hit gate takes the recorded manifest");
     for name in [
         "a manifest the hit gate refuses under check",
         "a manifest the hit gate refuses under evaluate",
