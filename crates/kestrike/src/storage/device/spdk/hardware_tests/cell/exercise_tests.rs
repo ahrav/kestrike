@@ -1073,7 +1073,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
-        "under another boot than check's or outside the host's time namespace, or carries no such statement",
+        "boot than check's or outside the host's time namespace, or where a reading carries no such statement",
+        "A span is printed where check and each reading it subtracts were in the host's time namespace of one boot",
         "the owner states the same of the reading in each hit reply",
         "A kernel with no time namespaces counts as the host's",
     ] {
