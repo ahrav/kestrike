@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
@@ -122,8 +123,15 @@ fn directory(path: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
-/// `within` runs `call` on a thread whose working directory is `directory`, which leaves the test
-/// process's own working directory as it is.
+thread_local! {
+    /// The directory that [`entered`] runs its call in on this thread; `within` alone sets it.
+    static PRIVATE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// `within` runs `call` on a thread that holds its own working directory, which leaves the test
+/// process's working directory as it is. On that thread each call through [`entered`] runs in
+/// `directory`, and the rest of `call` runs in the starting directory, where a relative temporary
+/// directory resolves.
 fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         scope
@@ -132,12 +140,25 @@ fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
                 // its own working directory.
                 let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
                 assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
-                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                PRIVATE.set(Some(directory.to_owned()));
                 call()
             })
             .join()
             .expect("the thread's call returns")
     })
+}
+
+/// `entered` runs `call` in the directory `within` gave this thread and returns the thread to the
+/// directory it came from; on a thread with no such directory it runs `call` where the thread is.
+fn entered<T>(call: impl FnOnce() -> T) -> T {
+    let Some(private) = PRIVATE.with_borrow(Clone::clone) else {
+        return call();
+    };
+    let start = std::env::current_dir().expect("the starting directory reads");
+    std::env::set_current_dir(&private).expect("the thread enters its directory");
+    let found = call();
+    std::env::set_current_dir(&start).expect("the thread returns to its starting directory");
+    found
 }
 
 fn names(directory: &Path) -> Vec<String> {
@@ -219,7 +240,7 @@ fn ran<A: AsRef<OsStr>>(args: &[A], sources: &mut Sources) -> Ran {
 fn ran_by<A: AsRef<OsStr>>(args: &[A], sources: &mut Sources, reporter: &mut Reporter<'_>) -> Ran {
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = command(&top(), &args, sources, reporter, &mut out, &mut err);
+    let exit = entered(|| command(&top(), &args, sources, reporter, &mut out, &mut err));
     Ran {
         exit,
         out: String::from_utf8(out).expect("the output is UTF-8"),
@@ -847,7 +868,7 @@ fn through(name: &str, sources: &mut Sources, out: &mut dyn Write, err: &mut dyn
     let row = row(name);
     let inputs = Inputs::of(row);
     let args = recorded_args(row, &inputs.path(), "");
-    command(&top(), &args, sources, &mut report, out, err)
+    entered(|| command(&top(), &args, sources, &mut report, out, err))
 }
 
 #[test]
@@ -1123,16 +1144,36 @@ fn a_unique_prefix_selects_its_option_and_each_command_takes_its_own_options() {
 }
 
 #[test]
+fn a_call_entered_within_a_directory_runs_there_and_the_rest_where_the_thread_started() {
+    let scratch = Scratch::new("command-directory");
+    let start = std::env::current_dir().expect("the starting directory reads");
+    let (inside, outside) = within(&scratch.0, || {
+        let inside = entered(|| {
+            File::create_new("--").expect("the relative path is created");
+            std::env::current_dir().expect("the private directory reads")
+        });
+        let outside = std::env::current_dir().expect("the starting directory reads");
+        (inside, outside)
+    });
+    assert_eq!((inside, outside), (scratch.0.clone(), start.clone()));
+    assert_eq!(names(&scratch.0), ["--"]);
+    assert_eq!(
+        std::env::current_dir().expect("the starting directory reads"),
+        start
+    );
+}
+
+#[test]
 fn an_attached_value_of_two_dashes_is_the_value_itself() {
     let scratch = Scratch::new("command-directory");
-    within(&scratch.0, attached_values_of_two_dashes);
+    within(&scratch.0, || attached_values_of_two_dashes(&scratch.0));
     assert_eq!(names(&scratch.0), Vec::<String>::new());
 }
 
-fn attached_values_of_two_dashes() {
+fn attached_values_of_two_dashes(directory: &Path) {
     let tree = tree(&[]);
     let mut sources = tree.sources();
-    assert!(!Path::new("--").exists());
+    assert!(!directory.join("--").exists());
     let usage = format!(
         "{}\nmeasurement-frame floors: error: argument --requests: invalid int value: '--'\n",
         usage(FLOORS_HELP)
@@ -1769,11 +1810,11 @@ fn an_absent_receipt_or_campaign_is_refused_with_the_system_s_text_alone() {
 #[test]
 fn report_writes_a_receipt_of_the_frame_s_build_time_digest_to_its_output_or_to_standard_output() {
     let scratch = Scratch::new("command-directory");
-    within(&scratch.0, receipts_of_the_build_time_digest);
+    within(&scratch.0, || receipts_of_the_build_time_digest(&scratch.0));
     assert_eq!(names(&scratch.0), Vec::<String>::new());
 }
 
-fn receipts_of_the_build_time_digest() {
+fn receipts_of_the_build_time_digest(directory: &Path) {
     let tree = tree(&[]);
     let mut sources = tree.sources();
     let printed = replayed("report to standard output", &mut sources, "");
@@ -1782,7 +1823,7 @@ fn receipts_of_the_build_time_digest() {
     assert_ne!(gate, judge());
     let receipt = json::parse(&printed.out).expect("the receipt is JSON");
     assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
-    let dashes = Path::new("--");
+    let dashes = directory.join("--");
     assert!(!dashes.exists());
     for name in [
         "report with an empty output",
@@ -1804,14 +1845,16 @@ fn receipts_of_the_build_time_digest() {
     let inputs = Inputs::of(row);
     let args = recorded_args(row, &inputs.path(), "");
     let mut err = Vec::new();
-    let exit = command(
-        &top(),
-        &args,
-        &mut sources,
-        &mut report,
-        &mut Unflushed,
-        &mut err,
-    );
+    let exit = entered(|| {
+        command(
+            &top(),
+            &args,
+            &mut sources,
+            &mut report,
+            &mut Unflushed,
+            &mut err,
+        )
+    });
     assert_eq!((exit, err.as_slice()), (1, &b""[..]));
     let file = std::fs::read_to_string(inputs.0.0.join("out.json")).expect("the output reads");
     assert_eq!(file, printed.out);
