@@ -223,7 +223,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 
 /// Each `Sources` caches the first successful listing of its root's Git index, and `tracked` returns
 /// it on every later call. The listing is `git --no-optional-locks -C <root> ls-files -z`, which
-/// [`output_within`] starts in the caller's working directory under the limit of `sources`. Until
+/// [`output_within`] starts in the caller's working directory under the limit of `sources`, by the
+/// path [`git::located`] selects for `git` along the `PATH` of the environment. Until
 /// the call returns, the caller keeps the conditions of [`output_within`]: the call is the child's
 /// only waiter, and SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`.
 ///
@@ -248,8 +249,12 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     ];
     let mut environ = sources.environ.clone();
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    let (git, here, limit) = (OsStr::new("git"), Path::new("."), sources.limit);
-    let done = match output_within(git, &args, here, &environ, None, limit)? {
+    let (git, here, limit) = (
+        git::located(&environ, OsStr::new("git")),
+        Path::new("."),
+        sources.limit,
+    );
+    let done = match output_within(git.as_os_str(), &args, here, &environ, None, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
         Ended::Passed(_) => {

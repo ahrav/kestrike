@@ -9,7 +9,8 @@ use std::process::Command;
 use crate::environ::Environ;
 use crate::git::{
     Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ,
-    executable, git, label, merge_base, prepared, replies, resolved, without_pathspec_modes,
+    executable, git, label, located, merge_base, prepared, replies, resolved,
+    without_pathspec_modes,
 };
 use crate::paths::tests::Scratch;
 use crate::text::strip_str;
@@ -510,6 +511,27 @@ fn a_search_selects_the_first_executable_file_then_a_denied_entry_then_the_first
     assert_eq!(
         found(OsStr::new("no-such-entry"), None),
         Path::new("no-such-entry/tool")
+    );
+}
+
+#[test]
+fn a_program_is_located_along_the_first_path_of_the_environment_or_along_the_default_path() {
+    let scratch = Scratch::new("git-located");
+    let runs = tool(&scratch.0.join("runs"), 0o755);
+    let other = tool(&scratch.0.join("other"), 0o755);
+    let directory = |path: &Path| {
+        let directory = path.parent().expect("a tool stands in a directory");
+        directory.to_str().expect("UTF-8").to_owned()
+    };
+    let environ = pairs(&[
+        ("HOME", "/nowhere"),
+        ("PATH", &directory(&runs)),
+        ("PATH", &directory(&other)),
+    ]);
+    assert_eq!(located(&environ, OsStr::new("tool")), runs);
+    assert_eq!(
+        located(&pairs(&[("HOME", "/nowhere")]), OsStr::new("sh")),
+        Path::new("/bin/sh")
     );
 }
 

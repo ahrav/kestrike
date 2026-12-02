@@ -179,6 +179,16 @@ fn prepared(
     command
 }
 
+/// `located` returns the path [`resolved`] selects for a `program` named without a `/` along the first
+/// `PATH` of `environ`, or along [`DEFAULT_PATH`] where `environ` holds none. A start by that path
+/// executes the selected path directly. The standard library forks the calling process to search a
+/// `PATH` that differs from its own.
+pub(crate) fn located(environ: &Environ, program: &OsStr) -> PathBuf {
+    let along = environ.iter().find(|(name, _)| name == "PATH");
+    let along = along.map_or(OsStr::new(DEFAULT_PATH), |(_, path)| path.as_os_str());
+    resolved(program, along, std::env::current_dir().ok().as_deref())
+}
+
 /// `resolved` selects the path of the start attempt for `program` along `path`. A candidate is an entry
 /// of `path` joined with `program`; an empty entry names `here` and a relative one a directory under it,
 /// and with `here` unknown such a candidate stays relative. `resolved` selects the first candidate
