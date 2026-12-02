@@ -1070,6 +1070,10 @@ const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
 impl ShardRecord {
+    pub(crate) fn single_reach(&self) -> bool {
+        self.reach != Reach::Shared
+    }
+
     #[inline]
     fn format(&self) -> (u16, usize) {
         match (self.reach, self.standby) {

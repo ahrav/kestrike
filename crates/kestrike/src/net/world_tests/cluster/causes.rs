@@ -55,15 +55,15 @@ pub(crate) struct Cause {
     pub(crate) account: Account,
 }
 
-/// The row of the `storage::device::sim` fault table, or the kind of its
-/// exclusion sentence, that a cause row accounts for.
+/// The row of the `storage::device::sim` fault table, or the excluded kind,
+/// that a cause row accounts for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Device {
     /// A link kind; the transmit return is the link's too.
     Link,
     /// The fault table row whose Kind cell reads this text.
     Table(&'static str),
-    /// A kind the exclusion sentence lists, as it writes it.
+    /// A kind that `storage::device::fidelity_tests` lists in `EXCLUDED`.
     Excluded(&'static str),
 }
 
@@ -174,7 +174,7 @@ const fn undrawn(
 
 /// The committed table: the drawn kinds, then the kinds no generated
 /// profile draws.
-pub(crate) const CAUSES: [Cause; 33] = [
+pub(crate) const CAUSES: [Cause; 34] = [
     drawn_row(
         "loss",
         Device::Link,
@@ -190,7 +190,7 @@ pub(crate) const CAUSES: [Cause; 33] = [
     drawn_row(
         "reordering",
         Device::Link,
-        "datagrams arrive in another order than they left: a peer's requests whose wire slots differ modulo the host's source-port count leave from different source ports, whose flows take separate paths and queues",
+        "datagrams arrive in another order than they left: a peer's requests whose wire slots differ modulo the host's source-port count leave from different source ports, and so do consecutive stripes of one request's DATA fragments, whose flows take separate paths and queues",
         "the `native::burst` module documentation (source ports and flows); RFC 8085, UDP Usage Guidelines, section 3.3",
     ),
     drawn_row(
@@ -351,22 +351,28 @@ pub(crate) const CAUSES: [Cause; 33] = [
         LYING_SOURCE,
     ),
     undrawn(
+        "power cut",
+        Device::Table("Power cut"),
+        "a power cut ends the device, and the cluster world runs no relaunch over the media a cut leaves; the simulated disk's device cases script each cut",
+        "the `storage::device::power_cut_tests` module; the fault table of the `storage::device::sim` module documentation",
+    ),
+    undrawn(
         "volatile-cache loss",
-        Device::Excluded("Volatile-cache loss"),
-        "outside the simulated device's fault contract; #60 lists it as a gap of the simulated device",
-        "the `storage::device::sim` module documentation; #216, relation to open issues (#60)",
+        Device::Table("Power cut"),
+        LYING,
+        LYING_SOURCE,
     ),
     undrawn(
         "timeout callbacks",
         Device::Excluded("timeout callbacks"),
         "outside the simulated device's fault contract, which holds media faults: a timeout callback is a driver event",
-        "the `fault-kinds` row of `storage::device::fidelity_tests`; the `storage::device::sim` module documentation",
+        "the `fault-kinds` row of `storage::device::fidelity_tests`; the `EXCLUDED` kinds of `storage::device::fidelity_tests`",
     ),
     undrawn(
         "queue-pair failures",
         Device::Excluded("queue-pair failures"),
         "outside the simulated device's fault contract; #60 asks fault profiles to document it as a gap of the simulated device",
-        "the `storage::device::sim` module documentation; #221, relation to open issues (#60) and its fault-kinds row",
+        "the `EXCLUDED` kinds of `storage::device::fidelity_tests`; #221, relation to open issues (#60) and its fault-kinds row",
     ),
 ];
 
@@ -535,8 +541,7 @@ fn every_drawn_kind_has_a_production_cause() {
     }
 }
 
-/// The six lying kinds each keep a row of their own, marked not drawn for
-/// the lying reason and naming its fault table row.
+/// Each lying kind has its own cause row that names its fault table row and records lying as the reason for `Account::NotDrawn`.
 #[test]
 fn each_lying_kind_keeps_its_own_row() {
     let corrupt = Device::Table("Corrupt success; misdirected read or write");
@@ -556,6 +561,7 @@ fn each_lying_kind_keeps_its_own_row() {
             "unproduced completion or replayed write",
             Device::Table("Unproduced completion; replayed write"),
         ),
+        ("volatile-cache loss", Device::Table("Power cut")),
     ]);
     let lying: BTreeSet<(&str, Device)> = CAUSES
         .iter()

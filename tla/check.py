@@ -598,6 +598,17 @@ def lifecycle_cases():
     ):
         name = case.removesuffix("-zero-bytes")
         yield lifecycle(case, settings, extra=f"INVARIANT {name}\n", expected=violation(name))
+    # A header-only upload and a read of nine commands that holds seven beyond its current one, the most a
+    # volume reads ahead.
+    deep = {**zero, "Chunks": "9", "Ahead": "7"}
+    read_only = ("CBegin", "CPrepare", "CReady", "CResult", "OPublish", "OSubmit", "DTerminal", "Done") + READ_ACTIONS
+    yield lifecycle("get-seven-ahead", deep, coverage=read_only)
+    for case, name in (("NoFullRead-seven-ahead", "NoFullRead"), ("NoCompleteRead-seven-ahead", "NoCompleteRead")):
+        yield lifecycle(case, deep, extra=f"INVARIANT {name}\n", expected=violation(name))
+    yield lifecycle("ninth-command", deep, invariant="ReadHeld", expected=violation("ReadHeld"),
+                    mutation=("r.issued - r.chunks < 1 + Ahead", "r.issued - r.chunks < 2 + Ahead"))
+    yield lifecycle("live-drain-seven-ahead", {**deep, "Stops": "TRUE"}, coverage=read_only + ("DStop",),
+                    spec="FairSpec", liveness=True, extra="PROPERTIES Drains ReadDrains\n")
     drain = {"Get": "TRUE", "Stops": "TRUE"}
     patient = {"Deadlines": "FALSE", "WriteFaults": "FALSE"}
     yield lifecycle("live-drain", drain, also=READ_ACTIONS + ("DStop",), spec="FairSpec", liveness=True,

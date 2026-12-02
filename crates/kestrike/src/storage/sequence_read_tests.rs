@@ -2,7 +2,9 @@
 //! by storage-level placement, each extent's record written by the
 //! fixture, read through the volume under one right. Cases: exact bytes
 //! with and without commands ahead crossing extent boundaries, buffers
-//! large enough that a whole extent fits the commands ahead, nonzero
+//! large enough that a whole extent fits the commands ahead, buffers of a
+//! whole extent, under which the commands ahead hold one extent each as
+//! far as the volume reads ahead, nonzero
 //! metadata, a busy pool gate at a boundary, a checksum-valid later extent
 //! naming another context at each later index, a short or failed command
 //! at a boundary, first headers whose lengths name another extent count, and a cancel with commands ahead across the boundary
@@ -33,9 +35,10 @@ use super::record::{
 };
 use super::sequence_tests::{Object, built_for};
 use super::test_platform::TestPlatform;
-use super::volume::{Grant, ReadEvent, ReadOp, ReadStatus, VerifiedReadInfo};
+use super::volume::{Grant, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadStatus, VerifiedReadInfo};
 use super::volume_fixture::{
-    BUFFER, Device, SESSION, arena, arena_sized, arena_with, attach_with, place, settle, step,
+    BUFFER, Device, SESSION, arena, arena_sized, arena_with, attach_shaped, attach_with, place,
+    settle, step,
 };
 use super::word;
 use super::{AllocationId, ExtentReservation, Resident, WorkBudget, restart_sessions};
@@ -50,10 +53,13 @@ pub(crate) const METADATA: usize = 40;
 /// arena root, `read_ahead` commands ahead per read and a read share of
 /// four commands.
 pub(crate) fn storage(read_ahead: u8) -> Storage<TestPlatform> {
-    storage_of(read_ahead, 2)
+    storage_of(read_ahead, 2, 3)
 }
 
-fn storage_of(read_ahead: u8, read_ops: u32) -> Storage<TestPlatform> {
+/// The storage of [`storage`] with `read_ops` read operations and a largest
+/// object of `extents` extents; its read share grows past four commands
+/// where the read-ahead needs it.
+pub(super) fn storage_of(read_ahead: u8, read_ops: u32, extents: usize) -> Storage<TestPlatform> {
     let units = 768;
     let mut volume = crate::storage::test_volume(units * IO_UNIT, 4);
     volume.alloc_search_words = crate::storage::work_bound(units as u64, 4, 64);
@@ -61,11 +67,11 @@ fn storage_of(read_ahead: u8, read_ops: u32) -> Storage<TestPlatform> {
     volume.read_ahead = read_ahead;
     volume.read_ops = read_ops;
     // Room for the current command and every command ahead.
-    volume.read_commands = 4;
+    volume.read_commands = 4.max(u32::from(read_ahead) + 1);
     let config = StorageConfig {
         page_size: 4096,
         engine_budget: 1 << 26,
-        body_cap: 2 * EXTENT_PAYLOAD as usize + LAST,
+        body_cap: (extents - 1) * EXTENT_PAYLOAD as usize + LAST,
         metadata_cap: Some(METADATA),
         lease_limit: 8,
         object_rights: 8,
@@ -140,17 +146,17 @@ pub(crate) enum Plant {
 }
 
 /// A published object.
-struct Published<'s> {
-    resident: Resident<'s, TestPlatform>,
-    lease: ExtentLease<'s, TestPlatform>,
+pub(super) struct Published<'s> {
+    pub(super) resident: Resident<'s, TestPlatform>,
+    pub(super) lease: ExtentLease<'s, TestPlatform>,
     object: Object,
-    payload: Vec<u8>,
+    pub(super) payload: Vec<u8>,
 }
 
 /// A published object of `count` extents with `metadata` bytes of
 /// metadata, built by storage-level placement, each extent's record
 /// written by [`planted`]; `plant` writes one extent differently.
-fn published<'s>(
+pub(super) fn published<'s>(
     storage: &'s Storage<TestPlatform>,
     control: &SimControl,
     count: u32,
@@ -398,6 +404,295 @@ fn a_sequence_reads_its_exact_bytes_under_one_right_across_every_boundary() {
     }
 }
 
+/// A response buffer that holds one whole extent's record, so each extent
+/// reads in one command.
+pub(super) const EXTENT_SPAN: u32 = 256 * 1024;
+/// Extents of the objects the whole-extent cases read: two more than a
+/// read holds at once at the deepest read-ahead.
+const DEEP: u32 = MAX_READ_AHEAD as u32 + 3;
+/// Response buffers of the whole-extent cases: one for each command a read
+/// holds at the deepest read-ahead and for the chunks a case keeps.
+pub(super) const DEEP_BUFFERS: u32 = MAX_READ_AHEAD as u32 + 4;
+
+/// A device over `storage` whose commands each read one whole extent, with
+/// a command table deep enough for the deepest read-ahead's read share.
+pub(super) fn extent_device<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    let depth = 2 * (u16::from(MAX_READ_AHEAD) + 1);
+    let (volume, control) = attach_shaped(storage, buffers, depth, EXTENT_SPAN).unwrap();
+    Device { volume, control }
+}
+
+/// The tokens of the read commands the device accepted, oldest first.
+fn read_tokens(control: &SimControl) -> Vec<super::device::CommandToken> {
+    control
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            SimEvent::Submitted(token, Operation::Read) => Some(token),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Steps `steps` times with no grant and appends each delivered chunk to
+/// `bytes`, which holds the payload so far: every chunk starts where the
+/// bytes end, and the read does not end.
+fn take_in_order(device: &mut Device<'_, '_>, steps: usize, bytes: &mut Vec<u8>) {
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..steps {
+        step(&mut device.volume, &device.control, &mut out);
+        for event in out.drain(..) {
+            let ReadEvent::Chunk { range, chunk, .. } = event else {
+                panic!("the read ended before its last extent");
+            };
+            assert_eq!(range.start, bytes.len() as u64, "in order");
+            bytes.extend_from_slice(chunk.bytes());
+        }
+    }
+}
+
+/// An object of one-command extents on a volume that reads one command
+/// ahead and up to the most a volume reads. Each grant up to the read-ahead submits its
+/// command in its own call, before any terminal and before the first
+/// header verified, so the device holds one command for each of the first
+/// `1 + read_ahead` extents; one more grant is kept and submits at the
+/// first hand-off. With no further grant the read hands off exactly the
+/// extents those commands cover, in order, and granted on it completes
+/// with its exact bytes and its right ended.
+#[test]
+fn a_sequence_holds_a_command_in_each_extent_its_read_ahead_reaches() {
+    for read_ahead in 1..=MAX_READ_AHEAD {
+        let case = format!("{read_ahead} ahead");
+        let held = 1 + usize::from(read_ahead);
+        let storage = storage_of(read_ahead, 2, DEEP as usize);
+        let buffers = arena_sized(DEEP_BUFFERS, EXTENT_SPAN, 4);
+        let mut device = extent_device(&storage, &buffers);
+        let p = published(&storage, &device.control, DEEP, 0, None);
+        assert_eq!(
+            commands(p.payload.len(), 0, EXTENT_SPAN),
+            [1; DEEP as usize]
+        );
+        let before = rights(&storage, &p.object);
+        let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+        for _ in 0..read_ahead {
+            assert_eq!(device.volume.grant_read(op), Ok(Grant::Added), "{case}");
+        }
+        assert_eq!(
+            device.volume.report().reads_submitted,
+            held as u64,
+            "{case}"
+        );
+        assert_eq!(device.control.outstanding(), held, "{case}");
+        assert_eq!(device.volume.grant_read(op), Ok(Grant::Added), "{case}");
+        assert_eq!(
+            device.volume.report().reads_submitted,
+            held as u64,
+            "{case}: a grant past the read-ahead waits for a hand-off"
+        );
+        let mut bytes = Vec::new();
+        take_in_order(&mut device, 32, &mut bytes);
+        assert_eq!(
+            device.volume.report().reads_submitted,
+            held as u64 + 1,
+            "{case}: the kept grant's command"
+        );
+        let covered = (held + 1) * EXTENT_PAYLOAD as usize;
+        assert_eq!(
+            bytes.len(),
+            covered,
+            "{case}: the extents the commands cover"
+        );
+        let _ = device.volume.grant_read(op);
+        let rest = read_through(&mut device, op, bytes.len() as u64, (u64::MAX, 0));
+        assert_eq!(rest.status, ReadStatus::Complete, "{case}");
+        bytes.extend_from_slice(&rest.bytes);
+        assert!(bytes == p.payload, "{case}: exact bytes");
+        assert_eq!(
+            rights(&storage, &p.object),
+            before,
+            "{case}: the right ended"
+        );
+        drop((p.resident, p.lease));
+    }
+}
+
+/// The device answers one command at a time, oldest first, and a grant
+/// follows each hand-off, as a network read grants. After every hand-off
+/// the device holds a command for each of the next `1 + read_ahead`
+/// extents, or for every extent left, so the read keeps that many extents
+/// in flight to its end, and the bytes arrive in order and exact.
+#[test]
+fn a_granted_sequence_keeps_one_plus_read_ahead_extents_on_the_device() {
+    for read_ahead in 1..=MAX_READ_AHEAD {
+        let case = format!("{read_ahead} ahead");
+        let storage = storage_of(read_ahead, 2, DEEP as usize);
+        let buffers = arena_sized(DEEP_BUFFERS, EXTENT_SPAN, 4);
+        let mut device = extent_device(&storage, &buffers);
+        let p = published(&storage, &device.control, DEEP, METADATA, None);
+        let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+        for _ in 0..read_ahead {
+            let _ = device.volume.grant_read(op);
+        }
+        let mut bytes = Vec::new();
+        for extent in 0..DEEP as usize {
+            let tokens = read_tokens(&device.control);
+            let left = DEEP as usize - extent;
+            assert_eq!(
+                tokens.len() - extent,
+                left.min(1 + usize::from(read_ahead)),
+                "{case}: commands on the device before extent {extent} hands off"
+            );
+            for token in &tokens[extent + 1..] {
+                // A command already held or answered refuses the hold.
+                let _ = device.control.try_hold(*token);
+            }
+            device.control.release(tokens[extent]);
+            let before = bytes.len();
+            if left > 1 {
+                take_in_order(&mut device, 2, &mut bytes);
+                assert_eq!(
+                    bytes.len() - before,
+                    EXTENT_PAYLOAD as usize,
+                    "{case}: extent {extent} alone hands off"
+                );
+                let _ = device.volume.grant_read(op);
+            } else {
+                let last = read_through(&mut device, op, before as u64, (u64::MAX, 0));
+                assert_eq!(last.status, ReadStatus::Complete, "{case}");
+                bytes.extend_from_slice(&last.bytes);
+            }
+        }
+        assert!(bytes == p.payload, "{case}: exact bytes");
+        drop((p.resident, p.lease));
+    }
+}
+
+/// Commands ahead in as many later extents as a volume reads ahead, whose
+/// terminals arrive newest first, before the first extent's: no extent
+/// passes the current one, and once the first extent's command arrives
+/// every held extent hands off in payload order with its exact bytes.
+#[test]
+fn commands_ahead_in_later_extents_finishing_newest_first_deliver_in_payload_order() {
+    let storage = storage_of(MAX_READ_AHEAD, 2, DEEP as usize);
+    let buffers = arena_sized(DEEP_BUFFERS, EXTENT_SPAN, 4);
+    let mut device = extent_device(&storage, &buffers);
+    let p = published(&storage, &device.control, DEEP, 0, None);
+    let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+    for _ in 0..MAX_READ_AHEAD {
+        assert_eq!(device.volume.grant_read(op), Ok(Grant::Added));
+    }
+    let tokens = read_tokens(&device.control);
+    assert_eq!(tokens.len(), 1 + usize::from(MAX_READ_AHEAD));
+    for token in &tokens {
+        device.control.hold(*token);
+    }
+    let mut bytes = Vec::new();
+    for token in tokens[1..].iter().rev() {
+        device.control.release(*token);
+        take_in_order(&mut device, 3, &mut bytes);
+        assert!(bytes.is_empty(), "a later extent waits for the first");
+    }
+    device.control.release(tokens[0]);
+    take_in_order(&mut device, 16, &mut bytes);
+    let covered = tokens.len() * EXTENT_PAYLOAD as usize;
+    assert!(bytes == p.payload[..covered], "the held extents in order");
+    let _ = device.volume.grant_read(op);
+    let rest = read_through(&mut device, op, bytes.len() as u64, (u64::MAX, 0));
+    assert_eq!(rest.status, ReadStatus::Complete);
+    bytes.extend_from_slice(&rest.bytes);
+    assert!(bytes == p.payload, "exact bytes");
+    drop((p.resident, p.lease));
+}
+
+/// A later extent sealed under another key ends the read at its header
+/// while commands ahead hold the extents past it: every byte before the
+/// extent is delivered, none of its own or of the extents after it, and
+/// the read's right ends after the last terminal.
+#[test]
+fn a_wrong_later_context_ends_the_read_with_commands_ahead_past_it() {
+    let (_, (change, expected)) = CHANGES[0];
+    for index in 1..=u32::from(MAX_READ_AHEAD) {
+        let storage = storage_of(MAX_READ_AHEAD, 2, DEEP as usize);
+        let buffers = arena_sized(DEEP_BUFFERS, EXTENT_SPAN, 4);
+        let mut device = extent_device(&storage, &buffers);
+        let plant = Plant::Identity(index, change);
+        let p = published(&storage, &device.control, DEEP, 0, Some(plant));
+        let before = rights(&storage, &p.object);
+        let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+        for _ in 0..MAX_READ_AHEAD {
+            let _ = device.volume.grant_read(op);
+        }
+        assert_eq!(
+            device.control.outstanding(),
+            1 + usize::from(MAX_READ_AHEAD),
+            "commands hold the planted extent and those around it"
+        );
+        let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
+        let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
+            panic!("extent {index}: {:?}", seen.status);
+        };
+        assert!(expected(mismatch), "{mismatch:?}");
+        let start = index as usize * EXTENT_PAYLOAD as usize;
+        assert!(seen.bytes == p.payload[..start], "only the extents before");
+        settle(&mut device.volume, &device.control);
+        assert_eq!(rights(&storage, &p.object), before, "extent {index}");
+        drop((p.resident, p.lease));
+    }
+}
+
+/// A command ahead into the third extent that the device queue refuses
+/// keeps the locator it read, so its retry submits while the pool gate is
+/// held and the commands of the first two extents are still on the device.
+#[test]
+fn a_refused_crossing_two_extents_ahead_retries_with_the_locator_it_read() {
+    let storage = storage_of(2, 2, DEEP as usize);
+    let buffers = arena_sized(DEEP_BUFFERS, EXTENT_SPAN, 4);
+    let mut device = extent_device(&storage, &buffers);
+    let p = published(&storage, &device.control, DEEP, 0, None);
+    let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+    assert_eq!(device.volume.grant_read(op), Ok(Grant::Added));
+    let first = read_tokens(&device.control);
+    assert_eq!(first.len(), 2, "the first two extents' commands");
+    for token in &first {
+        device.control.hold(*token);
+    }
+    device.control.refuse_next(queue_full());
+    assert_eq!(device.volume.grant_read(op), Ok(Grant::Added));
+    assert_eq!(
+        device.volume.report().reads_refused,
+        1,
+        "the crossing command"
+    );
+    assert_eq!(device.volume.report().reads_submitted, 2);
+    let mut out = Vec::with_capacity(16);
+    let held = storage.live_pool().unwrap().lock().unwrap();
+    for _ in 0..4 {
+        step(&mut device.volume, &device.control, &mut out);
+        assert!(out.is_empty());
+    }
+    assert_eq!(
+        device.volume.report().reads_submitted,
+        3,
+        "the retry submits under the held gate"
+    );
+    assert_eq!(
+        device.control.outstanding(),
+        2,
+        "the first two extents' commands"
+    );
+    drop(held);
+    for token in &first {
+        device.control.release(*token);
+    }
+    let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
+    assert_eq!(seen.status, ReadStatus::Complete);
+    assert!(seen.bytes == p.payload, "exact bytes");
+    drop((p.resident, p.lease));
+}
+
 /// The planted control: a later extent sealed over other bytes with valid
 /// crcs reads back whole, and the exact-bytes oracle rejects it.
 #[test]
@@ -472,7 +767,7 @@ fn queue_full() -> SubmitRefusal {
 
 #[test]
 fn a_busy_gate_at_a_boundary_holds_only_its_own_read() {
-    let storage = storage_of(0, 3);
+    let storage = storage_of(0, 3, 3);
     let buffers = arena();
     let mut device = Device::new(&storage, &buffers);
     let objects: Vec<_> = (0..3)
@@ -554,7 +849,7 @@ fn a_busy_gate_at_a_boundary_holds_only_its_own_read() {
 /// bytes.
 #[test]
 fn a_read_waiting_for_its_locator_defers_no_newcomer() {
-    let storage = storage_of(0, 3);
+    let storage = storage_of(0, 3, 3);
     let buffers = arena();
     let mut device = Device::new(&storage, &buffers);
     let objects: Vec<_> = (0..2)
