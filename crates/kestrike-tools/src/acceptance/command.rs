@@ -15,7 +15,7 @@ use super::{
 };
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hardware_lane::profile_lane;
-use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
+use crate::hit_gate::{self, Form, Lane, MANIFEST, OBLIGATIONS, Refusal};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources, unresolved};
@@ -27,6 +27,8 @@ use crate::text::{Text, text};
 const TOOL: &str = "acceptance";
 const STREAM_FAILED: u8 = 120;
 const VERIFIER: &str = "scripts/verify-receipts.py";
+const LANE: &Lane<'static> = &profile_lane;
+const UNITS: &[&str] = &COUNTS;
 
 const USAGE: &str = "usage: acceptance [-h] {check,judge} ...";
 const HELP: &str = concat!(
@@ -113,34 +115,36 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
 /// the lister, the Python command and Git's listing of the tracked files there, each under the limit of
 /// the `Sources`, and `judge` starts the Python command on the checkout's `scripts/verify-receipts.py`
-/// for each lane, under [`LANE_TIMEOUT`]. The comparison judge's Git reads of a file at a commit can run
-/// indefinitely. The caller keeps `scripts/verify-receipts.py` resolving to a file two directories
-/// below the resolved `top`, since the lane's pins bind the verifier's judgment only where it reads the
-/// catalog and the Quint manifest of the checkout at `top`. The caller also trusts the acceptance record, the inputs file and each
-/// path the inputs file names, which the judges read with the caller's authority, and the parent
-/// directory of `judge`'s `--output` path and each directory above it, since
-/// [`hit_gate::write_receipt`] resolves that path by name at each step. The caller ensures that `run`
-/// is each child's only waiter until it reaps the child, that SIGCHLD stays at its default disposition
-/// or at a handler without `SA_NOCLDWAIT`, and that SIGPIPE stays ignored.
+/// at most once for each lane whose paths and pins pass the lane's checks, under [`LANE_TIMEOUT`]. The
+/// caller keeps the resolved `top` the grandparent of the resolved `scripts/verify-receipts.py`, since
+/// the lane's pins bind the verifier's judgment only where it reads the catalog and the Quint manifest
+/// of the checkout at `top`. The caller also trusts the acceptance record, the inputs file, each path
+/// the inputs file names, each path a campaign so named names and each directory that holds a receipt
+/// so named, which the judges read with the caller's authority, and the parent directory of `judge`'s
+/// `--output` path and each directory above it, since [`hit_gate::write_receipt`] resolves that path by
+/// name at each step. The caller ensures that `run` is each child's only waiter until it reaps the
+/// child, that SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
+/// that SIGPIPE stays ignored.
 ///
 /// For each lane, as [`LaneAdapter::lane`] states, the caller keeps every other writer out of the
 /// evidence tree, bounds the tree's bytes and the time a listing takes, and keeps the verifier, the
 /// catalog and the Quint manifest unchanged. The lane's limit of [`LANE_TIMEOUT`] counts on
 /// [`std::time::Instant`] from the return of the spawn to the end of both output streams and the exit.
-/// At the deadline, `run` sends SIGKILL to the child's PID alone. The subsequent wait can block
-/// indefinitely. Either the wait or the comparison judge's Git reads can keep `judge` running
-/// indefinitely. The caller keeps each judge's result within [`json::MAX_DEPTH`] levels: `judge` and
-/// the receipt's render copy, digest and write a result by recursion, once per level. If the thread has
-/// enough stack space, `judge` can write a deeper result into a receipt that [`json::parse`] refuses.
+/// A child still running at the deadline of either limit gets SIGKILL to its PID alone, and the wait
+/// that follows can keep either `check` or `judge` running indefinitely. The comparison judge's Git
+/// reads of a file at a commit can also keep `judge` running indefinitely. The caller keeps each
+/// judge's result within [`json::MAX_DEPTH`] levels, and each lane's result within three levels fewer,
+/// since the receipt holds a lane's result three levels below its top: `judge` and the receipt's
+/// render copy, digest and write a result by recursion, once per level. If the thread has enough stack
+/// space, `judge` can write a deeper result into a receipt that [`json::parse`] refuses.
 ///
 /// `run` returns 0 behind help, the text of `check` or a receipt whose `accepted` is the boolean
 /// `true`, and 1 behind any other receipt, each once its write succeeds; 2 behind a usage fault or a
 /// refusal line, a refused receipt write included; and 120 when a write to a standard stream returns
-/// an error. A write to a standard stream
-/// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
-/// [`crate::stream::catch_file_size_signal`]; under SIGXFSZ's default action that write ends the
-/// process. The receipt write compares the text with that limit before its first byte and refuses a
-/// longer text, which `run` reports with exit 2.
+/// an error. A write to a standard stream past the soft file size limit returns `EFBIG` where the
+/// process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under
+/// SIGXFSZ's default action that write ends the process. The receipt write compares the text with that
+/// limit before its first byte and refuses a longer text, which `run` reports with exit 2.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));
@@ -191,8 +195,8 @@ fn command(
             ),
         },
     ];
-    let (printed, receipt) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
-        Parsed::Help(text) => (Some(text), None),
+    let ended = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
+        Parsed::Help(text) => Ended::Printed(text),
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
@@ -201,26 +205,53 @@ fn command(
             Err(refusal) => return refused(err, &refusal),
         },
     };
-    if let Some(Err(error)) = printed.map(|printed| written(out, &printed)) {
-        let line = format!("{TOOL}: standard output: {error}\n");
-        let _ = written(err, &line);
-        return STREAM_FAILED;
+    match ended {
+        Ended::Printed(text) => delivered(out, err, &text, || 0),
+        Ended::PrintedReceipt(text, receipt) => delivered(out, err, &text, || exit(&receipt)),
+        Ended::WrittenReceipt(receipt) => exit(&receipt),
     }
-    receipt.as_ref().map_or(0, exit)
 }
 
-/// `commanded` returns the text that goes to `out`, and the receipt of `judge`, whose exit `command`
-/// reads. `commanded` loads the context, then reads and parses the record under `acceptance record`,
-/// then for `judge` reads and parses the inputs file under `inputs file`; [`judge`] then checks the
-/// record and the inputs file. A refusal of an earlier step stands ahead of a later one's. The record
-/// and inputs file digests come from the bytes that `commanded` parses. Behind a named `--output`,
-/// `commanded` returns the receipt after `write_receipt` succeeds and propagates any write refusal.
+/// `Ended` is what `commanded` leaves `command` to deliver.
+enum Ended {
+    /// Help or the text of `check`, for `out`.
+    Printed(String),
+    /// A receipt's text for `out`, with the receipt whose `accepted` gives the exit.
+    PrintedReceipt(String, Value),
+    /// A receipt that `commanded` has written to the named `--output`.
+    WrittenReceipt(Value),
+}
+
+/// `delivered` writes `text` to `out` and returns `code()` behind a successful write, or writes the
+/// failed write's line to `err` and returns 120.
+fn delivered(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    text: &str,
+    code: impl FnOnce() -> u8,
+) -> u8 {
+    match written(out, text) {
+        Ok(()) => code(),
+        Err(error) => {
+            let _ = written(err, &format!("{TOOL}: standard output: {error}\n"));
+            STREAM_FAILED
+        }
+    }
+}
+
+/// `commanded` returns the text of `check` for `out`, and for `judge` the receipt with its text or
+/// behind its write to the named `--output`. `commanded` loads the context, then reads and parses the
+/// record under `acceptance record`, then for `judge` reads and parses the inputs file under
+/// `inputs file`; [`judge`] then checks the record and the inputs file. A refusal of an earlier step
+/// stands ahead of a later one's. The record and inputs file digests come from the bytes that
+/// `commanded` parses. Behind a named `--output`, `commanded` returns the receipt after
+/// `write_receipt` succeeds and propagates any write refusal.
 fn commanded(
     top: &Path,
     word: &str,
     values: &Values,
     sources: &mut Sources,
-) -> Result<(Option<String>, Option<Value>), Refusal> {
+) -> Result<Ended, Refusal> {
     let path = |name: &str, default: &str| {
         values
             .get(name)
@@ -248,7 +279,7 @@ fn commanded(
             }
             let mut text = json::indented_in_order_by(&Value::Object(printed), 1);
             text.push('\n');
-            return Ok((Some(text), None));
+            return Ok(Ended::Printed(text));
         }
         "judge" => {}
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
@@ -269,11 +300,11 @@ fn commanded(
         &ctx,
         &log,
         sources,
-        &profile_lane,
+        LANE,
         adapter,
         digests,
         &mut constants,
-        &COUNTS,
+        UNITS,
     );
     let receipt = Value::Object(judge(
         &record,
@@ -288,9 +319,9 @@ fn commanded(
     match values.get("--output") {
         Some(output) if !output.is_empty() && output != OsStr::new("--") => {
             hit_gate::write_receipt(Path::new(output), &text)?;
-            Ok((None, Some(receipt)))
+            Ok(Ended::WrittenReceipt(receipt))
         }
-        _ => Ok((Some(text), Some(receipt))),
+        _ => Ok(Ended::PrintedReceipt(text, receipt)),
     }
 }
 
@@ -307,7 +338,8 @@ fn digests() -> Result<Digests, Refusal> {
     })
 }
 
-/// `adapter` pins the catalog and the Quint manifest under `top` whatever `--obligations` names.
+/// `adapter` places the catalog and the Quint manifest under `top` whatever `--obligations` names;
+/// [`ExistingJudges::new`] sets the digests the lane compares their bytes with.
 fn adapter(top: &Path, sources: &Sources) -> LaneAdapter {
     LaneAdapter {
         interpreter: PathBuf::from(sources.python()),

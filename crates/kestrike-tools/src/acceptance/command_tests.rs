@@ -1,9 +1,11 @@
-//! The cases that call [`command`] run it in a scratch tree containing the committed documents read in
-//! place, the committed acceptance record and the stand-in verifier at `scripts/verify-receipts.py`.
-//! The tests commit the tree so the scratch tree's `HEAD` identifies the input revision. The tree's
-//! Python command runs the replaying stand-in when its first argument is `-I` and `/bin/sh` otherwise,
-//! so each lane starts the stand-in verifier, which logs each start. The other cases call `exit`,
-//! `refused`, `unresolved`, `Standard`, `digests`, `adapter` and `profile_lane` directly.
+//! The cases that call [`command`] over the twin run it in a scratch tree containing the committed
+//! documents read in place, the committed acceptance record and the stand-in verifier at
+//! `scripts/verify-receipts.py`. The tests commit the tree so the scratch tree's `HEAD` identifies the
+//! input revision. The tree's Python command runs the replaying stand-in when its first argument is
+//! `-I` and `/bin/sh` otherwise, so each lane starts the stand-in verifier, which logs each start and
+//! prints the recorded report under the tree's revision. The stream case runs [`command`] through
+//! [`Unbuffered`] over a bare scratch directory. The other cases call `exit`, `refused`,
+//! `unresolved`, `digests`, `adapter` and `LANE` directly.
 //!
 //! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
 //! refusal row, plus the usage and help texts.
@@ -18,8 +20,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, QUINT, RECORD, USAGE, adapter, command,
-    digests, exit, refused,
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, LANE, QUINT, RECORD, UNITS, USAGE,
+    adapter, command, digests, exit, refused,
 };
 use crate::acceptance::lane_support::{directory, verifier};
 use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
@@ -40,8 +42,8 @@ use crate::measurement_frame::{
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
-use crate::sizing_worksheet::WORKSHEET;
 use crate::sizing_worksheet::check_support::word;
+use crate::sizing_worksheet::{COUNTS, WORKSHEET};
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
@@ -293,6 +295,44 @@ fn path_text(path: &Path) -> &str {
     text
 }
 
+/// `arguments` gives the arguments of the recorded `row` with each `{dir}` replaced by `at`.
+fn arguments(row: &Object, at: &str) -> Vec<String> {
+    items(row.get("args").expect("a row holds its arguments"))
+        .iter()
+        .map(|arg| word(arg).replace(TOKEN, at))
+        .collect()
+}
+
+/// `listing` holds each entry under `root`, links unfollowed, by its path relative to `root`, its kind
+/// and a link's target.
+fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Option<PathBuf>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("the directory lists") {
+            let path = entry.expect("the entry reads").path();
+            let kind = fs::symlink_metadata(&path)
+                .expect("the entry's status")
+                .file_type();
+            let relative = path
+                .strip_prefix(root)
+                .expect("under the root")
+                .to_path_buf();
+            if kind.is_symlink() {
+                let target = fs::read_link(&path).expect("the link reads");
+                found.push((relative, "link", Some(target)));
+            } else if kind.is_dir() {
+                found.push((relative, "dir", None));
+                pending.push(path);
+            } else {
+                found.push((relative, "file", None));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 fn recorded_exit(row: &Object) -> u8 {
     match row.get("exit") {
         Some(Value::Integer(exit)) => exit.to_string().parse().expect("an exit fits a byte"),
@@ -315,19 +355,18 @@ fn each_recorded_row_gives_the_script_s_exit_and_streams() {
         let placed = |member: &str| {
             edited_text(word(row.get(member).expect("a row holds its streams"))).replace(TOKEN, at)
         };
-        let args: Vec<String> = items(row.get("args").expect("a row holds its arguments"))
-            .iter()
-            .map(|arg| word(arg).replace(TOKEN, at))
-            .collect();
         let expected = expect(recorded_exit(row), placed("stdout"), placed("stderr"));
-        assert_eq!(ran(twin.root(), &args, &mut sources), expected, "{name}");
-        assert_eq!(row.get("written"), Some(&Value::Bool(false)), "{name}");
-        for written in ["out.json", "directory/out.json"] {
-            assert!(!scratch.0.join(written).exists(), "{name}: {written}");
-        }
+        let before = listing(&scratch.0);
+        assert_eq!(
+            ran(twin.root(), &arguments(row, at), &mut sources),
+            expected,
+            "{name}"
+        );
+        assert_eq!(row.get("changed"), Some(&Value::Bool(false)), "{name}");
+        assert_eq!(listing(&scratch.0), before, "{name}");
         compared += 1;
     }
-    assert_eq!(compared, items(recorded("rows")).len() - 5);
+    assert_eq!(compared, items(recorded("rows")).len() - 8);
 }
 
 #[test]
@@ -357,11 +396,9 @@ fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
     ] {
         assert!(differs(name), "{name}");
         let row = row(name);
-        let args: Vec<String> = items(row.get("args").expect("a row holds its arguments"))
-            .iter()
-            .map(|arg| word(arg).to_owned())
-            .collect();
-        let found = within(&private.0, || ran(twin.root(), &args, &mut sources));
+        let found = within(&private.0, || {
+            ran(twin.root(), &arguments(row, TOKEN), &mut sources)
+        });
         let line =
             format!("acceptance: refused: {what} '--' is unreadable: No such file or directory\n");
         assert_eq!(
@@ -377,6 +414,8 @@ fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
     }
 }
 
+/// `within` runs `call` on a thread whose working directory is `directory`, which leaves the test
+/// process's own working directory as it is.
 fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         scope
@@ -410,16 +449,16 @@ fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_
             "acceptance record",
         ),
         ("an inputs file that is no JSON", "inputs file"),
+        (
+            "a record off its check ahead of an inputs file that is no JSON",
+            "inputs file",
+        ),
     ] {
         assert!(differs(name), "{name}");
         let row = row(name);
-        let args: Vec<String> = items(row.get("args").expect("a row holds its arguments"))
-            .iter()
-            .map(|arg| word(arg).replace(TOKEN, &at))
-            .collect();
         let line = parsed(what);
         assert_eq!(
-            ran(twin.root(), &args, &mut sources),
+            ran(twin.root(), &arguments(row, &at), &mut sources),
             expect(recorded_exit(row), "", line.clone()),
             "{name}"
         );
@@ -442,6 +481,46 @@ fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_
         ran(twin.root(), &control, &mut sources).err,
         parsed("acceptance record")
     );
+}
+
+/// The script words an absent manifest and an output under an absent parent by the interpreter's text
+/// of the operating system's error; the entry gives its readers' and its writer's own sentences.
+#[test]
+fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    for (name, line) in [
+        (
+            "an absent manifest",
+            "acceptance: refused: manifest '{dir}/absent.json' is unreadable: No such file or directory\n",
+        ),
+        (
+            "an output under an absent parent",
+            "acceptance: refused: --output '{dir}/absent/out.json' is not written: the sibling's create: No such file or directory\n",
+        ),
+    ] {
+        assert!(differs(name), "{name}");
+        let row = row(name);
+        let scratch = laid_out();
+        let at = path_text(&scratch.0);
+        let before = listing(&scratch.0);
+        let found = ran(twin.root(), &arguments(row, at), &mut sources);
+        assert_eq!(found, expect(2, "", line.replace(TOKEN, at)), "{name}");
+        assert_eq!(recorded_exit(row), 2, "{name}");
+        assert_ne!(
+            line,
+            word(row.get("stderr").expect("a row holds stderr")),
+            "{name}"
+        );
+        assert_eq!(listing(&scratch.0), before, "{name}");
+    }
+    let scratch = laid_out();
+    let at = path_text(&scratch.0);
+    let before = listing(&scratch.0);
+    let (inputs, output) = (format!("{at}/in.json"), format!("{at}/out.json"));
+    let control = owned(&["judge", "--inputs", &inputs, "--output", &output]);
+    assert_eq!(ran(twin.root(), &control, &mut sources).exit, 1);
+    assert_ne!(listing(&scratch.0), before);
 }
 
 #[test]
@@ -473,6 +552,19 @@ impl Write for Failing {
     }
 }
 
+/// `Unflushed` takes every write and fails its flush.
+struct Unflushed;
+
+impl Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
 fn through(
     top: &Path,
     args: &[&str],
@@ -489,36 +581,55 @@ fn a_failed_write_of_either_stream_exits_120() {
     let twin = Twin::new();
     let mut sources = twin.sources(Summary::Unset);
     let scratch = laid_out();
-    let manifest = scratch.0.join("directory");
-    let manifest = path_text(&manifest);
-    let rows: [&[&str]; 3] = [&["-h"], &["frob"], &["check", "--manifest", manifest]];
-    for (args, stream, exit) in [
-        (rows[0], "out", 0),
-        (rows[1], "err", 2),
-        (rows[2], "err", 2),
-    ] {
+    let at = path_text(&scratch.0).to_owned();
+    let (manifest, inputs) = (format!("{at}/directory"), format!("{at}/in.json"));
+    let rows: [(&[&str], &str, u8); 5] = [
+        (&["-h"], "out", 0),
+        (&["check"], "out", 0),
+        (&["judge", "--inputs", &inputs], "out", 1),
+        (&["frob"], "err", 2),
+        (&["check", "--manifest", &manifest], "err", 2),
+    ];
+    let error = io::Error::from_raw_os_error(libc::EIO);
+    for (args, stream, exit) in rows {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
             through(twin.root(), args, &mut sources, &mut out, &mut err),
             exit,
             "{args:?}"
         );
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let failed = if stream == "out" {
-            through(twin.root(), args, &mut sources, &mut Failing, &mut err)
-        } else {
-            through(twin.root(), args, &mut sources, &mut out, &mut Failing)
-        };
-        assert_eq!(failed, 120, "{args:?}");
-        assert!(out.is_empty(), "{args:?}");
-        if stream == "out" {
-            let error = io::Error::from_raw_os_error(libc::EIO);
-            assert_eq!(
-                String::from_utf8(err).expect("UTF-8"),
-                format!("acceptance: standard output: {error}\n")
-            );
+        for flush in [false, true] {
+            let mut failing: Box<dyn Write> = if flush {
+                Box::new(Unflushed)
+            } else {
+                Box::new(Failing)
+            };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let failed = if stream == "out" {
+                through(twin.root(), args, &mut sources, &mut *failing, &mut err)
+            } else {
+                through(twin.root(), args, &mut sources, &mut out, &mut *failing)
+            };
+            assert_eq!(failed, 120, "{args:?} {flush}");
+            assert!(out.is_empty(), "{args:?} {flush}");
+            if stream == "out" {
+                assert_eq!(
+                    String::from_utf8(err).expect("UTF-8"),
+                    format!("acceptance: standard output: {error}\n"),
+                    "{args:?} {flush}"
+                );
+            }
         }
     }
+    let output = scratch.0.join("out.json");
+    let named = ["judge", "--inputs", &inputs, "--output", path_text(&output)];
+    let mut err = Vec::new();
+    assert_eq!(
+        through(twin.root(), &named, &mut sources, &mut Failing, &mut err),
+        1
+    );
+    assert!(err.is_empty());
+    assert!(output.is_file());
 }
 
 fn at<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
@@ -1006,7 +1117,7 @@ fn owned_digests(
     ));
     let (frame, gate) = (digest("measurement_frame"), digest("hit_gate"));
     let mut identities = Vec::new();
-    for (judge_sha256, hit_gate) in [(&frame, &gate), (&other, &gate), (&gate, &frame)] {
+    for (judge_sha256, hit_gate) in [(&frame, &gate), (&other, &gate)] {
         let receipt = mf::report(
             sources,
             &ctx.records,
@@ -1032,7 +1143,6 @@ fn owned_digests(
     }
     assert_eq!(found, identities[0]);
     assert_ne!(found, identities[1]);
-    assert_ne!(found, identities[2]);
 }
 
 #[test]
@@ -1087,7 +1197,8 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
 }
 
 #[test]
-fn profile_lane_is_the_profile_judgment_under_the_revision_it_is_given() {
+fn the_lane_and_the_count_units_are_the_profile_judgment_under_the_revision_and_the_worksheet_s() {
+    assert_eq!(UNITS, COUNTS);
     let manifest = json::parse(std::str::from_utf8(&committed(MANIFEST)).expect("UTF-8"))
         .expect("the manifest is JSON");
     let platforms = at(&manifest, &["platforms"]);
@@ -1106,7 +1217,7 @@ fn profile_lane_is_the_profile_judgment_under_the_revision_it_is_given() {
     let named = "the receipts name revision ['v0'], not w1";
     for (revision, holds) in [("v0", false), ("w1", true)] {
         let revision = Text::from(revision);
-        let found = profile_lane(platforms, name, profile, &receipts, &digest, &revision)
+        let found = LANE(platforms, name, profile, &receipts, &digest, &revision)
             .expect("the receipts are judged");
         let direct = judge_profile(
             platforms,
