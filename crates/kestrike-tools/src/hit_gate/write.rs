@@ -9,7 +9,9 @@
 //! failure after creating the sibling, `write_receipt` attempts to remove it and reports a failed
 //! removal. The sync covers the sibling alone: after a host crash the path can hold its earlier state,
 //! and the sibling can remain beside it. The parent check, the entry check and the rename each resolve
-//! the path by name, so each refusal describes the path when its check runs.
+//! the path by name, so each refusal describes the path when its check runs. `write_receipt` trusts the
+//! directory of the path: a writer of that directory can replace the sibling or the destination between
+//! two of its steps.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
