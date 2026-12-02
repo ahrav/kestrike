@@ -11,7 +11,7 @@ use super::check::check;
 use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
 use super::controls::controls;
 use super::level::level;
-use super::measure::{Derived, measure};
+use super::measure::{Derived, list, measure, word};
 use super::policy::outcome;
 use super::records::{RecordKind, Records, evidence_problem, pin};
 use super::repository::{Sources, git_show};
@@ -47,8 +47,6 @@ pub(super) type Reader<'r> = dyn Fn(
     ) -> Result<BTreeMap<&'static str, (Object, Vec<Text>)>, Refusal>
     + 'r;
 
-const RETAINED: &str = ", its commit holding the records it names; policy version ";
-
 const UNESTABLISHED: &str = "the campaign's registration or id is unestablished, so the hit \
                              gate's samples bind nothing and its verdict decides nothing";
 
@@ -61,6 +59,16 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// `report` returns the report receipt of `campaign` under `records`, `log` and the manifest
 /// `document`, or the first refusal of its checks.
 ///
+/// Every receipt holds `envelope`, `frame`, `statistics`, `policy`, `records`, `manifest_sha256`,
+/// `campaign_sha256`, `judge_sha256`, `campaign`, `open`, `reasons` and `verdict`. After the
+/// applicable checks pass, a campaign without a policy pin reads `exploratory`, and one under
+/// another policy pin than the records' reads `inconclusive` with its provenance reasons or
+/// `retained`; these three receipts hold those members alone. A campaign under the records' policy
+/// gets the full receipt, whose verdict can read `inconclusive` too: it adds `cells`, `outcomes`,
+/// `hosts`, `hit_gate`, `columns`, `ranking` and `sizing`, and `comparison` for a campaign with a
+/// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
+/// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
+///
 /// `records` and `log` are what [`load`](super::load) returns; `document` passed the hit gate's
 /// check, and `manifest_sha256` is the SHA-256 of its bytes. `campaign_sha256` and `judge_sha256`
 /// stand in the receipt as given, and `ids`, `lane` and `judge_sha256` reach the hit gate's judgment
@@ -71,20 +79,31 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// Git, the lister's build, the lister and the Python command of `sources`, and [`git_show`] starts
 /// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
-/// `SIGPIPE` stays ignored until the call returns. `sources` sets the per-child timeout (default:
-/// 600 seconds). Each Python, Cargo and lister child gets the full timeout, so `report` can run
-/// longer. Git children have unlimited runtime. `report` reads the evidence files the campaign
-/// names and the files [`check`] reads.
+/// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each Python,
+/// Cargo and lister child, counted from its spawn (default: 600 seconds; a limit past what `Instant`
+/// holds sets no deadline), and the byte limit of each blob [`git_show`] reads. `report` waits with
+/// no bound to reap a child killed at its limit, and Git children run with no time limit, so the
+/// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
+/// the files [`check`] reads.
 ///
 /// # Errors
 ///
-/// A refusal of [`check`] or [`check_shape`]; a pin outside the log's list of its kind; a campaign
-/// that names a policy and lacks a frame, statistics or revision; a baseline or target off a
-/// revision contrast; blocks, a calibration or a safety manifest without a contrast; under another
-/// policy than the records', a held policy record that is no JSON or names another frame or
-/// statistics; under the records' policy, another frame or statistics pin; and header keys other
-/// than those of [`HEADER`]. `report` propagates refusals and faults from its callees and raises a
-/// fault when it reads a missing member or one of the wrong type.
+/// On every path: a refusal of [`check`] or [`check_shape`], and a pin outside the log's list of its
+/// kind. For a campaign that names a policy: a missing frame, statistics or revision; a revision
+/// contrast without a baseline, or a baseline or a target on a campaign without a revision contrast;
+/// blocks, a calibration or a safety manifest without a contrast. Under another policy pin than the
+/// records', where [`registration`] gives no reason: a refusal of the second held read of the policy
+/// record, a read returning `Ok(None)`, invalid JSON, a non-object value, or an object naming
+/// another frame or statistics. Under the records' policy: another frame or statistics pin, header
+/// keys other than those of [`HEADER`], and a refusal of the binding.
+///
+/// `report` returns the faults of its callees, except those of [`per_request`], which become the
+/// cell's reason, and faults where a member it reads is missing or of another type than the shape
+/// check admits; a header value off its type is a reason of the receipt. A fault while reading a
+/// control's evidence or a cell's samples ends the report. A refused read of a record in
+/// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
+/// [`per_request`], are reasons of the receipt or of its cell, and the binding and [`cited`] write
+/// the problems of their references as reasons.
 #[allow(clippy::too_many_arguments)]
 pub fn report(
     sources: &mut Sources,
@@ -138,20 +157,6 @@ struct Named<'n> {
 
 fn refused(sentence: impl Into<Text>) -> Refusal {
     Refusal::refused(sentence.into())
-}
-
-fn word<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
-    match value {
-        Value::String(word) => Ok(word),
-        _ => Err(Refusal::fault(text!("the ", what, " is no text"))),
-    }
-}
-
-fn list<'v>(value: &'v Value, what: &str) -> Result<&'v [Value], Refusal> {
-    match value {
-        Value::Array(items) => Ok(items),
-        _ => Err(Refusal::fault(text!("the ", what, " is no list"))),
-    }
 }
 
 fn listed(items: &Value, item: &Value, what: &str) -> Result<bool, Refusal> {
@@ -210,7 +215,7 @@ fn report_with(
             && !listed(
                 index(log, "revision log", kind)?,
                 pinned,
-                "revision log's list",
+                "revision log's entries",
             )?
         {
             return Err(refused(text!(
@@ -234,7 +239,7 @@ fn report_with(
         ));
     }
     let contrast = get("contrast");
-    let revision_contrast = matches!(contrast, Value::String(word) if *word == "revision");
+    let revision_contrast = matches!(contrast, Value::String(kind) if *kind == "revision");
     if fields.get("baseline").is_some() != revision_contrast
         || fields.get("target").is_some() && !revision_contrast
     {
@@ -315,7 +320,7 @@ fn report_with(
         let retained = text!(
             "the campaign is registered under policy version ",
             str_of(index(get("policy"), "campaign's policy", "version")?),
-            RETAINED,
+            ", its commit holding the records it names; policy version ",
             str_of(index(policy, "policy", "version")?),
             " does not re-judge it, and this receipt establishes no verdict for it: whether it \
              was judged, and with what verdict, is for a receipt issued under its own version to \
@@ -401,13 +406,13 @@ fn report_with(
     let mut reasons: Vec<Text> = provenance.iter().chain(&faults).cloned().collect();
     let (_, _, z) = level(statistics, policy)?;
     let reference = fields.get("hit_gate");
-    let (mut h, mut bound) = binding(reference, commit_value, hosts)?;
-    let gate_result = h.clone();
+    let (gate_result, mut bound) = binding(reference, commit_value, hosts)?;
+    let mut demoted = None;
     if !provenance.is_empty() {
-        h = demote(&h, &[Text::from(UNESTABLISHED)])?;
+        demoted = Some(demote(&gate_result, &[Text::from(UNESTABLISHED)])?);
         bound = Object::new();
     } else if !faults.is_empty() {
-        h = demote(&h, &[Text::from(FAULTED)])?;
+        demoted = Some(demote(&gate_result, &[Text::from(FAULTED)])?);
     }
     if !matches!(reference, None | Some(Value::Null)) && *patch != NO_PATCH {
         let unpatched = text!(
@@ -417,7 +422,10 @@ fn report_with(
             "; an unpatched campaign declares ",
             NO_PATCH
         );
-        h = demote(&h, &[unpatched])?;
+        demoted = Some(demote(
+            demoted.as_ref().unwrap_or(&gate_result),
+            &[unpatched],
+        )?);
         bound = Object::new();
     }
     let platforms = index(document, "manifest", "platforms")?;
@@ -441,19 +449,20 @@ fn report_with(
     let n_max_kinds = index(&HEADER, "header", "n_max")?;
     let mut cells = Object::new();
     let mut seen = HashSet::new();
+    let admissions: HashMap<&Text, &Value> = hosts.iter().map(|(id, entry)| (id, entry)).collect();
     for cell in listed_cells {
         let at = |key: &str| index(cell, "cell", key);
         let host = at("host")?;
         let cell_fields = object(cell, "cell")?;
         let entry = match host {
-            Value::String(host) => hosts.get_text(host),
+            Value::String(host) => admissions.get(host).copied(),
             _ => None,
         };
-        let family = match entry {
+        let host_family = match entry {
             Some(entry) => object(entry, "host's admission")?.get("cpu_family"),
             None => None,
         };
-        let held_n_max = if listed(n_max_kinds, at("evidence")?, "kinds")? {
+        let held_n_max = if listed(n_max_kinds, at("evidence")?, "header's evidence kinds")? {
             match cell_fields.get("header") {
                 Some(own) => object(own, "cell's header")?.get("n_max").unwrap_or(n_max),
                 None => n_max,
@@ -462,7 +471,7 @@ fn report_with(
             &Value::Null
         };
         let samples_sha256 = match cell_fields.get("samples") {
-            Some(reference) => object(reference, "cell's samples")?.get("sha256"),
+            Some(samples) => object(samples, "cell's samples")?.get("sha256"),
             None => None,
         };
         let mut values = Vec::with_capacity(IDENTITY.len());
@@ -471,7 +480,7 @@ fn report_with(
                 "campaign" => Value::String(expected.clone()),
                 "commit" => commit_value.clone(),
                 "patch_sha256" => Value::String(patch.clone()),
-                "cpu_family" => family
+                "cpu_family" => host_family
                     .cloned()
                     .unwrap_or_else(|| Value::String(Text::from("undeclared"))),
                 "samples_sha256" => samples_sha256.cloned().unwrap_or(Value::Null),
@@ -485,7 +494,7 @@ fn report_with(
             continue;
         }
         let term = match at("field")? {
-            Value::String(field) => terms.iter().find_map(|terms| terms.get_text(field)),
+            Value::String(field) => terms.iter().find_map(|table| table.get_text(field)),
             _ => None,
         };
         let judged = judge_cell(
@@ -497,10 +506,11 @@ fn report_with(
             offered,
             platforms,
             &bound,
-            |reference: &Value, workload: &Value| samples.summarized(reference, workload),
+            |evidence: &Value, workload: &Value| samples.summarized(evidence, workload),
         )?;
         cells.insert(identity, Value::Object(judged));
     }
+    drop(samples);
     let mut outcomes = Object::new();
     for (class, _) in CLASSES {
         let mut rows = Object::new();
@@ -512,10 +522,10 @@ fn report_with(
         }
         outcomes.insert(class, Value::Object(rows));
     }
-    let columns = columns(frame, header, &cells, platforms)?;
-    let comparison = index(frame, "frame", "comparison")?;
+    let evidence_columns = columns(frame, header, &cells, platforms)?;
+    let definition = index(frame, "frame", "comparison")?;
     let sized = index(
-        index(comparison, "comparison", "sizing")?,
+        index(definition, "comparison", "sizing")?,
         "sizing",
         "fields",
     )?;
@@ -540,14 +550,17 @@ fn report_with(
         Some(mut section) => {
             let mut gaps = authority_gaps(campaign, policy, &hosts_value)?;
             gaps.extend(hardware_gaps(header, platforms)?);
-            match section.get_mut("reasons") {
-                Some(Value::Array(found)) => found.extend(gaps.into_iter().map(Value::String)),
+            let section_reasons = match section.get_mut("reasons") {
+                Some(Value::Array(found)) => {
+                    found.extend(gaps.into_iter().map(Value::String));
+                    found
+                }
                 _ => {
                     return Err(Refusal::fault(Text::from(
                         "the section holds no reasons list",
                     )));
                 }
-            }
+            };
             if revision_contrast {
                 let (target, problem) = match cited(get("target"))? {
                     Ok(target) => (Value::Object(target), None),
@@ -563,20 +576,19 @@ fn report_with(
                     .cloned()
                     .map(Value::String)
                     .collect();
+                validity.extend(section_reasons.iter().cloned());
                 let section_value = Value::Object(section);
-                validity.extend(
-                    list(index(&section_value, "section", "reasons")?, "reasons")?
-                        .iter()
-                        .cloned(),
-                );
                 let calibration = index(&section_value, "section", "calibration")?;
-                for found in list(index(calibration, "calibration", "reasons")?, "reasons")? {
+                for found in list(
+                    index(calibration, "calibration", "reasons")?,
+                    "calibration's reasons",
+                )? {
                     if !matches!(found, Value::String(found) if drift.contains(found)) {
                         validity.push(found.clone());
                     }
                 }
                 validity.extend(problem.map(Value::String));
-                let mut uncredited = unjudged.clone();
+                let mut uncredited = unjudged;
                 uncredited.push(Text::from(DECLARED));
                 uncredited.extend(frame_gaps(frame)?);
                 let ticket = bound_verdict(
@@ -602,6 +614,7 @@ fn report_with(
             Some(section)
         }
     };
+    let h = demoted.unwrap_or(gate_result);
     verdicts.push(index(&h, "hit gate's result", "verdict")?.clone());
     for (_, entry) in cells.iter() {
         verdicts.push(index(entry, "cell's entry", "verdict")?.clone());
@@ -621,7 +634,7 @@ fn report_with(
     receipt.insert("outcomes", Value::Object(outcomes));
     receipt.insert("hosts", hosts_value);
     receipt.insert("hit_gate", h);
-    receipt.insert("columns", Value::Object(columns));
+    receipt.insert("columns", Value::Object(evidence_columns));
     let mut ranking = Object::new();
     ranking.insert("withheld", texts(&controlled));
     receipt.insert("ranking", Value::Object(ranking));
@@ -646,10 +659,13 @@ struct Samples<'s> {
 }
 
 impl Samples<'_> {
-    /// `summarized` returns the problem [`evidence_problem`] finds in `reference` as the one reason
-    /// of an empty summary. Otherwise it returns the result kept for the reference's `sha256`, the
-    /// reader's summaries with no reason or, where the reader refuses or faults, that refusal's
-    /// reason with no summary.
+    /// `summarized` checks `reference` with [`evidence_problem`] on every call, ahead of the digest
+    /// cache. On an evidence problem, `summarized` returns `(None, vec![problem])` and leaves the
+    /// cache unchanged. On a cache hit, `summarized` returns the cached result for `sha256`. On a
+    /// miss, `workload` must be a text, and `summarized` caches the reader's result: each field's
+    /// summary paired with that field's reasons, with an empty list of reasons, or, where the reader
+    /// refuses or faults, no summary and that refusal's reason. `summarized` faults where
+    /// [`evidence_problem`] faults and, on a miss, where `workload` is no text.
     fn summarized(&mut self, reference: &Value, workload: &Value) -> Result<Summarized, Refusal> {
         let data = match evidence_problem(reference, &Text::from("cell samples"))? {
             Ok(data) => data,

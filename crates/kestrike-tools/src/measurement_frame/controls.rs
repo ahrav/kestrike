@@ -1,3 +1,6 @@
+//! [`controls`] returns the reasons a campaign's controls withhold receipt credit: on success, one
+//! reason per control in [`CONTROLS`] order.
+
 use super::bound::{index, object};
 use super::measure::Derived;
 use super::records::evidence_problem;
@@ -7,13 +10,20 @@ use crate::json::Value;
 use crate::python::repr;
 use crate::text::{Text, text};
 
-/// The first vector holds one reason per control in [`CONTROLS`] order. The second holds the
-/// reasons of the first whose control reports or derives its declared outcome.
+/// On success, the first vector holds one reason per control in [`CONTROLS`] order, and the second
+/// holds, in the same order, the reasons of the first whose control reports or derives its declared
+/// outcome.
 ///
 /// A control that `derived` names takes its outcome from there; an outcome of `None` reads
 /// unreached, with that control's reasons joined by `; `. Every other control reads the campaign's
 /// `controls` member: an absent or null entry reads unrun, and a non-null entry reads the problem
 /// [`evidence_problem`] finds in its `evidence` ahead of any comparison of its `observed` outcome.
+///
+/// # Errors
+///
+/// [`controls`] faults if `campaign` is not an object, if it reads a non-object `controls` member,
+/// if a non-null control it reads lacks `evidence` or `observed`, or if [`evidence_problem`] faults
+/// while reading the evidence; a refused read of the evidence is that control's reason.
 pub(super) fn controls(
     campaign: &Value,
     derived: &Derived,

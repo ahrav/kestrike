@@ -2,25 +2,26 @@
 //! and manifest, and check the receipt's contents or the refusal's text.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
+use crate::hit_gate::run_support::parsed;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::binding::tests::{CELL, COMMIT};
 use crate::measurement_frame::frame_support::next_version;
 use crate::measurement_frame::records::{RecordKind, Records, pin};
 use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report_support::{
-    Campaign, Seams, UNBOUND, at, at_mut, bind, bound, digest, filled, id_of, integer, manifest,
-    only, supported, word,
+    Campaign, Seams, UNBOUND, at, at_mut, bind, bound, digest, filled, held, id_of, integer,
+    manifest, only, supported, word,
 };
 use crate::measurement_frame::repository::git_show;
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::vocabulary::{KINDS, NO_PATCH, RECORDS_PATH};
-use crate::python::{hexdigest, repr};
+use crate::python::hexdigest;
 use crate::text::Text;
-
-const COMMIT: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn records() -> &'static Records {
     &committed().0
@@ -35,14 +36,79 @@ fn campaign() -> Campaign {
 }
 
 fn string(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.to_string(),
-        other => panic!("a text, not {other:?}"),
-    }
+    crate::measurement_frame::edits_support::string(value).to_string()
 }
 
 fn strings(value: &Value) -> Vec<String> {
     items(value).iter().map(string).collect()
+}
+
+fn quoted(path: &Value) -> String {
+    let path = string(path);
+    assert!(
+        path.chars().all(|c| (c == ' '
+            || c.is_ascii_graphic()
+            || ('\u{a1}'..='\u{ff}').contains(&c) && c != '\u{ad}')
+            && c != '\''
+            && c != '\\'),
+        "Python writes {path:?} between single quotes as it stands"
+    );
+    format!("'{path}'")
+}
+
+const HOST_FAMILY: usize = 3;
+const FIELD: usize = 5;
+const EVIDENCE: usize = 7;
+const SAMPLES: usize = 9;
+const N_MAX: usize = 10;
+
+fn keys(receipt: &Value) -> Vec<Value> {
+    members(at(receipt, "cells"))
+        .iter()
+        .map(|(key, _)| parsed(&key.to_string()))
+        .collect()
+}
+
+fn key_of(id: &Text, field: &str, stratum: &str, cell: &Value, n_max: Value) -> String {
+    json::line(&Value::Array(vec![
+        Value::String(id.clone()),
+        word(COMMIT),
+        word(NO_PATCH),
+        word("Graviton"),
+        word("warm-takeover"),
+        word(field),
+        word(stratum),
+        word("hardware"),
+        word("h1"),
+        at(at(cell, "samples"), "sha256").clone(),
+        n_max,
+    ]))
+}
+
+type Summaries = Result<BTreeMap<&'static str, (Object, Vec<Text>)>, Refusal>;
+
+fn counted(calls: &Cell<usize>) -> impl Fn(&[u8], &Text, &Value, &Value, f64) -> Summaries + '_ {
+    move |data, workload, policy, q, z| {
+        calls.set(calls.get() + 1);
+        per_request(data, workload, policy, q, z)
+    }
+}
+
+const UNESTABLISHED: &str = "the campaign's registration or id is unestablished, so the hit gate's \
+                             samples bind nothing and its verdict decides nothing";
+
+const FAULTED: &str = "the campaign's header or controls are unestablished, so the hit gate's verdict decides nothing";
+
+const AA_UNREACHED: &str = "control aa is unreached: the campaign declares no contrast";
+
+const DRIFT_UNREACHED: &str =
+    "control calibration-drift is unreached: the campaign declares no contrast";
+
+fn reporting(name: &str, outcome: &str) -> String {
+    format!(
+        "control {name} reports '{outcome}', but no judge on this revision derives its outcome \
+         from its evidence"
+    )
 }
 
 fn reasons(receipt: &Value) -> Vec<String> {
@@ -118,6 +184,10 @@ fn a_campaign_naming_no_policy_is_exploratory() {
     }
     let receipt = c.reported();
     assert_eq!(verdict(&receipt), "exploratory");
+    assert_eq!(
+        reasons(&receipt),
+        ["the campaign names no policy version, so it counts for nothing"]
+    );
     assert!(members(&campaign().reported()).get("cells").is_some());
     let mut policy_alone = campaign();
     policy_alone.fields().remove("policy");
@@ -166,6 +236,11 @@ fn a_later_policy_never_rejudges_a_campaign_registered_under_an_earlier_one() {
         let receipt = taken(c.report(&log, manifest(), Seams::default()));
         assert_eq!(verdict(&receipt), "inconclusive", "{stated:?}");
         assert_eq!(reasons(&receipt), vec![id_reason.clone()], "{stated:?}");
+        assert_eq!(
+            at(&receipt, "campaign"),
+            stated.as_ref().unwrap_or(&Value::Null),
+            "{stated:?}"
+        );
     }
     c.fields().insert("campaign", Value::String(named));
     let receipt = taken(c.report(&log, manifest(), Seams::default()));
@@ -182,19 +257,15 @@ fn a_later_policy_never_rejudges_a_campaign_registered_under_an_earlier_one() {
     };
     let current = version(RecordKind::Policy);
     let following = next(RecordKind::Policy);
-    for phrase in [
-        format!("registered under policy version {current}"),
-        format!("policy version {following} does not re-judge it"),
-        "this receipt establishes no verdict for it".to_string(),
-    ] {
-        assert!(reason.contains(&phrase), "{phrase:?} stands in {reason:?}");
-    }
-    for claim in ["counted", "stands"] {
-        assert!(
-            !reason.contains(claim),
-            "{claim:?} is absent from {reason:?}"
-        );
-    }
+    assert_eq!(
+        reason,
+        &format!(
+            "the campaign is registered under policy version {current}, its commit holding the \
+             records it names; policy version {following} does not re-judge it, and this receipt \
+             establishes no verdict for it: whether it was judged, and with what verdict, is for a \
+             receipt issued under its own version to show"
+        )
+    );
     assert_eq!(at(&receipt, "policy"), &earlier);
     assert_eq!(
         at(at(&receipt, "records"), "policy"),
@@ -278,14 +349,11 @@ fn an_unlogged_policy_is_refused() {
     assert_eq!(
         refused(c.report(log(), manifest(), Seams::default())),
         format!(
-            "the campaign names policy {}, which the revision log does not hold",
-            repr(&unlogged)
+            "the campaign names policy {{'version': 1, 'sha256': '{}'}}, which the revision log \
+             does not hold",
+            "0".repeat(64)
         )
     );
-}
-
-fn parsed(text: &str) -> Value {
-    json::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
 fn with(value: &Value, key: &str, member: Value) -> Value {
@@ -449,21 +517,24 @@ fn first_entry(kind: &str) -> Value {
 fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
     let mut c = campaign();
     type Edit = Box<dyn Fn(&mut Object)>;
-    let cases: Vec<(&str, Edit, &str)> = vec![
+    let cases: Vec<(&str, Edit, &str, &str)> = vec![
         (
             "an unlogged frame pin",
             Box::new(|v| v.insert("frame", first_entry("statistics"))),
             "the campaign names frame ",
+            ", which the revision log does not hold",
         ),
         (
             "an unlogged statistics pin",
             Box::new(|v| v.insert("statistics", first_entry("frame"))),
             "the campaign names statistics ",
+            ", which the revision log does not hold",
         ),
         (
             "no frame pin",
             Box::new(|v| v.insert("frame", Value::Null)),
             "a campaign naming a policy names no frame, statistics or revision",
+            "",
         ),
         (
             "no revision",
@@ -471,6 +542,7 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
                 v.remove("revision");
             }),
             "a campaign naming a policy names no frame, statistics or revision",
+            "",
         ),
         (
             "a header key missing",
@@ -478,6 +550,7 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
                 object(v.get_mut("header").expect("a header")).remove("rate");
             }),
             "the campaign header keys are not ",
+            "",
         ),
         (
             "a cell without a host",
@@ -490,6 +563,7 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
                 }
             }),
             "the campaign's ['cells'] are off their types",
+            "",
         ),
         (
             "a host without an instance",
@@ -499,27 +573,15 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
                 }
             }),
             "the campaign's ['hosts'] are off",
+            "",
         ),
     ];
-    for (name, edit, message) in cases {
+    for (name, edit, message, suffix) in cases {
         let mut value = c.value.clone();
         edit(object(&mut value));
         let found = refused(c.report_value(records(), log(), &value, manifest(), Seams::default()));
         assert!(found.starts_with(message), "{name}: {found}");
-    }
-    for (kind, other) in [("frame", "statistics"), ("statistics", "frame")] {
-        let unlogged = refused({
-            let value = with(&c.value, kind, first_entry(other));
-            c.report_value(records(), log(), &value, manifest(), Seams::default())
-        });
-        assert!(
-            unlogged.ends_with(", which the revision log does not hold"),
-            "{unlogged}"
-        );
-        assert!(
-            unlogged.starts_with(&format!("the campaign names {kind} ")),
-            "{unlogged}"
-        );
+        assert!(found.ends_with(suffix), "{name}: {found}");
     }
 }
 
@@ -671,6 +733,7 @@ fn hosts_count_only_through_their_cpu_familys_admitted_reference_and_core_bound(
     ]);
     let mut bad = c.host("h6", false, None, &[]);
     object(at_mut(&mut bad, "outcome")).insert("sha256", word(&"0".repeat(64)));
+    let bad_path = at(at(&bad, "outcome"), "path").clone();
     hosts.push(bad);
     c.fields().insert("hosts", Value::Array(hosts));
     for name in ["h1", "h2", "h3", "x1", "nobody"] {
@@ -737,12 +800,12 @@ fn hosts_count_only_through_their_cpu_familys_admitted_reference_and_core_bound(
         &host_reasons(&receipt, "x1"),
         "host x1's CPU family Xeon is not the header's Graviton",
     );
-    assert!(
-        host_reasons(&receipt, "h6")
-            .join(" ")
-            .contains("is not the file its SHA-256 names"),
-        "{:?}",
-        host_reasons(&receipt, "h6")
+    holds(
+        &host_reasons(&receipt, "h6"),
+        &format!(
+            "host h6 outcome file {} is not the file its SHA-256 names",
+            quoted(&bad_path)
+        ),
     );
     let entries = entries(&receipt);
     let by_host = |name: &str| {
@@ -829,18 +892,16 @@ fn no_control_counts_as_reached_without_a_judge_of_its_evidence() {
     assert_eq!(
         found,
         [
-            "control aa is unreached: the campaign declares no contrast".to_string(),
+            AA_UNREACHED.to_string(),
             "control always-miss observed 'retention-holds', not its declared 'retention-fails'"
                 .to_string(),
             format!(
                 "control leaked-capacity evidence {} is not the file its SHA-256 names",
-                repr(&path)
+                quoted(&path)
             ),
             "control foreground-hog is unrun".to_string(),
-            "control advertised-rate reports 'uncredited', but no judge on this revision derives \
-             its outcome from its evidence"
-                .to_string(),
-            "control calibration-drift is unreached: the campaign declares no contrast".to_string(),
+            reporting("advertised-rate", "uncredited"),
+            DRIFT_UNREACHED.to_string(),
         ]
     );
     let withheld: Vec<Value> = found.iter().map(|reason| word(reason)).collect();
@@ -970,14 +1031,27 @@ fn distinct_runs_evidence_kinds_and_separator_strings_keep_distinct_identities()
             .get(&json::line(&identity))
             .is_some()
     );
-    c.hit(None, &[]);
-    object(cells_mut(&mut c).last_mut().expect("a cell")).insert("samples", samples);
     let receipt = c.reported();
     assert_eq!(entries(&receipt).len(), 5);
-    assert!(
-        reasons(&receipt)
-            .iter()
-            .any(|reason| reason.ends_with("repeats a run identity"))
+    let identity = key_of(
+        &id_of(records(), NO_PATCH),
+        "hit_latency",
+        "idle",
+        &first,
+        integer(1),
+    );
+    let kept = members(at(&receipt, "cells")).clone();
+    c.hit(None, &[("header", parsed(r#"{"rate": 2000}"#))]);
+    object(cells_mut(&mut c).last_mut().expect("a cell")).insert("samples", samples);
+    let receipt = c.reported();
+    assert_eq!(members(at(&receipt, "cells")), &kept);
+    assert_eq!(
+        at(at(at_value(&kept, &identity), "header"), "rate"),
+        &integer(1000)
+    );
+    holds(
+        &reasons(&receipt),
+        &format!("cell {identity} repeats a run identity"),
     );
 }
 
@@ -1141,10 +1215,7 @@ fn patched(patch: &str, gated: bool) -> (Value, usize) {
     }
     let cell = c.hit(None, &[]);
     let calls = Cell::new(0);
-    let counting = |data: &[u8], workload: &Text, policy: &Value, q: &Value, z: f64| {
-        calls.set(calls.get() + 1);
-        per_request(data, workload, policy, q, z)
-    };
+    let counting = counted(&calls);
     let seams = Seams::default().pair(bound(&cell)).reader(counting);
     let receipt = taken(c.report(log(), &supported(), seams));
     (receipt, calls.get())
@@ -1161,9 +1232,12 @@ fn a_patched_campaign_binds_no_hit_gate_samples_and_an_unpatched_one_binds_them(
     assert_eq!(calls, 0);
     let entry = only(&receipt);
     assert_eq!(verdict(at(&receipt, "hit_gate")), "inconclusive");
-    assert!(
-        gate_reasons(&receipt).iter().any(|r| r.starts_with(&named)),
-        "{receipt:?}"
+    assert_eq!(
+        gate_reasons(&receipt),
+        [
+            FAULTED.to_string(),
+            format!("{named}; an unpatched campaign declares {NO_PATCH}"),
+        ]
     );
     for key in ["run", "summary"] {
         assert!(members(entry).get(key).is_none(), "{key}");
@@ -1175,7 +1249,7 @@ fn a_patched_campaign_binds_no_hit_gate_samples_and_an_unpatched_one_binds_them(
     assert!(key.to_string().contains(&other), "{key}");
     let (receipt, calls) = patched(NO_PATCH, true);
     assert_eq!(calls, 1);
-    assert!(!gate_reasons(&receipt).iter().any(|r| r.contains("patch")));
+    assert_eq!(gate_reasons(&receipt), [FAULTED]);
     for key in ["run", "summary"] {
         assert!(members(only(&receipt)).get(key).is_some(), "{key}");
     }
@@ -1184,7 +1258,7 @@ fn a_patched_campaign_binds_no_hit_gate_samples_and_an_unpatched_one_binds_them(
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     let (receipt, _) = patched(&other, false);
-    assert!(!gate_reasons(&receipt).iter().any(|r| r.contains("patch")));
+    assert_eq!(gate_reasons(&receipt), [FAULTED]);
 }
 
 #[test]
@@ -1196,6 +1270,15 @@ fn a_rate_off_the_offered_rate_and_campaign_labels_are_named() {
     holds(
         &reasons(&receipt),
         "header rate 2000 is not the qualification's offered rate 1000",
+    );
+    header_mut(&mut c).insert("rate", Value::Null);
+    let receipt = taken(c.report(&log, &document, Seams::default().holding(&records)));
+    let found = reasons(&receipt);
+    assert!(
+        !found
+            .iter()
+            .any(|reason| reason.starts_with("header rate ")),
+        "{found:?}"
     );
 }
 
@@ -1219,18 +1302,21 @@ fn a_null_hardware_key_leaves_simulation_hosts_admitted_and_a_null_e_max_matches
 
 #[test]
 fn an_off_type_platform_row_reads_inconclusive() {
-    for row in [parsed(r#"["x"]"#), parsed(r#"{"row": 1}"#)] {
+    for (row, spelled) in [
+        (parsed(r#"["x"]"#), "['x']"),
+        (parsed(r#"{"row": 1}"#), "{'row': 1}"),
+    ] {
         let mut c = campaign();
         header_mut(&mut c).insert("platform_row", row.clone());
         c.hit(None, &[]);
         let receipt = c.reported();
         holds(
             &reasons(&receipt),
-            &format!("header platform_row {} is off its type", repr(&row)),
+            &format!("header platform_row {spelled} is off its type"),
         );
         holds(
             &reasons(only(&receipt)),
-            &format!("platform row {} is not in the manifest", repr(&row)),
+            &format!("platform row {spelled} is not in the manifest"),
         );
     }
 }
@@ -1390,10 +1476,7 @@ fn one_bound_file_is_decoded_once_for_both_reader_fields() {
     c.cell("request_tail", "hardware", "h1", None, &[]);
     object(&mut cells_mut(&mut c)[1]).insert("samples", at(&cell, "samples").clone());
     let parses = Cell::new(0);
-    let counting = |data: &[u8], workload: &Text, policy: &Value, q: &Value, z: f64| {
-        parses.set(parses.get() + 1);
-        per_request(data, workload, policy, q, z)
-    };
+    let counting = counted(&parses);
     let seams = Seams::default().pair(bound(&cell)).reader(counting);
     let receipt = taken(c.report(log(), manifest(), seams));
     assert_eq!(parses.get(), 1);
@@ -1435,44 +1518,90 @@ fn a_malformed_or_oversized_samples_file_reads_inconclusive_without_a_summary() 
     let mut header = parsed(std::str::from_utf8(head).expect("a UTF-8 header"));
     object(&mut header).insert("weights", parsed("[9, 9, 9, 9]"));
     let line = |sample: &str| [head, b"\n", sample.as_bytes(), b"\n"].concat();
-    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+    let cases: Vec<(&str, Vec<u8>, &str, bool)> = vec![
         (
             "not samples",
             b"[1]\n".to_vec(),
             "Refusal: the samples header is not",
+            false,
         ),
         (
             "changed weights",
             [json::line(&header).as_bytes(), b"\n", body].concat(),
             "Refusal: the samples header is not",
+            false,
         ),
         (
             "an admission before the send",
             line(r#"[10, 5, 5, 20, 0, "hit", 0]"#),
             "Refusal: a sample is not",
+            false,
         ),
         (
             "a boolean source",
             line(r#"[10, 10, 10, 20, 0, "hit", true]"#),
             "Refusal: a sample is not",
+            false,
         ),
         (
             "no final line feed",
             good[..good.len() - 1].to_vec(),
-            "Refusal: the samples file holds another line count",
+            "Refusal: the samples file holds another line count than a header and the protocol's \
+             None requests, at most 4194304",
+            true,
+        ),
+        (
+            "two lines of no JSON and no final line feed",
+            b"x\ny".to_vec(),
+            "Refusal: the samples file holds another line count than a header and the protocol's \
+             None requests, at most 4194304",
+            true,
         ),
     ];
-    for (name, data, reason) in cases {
+    for (name, data, reason, whole) in cases {
         let entry = malformed_entry(&data);
-        assert!(
-            reasons(&entry).iter().any(|r| r.starts_with(reason)),
-            "{name}: {:?}",
-            reasons(&entry)
-        );
+        let found = reasons(&entry);
+        if whole {
+            let mut expected = vec!["Inconclusive: platform row unsupported".to_string()];
+            expected.extend(UNBOUND.map(String::from));
+            expected.push(reason.to_string());
+            assert_eq!(found, expected, "{name}");
+        } else {
+            assert!(
+                found.iter().any(|r| r.starts_with(reason)),
+                "{name}: {found:?}"
+            );
+        }
         assert!(members(&entry).get("summary").is_none(), "{name}");
     }
     let entry = malformed_entry(&good);
     assert!(members(&entry).get("summary").is_some());
+}
+
+#[test]
+fn a_terminated_samples_file_off_the_protocols_count_is_refused_before_any_line_is_decoded() {
+    let (document, records, log) = filled();
+    for (data, summarized) in [(b"x\ny\n".to_vec(), false), (latencies(700, 4000), true)] {
+        let mut c = Campaign::new(&records);
+        let cell = c.hit(Some(&data), &[]);
+        let seams = Seams::default().holding(&records).pair(bound(&cell));
+        let receipt = taken(c.report(&log, &document, seams));
+        let entry = only(&receipt);
+        assert_eq!(
+            members(entry).get("summary").is_some(),
+            summarized,
+            "{summarized}"
+        );
+        let mut expected: Vec<String> = UNBOUND.map(String::from).to_vec();
+        if !summarized {
+            expected.push(
+                "Refusal: the samples file holds another line count than a header and the \
+                 protocol's 4000 requests, at most 4194304"
+                    .to_string(),
+            );
+        }
+        assert_eq!(reasons(entry), expected, "{summarized}");
+    }
 }
 
 #[test]
@@ -1482,10 +1611,12 @@ fn raw_evidence_off_its_digest_makes_its_cell_inconclusive() {
     let path = string(at(at(&cell, "samples"), "path"));
     std::fs::write(&path, latencies(701, 4000)).expect("the samples file is written");
     let receipt = taken(c.report(log(), manifest(), Seams::default().pair(bound(&cell))));
-    let found = reasons(only(&receipt)).join(" ");
-    assert!(
-        found.contains("is not the file its SHA-256 names"),
-        "{found}"
+    holds(
+        &reasons(only(&receipt)),
+        &format!(
+            "cell samples {} is not the file its SHA-256 names",
+            quoted(at(at(&cell, "samples"), "path"))
+        ),
     );
 }
 
@@ -1498,9 +1629,15 @@ fn a_hit_gate_file_off_its_digest_names_it() {
     let receipt = c.reported();
     let h = at(&receipt, "hit_gate");
     assert_eq!(verdict(h), "inconclusive");
-    assert!(
-        reasons(h)[0].contains("is not the file its SHA-256 names"),
-        "{h:?}"
+    assert_eq!(
+        reasons(h),
+        [
+            format!(
+                "hit-gate campaign {} is not the file its SHA-256 names",
+                quoted(at(&gate, "path"))
+            ),
+            FAULTED.to_string(),
+        ]
     );
 }
 
@@ -1531,11 +1668,7 @@ fn null_budgets_read_unscored_and_h_reads_no_class_verdict() {
         at(gate, "judge_sha256"),
         &word(crate::hit_gate::run_support::JUDGE)
     );
-    holds(
-        &reasons(h),
-        "the campaign's header or controls are unestablished, so the hit gate's verdict decides \
-         nothing",
-    );
+    holds(&reasons(h), FAULTED);
     assert!(!json::line(h).contains("p999"));
     let outcomes = at(&receipt, "outcomes");
     let unscored = members(outcomes)
@@ -1620,8 +1753,6 @@ fn each_workload_takes_its_own_ceilings_whatever_its_place_in_the_manifest() {
         );
     }
 }
-
-const CELL: &str = "request-weighted/idle/0";
 
 fn digest_of(id: &str) -> Value {
     word(&hexdigest(id.as_bytes()))
@@ -1714,14 +1845,13 @@ fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
         )
     );
     assert_eq!(verdict(&receipt), "inconclusive");
+    let mut first_gate = gate_reasons(&receipt);
+    assert_eq!(first_gate.pop().as_deref(), Some(FAULTED));
     let shown = Seams::default().held(git_show).binding(gated(runs.clone()));
     let receipt = taken(c.report(&log, &document, shown));
     assert!(members(only(&receipt)).get("summary").is_none());
-    holds(
-        &gate_reasons(&receipt),
-        "the campaign's registration or id is unestablished, so the hit gate's samples bind \
-         nothing and its verdict decides nothing",
-    );
+    first_gate.push(UNESTABLISHED.to_string());
+    assert_eq!(gate_reasons(&receipt), first_gate);
     object(&mut runs[run]).insert("samples_sha256", word(&"0".repeat(64)));
     object(&mut runs[null]).insert("samples_sha256", sha256);
     let seams = Seams::default().holding(&records).binding(gated(runs));
@@ -1746,12 +1876,13 @@ fn a_pin_outside_the_logs_list_of_its_kind_is_refused_for_each_kind() {
         assert_eq!(
             found,
             format!(
-                "the campaign names {kind} {}, which the revision log does not hold",
-                repr(&unlogged)
+                "the campaign names {kind} {{'version': {}, 'sha256': '{zeros}'}}, which the \
+                 revision log does not hold",
+                json::line(at(&logged, "version"))
             )
         );
-        taken(reported_with(&mut c, |v| v.insert(kind, logged.clone())));
     }
+    taken(reported_with(&mut c, |_| {}));
 }
 
 #[test]
@@ -1856,7 +1987,15 @@ fn blocks_a_calibration_or_a_safety_manifest_without_a_contrast_is_refused() {
 /// `under_held_policy` judges a campaign that names a policy pin of a log entry over `bytes`, under
 /// later records; the held read gives `bytes` at the policy record's path and the committed frame
 /// and statistics beside it.
-fn under_held_policy(bytes: &[u8]) -> Result<Value, Refusal> {
+fn under_held_policy(bytes: &[u8], stated: Option<&str>) -> Result<Value, Refusal> {
+    under_held_policy_edited(bytes, stated, |_| {}).0
+}
+
+fn under_held_policy_edited(
+    bytes: &[u8],
+    stated: Option<&str>,
+    edit: impl Fn(&mut Object),
+) -> (Result<Value, Refusal>, String) {
     let (later, mut log) = build(None, None, Some(&fill_window), true);
     let current = at(records().get(RecordKind::Policy).document(), "version").clone();
     let mut named = Value::Null;
@@ -1873,8 +2012,8 @@ fn under_held_policy(bytes: &[u8]) -> Result<Value, Refusal> {
     let digests = KINDS.map(|kind| string(at(at(&c.value, kind), "sha256")));
     let joined = [&digests[0], &digests[1], &digests[2], COMMIT, NO_PATCH].join("/");
     let id = format!("measure-{}", &hexdigest(joined.as_bytes())[..16]);
-    c.fields().insert("campaign", word(&id));
-    let mut files = crate::measurement_frame::report_support::held(records());
+    c.fields().insert("campaign", word(stated.unwrap_or(&id)));
+    let mut files = committed_files();
     files.insert(
         Text::from(format!("{RECORDS_PATH}/policy.json")),
         bytes.to_vec(),
@@ -1882,32 +2021,213 @@ fn under_held_policy(bytes: &[u8]) -> Result<Value, Refusal> {
     let seams = Seams::default().held(move |_, commit: &Text, path: &Text| {
         Ok(files.get(path).filter(|_| *commit == COMMIT).cloned())
     });
-    c.report(&log, manifest(), seams)
+    edit(c.fields());
+    (c.report(&log, manifest(), seams), id)
+}
+
+fn pinning(frame: Value, statistics: Value) -> Vec<u8> {
+    let mut policy = Object::new();
+    policy.insert("frame", frame);
+    policy.insert("statistics", statistics);
+    json::dump(&Value::Object(policy)).into_bytes()
 }
 
 fn pinning_the_committed_frame_and_statistics() -> Vec<u8> {
-    let mut policy = Object::new();
-    for kind in [RecordKind::Frame, RecordKind::Statistics] {
-        policy.insert(kind.name(), pin(records(), kind).expect("a version"));
-    }
-    json::dump(&Value::Object(policy)).into_bytes()
+    let [frame, statistics] = [RecordKind::Frame, RecordKind::Statistics]
+        .map(|kind| pin(records(), kind).expect("a version"));
+    pinning(frame, statistics)
 }
 
 #[test]
 fn a_held_policy_record_that_is_no_object_is_refused() {
     assert_eq!(
-        refused(under_held_policy(b"[]\n")),
+        refused(under_held_policy(b"[]\n", None)),
         "the campaign names another frame or statistics version than its policy"
     );
     let receipt = taken(under_held_policy(
         &pinning_the_committed_frame_and_statistics(),
+        None,
     ));
     assert_eq!(verdict(&receipt), "retained");
 }
 
 #[test]
+fn a_held_policy_record_naming_another_frame_or_statistics_alone_is_refused() {
+    let [frame, statistics] = [RecordKind::Frame, RecordKind::Statistics]
+        .map(|kind| pin(records(), kind).expect("a version"));
+    for (name, bytes) in [
+        ("frame", pinning(first_entry("frame"), statistics.clone())),
+        (
+            "statistics",
+            pinning(frame.clone(), first_entry("statistics")),
+        ),
+    ] {
+        assert_eq!(
+            refused(under_held_policy(&bytes, None)),
+            "the campaign names another frame or statistics version than its policy",
+            "{name}"
+        );
+    }
+    let receipt = taken(under_held_policy(&pinning(frame, statistics), None));
+    assert_eq!(verdict(&receipt), "retained");
+}
+
+#[test]
+fn a_wrong_id_under_another_policy_meets_the_held_records_refusal_first() {
+    let stated = Some("measure-0000000000000000");
+    assert_eq!(
+        refused(under_held_policy(b"[]\n", stated)),
+        "the campaign names another frame or statistics version than its policy"
+    );
+    let (found, derived) = under_held_policy_edited(
+        &pinning_the_committed_frame_and_statistics(),
+        stated,
+        |_| {},
+    );
+    let receipt = taken(found);
+    assert_eq!(verdict(&receipt), "inconclusive");
+    assert_eq!(
+        reasons(&receipt),
+        [format!(
+            "the campaign id is not {derived}, the one its records and revision derive"
+        )]
+    );
+}
+
+#[test]
+fn an_earlier_way_out_holds_where_a_later_one_applies_too() {
+    let mut c = campaign();
+    let blocks = "blocks, a calibration and a safety manifest belong to a campaign that declares a \
+                  contrast";
+    let other_frame = "the campaign names another frame or statistics version than its policy";
+    let mut sorted: Vec<String> = members(&crate::measurement_frame::vocabulary::HEADER)
+        .iter()
+        .map(|(key, _)| format!("'{key}'"))
+        .collect();
+    sorted.sort();
+    let header_keys = format!("the campaign header keys are not [{}]", sorted.join(", "));
+    let extra_key = |v: &mut Object| {
+        object(v.get_mut("header").expect("a header")).insert("extra", integer(1));
+    };
+    let receipt = taken(reported_with(&mut c, |v| {
+        v.remove("policy");
+        v.insert("baseline", baseline());
+        v.insert("blocks", parsed("[]"));
+        extra_key(v);
+    }));
+    assert_eq!(verdict(&receipt), "exploratory");
+    assert_eq!(
+        reasons(&receipt),
+        ["the campaign names no policy version, so it counts for nothing"]
+    );
+    type Row<'r> = (&'r str, Box<dyn Fn(&mut Object) + 'r>, &'r str);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "no revision beside a baseline",
+            Box::new(|v| {
+                v.remove("revision");
+                v.insert("baseline", baseline());
+            }),
+            "a campaign naming a policy names no frame, statistics or revision",
+        ),
+        (
+            "a baseline alone",
+            Box::new(|v| v.insert("baseline", baseline())),
+            OFF_CONTRAST,
+        ),
+        (
+            "a baseline beside blocks",
+            Box::new(|v| {
+                v.insert("baseline", baseline());
+                v.insert("blocks", parsed("[]"));
+            }),
+            OFF_CONTRAST,
+        ),
+        (
+            "blocks alone",
+            Box::new(|v| v.insert("blocks", parsed("[]"))),
+            blocks,
+        ),
+        (
+            "another frame beside a header key",
+            Box::new(|v| {
+                v.insert("frame", first_entry("frame"));
+                extra_key(v);
+            }),
+            other_frame,
+        ),
+        ("a header key alone", Box::new(extra_key), &header_keys),
+    ];
+    for (name, edit, expected) in rows {
+        assert_eq!(refused(reported_with(&mut c, edit)), expected, "{name}");
+    }
+    let pinned = pinning_the_committed_frame_and_statistics();
+    let (found, _) = under_held_policy_edited(&pinned, None, extra_key);
+    assert_eq!(verdict(&taken(found)), "retained");
+    for (name, key, member, expected) in [
+        ("a baseline", "baseline", baseline(), OFF_CONTRAST),
+        ("blocks", "blocks", parsed("[]"), blocks),
+    ] {
+        let (found, _) = under_held_policy_edited(&pinned, None, |v| {
+            v.insert(key, member.clone());
+            extra_key(v);
+        });
+        assert_eq!(refused(found), expected, "{name}");
+    }
+    let always_miss = |v: &mut Object, sha256: Option<&str>, observed: &str| {
+        let controls = object(v.get_mut("controls").expect("controls"));
+        let control = object(controls.get_mut("always-miss").expect("always-miss"));
+        control.insert("observed", word(observed));
+        if let Some(sha256) = sha256 {
+            object(control.get_mut("evidence").expect("evidence")).insert("sha256", word(sha256));
+        }
+    };
+    let path = at(
+        at(at(at(&c.value, "controls"), "always-miss"), "evidence"),
+        "path",
+    )
+    .clone();
+    let zeros = "0".repeat(64);
+    let receipt = taken(reported_with(&mut c, |v| {
+        always_miss(v, Some(&zeros), "retention-holds");
+    }));
+    assert_eq!(
+        reasons(&receipt)[1],
+        format!(
+            "control always-miss evidence {} is not the file its SHA-256 names",
+            quoted(&path)
+        )
+    );
+    let receipt = taken(reported_with(&mut c, |v| {
+        always_miss(v, None, "retention-holds");
+    }));
+    assert_eq!(
+        reasons(&receipt)[1],
+        "control always-miss observed 'retention-holds', not its declared 'retention-fails'"
+    );
+}
+
+#[test]
+fn a_pin_outside_the_log_is_refused_ahead_of_a_missing_policy() {
+    let mut c = campaign();
+    c.fields().remove("policy");
+    assert_eq!(verdict(&c.reported()), "exploratory");
+    let unlogged = first_entry("statistics");
+    c.fields().insert("frame", unlogged.clone());
+    assert_eq!(
+        refused(c.report(log(), manifest(), Seams::default())),
+        format!(
+            "the campaign names frame {{'version': {}, 'sha256': '{}'}}, which the revision log \
+             does not hold",
+            json::line(at(&unlogged, "version")),
+            string(at(&unlogged, "sha256"))
+        )
+    );
+}
+
+#[test]
 fn a_held_policy_record_that_is_no_json_is_refused_with_the_parse() {
-    let found = refused(under_held_policy(b"{\n"));
+    let found = refused(under_held_policy(b"{\n", None));
     assert!(
         found.starts_with("the campaign's policy record is not JSON: "),
         "{found}"
@@ -1917,7 +2237,7 @@ fn a_held_policy_record_that_is_no_json_is_refused_with_the_parse() {
 #[test]
 fn the_policy_record_is_read_again_after_the_registration_and_its_refusal_ends_the_report() {
     let (later, log) = build(None, None, Some(&fill_window), true);
-    let files = crate::measurement_frame::report_support::held(records());
+    let files = committed_files();
     for (refuses, expected) in [
         (
             false,
@@ -1987,19 +2307,39 @@ fn header_keys_other_than_the_headers_are_refused_with_the_sorted_keys() {
     let found = refused(reported_with(&mut c, |v| {
         v.remove("header");
     }));
-    assert!(found.starts_with("the campaign header keys are not ['always_miss_saturates', "));
+    assert_eq!(
+        found,
+        format!("the campaign header keys are not [{}]", keys.join(", "))
+    );
+    let found = refused(reported_with(&mut c, |v| {
+        let header = object(v.get_mut("header").expect("a header"));
+        header.remove("iops");
+        header.insert("extra", integer(1));
+    }));
+    assert_eq!(
+        found,
+        format!("the campaign header keys are not [{}]", keys.join(", "))
+    );
     taken(reported_with(&mut c, |_| {}));
 }
 
 #[test]
 fn a_cell_that_repeats_a_run_identity_is_passed_over_with_its_reason() {
     let mut c = campaign();
-    c.hit(None, &[]);
-    c.hit(None, &[]);
+    let first = c.hit(None, &[]);
+    c.hit(None, &[("header", parsed(r#"{"rate": 2000}"#))]);
     let receipt = c.reported();
     let cells = members(at(&receipt, "cells"));
     assert_eq!(cells.len(), 1);
-    let (identity, _) = cells.iter().next().expect("a cell");
+    let identity = key_of(
+        &id_of(records(), NO_PATCH),
+        "hit_latency",
+        "idle",
+        &first,
+        integer(1),
+    );
+    let kept = at_value(cells, &identity);
+    assert_eq!(at(at(kept, "header"), "rate"), &integer(1000));
     holds(
         &reasons(&receipt),
         &format!("cell {identity} repeats a run identity"),
@@ -2068,11 +2408,8 @@ static RECORDED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
 #[test]
 fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let mut c = campaign();
-    let mut values = vec![700; 3990];
-    values.push(3000);
-    values.extend([3500; 9]);
     let hit = c.hit(
-        Some(&samples_file(&values, "hit", "request-weighted", 0, &[])),
+        Some(&samples_file(&[700], "hit", "request-weighted", 0, &[])),
         &[],
     );
     let mut extra = vec![(800, "miss", 0); 99];
@@ -2092,7 +2429,11 @@ fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let expected = string(at(&RECORDED, "receipt"));
     assert!(
         rendered == expected,
-        "the receipt renders as recorded:\n{rendered}"
+        "the receipt renders otherwise than recorded; record recorded_report.json again with the \
+         python3 -I recorder of the section \"The recorded receipt\" in the body of pull request \
+         920, over scripts/measurement-frame.py at the base and the committed records and \
+         manifest, whose change needs a new recording; never record it from this rendering:\n\
+         {rendered}"
     );
 }
 
@@ -2230,8 +2571,10 @@ fn a_failed_samples_read_is_kept_for_its_digest() {
     let seams = Seams::default().pair(bound(&cell)).reader(failing);
     let receipt = taken(c.report(log(), &supported(), seams));
     assert_eq!(calls.get(), 1);
+    let mut expected: Vec<String> = UNBOUND.map(String::from).to_vec();
+    expected.push("Refusal: the reader refuses".to_string());
     for entry in entries(&receipt) {
-        holds(&reasons(entry), "Refusal: the reader refuses");
+        assert_eq!(reasons(entry), expected);
     }
 }
 
@@ -2241,18 +2584,96 @@ fn a_cells_key_takes_its_own_n_max_and_an_undeclared_hosts_family() {
     c.hit(None, &[("header", parsed(r#"{"n_max": 3}"#))]);
     c.cell("origin_demand", "model", "h1", Some(b"m\n"), &[]);
     c.cell("hit_latency", "hardware", "nobody", Some(b"n\n"), &[]);
-    let receipt = c.reported();
-    let keys: Vec<Value> = members(at(&receipt, "cells"))
-        .iter()
-        .map(|(key, _)| parsed(&key.to_string()))
-        .collect();
+    let keys = keys(&c.reported());
     let field = |key: &Value, at: usize| items(key)[at].clone();
-    assert_eq!(field(&keys[0], 10), integer(3));
-    assert_eq!(field(&keys[1], 10), Value::Null);
-    assert_eq!(field(&keys[1], 7), word("model"));
-    assert_eq!(field(&keys[2], 3), word("undeclared"));
-    assert_eq!(field(&keys[0], 3), word("Graviton"));
-    assert_eq!(field(&keys[2], 10), integer(1));
+    assert_eq!(field(&keys[0], N_MAX), integer(3));
+    assert_eq!(field(&keys[1], N_MAX), Value::Null);
+    assert_eq!(field(&keys[1], EVIDENCE), word("model"));
+    assert_eq!(field(&keys[2], HOST_FAMILY), word("undeclared"));
+    assert_eq!(field(&keys[0], HOST_FAMILY), word("Graviton"));
+    assert_eq!(field(&keys[2], N_MAX), integer(1));
+}
+
+#[test]
+fn a_cell_header_holding_a_null_n_max_keeps_an_identity_apart_from_one_without_it() {
+    let mut c = campaign();
+    let first = c.hit(None, &[]);
+    let second = c.hit(None, &[("header", parsed(r#"{"n_max": null}"#))]);
+    assert_eq!(
+        at(at(&first, "samples"), "sha256"),
+        at(at(&second, "samples"), "sha256")
+    );
+    let receipt = c.reported();
+    let keys = keys(&receipt);
+    assert_eq!(keys.len(), 2);
+    assert_eq!(items(&keys[0])[N_MAX], integer(1));
+    assert_eq!(items(&keys[1])[N_MAX], Value::Null);
+    assert!(
+        !reasons(&receipt)
+            .iter()
+            .any(|r| r.ends_with("repeats a run identity"))
+    );
+}
+
+#[test]
+fn a_failed_read_under_a_digest_leaves_a_later_file_of_that_digest_to_be_decoded() {
+    let mut c = campaign();
+    let first = c.hit(None, &[]);
+    let cell = c.cell("request_tail", "hardware", "h1", None, &[]);
+    let absent = with(
+        &missing(&c, "samples"),
+        "sha256",
+        at(at(&cell, "samples"), "sha256").clone(),
+    );
+    object(&mut cells_mut(&mut c)[0]).insert("samples", absent.clone());
+    assert_eq!(at(at(&first, "samples"), "sha256"), at(&absent, "sha256"));
+    let parses = Cell::new(0);
+    let seams = Seams::default().pair(bound(&cell)).reader(counted(&parses));
+    let receipt = taken(c.report(log(), &supported(), seams));
+    assert_eq!(parses.get(), 1);
+    let found = entries(&receipt);
+    assert!(members(found[0]).get("summary").is_none());
+    let failed = reasons(found[0]);
+    assert_eq!(failed.len(), 3, "{failed:?}");
+    assert_eq!(failed[..2], UNBOUND);
+    let unreadable = format!(
+        "cell samples {} is unreadable: ",
+        quoted(at(&absent, "path"))
+    );
+    assert!(failed[2].starts_with(&unreadable), "{failed:?}");
+    assert!(members(found[1]).get("summary").is_some());
+    assert_eq!(reasons(found[1]), UNBOUND);
+}
+
+#[test]
+fn a_bound_run_whose_workload_is_no_text_ends_the_report_before_the_reader_runs() {
+    let mut c = campaign();
+    let cell = c.hit(None, &[]);
+    let (result, runs) = bound(&cell);
+    let mut numbered = Object::new();
+    for (digest, run) in runs.iter() {
+        numbered.insert(digest.clone(), with(run, "workload", integer(5)));
+    }
+    let parses = Cell::new(0);
+    let seams = Seams::default()
+        .pair((result.clone(), numbered))
+        .reader(counted(&parses));
+    match c.report(log(), &supported(), seams) {
+        Err(fault) if fault.kind() == Kind::Fault => {
+            assert_eq!(
+                fault.sentence().to_string(),
+                "the bound run's workload 5 is no text"
+            );
+        }
+        other => panic!("a fault, not {other:?}"),
+    }
+    assert_eq!(parses.get(), 0);
+    let seams = Seams::default()
+        .pair((result, runs))
+        .reader(counted(&parses));
+    let receipt = taken(c.report(log(), &supported(), seams));
+    assert_eq!(parses.get(), 1);
+    assert!(members(only(&receipt)).get("summary").is_some());
 }
 
 #[test]
@@ -2306,11 +2727,7 @@ fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demo
         let receipt = taken(c.report(&log, &supported(), seams));
         let h = at(&receipt, "hit_gate");
         assert_eq!(verdict(h), "inconclusive", "{verdict_of_gate}");
-        holds(
-            &reasons(h),
-            "the campaign's header or controls are unestablished, so the hit gate's verdict \
-             decides nothing",
-        );
+        assert_eq!(reasons(h), [FAULTED], "{verdict_of_gate}");
         let comparison = at(&receipt, "comparison");
         let ticket = at(comparison, "ticket");
         assert_eq!(at(at(ticket, "members"), "hit_latency"), &word(member));
@@ -2324,4 +2741,242 @@ fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demo
             &word(crate::measurement_frame::DECLARED)
         );
     }
+}
+
+#[test]
+fn the_receipts_reasons_stand_in_the_order_of_their_groups() {
+    let (document, records, log) = filled();
+    let mut c = Campaign::new(&records);
+    c.fields()
+        .insert("campaign", word("measure-0000000000000000"));
+    let header = header_mut(&mut c);
+    header.insert("locality", integer(5));
+    header.insert("iops", word("x"));
+    header.insert("e_max", integer(999));
+    header.insert("rate", integer(2000));
+    c.hit(None, &[]);
+    let first = c.hit(None, &[]);
+    let passing = || {
+        (
+            parsed(r#"{"verdict": "pass", "reasons": []}"#),
+            Object::new(),
+        )
+    };
+    let seams = Seams::default().holding(&records).pair(passing());
+    let receipt = taken(c.report(&log, &document, seams));
+    let derived = id_of(&records, NO_PATCH);
+    let identity = key_of(&derived, "hit_latency", "idle", &first, integer(1));
+    assert_eq!(
+        members(at(&receipt, "cells"))
+            .iter()
+            .map(|(key, _)| key.to_string())
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&identity)
+    );
+    let envelope = at(records.get(RecordKind::Frame).document(), "envelope");
+    let e_max = format!(
+        "header e_max is not the envelope's {}",
+        json::line(at(envelope, "e_max"))
+    );
+    let rate = "header rate 2000 is not the qualification's offered rate 1000";
+    let controlled = [
+        AA_UNREACHED.to_string(),
+        reporting("always-miss", "retention-fails"),
+        reporting("leaked-capacity", "plateau-fails"),
+        reporting("foreground-hog", "hit-gate-fails"),
+        reporting("advertised-rate", "uncredited"),
+        DRIFT_UNREACHED.to_string(),
+    ];
+    let repeated = format!("cell {identity} repeats a run identity");
+    let wrong_id =
+        format!("the campaign id is not {derived}, the one its records and revision derive");
+    let mut expected = vec![
+        wrong_id.clone(),
+        "header locality 5 is off its type".to_string(),
+        "header iops 'x' is off its type".to_string(),
+        e_max.clone(),
+        rate.to_string(),
+    ];
+    expected.extend(controlled.iter().cloned());
+    expected.push(repeated.clone());
+    assert_eq!(reasons(&receipt), expected);
+    assert_eq!(gate_reasons(&receipt), [UNESTABLISHED]);
+    let mut unheld = held(&records);
+    for kind in ["statistics", "policy"] {
+        unheld.remove(&Text::from(format!("{RECORDS_PATH}/{kind}.json")));
+    }
+    let seams = Seams::default()
+        .held(move |_, _, path: &Text| Ok(unheld.get(path).cloned()))
+        .pair(passing());
+    let receipt = taken(c.report(&log, &document, seams));
+    let unregistered = |kind: RecordKind| {
+        format!(
+            "commit {COMMIT} does not hold {} version {}, so nothing shows it preceded the runs",
+            kind.name(),
+            json::line(at(records.get(kind).document(), "version"))
+        )
+    };
+    let mut expected = vec![
+        unregistered(RecordKind::Statistics),
+        unregistered(RecordKind::Policy),
+        wrong_id,
+        "header locality 5 is off its type".to_string(),
+        "header iops 'x' is off its type".to_string(),
+        e_max.clone(),
+        rate.to_string(),
+    ];
+    expected.extend(controlled.iter().cloned());
+    expected.push(repeated.clone());
+    assert_eq!(reasons(&receipt), expected);
+    assert_eq!(gate_reasons(&receipt), [UNESTABLISHED]);
+    c.fields().insert("campaign", Value::String(derived));
+    let header = header_mut(&mut c);
+    let locality = header.remove("locality").expect("a locality");
+    header.insert("locality", locality);
+    let seams = Seams::default().holding(&records).pair(passing());
+    let receipt = taken(c.report(&log, &document, seams));
+    let mut expected = vec![
+        "header iops 'x' is off its type".to_string(),
+        "header locality 5 is off its type".to_string(),
+        e_max,
+        rate.to_string(),
+    ];
+    expected.extend(controlled);
+    expected.push(repeated);
+    assert_eq!(reasons(&receipt), expected);
+    assert_eq!(gate_reasons(&receipt), [FAULTED]);
+}
+
+#[test]
+fn a_campaign_without_hosts_cells_or_controls_reads_each_default() {
+    let mut c = campaign();
+    for key in ["hosts", "cells", "controls"] {
+        c.fields().remove(key);
+    }
+    let receipt = c.reported();
+    assert_eq!(at(&receipt, "hosts"), &Value::Object(Object::new()));
+    assert_eq!(at(&receipt, "cells"), &Value::Object(Object::new()));
+    assert_eq!(
+        reasons(&receipt),
+        [
+            AA_UNREACHED,
+            "control always-miss is unrun",
+            "control leaked-capacity is unrun",
+            "control foreground-hog is unrun",
+            "control advertised-rate is unrun",
+            DRIFT_UNREACHED,
+        ]
+    );
+    let mut c = campaign();
+    c.hit(None, &[("header", parsed(r#"{"rate": 2000}"#))]);
+    c.cell("origin_demand", "hardware", "h1", None, &[]);
+    object(cells_mut(&mut c).last_mut().expect("a cell")).remove("samples");
+    let receipt = c.reported();
+    let keys = keys(&receipt);
+    assert_eq!(items(&keys[0])[N_MAX], integer(1));
+    assert_eq!(items(&keys[1])[FIELD], word("origin_demand"));
+    assert_eq!(items(&keys[1])[SAMPLES], Value::Null);
+}
+
+#[test]
+fn the_sizing_hand_off_lists_the_sizing_fields_cells_in_the_campaigns_order() {
+    let mut c = campaign();
+    let mut listed = Vec::new();
+    for (field, stratum) in [
+        ("store_requests", "idle"),
+        ("hit_latency", "idle"),
+        ("checkpoint_units", "idle"),
+        ("store_requests", "publish"),
+    ] {
+        let cell = c.cell(field, "hardware", "h1", None, &[("stratum", word(stratum))]);
+        listed.push(key_of(
+            &id_of(records(), NO_PATCH),
+            field,
+            stratum,
+            &cell,
+            integer(1),
+        ));
+    }
+    let receipt = c.reported();
+    assert_eq!(members(at(&receipt, "cells")).len(), 4);
+    let sized = strings(at(at(&receipt, "sizing"), "cells"));
+    assert_eq!(
+        sized,
+        [listed[0].clone(), listed[2].clone(), listed[3].clone()]
+    );
+    for key in &sized {
+        assert!(members(at(&receipt, "cells")).get(key).is_some(), "{key}");
+    }
+}
+
+#[test]
+fn a_second_path_under_a_kept_digest_is_checked_before_the_kept_summary() {
+    for (bytes, summarized) in [(latencies(701, 4000), false), (latencies(700, 4000), true)] {
+        let mut c = campaign();
+        let cell = c.hit(None, &[]);
+        c.cell("request_tail", "hardware", "h1", None, &[]);
+        let other = c.file("other", &bytes);
+        let reference = with(&other, "sha256", at(at(&cell, "samples"), "sha256").clone());
+        object(&mut cells_mut(&mut c)[1]).insert("samples", reference.clone());
+        let parses = Cell::new(0);
+        let counting = counted(&parses);
+        let seams = Seams::default().pair(bound(&cell)).reader(counting);
+        let receipt = taken(c.report(log(), &supported(), seams));
+        assert_eq!(parses.get(), 1, "{summarized}");
+        let found = entries(&receipt);
+        assert!(members(found[0]).get("summary").is_some());
+        assert_eq!(reasons(found[0]), UNBOUND);
+        assert_eq!(
+            members(found[1]).get("summary").is_some(),
+            summarized,
+            "{summarized}"
+        );
+        let mut expected: Vec<String> = UNBOUND.map(String::from).to_vec();
+        if !summarized {
+            expected.push(format!(
+                "cell samples {} is not the file its SHA-256 names",
+                quoted(at(&reference, "path"))
+            ));
+        }
+        assert_eq!(reasons(found[1]), expected, "{summarized}");
+    }
+}
+
+#[test]
+fn an_unreadable_control_evidence_or_samples_file_is_named_ahead_of_the_systems_text() {
+    let mut c = campaign();
+    let evidence = missing(&c, "always-miss");
+    let controls = object(c.fields().get_mut("controls").expect("controls"));
+    object(controls.get_mut("always-miss").expect("always-miss"))
+        .insert("evidence", evidence.clone());
+    let cell = c.hit(None, &[]);
+    let samples = missing(&c, "samples");
+    object(cells_mut(&mut c).last_mut().expect("a cell")).insert("samples", samples.clone());
+    let cell = with(&cell, "samples", samples.clone());
+    let parses = Cell::new(0);
+    let counting = counted(&parses);
+    let seams = Seams::default().pair(bound(&cell)).reader(counting);
+    let receipt = taken(c.report(log(), &supported(), seams));
+    assert_eq!(parses.get(), 0);
+    let control = format!(
+        "control always-miss evidence {} is unreadable: ",
+        quoted(at(&evidence, "path"))
+    );
+    for found in [
+        reasons(&receipt),
+        strings(at(at(&receipt, "ranking"), "withheld")),
+    ] {
+        assert_eq!(found.len(), 6, "{found:?}");
+        assert!(found[1].starts_with(&control), "{found:?}");
+        assert_eq!(found[2], reporting("leaked-capacity", "plateau-fails"));
+    }
+    let entry = reasons(only(&receipt));
+    assert_eq!(entry.len(), 3, "{entry:?}");
+    assert_eq!(entry[..2], UNBOUND);
+    let unreadable = format!(
+        "cell samples {} is unreadable: ",
+        quoted(at(&samples, "path"))
+    );
+    assert!(entry[2].starts_with(&unreadable), "{entry:?}");
+    assert!(members(only(&receipt)).get("summary").is_none());
 }

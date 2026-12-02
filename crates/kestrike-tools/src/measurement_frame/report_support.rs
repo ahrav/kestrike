@@ -51,13 +51,7 @@ pub(crate) const UNBOUND: [&str; 2] = [
 
 pub(super) use super::frame_support::integer;
 pub(super) use super::vocabulary::string as word;
-pub(crate) use crate::hit_gate::run_support::at_mut;
-
-pub(crate) fn at<'v>(value: &'v Value, key: &str) -> &'v Value {
-    members(value)
-        .get(key)
-        .unwrap_or_else(|| panic!("{key} stands in {value:?}"))
-}
+pub(crate) use crate::hit_gate::run_support::{at, at_mut};
 
 /// `held` maps each record path to the bytes its pin names: the committed file's for a record
 /// whose SHA-256 matches the committed record's, else [`json::dump`] of the document, whose
