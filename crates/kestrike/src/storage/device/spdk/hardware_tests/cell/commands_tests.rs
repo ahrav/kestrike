@@ -609,6 +609,24 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     );
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
+    let alias = run.join(format!("cell-guard-{}", std::process::id()));
+    match std::os::unix::fs::symlink(root, &alias) {
+        Ok(()) => {
+            let unlinked = Unlinked(alias.clone());
+            refused(
+                &alias.join("state"),
+                (0, &host),
+                "outside /run",
+                "a state path spelled under /run through a link to a private directory outside it",
+            );
+            drop(unlinked);
+        }
+        Err(error) => eprintln!(
+            "skipped: a state path spelled under /run through a link, for {} takes no link: {:?}",
+            run.display(),
+            error.kind()
+        ),
+    }
     match super::binding::private_state_dir(&run, euid()) {
         Ok(()) => {
             refused(&run, (0, &host), "outside /run", "a place under /run");
@@ -640,6 +658,14 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     assert_eq!(exits, reached, "each command passes its guard and acts");
     assert_eq!(runs[0].2.units, 2, "start lists the units");
     assert_eq!(tree(root), before, "the guard writes nothing");
+}
+
+struct Unlinked(std::path::PathBuf);
+
+impl Drop for Unlinked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 const NOT_ROOT_WHY: &str = "the command runs as root";
