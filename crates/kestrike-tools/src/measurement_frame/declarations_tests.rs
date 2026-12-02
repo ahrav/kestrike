@@ -1,14 +1,18 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{PROGRAM, admitted, located, physical, python_declarations};
+use super::{
+    PROGRAM, admitted, located, physical, placed, python_declarations, runnable, searched,
+};
 use crate::environ::{Environ, first_of_each, remove, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
@@ -55,6 +59,16 @@ fn recording(ran: &Path) -> String {
         "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
         quoted(ran)
     )
+}
+
+fn started_by(ran: &Path) -> Text {
+    let path = fs::read(ran).expect("the stand-in wrote its path");
+    fs::remove_file(ran).expect("the record is removed");
+    Text::from_os(&OsString::from_vec(path))
+}
+
+fn shown(path: &Path) -> Text {
+    Text::from_os(path.as_os_str())
 }
 
 /// A relative spelling of the absolute `path` from the directory the test process runs in.
@@ -166,6 +180,14 @@ fn a_reply_whose_body_breaks_its_form_is_a_fault() {
             "declared\\ndef a\\302\\200b\\n",
             "replied the row 'def a\\x80b', which names no def or class".to_owned(),
         ),
+        (
+            "declared\\ndef a\\302\\240b\\n",
+            "replied the row 'def a\\xa0b', which names no def or class".to_owned(),
+        ),
+        (
+            "declared\\ndef a\\342\\200\\250b\\n",
+            "replied the row 'def a\\u2028b', which names no def or class".to_owned(),
+        ),
     ] {
         let (_scratch, python, sources) = standing(&format!(
             "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf '{reply}'\n"
@@ -230,7 +252,8 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
     );
     fs::create_dir(folder.join("python3")).expect("a directory takes the name");
     fs::write(plain.join("python3"), "#!/bin/sh\nexit 9\n").expect("a plain file is written");
-    script(&broken.join("python3"), "#!/absent/interpreter\n");
+    let unmade = scratch.0.join("unmade/interpreter");
+    script(&broken.join("python3"), &format!("#!{}\n", quoted(&unmade)));
     let ran = scratch.0.join("ran");
     script(
         &held.join("python3"),
@@ -261,6 +284,10 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
         located(&on(&[Path::new("relative"), &held])),
         Ok(build.join("relative/python3"))
     );
+    assert!(
+        !unmade.exists(),
+        "the case leaves the interpreter of the broken stand-in unmade"
+    );
     let sources = on(&[&broken, &held]);
     assert_eq!(located(&sources), Ok(broken.join("python3")));
     assert_eq!(
@@ -274,12 +301,14 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
 }
 
 #[test]
-fn a_relative_build_directory_is_a_fault_where_a_path_entry_would_stand_under_it() {
+fn a_relative_build_directory_starts_the_stand_in_by_its_absolute_path() {
     let scratch = Scratch::new("declarations");
     let bin = scratch.0.join("bin");
     fs::create_dir(&bin).expect("the directory of the stand-in is made");
     let ran = scratch.0.join("ran");
-    script(&bin.join("python3"), &recording(&ran));
+    for directory in [&bin, &scratch.0] {
+        script(&directory.join("python3"), &recording(&ran));
+    }
     let relative = climbing(&scratch.0);
     assert!(
         relative.is_relative() && relative.join("bin/python3").is_file(),
@@ -291,38 +320,127 @@ fn a_relative_build_directory_is_a_fault_where_a_path_entry_would_stand_under_it
         set(&mut given, "PATH", listed(entries));
         Sources::new(scratch.0.clone(), build.to_path_buf(), given)
     };
-    let sentence = "`python3` did not run: the build directory is relative, and a relative or empty entry of the PATH in the environment is taken under it";
-    let relatives: [&[&Path]; 3] = [
-        &[Path::new("bin")],
-        &[Path::new("")],
-        &[&bin, Path::new("bin")],
+    let absent = scratch.0.join("absent");
+    let rows: [(&[&Path], &Path); 5] = [
+        (&[Path::new("bin")], &bin),
+        (&[Path::new("")], &scratch.0),
+        (&[Path::new("absent"), Path::new("")], &scratch.0),
+        (&[&absent, Path::new("bin")], &bin),
+        (&[&bin, Path::new("")], &bin),
     ];
-    for entries in relatives {
-        let sources = on(&relative, entries);
-        assert_eq!(
-            fault(python_declarations(&sources, "x = 1\n")),
-            sentence,
-            "the entries {entries:?}"
-        );
-        assert!(
-            !ran.exists(),
-            "the entries {entries:?}: no stand-in started"
-        );
+    for build in [relative.as_path(), scratch.0.as_path()] {
+        for (entries, directory) in rows {
+            let sources = on(build, entries);
+            let expected = directory.join("python3");
+            let row = format!("{} with the entries {entries:?}", build.display());
+            assert_eq!(located(&sources), Ok(expected.clone()), "{row}");
+            assert_eq!(
+                python_declarations(&sources, "x = 1\n"),
+                Ok(BTreeSet::new()),
+                "{row}"
+            );
+            assert_eq!(started_by(&ran), shown(&expected), "{row}");
+        }
     }
-    for (build, entry) in [(scratch.0.as_path(), Path::new("bin")), (&relative, &bin)] {
+}
+
+#[test]
+fn a_path_without_a_parent_part_is_made_absolute_with_no_file_system_lookup() {
+    let here = std::env::current_dir().expect("the test process has a directory");
+    assert_eq!(
+        placed(Path::new("unmade/bin/python3")),
+        Ok(here.join("unmade/bin/python3"))
+    );
+    assert_eq!(
+        placed(Path::new("/unmade/./bin//python3")),
+        Ok(PathBuf::from("/unmade/bin/python3"))
+    );
+}
+
+#[test]
+fn a_bare_command_in_a_linked_directory_starts_by_the_link_s_own_spelling() {
+    let scratch = Scratch::new("declarations");
+    for made in ["real/bin", "venv"] {
+        fs::create_dir_all(scratch.0.join(made)).expect("a directory of the case is made");
+    }
+    let ran = scratch.0.join("ran");
+    script(&scratch.0.join("real/bin/python3"), &recording(&ran));
+    let linked = scratch.0.join("venv/bin");
+    symlink(scratch.0.join("real/bin"), &linked).expect("the directory's link is made");
+    let on = |entry: &Path| {
+        let mut given = environ();
+        set(&mut given, "PATH", listed(&[entry]));
+        Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+    };
+    let sources = on(&linked);
+    assert_eq!(located(&sources), Ok(linked.join("python3")));
+    assert_eq!(
+        python_declarations(&sources, "x = 1\n"),
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(
+        started_by(&ran),
+        shown(&linked.join("python3")),
+        "the child starts by the link, where the interpreter looks for its environment"
+    );
+    let climbing = on(&scratch.0.join("venv/../venv/bin"));
+    assert_eq!(
+        located(&climbing),
+        Ok(scratch.0.join("real/bin/python3")),
+        "the same directory spelled with a parent part is resolved"
+    );
+}
+
+#[test]
+fn a_command_with_a_slash_starts_by_an_absolute_path_without_a_parent_part() {
+    let scratch = Scratch::new("declarations");
+    let real = scratch.0.join("real");
+    for made in ["real/build", "real/bin", "bin"] {
+        fs::create_dir_all(scratch.0.join(made)).expect("a directory of the case is made");
+    }
+    let ran = scratch.0.join("ran");
+    script(&real.join("bin/python3"), &recording(&ran));
+    script(&scratch.0.join("bin/python3"), "#!/bin/sh\nexit 9\n");
+    let link = scratch.0.join("link");
+    symlink(real.join("build"), &link).expect("the build directory's link is made");
+    let on = |build: &Path, python: &Path| {
+        Sources::new(scratch.0.clone(), build.to_path_buf(), environ())
+            .with_python(python.as_os_str().to_owned())
+    };
+    let physical = real.join("bin/python3");
+    for (build, python) in [
+        (scratch.0.as_path(), link.join("../bin/python3")),
+        (link.as_path(), PathBuf::from("../bin/python3")),
+        (real.as_path(), PathBuf::from("bin/python3")),
+        (real.as_path(), PathBuf::from("./bin/python3")),
+    ] {
+        let sources = on(build, &python);
+        let row = format!("{} in {}", python.display(), build.display());
+        assert_eq!(located(&sources), Ok(physical.clone()), "{row}");
         assert_eq!(
-            python_declarations(&on(build, &[entry]), "x = 1\n"),
+            python_declarations(&sources, "x = 1\n"),
             Ok(BTreeSet::new()),
-            "{} with {}",
-            build.display(),
-            entry.display()
+            "{row}"
         );
-        assert_eq!(
-            fs::read(&ran).expect("the stand-in wrote its path"),
-            bin.join("python3").as_os_str().as_bytes()
-        );
-        fs::remove_file(&ran).expect("the marker is removed");
+        assert_eq!(started_by(&ran), shown(&physical), "{row}");
     }
+    let ending = on(&real, Path::new("bin/.."));
+    assert_eq!(
+        fault(python_declarations(&ending, "x = 1\n")),
+        format!(
+            "`bin/..` did not run: the path {} ends in `..` and names no file",
+            shown(&real.join("bin/..")).repr()
+        )
+    );
+    let gone = scratch.0.join("absent/../python3");
+    assert_eq!(
+        fault(python_declarations(&on(&real, &gone), "x = 1\n")),
+        format!(
+            "{} did not run: the directory {} of the file to start does not resolve: No such file or directory (os error 2)",
+            named(&gone),
+            shown(&scratch.0.join("absent/..")).repr()
+        )
+    );
 }
 
 #[test]
@@ -357,7 +475,7 @@ fn a_bare_command_found_through_a_link_starts_by_the_physical_path_of_its_direct
     assert_eq!(
         physical(&absent, "python3".as_ref()).map_err(|sentence| sentence.to_string()),
         Err(format!(
-            "the directory {} of the file found on the PATH does not resolve: No such file or directory (os error 2)",
+            "the directory {} of the file to start does not resolve: No such file or directory (os error 2)",
             Text::from_os(absent.as_os_str()).repr()
         ))
     );
@@ -380,6 +498,161 @@ fn a_probe_the_host_refuses_leaves_the_file_the_candidate_and_a_denial_or_a_fail
     ] {
         assert!(!probed(errno), "{name} skips the file");
     }
+}
+
+fn refusal(errno: i32) -> io::Error {
+    io::Error::from_raw_os_error(errno)
+}
+
+fn taken(status: io::Result<fs::Metadata>, probe: Option<i32>) -> (bool, bool) {
+    let asked = Cell::new(false);
+    let taken = runnable(status, || {
+        asked.set(true);
+        probe.map_or(Ok(()), |errno| Err(refusal(errno)))
+    });
+    (taken, asked.get())
+}
+
+const PROBES: [Option<i32>; 6] = [
+    None,
+    Some(libc::ENOSYS),
+    Some(libc::EPERM),
+    Some(libc::EIO),
+    Some(libc::EACCES),
+    Some(libc::ENOENT),
+];
+
+#[test]
+fn a_candidate_is_taken_by_its_status_and_its_probe() {
+    let scratch = Scratch::new("declarations");
+    let file = |mode: u32| {
+        let path = scratch.0.join(format!("mode-{mode:o}"));
+        fs::write(&path, "").expect("the file is written");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        path
+    };
+    let passes = |probe: Option<i32>| !matches!(probe, Some(libc::EACCES | libc::ENOENT));
+    for mode in [0o755, 0o700, 0o010, 0o001] {
+        let path = file(mode);
+        for probe in PROBES {
+            assert_eq!(
+                taken(path.metadata(), probe),
+                (passes(probe), true),
+                "a regular file of mode {mode:o} under the probe {probe:?}"
+            );
+        }
+    }
+    let plain = file(0o644);
+    for probe in PROBES {
+        assert_eq!(
+            taken(plain.metadata(), probe),
+            (false, false),
+            "a regular file with no execute bit under the probe {probe:?}"
+        );
+        assert_eq!(
+            taken(scratch.0.metadata(), probe),
+            (false, false),
+            "a directory under the probe {probe:?}"
+        );
+        for absent in [libc::ENOENT, libc::ENOTDIR, libc::ELOOP, libc::ENAMETOOLONG] {
+            assert_eq!(
+                taken(Err(refusal(absent)), probe),
+                (false, false),
+                "a status lookup that fails with {absent} under the probe {probe:?}"
+            );
+        }
+        assert_eq!(
+            taken(scratch.0.join("a\0b").metadata(), probe),
+            (false, false),
+            "a path with a NUL byte under the probe {probe:?}"
+        );
+        for unread in [libc::EACCES, libc::EPERM, libc::EIO] {
+            assert_eq!(
+                taken(Err(refusal(unread)), probe),
+                (passes(probe), true),
+                "a status that cannot be read for {unread} under the probe {probe:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn under_a_refused_probe_a_file_that_cannot_run_is_passed_and_the_stand_in_behind_it_starts() {
+    let scratch = Scratch::new("declarations");
+    let made = |name: &str| {
+        let made = scratch.0.join(name);
+        fs::create_dir(&made).expect("a directory of the case is made");
+        made
+    };
+    let (folder, plain, held) = (made("folder"), made("plain"), made("held"));
+    fs::create_dir(folder.join("python3")).expect("a directory takes the name");
+    fs::write(plain.join("python3"), "#!/bin/sh\nexit 9\n").expect("a plain file is written");
+    let ran = scratch.0.join("ran");
+    script(&held.join("python3"), &recording(&ran));
+    let on = |entries: &[&Path]| {
+        let mut given = environ();
+        set(&mut given, "PATH", listed(entries));
+        Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+    };
+    let none = Err(Text::from(
+        "no directory of the PATH in the environment holds an executable file of that name",
+    ));
+    for errno in [libc::ENOSYS, libc::EPERM] {
+        let refused = |_: &Path| Err(refusal(errno));
+        let found = searched(&on(&[&folder, &plain, &held]), refused);
+        assert_eq!(found, Ok(held.join("python3")), "the probe answers {errno}");
+        let started = Sources::new(scratch.0.clone(), scratch.0.clone(), environ())
+            .with_python(found.expect("the lookup found a path").into());
+        assert_eq!(
+            python_declarations(&started, "x = 1\n"),
+            Ok(BTreeSet::new())
+        );
+        assert_eq!(started_by(&ran), shown(&held.join("python3")));
+        assert_eq!(searched(&on(&[&folder, &plain]), refused), none);
+    }
+    let denied = |_: &Path| Err(refusal(libc::EACCES));
+    assert_eq!(
+        searched(&on(&[&folder, &plain, &held]), denied),
+        none,
+        "the kernel's own denial skips the stand-in"
+    );
+}
+
+/// A native executable receives the caller's `argv[0]` unchanged. For a script, the kernel passes
+/// the script's path after the interpreter name and any shebang argument. `/usr/bin/cat` rejects
+/// `-I` and quotes its `argv[0]` in the `--help` hint on stderr.
+#[test]
+fn the_child_receives_the_path_the_lookup_found_as_its_first_argument() {
+    let cat = Path::new("/usr/bin/cat");
+    assert!(
+        cat.is_file(),
+        "this case links /usr/bin/cat as its stand-in"
+    );
+    let scratch = Scratch::new("declarations");
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the directory of the stand-in is made");
+    let python = bin.join("python3");
+    symlink(cat, &python).expect("the stand-in is a link to a program");
+    let mut given = environ();
+    set(&mut given, "PATH", listed(&[&bin]));
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    let sentence = fault(python_declarations(&sources, "x = 1\n"));
+    let by_path = format!("'{} --help'", python.display());
+    assert!(
+        sentence.starts_with("`python3` exited 1: ") && sentence.contains(&by_path),
+        "{sentence}"
+    );
+    let bare = Command::new(&python)
+        .arg0("python3")
+        .arg("-I")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the stand-in starts");
+    let bare = String::from_utf8_lossy(&bare.stderr).into_owned();
+    assert!(
+        bare.contains("'python3 --help'") && !bare.contains(&by_path),
+        "the stand-in names itself by the bare name it is given: {bare}"
+    );
 }
 
 #[test]
@@ -421,6 +694,8 @@ fn a_launcher_variable_in_the_environment_stops_the_start() {
         assert!(ran.is_file(), "{name} set empty: the stand-in started");
         fs::remove_file(&ran).expect("the marker is removed");
     }
+    assert_eq!(start(None), Ok(BTreeSet::new()));
+    assert!(ran.is_file(), "both absent: the stand-in started");
 }
 
 #[test]
@@ -487,10 +762,11 @@ fn state(pid: u32) -> Option<char> {
 }
 
 /// The kernel lists a running child and an unwaited zombie alike among the children of the thread
-/// that started it, and drops it from the list at its wait.
+/// that started it, and drops it from the list at its wait. The list is the file
+/// `/proc/thread-self/children`, which a kernel built with `CONFIG_PROC_CHILDREN` provides.
 fn children() -> BTreeSet<u32> {
     fs::read_to_string("/proc/thread-self/children")
-        .expect("the children of the thread are listed")
+        .expect("this case needs /proc/thread-self/children (CONFIG_PROC_CHILDREN)")
         .split_whitespace()
         .map(|pid| pid.parse().expect("a child's process id is a number"))
         .collect()

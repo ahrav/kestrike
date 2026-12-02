@@ -6,15 +6,18 @@
 //! [`REPOSITORY_VARIABLES`] names the variables that redirect Git to another repository.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fmt;
+use std::fs::Metadata;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use crate::environ::{Environ, first_of_each, remove, set};
+use crate::ownership::execute_access;
 use crate::text::{Text, strip_str};
 
 /// The variables that point Git at another repository, work tree, index or object store than the one the
@@ -178,10 +181,11 @@ fn prepared(
 
 /// `resolved` selects the path of the start attempt for `program` along `path`. A candidate is an entry
 /// of `path` joined with `program`; an empty entry names `here` and a relative one a directory under it,
-/// and with `here` unknown such a candidate stays relative. `resolved` selects the first file this
-/// process may execute. Otherwise it selects the first denied candidate: an entry of another kind, a
-/// file without execute permission, or a path whose directory denies the lookup. Otherwise it selects
-/// the first candidate. If the start attempt at the selected path fails, the system reports the error.
+/// and with `here` unknown such a candidate stays relative. `resolved` selects the first candidate
+/// that `executable` accepts. Otherwise it selects the first denied candidate: an entry of another
+/// kind, a file that `executable` rejects, or a path whose directory denies the lookup. Otherwise it
+/// selects the first candidate. If the start attempt at the selected path fails, the system reports
+/// the error.
 fn resolved(program: &OsStr, path: &OsStr, here: Option<&Path>) -> PathBuf {
     let mut denied = None;
     let mut first = None;
@@ -193,7 +197,7 @@ fn resolved(program: &OsStr, path: &OsStr, here: Option<&Path>) -> PathBuf {
         };
         let candidate = from.join(program);
         match std::fs::metadata(&candidate) {
-            Ok(status) if status.is_file() && executable(&candidate) => return candidate,
+            Ok(status) if executable(&status, || execute_access(&candidate)) => return candidate,
             Ok(_) => {
                 denied.get_or_insert_with(|| candidate.clone());
             }
@@ -209,15 +213,19 @@ fn resolved(program: &OsStr, path: &OsStr, here: Option<&Path>) -> PathBuf {
         .expect("a path splits into at least one entry")
 }
 
-/// `executable` holds if this process may execute the file at `path` by its effective user and groups,
-/// which the kernel checks at the start.
-fn executable(path: &Path) -> bool {
-    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes its other
-    // three arguments by value.
-    unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+/// `executable` accepts a regular file when `probe` reports that this process may execute it by its
+/// effective user and groups. A kernel or a sandbox without the probe's call answers `ENOSYS` or
+/// `EPERM`, which says nothing of the file, and `executable` then accepts a regular file whose mode
+/// holds an execute bit.
+fn executable(status: &Metadata, probe: impl FnOnce() -> io::Result<()>) -> bool {
+    status.is_file()
+        && match probe() {
+            Ok(()) => true,
+            Err(error) => {
+                matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EPERM))
+                    && status.permissions().mode() & 0o111 != 0
+            }
+        }
 }
 
 /// `git_command` prepares Git to start in `environ` with `GIT_NO_REPLACE_OBJECTS=1`.

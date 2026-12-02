@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
@@ -10,7 +10,7 @@ use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::tracked_tree::{
-    commit, environ, git, refused, repository, sources, starts,
+    commit, environ, git, isolated, refused, repository, repository_in, sources, started, starts,
 };
 use crate::paths::tests::Scratch;
 
@@ -269,24 +269,39 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
     let second = commit(root, "Hold a second tree");
     git(root, &["replace", &second, &first]);
     let raw = |replacing: bool| {
-        let mut command = crate::git::command(&environ(), "git");
-        command.arg("-C").arg(root);
+        let mut command = started(root, &environ());
         if !replacing {
             command.env("GIT_NO_REPLACE_OBJECTS", "1");
         }
-        command
+        let read = command
             .args(["cat-file", "-p", "HEAD"])
             .output()
-            .expect("git starts")
-            .stdout
+            .expect("git starts");
+        assert!(
+            read.status.success(),
+            "git cat-file: {}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        String::from_utf8(read.stdout).expect("a commit of the case is UTF-8")
     };
-    assert_ne!(raw(true), raw(false), "the replace ref stands in for HEAD");
-    let listing = crate::git::command(&environ(), "git")
-        .arg("-C")
-        .arg(root)
+    let (replaced, stored) = (raw(true), raw(false));
+    assert!(
+        replaced.ends_with("\n\nHold the first tree\n"),
+        "the replace ref stands in for HEAD: {replaced}"
+    );
+    assert!(
+        stored.ends_with("\n\nHold a second tree\n"),
+        "the stored commit is read where no replace ref counts: {stored}"
+    );
+    let listing = started(root, &environ())
         .args(["--no-optional-locks", "ls-files", "-z"])
         .output()
         .expect("git starts");
+    assert!(
+        listing.status.success(),
+        "git ls-files: {}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
     assert_eq!(listing.stdout, b"kept.rs\0other.rs\0");
     let listed = tracked(&mut sources(root)).expect("the checkout is listed");
     assert_eq!(
@@ -294,6 +309,48 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
         BTreeSet::from([Text::from("kept.rs"), Text::from("other.rs")])
     );
     assert_eq!(listed.len(), 1);
+}
+
+/// Git runs the hook `post-index-change` of its hooks path when `git add` writes the index.
+#[test]
+fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
+    let outside = Scratch::new("hooked");
+    let (hooks, log) = (outside.0.join("hooks"), outside.0.join("ran.log"));
+    fs::create_dir(&hooks).expect("the hooks directory is made");
+    let shown = log.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
+    script(
+        &hooks.join("post-index-change"),
+        &format!("#!/bin/sh\necho ran >> '{shown}'\n"),
+    );
+    let mut inherited: Environ = std::env::vars_os().collect();
+    for (name, value) in [
+        ("GIT_CONFIG_COUNT", OsString::from("1")),
+        ("GIT_CONFIG_KEY_0", OsString::from("core.hooksPath")),
+        ("GIT_CONFIG_VALUE_0", hooks.clone().into_os_string()),
+    ] {
+        crate::environ::set(&mut inherited, name, value);
+    }
+    let files: [(&str, &[u8]); 1] = [("kept.rs", b"one\n")];
+    let planted = repository_in("hooked-tree", &files, &isolated(inherited.clone()));
+    let listed = tracked(&mut sources(&planted.0)).expect("the checkout is listed");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("kept.rs")]));
+    assert_eq!(
+        starts(&log),
+        Vec::<String>::new(),
+        "the isolated environment names no hooks path"
+    );
+    let mut kept = inherited;
+    for name in crate::git::REPOSITORY_VARIABLES {
+        crate::environ::remove(&mut kept, name);
+    }
+    crate::environ::set(&mut kept, "GIT_CONFIG_GLOBAL", "/dev/null".into());
+    crate::environ::set(&mut kept, "GIT_CONFIG_NOSYSTEM", "1".into());
+    let _control = repository_in("hooked-control", &files, &kept);
+    assert!(
+        !starts(&log).is_empty(),
+        "the hook runs where the environment keeps the inherited configuration variables"
+    );
 }
 
 #[test]
