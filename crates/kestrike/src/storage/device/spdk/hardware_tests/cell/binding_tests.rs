@@ -273,6 +273,286 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
 }
 
+const ADAPTER: &str = "adapter";
+const ATTACH: &str = "attach";
+const FORWARD: &str = "forward";
+
+/// The replacements that turn `binding.rs` into `binding_start.rs`, in the files' order: the word of the difference, the head form's text and the start form's. `adapter` is the start commit's `bind` module seen through the file, `attach` the driver's attach, and `forward` the capped driver's single-reach forward with its case. Each head text holds whole lines and at least one.
+const REPLACEMENTS: [(&str, &str, &str); 25] = [
+    (
+        ADAPTER,
+        "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
+        "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name the volume by its serial in each resolution and bind request.\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Mappings, MappingsError,\n",
+            "    NvmeBinding, SysfsKernel, VfioPosture, WcManifest,\n",
+        ),
+        concat!(
+            "    self, BindError, BindRequest, Controller, Mappings, MappingsError, NvmeBinding, SysfsKernel,\n",
+            "    VfioPosture, WcManifest, serial_of,\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        "pub(crate) struct Recorded(NvmeBinding);\n",
+        concat!(
+            "pub(crate) struct Recorded {\n",
+            "    nvme: NvmeBinding,\n",
+            "    serial: String,\n",
+            "}\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        "        (self.0.resolve(&DeviceRequest::ebs(serial)))\n",
+        "        (self.0.resolve(serial))\n",
+    ),
+    (
+        ATTACH,
+        "    SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)\n",
+        "    SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)\n",
+    ),
+    (
+        FORWARD,
+        "/// `Capped` preserves the inner driver's single-reach statement.\n",
+        "",
+    ),
+    (
+        FORWARD,
+        concat!(
+            "    () => {\n",
+            "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
+            "            self.disk.single_reach()\n",
+            "        }\n",
+            "    };\n",
+        ),
+        "    () => {};\n",
+    ),
+    (
+        FORWARD,
+        concat!(
+            "\n",
+            "mod reach_tests {\n",
+            "    use super::super::cap::Capped;\n",
+            "    use crate::storage::volume_fixture::{attached, config_for};\n",
+            "    use crate::storage::{Disk, IO_UNIT, gate_fixture};\n",
+            "\n",
+            "    #[test]\n",
+            "    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {\n",
+            "        let (disk, control) = attached(config_for(7));\n",
+            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
+            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
+            "        assert!(capped.single_reach().is_none());\n",
+            "        control.state_single_reach(gate_fixture::own());\n",
+            "        let reach = capped.single_reach().map(|reach| reach.own());\n",
+            "        assert_eq!(reach, Some(gate_fixture::own()));\n",
+            "    }\n",
+            "}\n",
+        ),
+        "",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "    if nvme.kind != DeviceKind::Ebs {\n",
+            "        return Err(\"the mappings file records a device of another kind\".to_owned());\n",
+            "    }\n",
+        ),
+        concat!(
+            "    let serial = serial_of(&nvme.volume).ok_or(\"the mappings file records no volume ID\")?;\n",
+            "    let recorded = Recorded {\n",
+            "        nvme: nvme.clone(),\n",
+            "        serial,\n",
+            "    };\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        Ok(()) => Ok((Recorded(nvme.clone()), true)),\n",
+            "        Err(MappingsError::Boot) => Ok((Recorded(nvme.clone()), false)),\n",
+        ),
+        concat!(
+            "        Ok(()) => Ok((recorded, true)),\n",
+            "        Err(MappingsError::Boot) => Ok((recorded, false)),\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        "        device: Some(DeviceRequest::ebs(serial)),\n",
+        "        volume: Some(serial),\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "    let named = DeviceRequest {\n",
+            "        kind: DeviceKind::Ebs,\n",
+            "        volume: serial,\n",
+            "        serial: None,\n",
+            "    };\n",
+            "    request.device == Some(named) && request.eni.is_none() && request.others.is_empty()\n",
+        ),
+        "    request.volume == Some(serial) && request.eni.is_none() && request.others.is_empty()\n",
+    ),
+    (
+        ADAPTER,
+        "            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),\n",
+        concat!(
+            "            Ok(mappings) => Ok(mappings\n",
+            "                .nvme\n",
+            "                .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        "        &self.0.serial\n",
+        "        &self.serial\n",
+    ),
+    (ADAPTER, "        &self.0.bdf\n", "        &self.nvme.bdf\n"),
+    (ADAPTER, "        self.0.nsid\n", "        self.nvme.nsid\n"),
+    (
+        ADAPTER,
+        "        self.0.capacity\n",
+        "        self.nvme.capacity\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        self.0.nsid == expected.0.nsid\n",
+            "            && self.0.sector_size == expected.0.sector_size\n",
+            "            && self.0.capacity == expected.0.capacity\n",
+        ),
+        concat!(
+            "        self.0.nsid == expected.nvme.nsid\n",
+            "            && self.0.sector_size == expected.nvme.sector_size\n",
+            "            && self.0.capacity == expected.nvme.capacity\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        "            nvme.serial = serial.to_owned();\n",
+        "",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let mut other = self.0.clone();\n",
+            "        other.nvme.as_mut()?.kind = DeviceKind::Nvme;\n",
+            "        Some(Self(other))\n",
+        ),
+        "        None\n",
+    ),
+    (
+        ADAPTER,
+        "        let added = [\"nvme.kind=\", \"nvme.serial=\", \"nvme.pci=\"];\n",
+        "",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        assert!(version.ends_with(\"=4\"), \"{version}\");\n",
+            "        let lines: Vec<&str> = (fields.lines())\n",
+            "            .filter(|line| !added.iter().any(|key| line.starts_with(key)))\n",
+            "            .collect();\n",
+            "        let version = version.replace(\"=4\", \"=3\");\n",
+            "        fs::write(&path, format!(\"{version}\\n{}\\n\", lines.join(\"\\n\"))).unwrap();\n",
+        ),
+        concat!(
+            "        assert!(version.ends_with(\"=3\"), \"{version}\");\n",
+            "        let version = version.replace(\"=3\", \"=4\");\n",
+            "        let serial = (self.0.nvme.as_ref()).and_then(|nvme| serial_of(&nvme.volume));\n",
+            "        let added = format!(\n",
+            "            \"nvme.kind=ebs\\nnvme.serial={}\\nnvme.pci=1d0f:8061\\n\",\n",
+            "            serial.unwrap()\n",
+            "        );\n",
+            "        let at = fields.find(\"eni.\").unwrap_or(fields.len());\n",
+            "        let (nvme, eni) = fields.split_at(at);\n",
+            "        fs::write(&path, format!(\"{version}\\n{nvme}{added}{eni}\")).unwrap();\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        "    moved.0.bdf = bdf.to_owned();\n",
+        "    moved.nvme.bdf = bdf.to_owned();\n",
+    ),
+    (
+        ADAPTER,
+        "    let held = &recorded.0;\n",
+        "    let held = &recorded.nvme;\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        kind: held.kind,\n",
+            "        serial: held.serial.clone(),\n",
+            "        pci: held.pci,\n",
+        ),
+        "",
+    ),
+];
+
+/// `place` names the line of `text` that holds the byte at `byte`, with the line's text.
+fn place(name: &str, text: &str, byte: usize) -> String {
+    let before = &text.as_bytes()[..byte.min(text.len())];
+    let number = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    let from = before.iter().rposition(|&byte| byte == b'\n');
+    let from = from.map_or(0, |feed| feed + 1);
+    let line = text[from..].lines().next().unwrap_or("");
+    format!("{name} line {number}: {line}")
+}
+
+/// The two forms are one text apart from the listed replacements. Every byte between two replacements is compared directly, so an edit of both forms passes with the list as it is, and an edit of one form fails with the word of the replacement nearest the first byte that differs. Byte-equal files, the start checkout behind the recipe's copy, pass.
+#[test]
+fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    if head == start {
+        return;
+    }
+    let same = |head: &str, start: &str| {
+        let pairs = head.bytes().zip(start.bytes());
+        pairs.take_while(|(head, start)| head == start).count()
+    };
+    let differing = |word: &str, in_head: usize, in_start: usize| {
+        format!(
+            "{word}: the forms differ outside the listed replacements\n{}\n{}",
+            place("binding.rs", head, in_head),
+            place("binding_start.rs", start, in_start)
+        )
+    };
+    let (mut from_head, mut from_start) = (0, 0);
+    let mut last = REPLACEMENTS[0].0;
+    for (word, in_head, in_start) in REPLACEMENTS {
+        assert!(!in_head.is_empty(), "{word}: {in_start:?}");
+        let Some(gap) = head[from_head..].find(in_head) else {
+            let behind = place("binding.rs", head, from_head);
+            panic!("{word}: no {in_head:?} behind {behind}");
+        };
+        let rest = &start[from_start..];
+        let shared = same(&head[from_head..from_head + gap], rest);
+        if shared < gap {
+            let nearest = if shared < gap - shared { last } else { word };
+            let (in_head, in_start) = (from_head + shared, from_start + shared);
+            panic!("{}", differing(nearest, in_head, in_start));
+        }
+        if !rest[gap..].starts_with(in_start) {
+            let at = place("binding_start.rs", start, from_start + gap);
+            panic!("{word}: no {in_start:?} at {at}");
+        }
+        from_head += gap + in_head.len();
+        from_start += gap + in_start.len();
+        last = word;
+    }
+    let (tail, rest) = (&head[from_head..], &start[from_start..]);
+    let shared = same(tail, rest);
+    if tail != rest {
+        let (in_head, in_start) = (from_head + shared, from_start + shared);
+        panic!("{}", differing(last, in_head, in_start));
+    }
+}
+
 #[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));
