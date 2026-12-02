@@ -956,13 +956,38 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         let named = format!("the tools image: memfd_create: {kind}");
         assert_eq!((refused, calls.take()), (image(named), asked));
     }
-    let older = |flags: libc::c_uint| match flags & libc::MFD_EXEC {
-        0 => anonymous(flags),
-        _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    // The second call's file is the case's input and no policy of the running kernel: `memory_file(anonymous)` yields a file with the execute right on every kernel, as a kernel without the flag does, and the other input clears that right.
+    let executable = |_flags: libc::c_uint| memory_file(anonymous);
+    let plain_mode = |flags: libc::c_uint| {
+        let file = anonymous(flags)?;
+        file.set_permissions(PermissionsExt::from_mode(0o666))?;
+        Ok(file)
     };
-    let (kept, digest) = imaged(&source, older).unwrap();
-    assert_eq!(digest, digest_of("/bin/sh"));
-    assert!(kept.metadata().unwrap().mode() & 0o111 != 0);
+    type Second<'a> = &'a dyn Fn(libc::c_uint) -> io::Result<File>;
+    let seconds: [(Second<'_>, bool); 2] = [(&executable, true), (&plain_mode, false)];
+    for (second, kept) in seconds {
+        let older = |flags: libc::c_uint| {
+            calls.borrow_mut().push(flags);
+            match flags & libc::MFD_EXEC {
+                0 => second(flags),
+                _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+            }
+        };
+        let made = imaged(&source, older);
+        assert_eq!(calls.take(), [plain | libc::MFD_EXEC, plain]);
+        let right = made
+            .as_ref()
+            .map(|(image, _)| image.metadata().unwrap().mode() & 0o111 != 0);
+        let digest = made.as_ref().map(|(_, digest)| digest.clone());
+        let unexecutable = "the tools image: its size or its execute right".to_owned();
+        match kept {
+            true => assert_eq!(
+                (right.ok(), digest.ok()),
+                (Some(true), Some(digest_of("/bin/sh")))
+            ),
+            false => assert_eq!(digest.map_err(Clone::clone), image(unexecutable)),
+        }
+    }
 
     let unsealable = |flags: libc::c_uint| anonymous(flags & !libc::MFD_ALLOW_SEALING);
     let refused = imaged(&source, unsealable).map(|(_, digest)| digest);
