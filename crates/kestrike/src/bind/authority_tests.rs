@@ -2880,6 +2880,51 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_the_hold_back()
     }
 }
 
+/// `ENOENT` at the directory's open or sync follows a completed unlink and names the directory, so the hold is
+/// written back as for any other error at those steps.
+#[test]
+fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let mut local = owner_records(&setup);
+    for step in [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ] {
+        for through_the_lock in [false, true] {
+            local.hold(&own).unwrap();
+            fs::write(&path, [0x5a; 64]).unwrap();
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(step, Scripted::Errno(libc::ENOENT))],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            SCRIPT.take().unwrap();
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
+            let bytes = fs::read(&path).unwrap();
+            if step == RecordStep::Unlink {
+                assert_eq!(bytes, [0x5a; 64], "an entry that stands is not replaced");
+            } else {
+                assert_eq!(
+                    LocalRecord::decode(&bytes),
+                    Ok(own.clone()),
+                    "{step:?}: the release wrote the hold back with its record"
+                );
+            }
+            assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+            assert_eq!(local.held(&own), Ok(false), "{step:?}");
+        }
+    }
+}
+
 /// A hold of another attachment or key incarnation in the same directory is no hold of this one: the read
 /// answers by the exact name, and a release removes its own file alone.
 #[test]
