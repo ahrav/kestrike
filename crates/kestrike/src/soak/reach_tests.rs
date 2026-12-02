@@ -346,7 +346,6 @@ fn a_report_basis_soak_begins_replay_with_no_record_read() {
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control);
-    let _planted = Unrenewed::planted();
     for _ in 0..200 {
         let _ = soak.step();
     }
@@ -387,6 +386,7 @@ fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
         "{run:?}"
     );
     assert_eq!(run.attempts.0, run.attempts.1 + 1, "the successor's bump");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -455,6 +455,14 @@ fn formatted(name: &str) -> (std::path::PathBuf, OwnerLock, Media) {
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
     assert_eq!(run.failure, None, "premise: the device enrolls: {run:?}");
+    let committed = run.format.map(|id| Label {
+        state: LabelState::Committed,
+        id,
+    });
+    assert_eq!(
+        run.label, committed,
+        "premise: the store committed the run's label"
+    );
     (state, lock, device)
 }
 

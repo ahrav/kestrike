@@ -1010,8 +1010,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     fn reason(&self) -> OpenReason {
         match self.volume.metadata_outcome() {
-            MetadataOutcome::Open if self.live && self.formatted => OpenReason::OpenedFresh,
-            MetadataOutcome::Open if self.live => OpenReason::OpenedCold,
+            _ if self.live && self.formatted => OpenReason::OpenedFresh,
+            _ if self.live => OpenReason::OpenedCold,
             outcome => OpenReason::Metadata(outcome),
         }
     }

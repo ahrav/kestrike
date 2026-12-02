@@ -1141,13 +1141,11 @@ mod operator_input_tests {
                 true => Ok(value.to_owned()),
                 false => fixture(field),
             };
-            for kind in KINDS {
-                assert_eq!(
-                    operator_inputs(given, || panic!("no mappings read")),
-                    Err(OperatorInputError::Invalid(refused)),
-                    "{name}={value} on {kind:?}"
-                );
-            }
+            assert_eq!(
+                operator_inputs(given, || panic!("no mappings read")),
+                Err(OperatorInputError::Invalid(refused)),
+                "{name}={value}"
+            );
         }
     }
 
