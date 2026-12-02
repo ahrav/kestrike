@@ -330,6 +330,63 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
     );
 }
 
+#[test]
+fn an_old_owner_inside_its_renewed_window_admits_nothing_from_the_view_that_shows_a_successor_s_invalidation()
+ {
+    use super::super::{DELTA, live_with_duties, next_view};
+    use crate::failover::loss::tests::single_reach::lost_alone;
+    use crate::failover::serving::State;
+    use crate::failover::takeover::tests::rewrite;
+    use crate::storage::page_coverage::Fencing;
+    live_with_duties(|world, owner, duties, control, _| {
+        rewrite(&world.store, |held| ShardRecord {
+            reach: Reach::Attached,
+            ..held
+        });
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(sent_at + DELTA), None),
+            "premise: the old owner renewed its window on the record of Attached reach"
+        );
+        let held = shard_now(&world.store);
+        let started =
+            reconciler(&world.store).supersede(shard(), lost_alone(&held), successor(&held));
+        assert!(
+            matches!(started, Ok(Supersession::Started(_))),
+            "{started:?}"
+        );
+        rewrite(&world.store, |next| ShardRecord {
+            attempts: 1,
+            ..next
+        });
+        let next = shard_now(&world.store);
+        assert_eq!(next.generation.get(), held.generation.get() + 1);
+        let session = crate::storage::session_at(next.generation.get(), 0);
+        let mut successor = client(&world.store);
+        let mut fencing = Fencing::fenced(&mut successor, &next, &session, 4, 4).unwrap();
+        assert_eq!(
+            fencing.cover_page(&mut successor, &[entry(3, 5)]),
+            Ok(Progress::Done),
+            "the successor acknowledges an invalidation"
+        );
+        let (later, exit) = next_view(owner, duties, control, world);
+        assert!(
+            later < sent_at + DELTA,
+            "premise: the view is sent inside the renewed window"
+        );
+        assert_eq!(owner.authority_state(), State::Withdrawn);
+        assert!(owner.has_successor());
+        assert!(
+            !owner.record_window_open(world.now()),
+            "the old owner admits no GET from the view that shows the successor"
+        );
+        assert!(owner.authority_report().refusal.is_some());
+        assert_eq!(exit, Some(Exit::Deposed));
+    });
+}
+
 const LATE: [u64; 5] = [3, 4, 5, 20, 21];
 
 fn late_invalidation(
