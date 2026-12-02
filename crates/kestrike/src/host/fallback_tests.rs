@@ -1569,7 +1569,7 @@ fn on_a_sealed_area_a_slot_a_only_a_cold_probe_reads_whole_drops_and_the_next_in
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         assert_eq!(
             owner.open_reason().to_string(),
             "LoadRefusal::StaleWrite cause=Saved"
@@ -1614,7 +1614,7 @@ fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() 
             let Err(unbrought) = brought else {
                 panic!("{row}: the load reached Live");
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             assert_eq!(
                 owner.open_reason().to_string(),
                 "LoadRefusal::StaleWrite cause=Saved",
