@@ -1677,7 +1677,24 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let path = mappings_path(state);
     std::fs::write(&path, &format_3).unwrap();
     assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
+    let module = format!(
+        "vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1",
+        "bb".repeat(32)
+    );
+    let listed = format!("wc.modules={module}\n");
+    let two = format!(
+        "wc.modules={module};{}\n",
+        module.replace("vfio_pci:", "vfio:")
+    );
+    for modules in ["wc.modules=\n", two.as_str()] {
+        std::fs::write(&path, format_3.replace(&listed, modules)).unwrap();
+        assert_eq!(read(), Ok(Some(SERIAL.to_owned())), "{modules}");
+    }
     let broken = [
+        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
+        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
+        format_3.replace(&listed, &format!("wc.modules={module};\n")),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
         format!("{format_3}nvme.bdf=0000:00:1e.0\n"),
         format!("{format_3}nvme.serial={SERIAL}\n"),
         format_3.replace("nvme.capacity=68719476736\n", ""),
