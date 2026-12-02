@@ -632,7 +632,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 return Ok(());
             }
         }
-        let outcome = if self.paused() {
+        let paused = self.paused();
+        let outcome = if paused {
             self.paused_turns += 1;
             self.pause();
             Ok(())
@@ -640,7 +641,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.act()
         };
         self.poll_with(records);
-        self.stepped += 1;
+        self.stepped += u32::from(!paused);
         if outcome.is_err() {
             self.refused += 1;
             self.fail(SoakFailure::Inconclusive);
@@ -1087,13 +1088,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn reason(&self) -> OpenReason {
-        match (self.volume.metadata_outcome(), self.failure) {
+        match self.failure {
             _ if self.live && self.formatted => OpenReason::OpenedFresh,
             _ if self.live => OpenReason::OpenedCold,
-            (_, Some(SoakFailure::Records { error, .. })) => OpenReason::SingleReach(
+            Some(SoakFailure::Records { error, .. }) => OpenReason::SingleReach(
                 crate::failover::single_reach::SingleReachCheck::Records(error),
             ),
-            (outcome, _) => OpenReason::Metadata(outcome),
+            _ => OpenReason::Metadata(self.volume.metadata_outcome()),
         }
     }
 

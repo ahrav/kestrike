@@ -1704,3 +1704,25 @@ fn successful_reads_that_leave_the_window_closed_end_the_run_unrenewed_with_no_s
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
+    let (state, mut lock) = scratch("reach-long-pause");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        close_by_an_unavailable_read(scene, lock);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        let window = scene.soak.window;
+        for _ in 0..=super::STEPS_PER_WINDOW {
+            scene.step();
+        }
+        assert!(scene.soak.paused(), "no read was due");
+        assert_eq!(scene.soak.window, window, "the pause cut no window");
+        assert_eq!(scene.soak.failure(), None);
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
