@@ -526,11 +526,13 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
     }
 }
 
+type Make = fn() -> Storage<TestPlatform>;
+
 #[test]
 fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
     use crate::storage::warm_sim::{insertion_steps_left, storage_of};
     let gate = HostGate::qualified();
-    let rows: [(LoadRefusal, fn() -> Storage<TestPlatform>); 3] = [
+    let rows: [(LoadRefusal, Make); 3] = [
         (LoadRefusal::Limits, || storage_of(64, [1, 32])),
         (LoadRefusal::Limits, || storage_of(64, [32, 1])),
         (LoadRefusal::Slot, || {
@@ -571,7 +573,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
         assert_eq!(fallen, Fallback::Held(Held::Cause), "row {at}");
         assert_eq!(shard_now(&store), bumped(before), "row {at}");
     }
-    let controls: [fn() -> Storage<TestPlatform>; 2] = [
+    let controls: [Make; 2] = [
         || storage_of(64, [2, 2]),
         || {
             let storage = storage(1);
