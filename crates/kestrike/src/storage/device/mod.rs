@@ -158,6 +158,7 @@ pub use identify::{
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout};
 pub(crate) use pool::Pool;
+pub(crate) use pool::PoolAnchor;
 #[cfg(test)]
 pub(crate) use pool::Pools;
 pub use pool::{

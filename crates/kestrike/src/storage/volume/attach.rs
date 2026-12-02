@@ -1096,8 +1096,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(ReadRefusal::Layout);
         }
         let buffer = self
-            .arena
-            .acquire(PoolKind::ReadResponse)
+            .table
+            .pools()
+            .acquire_unclaimed(PoolKind::ReadResponse)
             .map_err(|_| ReadRefusal::PoolExhausted)?;
         if !self.reads.has_free() {
             return Err(ReadRefusal::OpsExhausted);
@@ -1476,7 +1477,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Counts the device reference returns that ended the last reference to a read-response buffer, wrapping; each such return increments it, so a value equal to an earlier call's shows that no read-response buffer stopped being read by a device in between, short of 2^64 returns.
     pub(crate) fn response_holds_ended(&self) -> u64 {
-        self.arena.pools().holds_ended(PoolKind::ReadResponse)
+        self.table.pools().holds_ended(PoolKind::ReadResponse)
     }
 
     /// Puts every read waiting for its next command into the ready set, once, as the volume closes; later ticks end each one `Quiesced`, or `TimedOut` past its deadline or `Lost` on a lost volume, as output room allows.
