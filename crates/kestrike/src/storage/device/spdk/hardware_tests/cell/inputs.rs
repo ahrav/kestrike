@@ -59,7 +59,8 @@ write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's di
 KESTRIKE_CELL_TOOLS that reads other bytes behind a tool's run ends that step.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven and the device still bound: reboot the host before the next bind.
+driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
+the host before the next bind. Under that mark every tenure and every release of the boot is refused.
 RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
 starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
 with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a
