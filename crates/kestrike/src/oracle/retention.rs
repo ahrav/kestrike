@@ -513,8 +513,7 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
 
 /// The response ordinal of the drop of `activation`'s cut by its own tenure.
 /// The tenure tag and the cut identify the drop within the activation's
-/// span. A tenure that restored from the cut or answered a lookup with a
-/// hit keeps its retained set.
+/// span.
 fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
     let cut = activation.cut?;
     let tenure = activation.tenure;
