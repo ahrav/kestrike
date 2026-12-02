@@ -17,7 +17,6 @@ use super::metadata::{Phase, Target};
 use super::placement_tests::test_layout;
 use super::volume_tests::queue_full;
 use crate::failover::serving::Machine;
-use crate::net::ownership::Shard;
 
 /// The Report window's length in the bounds of these tenures, in the serving clock's microseconds.
 const WINDOW: u64 = 1_000;
@@ -296,11 +295,11 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         "the checkpoint-unit kind needs a serving tenure"
     );
 
-    let shard = Shard::new(7).unwrap();
-    let mut possible = PossiblyNamed::new((shard, 2), test_layout(), None);
+    let (shard, session) = (volume.tenure().shard(), volume.tenure().get());
+    let mut possible = PossiblyNamed::new((shard, session), test_layout(), None);
     let checkpoint = Checkpoint {
         shard,
-        session: 2,
+        session,
         capture: 2,
     };
     let units = vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 4];

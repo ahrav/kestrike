@@ -743,7 +743,14 @@ fn attach_disk<'s, 'a>(
     disk: SimDisk,
     control: &SimControl,
 ) -> TestVolume<'s, 'a> {
-    attach_clocked(storage, arena, disk, control, ScriptedClock::trusted())
+    let authority = crate::storage::ServingAuthority::fixture();
+    attach_clocked(
+        storage,
+        arena,
+        disk,
+        control,
+        (ScriptedClock::trusted(), authority),
+    )
 }
 
 /// `storage`'s volume over `disk` reading `clock`, bootstrapped.
@@ -752,7 +759,7 @@ fn attach_clocked<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     disk: SimDisk,
     control: &SimControl,
-    clock: Box<dyn PhysicalClock>,
+    (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
 ) -> TestVolume<'s, 'a> {
     let mut budget = EngineBudget::new(1 << 25);
     let mut volume = Volume::attach(
@@ -760,7 +767,7 @@ fn attach_clocked<'s, 'a>(
         arena,
         disk,
         clock,
-        crate::storage::ServingAuthority::fixture(),
+        authority,
         DEPTH,
         TICK,
         &mut budget,
@@ -1042,6 +1049,23 @@ impl<'s, 'a> Device<'s, 'a> {
         Self { volume, control }
     }
 
+    pub(crate) fn under(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        session: super::recovery::Session,
+    ) -> Self {
+        let (disk, control) = device_with(7, BUFFER);
+        let authority = crate::storage::ServingAuthority::fixture_under(session);
+        let clock = ScriptedClock::trusted();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        Self { volume, control }
+    }
+
+    pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
+        let session = self.volume.tenure();
+        (session.shard(), session.get())
+    }
+
     /// `storage`'s volume, bootstrapped, over a fresh simulated disk whose
     /// commands move bytes in `media`, which other incarnations share: the
     /// first incarnation formats the media and each later one RESETs it
@@ -1063,7 +1087,8 @@ impl<'s, 'a> Device<'s, 'a> {
         clock: Box<dyn PhysicalClock>,
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
-        let volume = attach_clocked(storage, arena, disk, &control, clock);
+        let authority = crate::storage::ServingAuthority::fixture();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
     }
 
