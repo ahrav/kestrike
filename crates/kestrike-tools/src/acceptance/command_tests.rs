@@ -1,0 +1,1031 @@
+//! Each case calls [`command`] in a scratch tree containing the committed documents read in place,
+//! the committed acceptance record and the stand-in verifier at `scripts/verify-receipts.py`. The
+//! tests commit the tree so the scratch tree's `HEAD` identifies the input revision. The tree's Python
+//! command runs the replaying stand-in when its first argument is `-I` and `/bin/sh` otherwise, so
+//! each lane starts the stand-in verifier, which logs each start.
+//!
+//! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
+//! refusal row, plus the usage and help texts. The script prints the program name `acceptance.py`;
+//! the entry prints `acceptance`.
+
+use std::ffi::OsString;
+use std::fs::{self, Permissions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::{
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, QUINT, RECORD, USAGE, command, exit,
+};
+use crate::acceptance::lane_support::verifier;
+use crate::acceptance::{Context, check, context};
+use crate::environ::{remove, set};
+use crate::fixtures::tests::script;
+use crate::hardware_lane::judge_profile;
+use crate::hit_gate::test_support::top;
+use crate::hit_gate::{MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
+use crate::json::{self, Object, Value};
+use crate::judges;
+use crate::measurement_frame::frame_support::{Tree, edited, written as added};
+use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::tracked_tree::commit;
+use crate::measurement_frame::{
+    self as mf, COLUMNS, HEADER, NO_PATCH, RECORDS_PATH, RecordKind, Records, Sources, campaign_id,
+    canonical,
+};
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
+use crate::recovery_packages as rp;
+use crate::sizing_worksheet::WORKSHEET;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse_unique(include_str!("command_recorded.json"))
+        .expect("the recorded document is JSON")
+    {
+        Value::Object(document) => document,
+        other => panic!("the recorded document is an object, not {other:?}"),
+    }
+});
+
+const TOKEN: &str = "{dir}";
+const VERIFIER: &str = "scripts/verify-receipts.py";
+const DOCUMENTS: [&str; 9] = [
+    MANIFEST,
+    OBLIGATIONS,
+    QUINT,
+    WORKSHEET,
+    "verification/measurement/frame.json",
+    "verification/measurement/statistics.json",
+    "verification/measurement/policy.json",
+    "verification/measurement/revisions.json",
+    RECORD,
+];
+
+fn recorded(name: &str) -> &'static Value {
+    RECORDED
+        .get(name)
+        .unwrap_or_else(|| panic!("the recorded document holds {name}"))
+}
+
+fn word(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn recorded_text(name: &str) -> String {
+    edited_text(word(
+        members(recorded("texts"))
+            .get(name)
+            .unwrap_or_else(|| panic!("the recorded texts hold {name}")),
+    ))
+}
+
+fn edited_text(text: &str) -> String {
+    items(recorded("edits"))
+        .iter()
+        .fold(text.to_owned(), |text, edit| {
+            let pair = items(edit);
+            text.replace(word(&pair[0]), word(&pair[1]))
+        })
+}
+
+fn row(name: &str) -> &'static Object {
+    items(recorded("rows"))
+        .iter()
+        .map(members)
+        .find(|row| row.get("name").map(word) == Some(name))
+        .unwrap_or_else(|| panic!("the document holds the row {name:?}"))
+}
+
+fn differs(name: &str) -> bool {
+    members(
+        members(recorded("recorded"))
+            .get("differs")
+            .expect("the recording names its differences"),
+    )
+    .get(name)
+    .is_some()
+}
+
+/// The stand-in verifier sources `act` after printing its report. `act` appends `summary` to the file
+/// named by `GITHUB_STEP_SUMMARY` when the variable is nonempty in the child's environment.
+const ACT: &str =
+    "[ -z \"$GITHUB_STEP_SUMMARY\" ] || echo summary >> \"$GITHUB_STEP_SUMMARY\"\nexit 0\n";
+
+fn committed(path: &str) -> Vec<u8> {
+    fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// `Summary` represents `GITHUB_STEP_SUMMARY` in a twin's `Sources`.
+enum Summary<'p> {
+    Unset,
+    Empty,
+    At(&'p Path),
+}
+
+/// `Twin` holds the tree, the scratch directory of the Python command's wrapper and the revision of
+/// the tree's one commit.
+struct Twin {
+    tree: Tree,
+    _scratch: Scratch,
+    wrapper: PathBuf,
+    revision: String,
+}
+
+impl Twin {
+    fn new() -> Self {
+        let documents: Vec<(&str, Vec<u8>)> = DOCUMENTS
+            .iter()
+            .map(|path| (*path, committed(path)))
+            .collect();
+        let mut files: Vec<(&str, &[u8])> = documents
+            .iter()
+            .map(|(path, bytes)| (*path, bytes.as_slice()))
+            .collect();
+        files.push((VERIFIER, verifier().as_bytes()));
+        let tree = Tree::committed(&[], &files);
+        let revision = commit(tree.root(), "twin");
+        let report = word(recorded("report")).replace("{revision}", &revision);
+        for (name, text) in [("stdout", format!("{report}\n")), ("stderr", String::new())] {
+            added(&tree.root().join(name), text.as_bytes());
+        }
+        added(&tree.root().join("act"), ACT.as_bytes());
+        let scratch = Scratch::new("acceptance-command");
+        let wrapper = scratch.0.join("python3");
+        let replay = PathBuf::from(tree.sources().python());
+        let shown = replay.to_str().expect("a scratch path is UTF-8");
+        assert!(
+            !shown.contains(['\'', '\\']),
+            "the stand-in's path needs no escape"
+        );
+        script(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = -I ]; then exec '{shown}' \"$@\"; fi\nexec /bin/sh \"$@\"\n"
+            ),
+        );
+        Self {
+            tree,
+            _scratch: scratch,
+            wrapper,
+            revision,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.tree.root()
+    }
+
+    fn sources(&self, summary: Summary<'_>) -> Sources {
+        let base = self.tree.sources();
+        let mut environ = base.environ().clone();
+        match summary {
+            Summary::Unset => remove(&mut environ, "GITHUB_STEP_SUMMARY"),
+            Summary::Empty => set(&mut environ, "GITHUB_STEP_SUMMARY", OsString::new()),
+            Summary::At(path) => set(&mut environ, "GITHUB_STEP_SUMMARY", path.into()),
+        }
+        let root = self.root().to_path_buf();
+        Sources::new(root.clone(), root, environ)
+            .with_cargo(base.cargo().to_owned())
+            .with_python(self.wrapper.clone().into_os_string())
+    }
+
+    /// `starts` holds one list for each start the stand-in verifier logged: its working directory, its
+    /// own path and its arguments.
+    fn starts(&self) -> Vec<Vec<String>> {
+        let log = match fs::read_to_string(self.root().join("log")) {
+            Ok(log) => log,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("the log is read: {error}"),
+        };
+        let mut starts: Vec<Vec<String>> = Vec::new();
+        for line in log.lines() {
+            match starts.last_mut() {
+                _ if line == "start" => starts.push(Vec::new()),
+                Some(start) => start.push(line.to_owned()),
+                None => panic!("the log opens with a start"),
+            }
+        }
+        starts
+    }
+
+    fn context(&self, sources: &mut Sources) -> Result<(Context, Value), Refusal> {
+        let root = self.root();
+        context(
+            sources,
+            &root.join(MANIFEST),
+            &root.join(OBLIGATIONS),
+            &root.join(RECORDS_PATH),
+            &root.join(QUINT),
+            &root.join(WORKSHEET),
+        )
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Ran {
+    exit: u8,
+    out: String,
+    err: String,
+}
+
+fn ran(top: &Path, args: &[String], sources: &mut Sources) -> Ran {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(top, &args, sources, &mut out, &mut err);
+    Ran {
+        exit,
+        out: String::from_utf8(out).expect("the output is UTF-8"),
+        err: String::from_utf8(err).expect("the error stream is UTF-8"),
+    }
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+fn directory(path: &Path) {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn edited_record() -> Vec<u8> {
+    let mut record = json::parse(std::str::from_utf8(&committed(RECORD)).expect("UTF-8"))
+        .expect("the committed record is JSON");
+    let edits = json::parse(r#"[["remove", ["retention", "never"], "all entries evicted"]]"#)
+        .expect("the edit is JSON");
+    edited(&mut record, &edits);
+    json::line(&record).into_bytes()
+}
+
+fn laid_out() -> Scratch {
+    let scratch = Scratch::new("acceptance-row");
+    for name in ["directory", "records", "records/frame.json"] {
+        directory(&scratch.0.join(name));
+    }
+    std::os::unix::fs::symlink("directory", scratch.0.join("linked")).expect("the link is made");
+    let inputs = format!("{{\"revision\": \"{}\"}}", "a".repeat(40));
+    added(&scratch.0.join("in.json"), inputs.as_bytes());
+    added(&scratch.0.join("head.json"), b"{\"revision\": \"HEAD\"}");
+    added(&scratch.0.join("record.json"), &edited_record());
+    scratch
+}
+
+fn path_text(path: &Path) -> &str {
+    let text = path.to_str().expect("a scratch path is UTF-8");
+    assert!(
+        text.bytes()
+            .all(|byte| byte.is_ascii_graphic() && !b"\"\\'{}".contains(&byte)),
+        "the scratch path {text} stands in a sentence as it is"
+    );
+    text
+}
+
+fn recorded_exit(row: &Object) -> u8 {
+    match row.get("exit") {
+        Some(Value::Integer(exit)) => exit.to_string().parse().expect("an exit fits a byte"),
+        other => panic!("a row holds its exit, not {other:?}"),
+    }
+}
+
+#[test]
+fn each_recorded_row_gives_the_script_s_exit_and_streams() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let mut compared = 0;
+    for row in items(recorded("rows")).iter().map(members) {
+        let name = word(row.get("name").expect("a row holds its name"));
+        if differs(name) {
+            continue;
+        }
+        let scratch = laid_out();
+        let at = path_text(&scratch.0);
+        let placed = |member: &str| {
+            edited_text(word(row.get(member).expect("a row holds its streams"))).replace(TOKEN, at)
+        };
+        let args: Vec<String> = items(row.get("args").expect("a row holds its arguments"))
+            .iter()
+            .map(|arg| word(arg).replace(TOKEN, at))
+            .collect();
+        let expected = Ran {
+            exit: recorded_exit(row),
+            out: placed("stdout"),
+            err: placed("stderr"),
+        };
+        assert_eq!(ran(twin.root(), &args, &mut sources), expected, "{name}");
+        assert_eq!(row.get("written"), Some(&Value::Bool(false)), "{name}");
+        for written in ["out.json", "directory/out.json"] {
+            assert!(!scratch.0.join(written).exists(), "{name}: {written}");
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, items(recorded("rows")).len() - 2);
+    assert_eq!(twin.starts(), Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn the_usage_and_help_texts_are_the_recorded_ones_under_the_edit() {
+    for (name, text) in [
+        ("usage", USAGE),
+        ("help", HELP),
+        ("check usage", CHECK_USAGE),
+        ("check help", CHECK_HELP),
+        ("judge usage", JUDGE_USAGE),
+        ("judge help", JUDGE_HELP),
+    ] {
+        assert_eq!(recorded_text(name), text, "{name}");
+        assert!(!text.contains("acceptance.py"), "{name}");
+    }
+}
+
+/// The script's parser under Python 3.9 takes an attached `--` as no value, so its rows refuse the read
+/// of an empty list; the entry reads `--` as the path, relative to the working directory.
+#[test]
+fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    assert!(
+        !Path::new("--").exists(),
+        "the working directory holds no entry `--`"
+    );
+    for (name, what) in [
+        ("an inputs path of two dashes attached", "inputs file"),
+        ("a record path of two dashes attached", "acceptance record"),
+    ] {
+        assert!(differs(name), "{name}");
+        let row = row(name);
+        let args: Vec<String> = items(row.get("args").expect("a row holds its arguments"))
+            .iter()
+            .map(|arg| word(arg).to_owned())
+            .collect();
+        let found = ran(twin.root(), &args, &mut sources);
+        let line =
+            format!("acceptance: refused: {what} '--' is unreadable: No such file or directory\n");
+        assert_eq!(
+            found,
+            Ran {
+                exit: recorded_exit(row),
+                out: String::new(),
+                err: line,
+            },
+            "{name}"
+        );
+        assert_ne!(
+            found.err,
+            word(row.get("stderr").expect("a row holds stderr"))
+        );
+    }
+}
+
+#[test]
+fn the_exit_is_0_for_an_accepted_true_and_1_otherwise() {
+    let receipt = |accepted: Option<Value>| {
+        let mut members = Object::new();
+        members.insert("verdict", Value::String(Text::from("pass")));
+        if let Some(accepted) = accepted {
+            members.insert("accepted", accepted);
+        }
+        Value::Object(members)
+    };
+    assert_eq!(exit(&receipt(Some(Value::Bool(true)))), 0);
+    for accepted in [
+        Some(Value::Bool(false)),
+        None,
+        Some(Value::String(Text::from("true"))),
+        Some(json::parse("1").expect("JSON")),
+        Some(Value::Null),
+    ] {
+        assert_eq!(exit(&receipt(accepted.clone())), 1, "{accepted:?}");
+    }
+    assert_eq!(exit(&Value::Null), 1);
+}
+
+struct Failing;
+
+impl Write for Failing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn through(
+    top: &Path,
+    args: &[&str],
+    sources: &mut Sources,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    command(top, &args, sources, out, err)
+}
+
+#[test]
+fn a_failed_write_of_either_stream_exits_120() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let scratch = laid_out();
+    let manifest = scratch.0.join("directory");
+    let manifest = path_text(&manifest);
+    let rows: [&[&str]; 3] = [&["-h"], &["frob"], &["check", "--manifest", manifest]];
+    for (args, stream, exit) in [
+        (rows[0], "out", 0),
+        (rows[1], "err", 2),
+        (rows[2], "err", 2),
+    ] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            through(twin.root(), args, &mut sources, &mut out, &mut err),
+            exit,
+            "{args:?}"
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let failed = if stream == "out" {
+            through(twin.root(), args, &mut sources, &mut Failing, &mut err)
+        } else {
+            through(twin.root(), args, &mut sources, &mut out, &mut Failing)
+        };
+        assert_eq!(failed, 120, "{args:?}");
+        assert!(out.is_empty(), "{args:?}");
+        if stream == "out" {
+            let error = io::Error::from_raw_os_error(libc::EIO);
+            assert_eq!(
+                String::from_utf8(err).expect("UTF-8"),
+                format!("acceptance: standard output: {error}\n")
+            );
+        }
+    }
+}
+
+fn at<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
+    path.iter().fold(value, |value, key| {
+        members(value)
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} in {path:?}"))
+    })
+}
+
+fn column<'v>(receipt: &'v Value, class: &str, name: &str) -> &'v Value {
+    at(receipt, &["classes", class, "columns", name])
+}
+
+fn keys(value: &Value) -> Vec<String> {
+    members(value)
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key is UTF-8").to_owned())
+        .collect()
+}
+
+fn reasons(citation: &Value) -> Vec<String> {
+    items(at(citation, &["reasons"]))
+        .iter()
+        .map(|reason| word(reason).to_owned())
+        .collect()
+}
+
+fn first<'v>(kinds: &'v Value, kind: &str) -> &'v Value {
+    &items(at(kinds, &[kind, "citations"]))[0]
+}
+
+fn read_receipt(path: &Path) -> Value {
+    let text = fs::read_to_string(path).expect("the receipt reads");
+    json::parse(&text).expect("the receipt is JSON")
+}
+
+/// `checked` compares `check` stdout with expected JSON built using the library's `check` results for
+/// the same context. Copying `assumptions` and `excluded` from the record carries their key order into
+/// the expected JSON, so the literal sequences provide an independent order check.
+fn checked(twin: &Twin, sources: &mut Sources) {
+    let found = ran(twin.root(), &owned(&["check"]), sources);
+    let (ctx, _) = twin
+        .context(sources)
+        .expect("the twin's documents give a context");
+    let record = json::parse(std::str::from_utf8(&committed(RECORD)).expect("UTF-8"))
+        .expect("the record is JSON");
+    let (gates, unrun) = check(&record, &ctx).expect("the committed record passes its check");
+    assert!(!gates.is_empty() && !unrun.is_empty());
+    let mut object = Object::new();
+    for (key, list) in [("gates", gates), ("unrun", unrun)] {
+        object.insert(
+            key,
+            Value::Array(list.into_iter().map(Value::String).collect()),
+        );
+    }
+    for key in ["assumptions", "excluded"] {
+        object.insert(key, at(&record, &[key]).clone());
+    }
+    let expected = format!(
+        "{}\n",
+        json::indented_in_order_by(&Value::Object(object), 1)
+    );
+    assert_eq!(
+        found,
+        Ran {
+            exit: 0,
+            out: expected,
+            err: String::new(),
+        }
+    );
+    assert!(found.out.ends_with("}\n") && !found.out.ends_with("\n\n"));
+    let printed = json::parse(&found.out).expect("the text is JSON");
+    assert_eq!(
+        keys(&printed),
+        ["gates", "unrun", "assumptions", "excluded"]
+    );
+    let assumptions = [
+        "model",
+        "simulation",
+        "proxy",
+        "hardware",
+        "store",
+        "sizing",
+    ];
+    let excluded = [
+        "host-failure",
+        "planned-handoff",
+        "physical-hot-removal",
+        "fis",
+        "exclusion-and-successor",
+        "staging",
+    ];
+    for (key, order) in [("assumptions", &assumptions), ("excluded", &excluded)] {
+        assert_eq!(keys(at(&printed, &[key])), order, "{key}");
+        let mut sorted = order.to_vec();
+        sorted.sort_unstable();
+        assert_ne!(&sorted, order, "sorting reorders {key}");
+    }
+}
+
+/// `Bench` is the scratch directory of the judge's inputs, with the lane's evidence under `lane`.
+struct Bench {
+    scratch: Scratch,
+}
+
+impl Bench {
+    fn new(twin: &Twin) -> Self {
+        let bench = Self {
+            scratch: Scratch::new("acceptance-judge"),
+        };
+        let at = bench.at().to_owned();
+        directory(&bench.path("lane"));
+        let sizing = format!(
+            "{{\"receipt\": {{\"path\": \"no-such-receipt.json\", \"sha256\": \"{}\"}}, \"values\": {{}}}}",
+            "0".repeat(64)
+        );
+        let inputs = format!(
+            "{{\"revision\": \"{rev}\", \"lanes\": [{{\"job\": \"workspace\", \"module\": null, \"evidence\": \"{at}/lane\"}}], \"sizing\": \"{at}/sizing.json\", \"packages\": {{\"CR-1\": \"{at}/pkg.json\"}}, \"comparisons\": {{\"host-loss\": \"{at}/cmp.json\"}}}}",
+            rev = twin.revision
+        );
+        for (name, text) in [
+            ("lane/receipt.json", "{}".to_owned()),
+            ("lane/credit.json", "kept".to_owned()),
+            ("cmp.json", "{\"campaign\": \"measure-0\"}".to_owned()),
+            (
+                "pkg.json",
+                "{\"campaign\": \"x\", \"package\": \"CR-1\", \"runs\": []}".to_owned(),
+            ),
+            ("sizing.json", sizing),
+            ("in.json", inputs),
+            ("summary.md", String::new()),
+        ] {
+            added(&bench.path(name), text.as_bytes());
+        }
+        bench
+    }
+
+    fn at(&self) -> &str {
+        path_text(&self.scratch.0)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.scratch.0.join(name)
+    }
+
+    fn named(&self, name: &str) -> String {
+        format!("{}/{name}", self.at())
+    }
+}
+
+fn judged(twin: &Twin, bench: &Bench, sources: &mut Sources, extra: &[&str]) -> (Ran, Value) {
+    let output = bench.path("out.json");
+    let _ = fs::remove_file(&output);
+    let mut args = owned(&[
+        "judge",
+        "--inputs",
+        &bench.named("in.json"),
+        "--output",
+        &bench.named("out.json"),
+    ]);
+    args.extend(owned(extra));
+    let found = ran(twin.root(), &args, sources);
+    let receipt = read_receipt(&output);
+    (found, receipt)
+}
+
+fn assert_first_receipt(twin: &Twin, receipt: &Value) {
+    assert_eq!(
+        at(receipt, &["verdict"]),
+        &Value::String(Text::from("inconclusive"))
+    );
+    let lane = at(receipt, &["evidence", "lanes", "[\"workspace\", null]"]);
+    assert_eq!(at(lane, &["credited"]), &Value::Bool(false));
+    let simulation = first(
+        at(
+            column(receipt, "host-loss", "safety"),
+            &["structural", "kinds"],
+        ),
+        "simulation",
+    );
+    assert_eq!(
+        at(simulation, &["verdict"]),
+        &Value::String(Text::from("inconclusive"))
+    );
+    assert!(reasons(simulation).contains(&"unbound-input: the imported receipt differs from the receipt derived from the evidence".to_owned()));
+    let package = word(at(receipt, &["evidence", "packages", "CR-1"]));
+    assert!(
+        package.contains("the campaign names no 40-hex revision"),
+        "{package}"
+    );
+    let hardware = first(
+        at(
+            column(receipt, "host-loss", "retention"),
+            &["structural", "kinds"],
+        ),
+        "hardware",
+    );
+    assert_eq!(
+        reasons(hardware),
+        [
+            "the comparison reads exploratory: the campaign names no policy version, so it counts for nothing"
+        ]
+    );
+    assert_eq!(
+        word(at(receipt, &["record_sha256"])),
+        hexdigest(&committed(RECORD))
+    );
+    assert_eq!(word(at(lane, &["receipt_sha256"])), hexdigest(b"{}"));
+    assert_eq!(
+        word(at(lane, &["judge_sha256"])),
+        hexdigest(verifier().as_bytes())
+    );
+    assert_eq!(
+        Some(word(at(receipt, &["judge_sha256"]))),
+        judges::digest("acceptance")
+    );
+    assert_eq!(word(at(receipt, &["revision"])), twin.revision);
+}
+
+#[test]
+fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
+    let twin = Twin::new();
+    let bench = Bench::new(&twin);
+    let summary = bench.path("summary.md");
+    let mut sources = twin.sources(Summary::At(&summary));
+    checked(&twin, &mut sources);
+    let lane = bench.path("lane");
+    fs::set_permissions(&lane, Permissions::from_mode(0o500)).expect("the lane's mode is set");
+    let mut receipts = Vec::new();
+    for summary_value in [Summary::At(&summary), Summary::Unset, Summary::Empty] {
+        let mut sources = twin.sources(summary_value);
+        let (found, receipt) = judged(&twin, &bench, &mut sources, &[]);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 1,
+                out: String::new(),
+                err: String::new()
+            }
+        );
+        receipts.push(receipt);
+    }
+    fs::set_permissions(&lane, Permissions::from_mode(0o700)).expect("the lane's mode is set");
+    assert_eq!(
+        crate::paths::tests::names_in(&lane),
+        ["credit.json", "receipt.json"]
+    );
+    assert_eq!(
+        fs::read_to_string(lane.join("credit.json")).expect("reads"),
+        "kept"
+    );
+    assert_eq!(fs::read_to_string(&summary).expect("reads"), "");
+    assert!(receipts.iter().all(|receipt| *receipt == receipts[0]));
+    assert_first_receipt(&twin, &receipts[0]);
+    let sizing = "refused: Refusal: malformed sizing worksheet: structural input io_unit: path \
+                  crates/kestrike/src/storage/layout.rs does not resolve: No such file or directory";
+    assert_eq!(word(at(&receipts[0], &["evidence", "sizing"])), sizing);
+    for class in ["host-loss", "actual-volume-loss"] {
+        assert_eq!(
+            items(at(&receipts[0], &["classes", class, "sizing"])),
+            &[] as &[Value]
+        );
+    }
+    let evidence = fs::canonicalize(&lane).expect("the lane resolves");
+    let start = owned(&[
+        path_text(twin.root()),
+        &format!("{}/{VERIFIER}", path_text(twin.root())),
+        "credit",
+        "--job",
+        "workspace",
+        "--evidence",
+        path_text(&evidence),
+        "--revision",
+        &twin.revision,
+        "--receipt",
+        &format!("{}/receipt.json", path_text(&evidence)),
+        "--read-only",
+    ]);
+    assert_eq!(twin.starts(), [start.clone(), start.clone(), start]);
+    let control = std::process::Command::new("/bin/sh")
+        .arg(twin.root().join(VERIFIER))
+        .current_dir(twin.root())
+        .env("GITHUB_STEP_SUMMARY", &summary)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the stand-in starts");
+    assert!(control.success());
+    assert_eq!(fs::read_to_string(&summary).expect("reads"), "summary\n");
+    judged_again(&twin, &bench, &mut sources);
+}
+
+fn campaign_of(twin: &Twin, records: &Records) -> String {
+    let mut campaign = Object::new();
+    let mut pins = Vec::new();
+    for kind in RecordKind::ALL {
+        let pinned = mf::pin(records, kind).expect("the record pins");
+        pins.push(Text::from(word(at(&pinned, &["sha256"]))));
+        campaign.insert(kind.name(), pinned);
+    }
+    let mut header = Object::new();
+    for key in keys(&HEADER) {
+        header.insert(key, Value::Null);
+    }
+    campaign.insert("header", Value::Object(header));
+    let (commit, patch) = (Text::from(twin.revision.as_str()), Text::from(NO_PATCH));
+    let mut revision = Object::new();
+    revision.insert("commit", Value::String(commit.clone()));
+    revision.insert("patch_sha256", Value::String(patch.clone()));
+    campaign.insert("revision", Value::Object(revision));
+    let id = campaign_id([&pins[0], &pins[1], &pins[2]], &commit, &patch, None).expect("an id");
+    campaign.insert("campaign", Value::String(id));
+    json::line(&Value::Object(campaign))
+}
+
+fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
+    let (ctx, log) = twin
+        .context(sources)
+        .expect("the twin's documents give a context");
+    let cmp = campaign_of(twin, &ctx.records);
+    let pkg = format!(
+        "{{\"campaign\": \"x\", \"package\": \"CR-1\", \"revision\": \"{}\", \"runs\": []}}",
+        twin.revision
+    );
+    let inputs = format!(
+        "{{\"revision\": \"{}\", \"packages\": {{\"CR-1\": \"{}\"}}, \"comparisons\": {{\"host-loss\": \"{}\"}}}}",
+        twin.revision,
+        bench.named("pkg2.json"),
+        bench.named("cmp2.json")
+    );
+    for (name, text) in [
+        ("cmp2.json", &cmp),
+        ("pkg2.json", &pkg),
+        ("in2.json", &inputs),
+    ] {
+        added(&bench.path(name), text.as_bytes());
+    }
+    let output = bench.named("out.json");
+    let args = owned(&[
+        "judge",
+        "--inputs",
+        &bench.named("in2.json"),
+        "--output",
+        &output,
+    ]);
+    assert_eq!(
+        ran(twin.root(), &args, sources),
+        Ran {
+            exit: 1,
+            out: String::new(),
+            err: String::new()
+        }
+    );
+    let real = read_receipt(&bench.path("out.json"));
+    let package = first(
+        at(
+            column(&real, "controller-reset", "safety"),
+            &["structural", "kinds"],
+        ),
+        "hardware",
+    );
+    assert_eq!(
+        at(package, &["verdict"]),
+        &Value::String(Text::from("inconclusive"))
+    );
+    assert!(
+        reasons(package)
+            .iter()
+            .any(|reason| reason.starts_with("the package is uncredited"))
+    );
+    let progress = column(&real, "host-loss", "progress");
+    let row = first(at(progress, &["structural", "kinds"]), "hardware");
+    assert_eq!(
+        at(row, &["verdict"]),
+        &Value::String(Text::from("inconclusive"))
+    );
+    let hardware = COLUMNS
+        .iter()
+        .find(|(kind, _)| *kind == "hardware")
+        .expect("a hardware column")
+        .1;
+    assert!(reasons(row).contains(&hardware.to_owned()));
+    assert!(reasons(row).contains(&"control always-miss is unrun".to_owned()));
+    let members_of = at(progress, &["quantitative", "members"]);
+    assert_eq!(
+        at(members_of, &["rto", "verdict"]),
+        &Value::String(Text::from("inconclusive"))
+    );
+    assert_eq!(
+        at(members_of, &["hit_latency", "hit_gate", "receipt_sha256"]),
+        &Value::Null
+    );
+    owned_digests(sources, &ctx, &log, &real, (&cmp, &pkg));
+    let starts = twin.starts().len();
+    let catalog = bench.path("catalog.json");
+    let mut copy = committed(OBLIGATIONS);
+    copy.push(b'\n');
+    added(&catalog, &copy);
+    let mut sources_again = twin.sources(Summary::Unset);
+    let (found, receipt) = judged(
+        twin,
+        bench,
+        &mut sources_again,
+        &["--obligations", path_text(&catalog)],
+    );
+    assert_eq!(
+        found,
+        Ran {
+            exit: 1,
+            out: String::new(),
+            err: String::new()
+        }
+    );
+    let lane = word(at(
+        &receipt,
+        &["evidence", "lanes", "[\"workspace\", null]"],
+    ));
+    assert!(
+        lane.contains("credits against the committed catalog"),
+        "{lane}"
+    );
+    assert_eq!(twin.starts().len(), starts);
+    added(&bench.path("bad.json"), b"{\"revision\": \"HEAD\"}");
+    let args = owned(&["judge", "--inputs", &bench.named("bad.json")]);
+    let refused = "acceptance: refused: malformed inputs file: no 40-hex revision\n";
+    assert_eq!(
+        ran(twin.root(), &args, sources),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: refused.to_owned()
+        }
+    );
+    added(&bench.path("record.json"), &edited_record());
+    let found = ran(
+        twin.root(),
+        &owned(&["check", "--record", &bench.named("record.json")]),
+        sources,
+    );
+    assert_eq!((found.exit, found.out.as_str()), (2, ""));
+    assert!(
+        found.err.contains("never satisfy preservation"),
+        "{}",
+        found.err
+    );
+}
+
+/// `owned_digests` checks that the package and comparison receipt hashes in `real` match the hashes
+/// of the receipts their owning judges write under each build-time digest; a receipt under another
+/// digest has another hash.
+fn owned_digests(
+    sources: &mut Sources,
+    ctx: &Context,
+    log: &Value,
+    real: &Value,
+    (cmp, pkg): (&str, &str),
+) {
+    let lane = |platforms: &Value,
+                name: &Text,
+                profile: &Value,
+                receipts: &[Value],
+                manifest: &Text,
+                revision: &Text| {
+        judge_profile(platforms, name, profile, receipts, manifest, Some(revision))
+    };
+    let manifest = Text::from(ctx.manifest_sha256.as_str());
+    let other = Text::from("0".repeat(64));
+    let digest = |name: &str| Text::from(judges::digest(name).expect("a judge's digest"));
+    let campaign = json::parse(pkg).expect("the package campaign is JSON");
+    let packaged = |judge_sha256: &Text| {
+        let receipt = rp::judge(
+            &ctx.document,
+            &manifest,
+            &campaign,
+            &lane,
+            Some(&Text::from(hexdigest(pkg.as_bytes()))),
+            judge_sha256,
+        )
+        .expect("the packages' judge gives a receipt");
+        canonical(&receipt)
+    };
+    let found = word(at(
+        real,
+        &["evidence", "packages", "CR-1", "receipt_sha256"],
+    ));
+    assert_eq!(found, packaged(&digest("recovery_packages")));
+    assert_ne!(found, packaged(&other));
+    let ids: Vec<Value> = ctx
+        .catalog
+        .iter()
+        .map(|(id, _)| Value::String(id.clone()))
+        .collect();
+    let ids = ObligationIds::of(&ids).expect("the catalog's ids");
+    let campaign = json::parse(cmp).expect("the comparison campaign is JSON");
+    let found = word(at(
+        real,
+        &["evidence", "comparisons", "host-loss", "receipt_sha256"],
+    ));
+    let mut identities = Vec::new();
+    for judge_sha256 in [digest("measurement_frame"), other] {
+        let receipt = mf::report(
+            sources,
+            &ctx.records,
+            log,
+            &campaign,
+            &Text::from(hexdigest(cmp.as_bytes())),
+            &ctx.document,
+            &manifest,
+            &ids,
+            &lane,
+            &judge_sha256,
+        )
+        .expect("the frame's report gives a receipt");
+        identities.push(canonical(&receipt));
+    }
+    assert_eq!(found, identities[0]);
+    assert_ne!(found, identities[1]);
+}
+
+#[test]
+fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let scratch = laid_out();
+    let (inputs, output) = (
+        format!("{}/in.json", path_text(&scratch.0)),
+        scratch.0.join("out.json"),
+    );
+    let named = owned(&["judge", "--inputs", &inputs, "--output", path_text(&output)]);
+    let listed = crate::paths::tests::names_in(&scratch.0);
+    assert_eq!(
+        ran(twin.root(), &named, &mut sources),
+        Ran {
+            exit: 1,
+            out: String::new(),
+            err: String::new()
+        }
+    );
+    let text = fs::read_to_string(&output).expect("the receipt is written");
+    assert_eq!(
+        text,
+        render(&json::parse(&text).expect("the receipt is JSON"))
+    );
+    fs::remove_file(&output).expect("the receipt is removed");
+    for extra in [&[][..], &["--output", ""][..], &["--output=--"][..]] {
+        let mut args = owned(&["judge", "--inputs", &inputs]);
+        args.extend(owned(extra));
+        assert_eq!(
+            ran(twin.root(), &args, &mut sources),
+            Ran {
+                exit: 1,
+                out: text.clone(),
+                err: String::new()
+            },
+            "{extra:?}"
+        );
+        assert_eq!(
+            crate::paths::tests::names_in(&scratch.0),
+            listed,
+            "{extra:?}"
+        );
+    }
+    assert_eq!(twin.starts(), Vec::<Vec<String>>::new());
+}
