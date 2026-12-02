@@ -105,7 +105,7 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
 #[test]
 fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample() {
     use crate::failover::serving::Event;
-    for (record, held) in [(true, true), (false, false)] {
+    for record in [true, false] {
         let (arena, storage) = (arena(), plain(2));
         let (disk, _control) = device_with(7, BUFFER);
         let mut authority = ServingAuthority::fixture_pre_boundary();
@@ -117,11 +117,17 @@ fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sampl
         let mut volume = attach_with(&storage, &arena, disk, authority);
         volume.authority_event(Event::Expire { now: u64::MAX });
         let (_, _, expired) = volume.serving_window();
-        assert_eq!(
-            expired.is_some_and(|at| at < u64::MAX),
-            held,
-            "record basis {record}: {expired:?}"
-        );
+        match record {
+            true => assert!(
+                expired.is_some_and(|at| at < u64::MAX),
+                "a pending record fence holds the expiry to the authority's sample: {expired:?}"
+            ),
+            false => assert_eq!(
+                expired,
+                Some(u64::MAX),
+                "control: a pending report fence steps the expiry verbatim"
+            ),
+        }
     }
 }
 
