@@ -1511,3 +1511,25 @@ fn a_record_nested_past_the_interpreters_recursion_is_read_within_the_parsers_bo
         assert!(adapters.trees().is_empty(), "{name}");
     }
 }
+
+#[test]
+fn the_getters_return_what_the_adapters_were_built_over() {
+    let bench = Bench::new();
+    let adapters = bench.adapters();
+    assert!(std::ptr::eq(adapters.ctx(), &bench.ctx));
+    assert!(std::ptr::addr_eq(adapters.lane(), LANE));
+    assert!(std::ptr::eq(adapters.owning(), &bench.owning));
+    let other = Bench::new();
+    let crossed = Adapters::new(
+        &other.ctx,
+        LANE,
+        &bench.owning,
+        HIT_GATE,
+        &bench.command,
+        &bench.target,
+        &bench.environ,
+    );
+    assert!(!std::ptr::eq(crossed.ctx(), &bench.ctx));
+    assert_eq!(crossed.ctx().context.root, other.root.0);
+    assert!(std::ptr::eq(crossed.owning(), adapters.owning()));
+}

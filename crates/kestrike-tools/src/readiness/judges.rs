@@ -131,6 +131,20 @@ impl<'a> Adapters<'a> {
         &self.trees
     }
 
+    pub fn ctx(&self) -> &'a Committed {
+        self.ctx
+    }
+
+    /// `lane` returns the hardware lane's judgment [`Adapters::new`] took.
+    pub fn lane(&self) -> &'a Lane<'a> {
+        self.lane
+    }
+
+    /// `owning` returns the owning judges' digests by name that [`Adapters::new`] took.
+    pub fn owning(&self) -> &'a Object {
+        self.owning
+    }
+
     /// `read` returns the bytes of the file `path` names, read by [`read_file`] under its default
     /// limit, and records the SHA-256 of those bytes in `seen` under `path`, then the resolved path in
     /// `opened`.
