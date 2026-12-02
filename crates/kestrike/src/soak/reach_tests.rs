@@ -1010,3 +1010,84 @@ fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
+    let (state, mut lock) = scratch("reach-pending-refused");
+    let device = media(MEDIA);
+    let before = device.borrow().clone();
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        for _ in 0..400 {
+            if scene.records.sent_at().is_some() {
+                break;
+            }
+            scene.step();
+        }
+        assert!(scene.records.sent_at().is_some(), "the first read was sent");
+        let control = scene.soak.device.clone().unwrap();
+        assert_eq!(
+            control.accepted(Operation::Write),
+            0,
+            "premise: no write yet"
+        );
+        shard_mode(lock, 0o644);
+        for _ in 0..400 {
+            scene.step();
+            if scene.soak.failure().is_some() {
+                break;
+            }
+        }
+        shard_mode(lock, 0o600);
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Records { .. })),
+        "{run:?}"
+    );
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*device.borrow() == before, "the device keeps every byte");
+    assert_eq!(run.label, None, "no label was written");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
+    let (state, mut lock) = scratch("reach-commit-refused");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        let control = scene.soak.device.clone().unwrap();
+        let mut held = None;
+        for _ in 0..400 {
+            scene.step();
+            held = write_tokens(&control).get(1).copied();
+            if let Some(token) = held {
+                control.hold(token);
+                break;
+            }
+        }
+        let held = held.expect("slot B's RESET write");
+        shard_mode(lock, 0o644);
+        control.release(held);
+        for _ in 0..50 {
+            scene.step();
+            if scene.soak.failure().is_some() {
+                break;
+            }
+        }
+        assert_ne!(scene.soak.volume.readiness(), Readiness::Live);
+        shard_mode(lock, 0o600);
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Records { .. })),
+        "{run:?}"
+    );
+    assert_eq!(
+        run.label.map(|label| label.state),
+        Some(LabelState::Pending),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
