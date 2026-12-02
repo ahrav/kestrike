@@ -16,6 +16,7 @@ use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, Watchdog, registration_tests};
+use crate::sim::fork::threads;
 use crate::storage::device::connect::stop;
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
@@ -424,10 +425,6 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
     );
 }
 
-fn threads() -> usize {
-    std::fs::read_dir("/proc/self/task").unwrap().count()
-}
-
 #[derive(Default)]
 struct Counting {
     bytes: Vec<u8>,
@@ -436,7 +433,7 @@ struct Counting {
 
 impl Sink for Counting {
     fn print(&mut self, record: String) -> std::io::Result<()> {
-        self.threads.push(threads());
+        self.threads.push(threads().unwrap());
         direct(&mut self.bytes, &record)
     }
 }
@@ -446,9 +443,13 @@ fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
     child(
         "each_print_ends_before_the_step_starts_its_teardown_watchdog",
         || {
-            let alone = threads();
+            let alone = threads().unwrap();
             let watchdog = crate::storage::device::connect::teardown_watchdog().unwrap();
-            assert_eq!(threads(), alone + 1, "an armed watchdog runs one thread");
+            assert_eq!(
+                threads().unwrap(),
+                alone + 1,
+                "an armed watchdog runs one thread"
+            );
             drop(watchdog);
             let cases = [
                 (0, Live::Recorded, "0000:5c:16.0", Judged::Accepted),
@@ -462,11 +463,11 @@ fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
             ];
             for (row, live, bdf, judged) in cases {
                 let settling = Instant::now();
-                while threads() != alone {
+                while threads().unwrap() != alone {
                     assert!(
                         settling.elapsed() < Duration::from_secs(20),
                         "{bdf}: {} threads where the case began with {alone}",
-                        threads()
+                        threads().unwrap()
                     );
                     std::thread::yield_now();
                 }
