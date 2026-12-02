@@ -16,6 +16,14 @@ use sha2::{Digest, Sha256};
 pub(crate) const COMPLETE_MISREAD: &str =
     "a complete read returned bytes other than the label's content";
 
+/// The rule of a failed read with bytes outside the verified prefix. The
+/// world's read check raises it for a failed read whose bytes start the
+/// body of no registered content of the key, and the oracle for one whose
+/// bytes differ from the prefix of its label's content. [`WORLD`] names it,
+/// [`ORACLE`] holds its text, and a scripted control names it as its
+/// declared ending.
+pub(crate) const PREFIX_MISREAD: &str = "a failed read exposed bytes outside the verified prefix";
+
 /// The violations the stopped-boundary and teardown observer raises.
 const OBSERVER: &[&str] = &[
     "a binding names a slot holding no resident object at its incarnation",
@@ -308,7 +316,7 @@ const CLUSTER: &[&str] = &[
 /// texts.
 const WORLD: &[&str] = &[
     COMPLETE_MISREAD,
-    "a failed read exposed bytes outside the verified prefix",
+    PREFIX_MISREAD,
     "a healed request settled without its update",
     "a healed request stalled past its bound",
     "a hit of a version no linearized fill published",

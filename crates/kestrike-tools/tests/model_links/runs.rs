@@ -1,0 +1,352 @@
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::process::Stdio;
+
+use kestrike_tools::json::Value;
+
+use super::{BINARY, PASS, check, command, os, run, text};
+use crate::links::support::{ALL, REGISTRY, Tree, object, string};
+
+type Args = fn(&OsStr) -> Vec<OsString>;
+type Prepared = fn(&Tree);
+
+/// `passing` returns a tree whose stand-in answers every request in a passing check.
+fn passing(label: &str) -> Tree {
+    let mut tree = Tree::new(label);
+    tree.models("runner", &ALL);
+    tree
+}
+
+#[test]
+fn a_pass_prints_its_line_on_standard_output_and_exits_0() {
+    let tree = passing("tool-pass");
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    assert_eq!(text(&output.stderr), "");
+    tree.asked();
+}
+
+#[test]
+fn each_refusal_goes_to_standard_error_behind_the_prefix_and_exits_2() {
+    let mut tree = Tree::new("tool-refused");
+    tree.change_row("Done", |rows, at| {
+        for name in ["Planted", "Second"] {
+            let mut row = rows[at].clone();
+            object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
+            object(&mut row).insert("name", string(name));
+            rows.push(row);
+        }
+    });
+    tree.models("runner", &ALL);
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "model-links: tla/NotEnrolled.tla action Planted: the row's model is not enrolled\n\
+         model-links: tla/NotEnrolled.tla action Second: the row's model is not enrolled\n"
+    );
+    tree.asked();
+}
+
+#[test]
+fn an_unreadable_registry_ends_the_check_with_one_line_and_exit_2() {
+    let tree = Tree::new("tool-unreadable");
+    fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "model-links: unreadable verification/models/links.json: No such file or directory (os \
+         error 2)\n"
+    );
+    tree.unstarted();
+}
+
+#[test]
+fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_without_it() {
+    let forms: [(&str, Args); 3] = [
+        ("tool-root", |root| {
+            vec![os("check"), os("--root"), root.to_owned()]
+        }),
+        ("tool-root-equals", |root| {
+            let mut equals = os("--root=");
+            equals.push(root);
+            vec![os("check"), equals]
+        }),
+        ("tool-root-prefix", |root| {
+            vec![os("check"), os("--ro"), root.to_owned()]
+        }),
+    ];
+    for (label, form) in forms {
+        let tree = passing(label);
+        let args = form(tree.root.as_os_str());
+        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        let output = run(&tree, &tree.scratch.0, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{label}: {}",
+            text(&output.stderr)
+        );
+        assert_eq!(text(&output.stdout), PASS, "{label}");
+        tree.asked();
+    }
+    let tree = passing("tool-top");
+    let output = run(&tree, &tree.root, &["check".as_ref()]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
+    let control = passing("tool-top-control");
+    let output = run(&control, &control.scratch.0, &["check".as_ref()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        text(&output.stderr).starts_with("model-links: unreadable verification/models/links.json"),
+        "{}",
+        text(&output.stderr)
+    );
+    control.unstarted();
+}
+
+/// When `check` receives an unresolved root, it classifies every model and anchor as outside the tree.
+#[test]
+fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
+    let tree = passing("tool-relative");
+    tree.write_answers();
+    let output = command(
+        &tree,
+        &tree.root.join("docs"),
+        &["check".as_ref(), "--root".as_ref(), "root".as_ref()],
+    )
+    .current_dir(&tree.scratch.0)
+    .output()
+    .expect("the binary starts");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
+    let tree = passing("tool-linked");
+    let linked = tree.scratch.0.join("linked");
+    symlink(&tree.root, &linked).expect("the link to the root is made");
+    let named = linked.clone().into_os_string();
+    let output = run(
+        &tree,
+        &tree.scratch.0,
+        &["check".as_ref(), "--root".as_ref(), &named],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
+    let tree = passing("tool-linked-top");
+    let linked = tree.scratch.0.join("linked");
+    symlink(&tree.root, &linked).expect("the link to the root is made");
+    let output = run(&tree, &linked, &["check".as_ref()]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
+}
+
+#[test]
+fn a_missing_and_an_unknown_command_word_exit_2_with_the_usage() {
+    let tree = Tree::new("tool-words");
+    for (args, error) in [
+        (
+            &[][..],
+            "model-links: error: the following arguments are required: command\n",
+        ),
+        (
+            &["nope"][..],
+            "model-links: error: argument command: invalid choice: 'nope' (choose from 'check')\n",
+        ),
+    ] {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let output = run(&tree, &tree.root, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(text(&output.stdout), "", "{args:?}");
+        assert_eq!(
+            text(&output.stderr),
+            format!("usage: model-links [-h] {{check}} ...\n{error}"),
+            "{args:?}"
+        );
+    }
+    tree.unstarted();
+}
+
+#[test]
+fn help_prints_the_usage_and_the_help_text_on_standard_output() {
+    let tree = Tree::new("tool-help");
+    let output = run(&tree, &tree.root, &["-h".as_ref()]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "");
+    let help = text(&output.stdout);
+    assert!(
+        help.starts_with(
+            "usage: model-links [-h] {check} ...\n\nCheck that each action of an enrolled TLA+ \
+             model names its code site or a declared abstraction.\n"
+        ),
+        "{help}"
+    );
+    assert!(
+        help.contains("\nA pass shows that at the checked tree"),
+        "{help}"
+    );
+    assert!(
+        help.ends_with("optional arguments:\n  -h, --help  show this help message and exit\n"),
+        "{help}"
+    );
+    let output = run(&tree, &tree.root, &["check".as_ref(), "-h".as_ref()]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "usage: model-links check [-h] [--root ROOT]\n\noptional arguments:\n  -h, --help   show \
+         this help message and exit\n  --root ROOT\n"
+    );
+    tree.unstarted();
+}
+
+/// When `--root` resolves through a link loop, the tool writes one line to standard error and exits 2.
+#[test]
+fn cyclic_root() {
+    let tree = Tree::new("tool-cycle");
+    symlink("cycle2", tree.path("cycle")).expect("the first link is made");
+    symlink("cycle", tree.path("cycle2")).expect("the second link is made");
+    let cycle = tree.path("cycle").into_os_string();
+    let output = run(
+        &tree,
+        &tree.scratch.0,
+        &["check".as_ref(), "--root".as_ref(), &cycle],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
+    let lines: Vec<&str> = text(&output.stderr).lines().collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("model-links: the root cannot be resolved: symlink loop from "),
+        "{lines:?}"
+    );
+    tree.unstarted();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Sink {
+    Full,
+    Closed,
+    ReadOnly,
+    Null,
+}
+
+impl Sink {
+    fn stdio(self) -> Stdio {
+        let device = |path: &str| {
+            Stdio::from(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .expect("the device opens"),
+            )
+        };
+        match self {
+            Self::Full => device("/dev/full"),
+            Self::Null => device("/dev/null"),
+            Self::ReadOnly => Stdio::from(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .open("/dev/null")
+                    .expect("the device opens"),
+            ),
+            Self::Closed => {
+                let (reader, writer) = std::io::pipe().expect("the pipe is made");
+                drop(reader);
+                Stdio::from(writer)
+            }
+        }
+    }
+}
+
+/// When `model-links` writes to `/dev/full`, a pipe with no reader or a descriptor opened read-only, it
+/// exits with status 120 for checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a
+/// passing check or help and 2 for a failed check or usage error.
+#[test]
+fn a_line_that_cannot_be_written_exits_120() {
+    let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];
+    let kept: Prepared = |_| {};
+    let unregistered: Prepared = |tree| {
+        fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
+    };
+    let unenrolled: Prepared = |tree| {
+        tree.change_row("Done", |rows, at| {
+            let mut row = rows[at].clone();
+            object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
+            rows.push(row);
+        });
+    };
+    let runs: [(&str, bool, Prepared, Args, u8); 7] = [
+        ("tool-unwritten-pass", true, kept, check, 0),
+        ("tool-unwritten-ended", false, unregistered, check, 2),
+        ("tool-unwritten-refused", false, unenrolled, check, 2),
+        ("tool-unwritten-missing", false, kept, |_| vec![], 2),
+        (
+            "tool-unwritten-unknown",
+            false,
+            kept,
+            |_| vec![os("nope")],
+            2,
+        ),
+        ("tool-unwritten-help", true, kept, |_| vec![os("-h")], 0),
+        (
+            "tool-unwritten-check-help",
+            true,
+            kept,
+            |_| vec![os("check"), os("-h")],
+            0,
+        ),
+    ];
+    for (label, on_stdout, prepared, args, code) in runs {
+        for (sink, expected) in [
+            (Sink::Full, 120),
+            (Sink::Closed, 120),
+            (Sink::ReadOnly, 120),
+            (Sink::Null, code),
+        ] {
+            let tree = passing(label);
+            prepared(&tree);
+            tree.write_answers();
+            let args = args(tree.root.as_os_str());
+            let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+            let mut started = command(&tree, &tree.scratch.0, &args);
+            let (out, err) = if on_stdout {
+                (sink.stdio(), Stdio::null())
+            } else {
+                (Stdio::null(), sink.stdio())
+            };
+            let status = started
+                .stdout(out)
+                .stderr(err)
+                .status()
+                .unwrap_or_else(|error| panic!("{BINARY}: {error}"));
+            assert_eq!(
+                status.code(),
+                Some(i32::from(expected)),
+                "{label} on {sink:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_registry_value_of_another_shape_is_one_line() {
+    let tree = Tree::new("tool-shape");
+    let mut data = tree.registry();
+    object(&mut data).insert("rows", Value::Object(kestrike_tools::json::Object::new()));
+    tree.write_registry(&data);
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "model-links: verification/models/links.json: models and rows are not lists\n"
+    );
+    tree.unstarted();
+}

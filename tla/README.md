@@ -333,7 +333,7 @@ Session identity and replay are outside the model. No refinement mapping to the 
 Each action of `Next` maps to the code that performs it, or to a declared
 abstraction, in one row of
 [the model links registry](../verification/models/links.json), which
-`python3 scripts/model-links.py check` holds to the model, to the runner's
+`bash scripts/tool.sh model-links check` holds to the model, to the runner's
 coverage and to the cited code. Two actions are abstractions: `NConflict`, a
 copy of a credited fragment with other bytes, which only a holder of the
 session's keys can send and no production code sends, and `Done`, the step
@@ -472,7 +472,7 @@ one step that retains its row's operation, epoch and expiry and sends a RESULT.
 Each action of `Next` maps to the code that performs it, or to a declared
 abstraction, in one row of
 [the model links registry](../verification/models/links.json), under
-`python3 scripts/model-links.py check`, which
+`bash scripts/tool.sh model-links check`, which
 [the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
 of what a pass shows. Three actions are abstractions:
 `Tick`, the owner's clock, which reaches the owner as the time each call
@@ -678,7 +678,7 @@ perform the action's effect. For `PersistFence`, `FreshAck` and `OldLand`
 the code has no item that performs the effect; their rows cite the nearest
 items and their notes state the difference.
 Every other action maps to a declared abstraction, whose text the row holds.
-`python3 scripts/model-links.py check` holds each cited production item to
+`bash scripts/tool.sh model-links check` holds each cited production item to
 its recorded digest; [the Lifecycle section](#put-fill-and-read-lifecycle)
 states what a pass shows. The table
 gives each action the

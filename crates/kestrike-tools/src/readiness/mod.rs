@@ -17,6 +17,7 @@ mod record;
 pub(crate) mod record_support;
 mod scan;
 mod sections;
+mod sources;
 
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
@@ -53,4 +54,8 @@ pub use record::{
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
+};
+pub use sources::{
+    Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
+    check_sections, source_text,
 };

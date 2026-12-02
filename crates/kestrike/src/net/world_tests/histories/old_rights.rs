@@ -24,8 +24,9 @@ use super::*;
 /// The rule the family judges.
 pub(super) const ENDED_SHORT: &str = "the old right ended without its version";
 
-/// The old GET's ending is read and judged.
-fn old_complete(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+/// The old GET's ending is read and judged. H1's two histories that hold the old read across the owner's
+/// maintenance judge their old right through this step as well.
+pub(super) fn old_complete(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.read(1);
     let get = world.gets[1].as_ref().expect("the old GET");
     let (outcome, bytes) = (get.outcome, get.bytes.clone());

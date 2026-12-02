@@ -643,16 +643,16 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
         .filter(|line| line.contains("cat-file") && line.contains(" -e "))
         .collect();
     assert!(
-        lookups
-            .iter()
-            .any(|line| line.contains("scripts/model-links.py")),
+        lookups.iter().any(|line| line.contains("^{commit}")),
         "{traced}"
     );
     assert!(
         !lookups
             .iter()
             .any(|line| line.contains("tests/host_stop_controller/mod.rs")
-                || line.contains("tests/gameday_judge.rs")),
+                || line.contains("tests/gameday_judge.rs")
+                || line.contains("src/tools/model_links/mod.rs")
+                || line.contains("tests/model_links/mod.rs")),
         "{traced}"
     );
 }

@@ -3,8 +3,8 @@
 
 `peak-rss.py run BINARY [ARGS...]` is the target runner the workspace lane gives Cargo. The lane names it by its path
 from the checkout's root, and Cargo starts that file as the program, so the file is executable. It starts BINARY with
-ARGS and with its own standard streams and environment, waits for it, and appends one line to the file
-`PEAK_RSS_RECORD` names:
+ARGS, with its own standard streams and with its own environment less `PEAK_RSS_RECORD`, waits for it, and appends one
+line to the file `PEAK_RSS_RECORD` names:
 
     <file name of BINARY>\t<exit N | signal N>\t<peak resident KiB>
 
@@ -15,6 +15,13 @@ test binary's own outcome.
 BINARY stays in the process group the runner was started in, and the runner moves to a group of its own once BINARY
 runs. A stop of Cargo's group, which the lane's `deadline` sends as TERM and then KILL, therefore ends BINARY and
 leaves the runner to record it.
+
+BINARY starts without `PEAK_RSS_RECORD`, which stops a process that takes the record's path from that variable and no
+other. The path stays within reach of BINARY and the processes it starts. The lane names the record `peak-rss.txt`
+under its `EVIDENCE`: the workspace job sets that variable to `evidence` at the checkout's root, BINARY inherits it,
+and a lane started without it uses `evidence` in the directory it started in. `/proc` shows the environment the
+runner was started with, `PEAK_RSS_RECORD` in it. The record is a file of BINARY's user in a directory that user can
+write, so a process that finds the path in one of these ways can rewrite the record, and `check` reads what it wrote.
 
 `peak-rss.py check RECORD NAME BOUND_MIB` reads RECORD, takes the lines whose file name matches the regular expression
 NAME whole, and prints one line with the largest of their peaks, in whole MiB rounded up, and the bound. It exits 0
@@ -33,7 +40,9 @@ from pathlib import Path
 
 
 def run(argv):
-    record = os.environ.get("PEAK_RSS_RECORD")
+    # The binary starts without the variable, so a process that takes the record's path from it finds none. The path
+    # stays within the binary's reach in the ways the module's doc names.
+    record = os.environ.pop("PEAK_RSS_RECORD", None)
     child = subprocess.Popen(argv)
     os.setpgid(0, 0)
     _, status, usage = os.wait4(child.pid, 0)

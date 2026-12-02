@@ -76,8 +76,6 @@ mod identify_bytes_tests;
 #[cfg(test)]
 mod identify_capture_tests;
 #[cfg(test)]
-mod identify_decode_tests;
-#[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
