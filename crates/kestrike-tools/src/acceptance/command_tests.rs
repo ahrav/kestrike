@@ -18,8 +18,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, QUINT, RECORD, Standard, USAGE,
-    adapter, command, digests, exit, refused, unresolved,
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, QUINT, RECORD, USAGE, adapter, command,
+    digests, exit, refused,
 };
 use crate::acceptance::lane_support::{directory, verifier};
 use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
@@ -35,13 +35,14 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{
     self as mf, COLUMNS, HEADER, NO_PATCH, RECORDS_PATH, RecordKind, Records, Sources, campaign_id,
-    canonical,
+    canonical, unresolved,
 };
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
 use crate::sizing_worksheet::WORKSHEET;
 use crate::sizing_worksheet::check_support::word;
+use crate::stream::Unbuffered;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -1003,8 +1004,9 @@ fn owned_digests(
         real,
         &["evidence", "comparisons", "host-loss", "receipt_sha256"],
     ));
+    let (frame, gate) = (digest("measurement_frame"), digest("hit_gate"));
     let mut identities = Vec::new();
-    for judge_sha256 in [digest("measurement_frame"), other] {
+    for (judge_sha256, hit_gate) in [(&frame, &gate), (&other, &gate), (&gate, &frame)] {
         let receipt = mf::report(
             sources,
             &ctx.records,
@@ -1015,13 +1017,22 @@ fn owned_digests(
             &manifest,
             &ids,
             &profile_lane,
-            &judge_sha256,
+            mf::Judges {
+                frame: judge_sha256,
+                hit_gate,
+            },
         )
         .expect("the frame's report gives a receipt");
+        assert_eq!(
+            word(at(&receipt, &["judge_sha256"])),
+            judge_sha256.to_str().expect("hex")
+        );
+        assert!(members(at(&receipt, &["hit_gate"])).get("gate").is_none());
         identities.push(canonical(&receipt));
     }
     assert_eq!(found, identities[0]);
     assert_ne!(found, identities[1]);
+    assert_ne!(found, identities[2]);
 }
 
 #[test]
@@ -1126,11 +1137,13 @@ fn the_digests_and_the_lane_adapter_are_the_build_time_ones_and_pin_under_the_to
     let digest = |name: &str| Text::from(judges::digest(name).expect("a judge's digest"));
     assert_eq!(found.packages, digest("recovery_packages"));
     assert_eq!(found.frame, digest("measurement_frame"));
+    assert_eq!(found.hit_gate, digest("hit_gate"));
     assert_eq!(found.worksheet, digest("sizing_worksheet"));
     let named = [
         &found.packages,
         &found.frame,
         &found.worksheet,
+        &found.hit_gate,
         &digest("acceptance"),
     ];
     for (at, one) in named.iter().enumerate() {
@@ -1164,7 +1177,7 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
         &scratch.0,
         &["--help"],
         &mut sources,
-        &mut Standard(read.as_fd()),
+        &mut Unbuffered(read.as_fd()),
         &mut err,
     );
     assert_eq!(status, 120);
@@ -1177,7 +1190,7 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
         &scratch.0,
         &["--help"],
         &mut sources,
-        &mut Standard(writable.as_fd()),
+        &mut Unbuffered(writable.as_fd()),
         &mut err,
     );
     assert_eq!(status, 0);
@@ -1189,7 +1202,7 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
             &["frob"],
             &mut sources,
             &mut out,
-            &mut Standard(read.as_fd())
+            &mut Unbuffered(read.as_fd())
         ),
         120
     );
@@ -1199,7 +1212,7 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
             &["frob"],
             &mut sources,
             &mut out,
-            &mut Standard(writable.as_fd())
+            &mut Unbuffered(writable.as_fd())
         ),
         2
     );
