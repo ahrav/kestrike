@@ -7,8 +7,8 @@
 //! is. Path resolution follows a link above that directory. Only the rename changes the destination:
 //! until the rename, an absent destination stays absent and an existing file keeps its contents. On a
 //! failure after creating the sibling, `write_receipt` attempts to remove it and reports a failed
-//! removal. The sync covers the sibling alone, so a host crash after the call can leave the earlier
-//! file in place.
+//! removal. The sync covers the sibling alone: after a host crash the path can hold its earlier state,
+//! and the sibling can remain beside it.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -44,7 +44,7 @@ type Failed = (&'static str, io::Error);
 /// path with a `..` component; `--output <path> lies in <parent>, a symbolic link` for a parent that is
 /// a symbolic link, a dangling one included; and `--output <path> names an existing entry that is not a
 /// regular file` for an entry at the path that is no regular file. The second check passes an absent
-/// parent, a parent below a file and a path that holds a NUL byte.
+/// parent, a parent below a file, a loop and a path that holds a NUL byte.
 ///
 /// `write_receipt` returns [`Refusal::fault`] for any other failure, with `--output <path> is not
 /// written: <step>: <error>`. `<error>` is the system message, and `<step>` names the failed operation:
@@ -65,8 +65,12 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
     }
     let parent_bytes = parent_os(bytes);
     let parent = Path::new(OsStr::from_bytes(&parent_bytes));
-    let linked = is_link(parent)
-        .map_err(|error| fault(&given, ("the directory's status", error.into_error())))?;
+    let linked = is_link(parent).map_err(|error| {
+        Refusal::fault(faulted(
+            &given,
+            ("the directory's status", error.into_error()),
+        ))
+    })?;
     if linked {
         return Err(Refusal::refused(text!(
             "--output ",
@@ -86,25 +90,29 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
                 " names an existing entry that is not a regular file"
             )));
         }
-        Err(error) if error.raw_os_error() != Some(libc::ENOENT) => {
-            return Err(fault(&given, ("the entry's status", error)));
+        Ok(_) => {}
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {}
+        Err(error) => {
+            return Err(Refusal::fault(faulted(
+                &given,
+                ("the entry's status", error),
+            )));
         }
-        Ok(_) | Err(_) => {}
     }
     staged(&given, target, text, fits, File::sync_all, |from, to| {
         fs::rename(from, to)
     })
 }
 
-fn fault(given: &str, (step, error): Failed) -> Refusal {
-    Refusal::fault(text!(
+fn faulted(given: &str, (step, error): Failed) -> Text {
+    text!(
         "--output ",
         given,
         " is not written: ",
         step,
         ": ",
         strerror(&error)
-    ))
+    )
 }
 
 /// `staged` writes `text` to a new sibling of `target`, a pure POSIX path, and renames the sibling over
@@ -138,12 +146,12 @@ fn staged(
             TempDirError::Create(error) => error.into_error(),
             TempDirError::Exhausted => io::Error::other("no free name was found"),
         };
-        fault(given, ("the sibling's create", error))
+        Refusal::fault(faulted(given, ("the sibling's create", error)))
     })?;
     let written = filled(file, text, fits, sync)
         .and_then(|()| rename(&sibling, target).map_err(|error| ("the rename", error)));
     written.map_err(|failed| {
-        let mut sentence = fault(given, failed).sentence().clone();
+        let mut sentence = faulted(given, failed);
         if let Err(removal) = fs::remove_file(&sibling) {
             sentence.push_str("; the sibling ");
             sentence.push_str(&Text::from_os(sibling.as_os_str()).repr());

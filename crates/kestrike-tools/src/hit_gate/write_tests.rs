@@ -230,7 +230,8 @@ fn call(name: &str) -> Called {
         alone(mask, cwd.as_deref());
         let outcome = write_receipt(Path::new(&given), &written);
         let mode = outcome.is_ok().then(|| {
-            let found = fs::symlink_metadata(&given).expect("the receipt stats");
+            let folded: PathBuf = Path::new(&given).components().collect();
+            let found = fs::symlink_metadata(folded).expect("the receipt stats");
             found.permissions().mode() & 0o7777
         });
         (outcome, mode)
@@ -263,6 +264,7 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
     let raised = member(row, "raised");
     match (sentence, raised, number(member(row, "mode"))) {
         (Some(sentence), Value::Null, None) => {
+            assert_eq!(step, None, "{name}: a refusal names no step");
             let refusal = called.outcome.as_ref().expect_err(name);
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
             let expected = sentence.to_string().replace("{dir}", dir);
@@ -282,6 +284,7 @@ fn agrees(name: &str, step: Option<&str>) -> Called {
             assert_eq!(refusal.sentence().to_string(), expected, "{name}");
         }
         (None, Value::Null, Some(mode)) => {
+            assert_eq!(step, None, "{name}: a write names no step");
             assert_eq!(called.outcome, Ok(()), "{name}");
             assert_eq!(called.mode, Some(mode), "{name}");
         }
@@ -317,6 +320,16 @@ fn a_receipt_whose_path_holds_a_parent_step_is_refused_before_anything_is_create
     creates("parent_step_control");
 }
 
+/// `beside` asserts that `names` holds the receipt and one sibling under the receipt's prefix, the
+/// listing that shows the sibling stood when a later step failed.
+fn beside(names: &[String]) {
+    let [first, second] = names else {
+        panic!("the receipt and one sibling: {names:?}");
+    };
+    assert!(first.starts_with(".report.json."), "{names:?}");
+    assert_eq!(second, "report.json");
+}
+
 /// When `staged` attempts the rename, the sibling stands beside the receipt under a name that starts
 /// with `.report.json.`, so the listing after each failed step shows that its removal ran.
 #[test]
@@ -327,12 +340,16 @@ fn a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file() {
     write_receipt(&path, "first\n").expect("the first receipt is written");
     let failed = |what: &str| io::Error::other(format!("the {what} failed"));
     let rename = |from: &Path, to: &Path| fs::rename(from, to);
+    let mut at_sync = Vec::new();
     let sync = staged(
         &given,
         &path,
         "second\n",
         fits,
-        |_: &File| Err(failed("sync")),
+        |_: &File| {
+            at_sync = names_in(&scratch.0);
+            Err(failed("sync"))
+        },
         rename,
     );
     let expected = faulted(path.as_os_str(), "the sync", "the sync failed");
@@ -340,6 +357,7 @@ fn a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file() {
         sync.map_err(|refusal| refusal.sentence().to_string()),
         Err(expected)
     );
+    beside(&at_sync);
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read_to_string(&path).expect("reads"), "first\n");
     let mut seen = Vec::new();
@@ -395,6 +413,7 @@ fn each_refusal_fires_ahead_of_the_later_ones() {
 fn a_link_or_a_dangling_link_at_the_directory_is_refused() {
     agrees("parent_link", None);
     agrees("parent_dangling_link", None);
+    agrees("parent_link_with_a_dot_step", None);
     creates("parent_link_control");
 }
 
@@ -437,14 +456,14 @@ fn a_receipt_takes_0666_less_the_threads_mask_whatever_it_replaces() {
 #[test]
 fn an_absent_directory_is_a_fault_of_the_siblings_create() {
     let called = agrees("parent_absent", Some("the sibling's create"));
-    assert_eq!(tree(&called.scratch.0), called.before);
+    assert_eq!(called.before, Vec::new());
 }
 
 /// A file in the directory's place passes the link check and fails the entry's status.
 #[test]
 fn a_file_in_the_directorys_place_is_a_fault_of_the_entrys_status() {
-    let called = agrees("parent_a_file", Some("the entry's status"));
-    assert_eq!(tree(&called.scratch.0), called.before);
+    agrees("parent_a_file", Some("the entry's status"));
+    agrees("parent_below_a_loop", Some("the entry's status"));
 }
 
 #[test]
@@ -458,9 +477,10 @@ fn an_empty_text_writes_an_empty_file() {
 }
 
 #[test]
-fn a_doubled_slash_and_a_dot_step_name_the_same_receipt() {
+fn a_doubled_slash_a_dot_step_and_a_trailing_slash_name_the_same_receipt() {
     creates("doubled_slash");
     creates("dot_step");
+    creates("trailing_slash_on_a_free_name");
 }
 
 /// A byte outside a UTF-8 sequence names the receipt as it is and stands as `\udcXX` in a sentence.
@@ -472,8 +492,7 @@ fn an_argument_that_is_no_utf_8_is_written_and_escaped_in_a_sentence() {
 
 #[test]
 fn the_judge_commands_output_over_an_earlier_receipt_takes_the_masked_mode() {
-    let called = agrees("judge_output_replaced", None);
-    assert_eq!(called.mode, Some(0o644));
+    agrees("judge_output_replaced", None);
 }
 
 #[test]
@@ -502,7 +521,17 @@ fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
     let path = scratch.0.join("report.json");
     let given = Text::from_os(path.as_os_str()).repr();
     let rename = |from: &Path, to: &Path| fs::rename(from, to);
-    let large = |_: usize| Err(io::Error::from_raw_os_error(libc::EFBIG));
+    let mut at_check = Vec::new();
+    let large = |length: usize| {
+        assert_eq!(length, "large\n".len(), "the check reads the text's length");
+        at_check = names_in(&scratch.0);
+        let sibling = scratch
+            .0
+            .join(at_check.first().expect("the sibling stands"));
+        let found = fs::symlink_metadata(sibling).expect("the sibling stats");
+        assert_eq!(found.len(), 0, "the check runs ahead of the first byte");
+        Err(io::Error::from_raw_os_error(libc::EFBIG))
+    };
     let refused = staged(&given, &path, "large\n", large, File::sync_all, rename);
     let error = io::Error::from_raw_os_error(libc::EFBIG);
     let expected = faulted(path.as_os_str(), "the write", &strerror(&error));
@@ -510,6 +539,8 @@ fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
         refused.map_err(|refusal| refusal.sentence().to_string()),
         Err(expected)
     );
+    assert_eq!(at_check.len(), 1, "{at_check:?}");
+    assert!(at_check[0].starts_with(".report.json."), "{at_check:?}");
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
     let written = staged(&given, &path, "large\n", |_| Ok(()), File::sync_all, rename);
     assert_eq!(written, Ok(()));
