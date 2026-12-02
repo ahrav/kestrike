@@ -392,7 +392,12 @@ where
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
                     let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
-                    (enrolled(authority, &read), fencing, lineage, Some(Enrollment(read)))
+                    (
+                        enrolled(authority, &read),
+                        fencing,
+                        lineage,
+                        Some(Enrollment(read)),
+                    )
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -402,7 +407,12 @@ where
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (enrolled(authority, &read), fencing, false, Some(Enrollment(read)))
+                    (
+                        enrolled(authority, &read),
+                        fencing,
+                        false,
+                        Some(Enrollment(read)),
+                    )
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),

@@ -73,13 +73,11 @@ fn bring_up_stepped(
     tenure.authority = tenure
         .authority
         .labeled(crate::host::recover::labeled(read.value()));
+    tenure.enrolled = stepping
+        .enroll
+        .then_some(crate::host::recover::Enrollment::planted(read));
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
-    renewal.enroll(
-        stepping
-            .enroll
-            .then_some(crate::host::recover::Enrollment::planted(read)),
-    );
     world.timed.write_latency.set(stepping.write_latency);
     world.timed.fail.borrow_mut().extend(fail.iter().copied());
     let storage = storage(1);
@@ -93,9 +91,26 @@ fn bring_up_stepped(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        Some(&mut renewal),
     );
-    let mut owner =
-        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    let mut owner = match started {
+        Ok(owner) => owner,
+        Err(unbrought) => {
+            let crate::host::serve::Unbrought { exit, custody } = *unbrought;
+            let crate::host::serve::Custody::Owner(owner) = custody else {
+                panic!("the start ended {exit:?}")
+            };
+            return Run {
+                rising: Rising::Short(exit),
+                outcome: owner.volume_metadata_outcome(),
+                format: owner.volume_format_id(),
+                label: shard_now(&world.store).1.label,
+                writes: control.accepted(Operation::Write),
+                readiness: owner.readiness(),
+                live_on_commit: false,
+            };
+        }
+    };
     inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world))
 }
 
@@ -284,7 +299,11 @@ fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
     });
     assert!(held_short(&run), "{run:?}");
     assert_eq!(run.label, None, "no label write reaches the store");
-    assert_eq!(run.outcome, MetadataOutcome::Unformatted);
+    assert_eq!(
+        run.outcome,
+        MetadataOutcome::Bootstrapping,
+        "premise: a caller that hands the start a store handle and no read is held before the first poll"
+    );
 }
 
 #[test]
@@ -590,11 +609,9 @@ fn live_from(
     control: &SimControl,
     store: &crate::storage::store::sim::Shared,
 ) -> Run {
-    let mut tenure = tenure;
     let world = World::over(store.clone());
     let mut client = crate::storage::store_tests::client(store);
     let mut renewal = Renewal::new(&mut client);
-    renewal.enroll(tenure.enrolled.take());
     let storage = storage(1);
     let wire = Wire::new();
     let receive = wire.pool();
@@ -606,6 +623,7 @@ fn live_from(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        Some(&mut renewal),
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -813,6 +831,11 @@ fn warm_run(label: Labeled) -> (Run, usize) {
     let arena = arena_with(16, 9);
     let (mut tenure, control) = super::warm_tenure(&world, &arena);
     tenure.authority = tenure.authority.labeled(label);
+    tenure.enrolled = Some(crate::host::recover::Enrollment::planted(
+        crate::storage::store_tests::client(&world.store)
+            .read::<ShardRecord>(key())
+            .expect("the bumped record"),
+    ));
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     let storage = storage(1);
@@ -826,6 +849,7 @@ fn warm_run(label: Labeled) -> (Run, usize) {
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        Some(&mut renewal),
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -861,6 +885,107 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
         );
         assert_eq!((run.writes, resident), (0, 0), "{label:?}");
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Opened {
+    readiness: Readiness,
+    outcome: MetadataOutcome,
+    label: Option<LabelState>,
+    roots_carry_the_label: bool,
+    writes: usize,
+    residents: usize,
+}
+
+fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: bool) -> Opened {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::tests::turns;
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(store, (device, true), &arena);
+    let tenure = tenure(recovery);
+    let mut client = crate::storage::store_tests::client(store);
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let owner = if stepped {
+        let world = World::over(store.clone());
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+        assert_eq!(run.rising, Rising::Live, "{run:?}");
+        owner
+    } else {
+        inline(|| {
+            crate::host::serve::bring_up(
+                &gate,
+                tenure,
+                attachment(&storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                Some(&mut renewal),
+                turns(&control),
+            )
+        })
+        .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit))
+    };
+    let label = shard_now(store).1.label;
+    Opened {
+        readiness: owner.readiness(),
+        outcome: owner.volume_metadata_outcome(),
+        label: label.map(|label| label.state),
+        roots_carry_the_label: owner.volume_format_id() == label.map(|label| label.id),
+        writes: control.accepted(Operation::Write),
+        residents: crate::storage::owner_fixture::residents(&storage),
+    }
+}
+
+fn warm_single_reach() -> (crate::storage::store::sim::Shared, Media) {
+    let (shared, _) = warm_run(Labeled::Shared);
+    let own = shared.format.expect("the roots' format ID");
+    let (store, device) = crate::host::serve::tests::warm_volume();
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+        label: label(LabelState::Committed, own),
+        ..crate::storage::store_tests::instance_reach(record)
+    });
+    (store, device)
+}
+
+#[test]
+fn a_stepped_single_reach_bring_up_ends_where_the_whole_one_does_on_a_blank_and_a_warm_device() {
+    let blank = |stepped| opened(&single_store(), &media(MEDIA), stepped);
+    let whole = blank(false);
+    assert_eq!(
+        (whole.readiness, whole.label, whole.roots_carry_the_label),
+        (Readiness::Live, Some(LabelState::Committed), true),
+        "premise: the whole bring-up enrolls a blank device"
+    );
+    assert_eq!(blank(true), whole, "a blank device");
+    let warm = |stepped| {
+        let (store, device) = warm_single_reach();
+        opened(&store, &device, stepped)
+    };
+    let whole = warm(false);
+    assert_eq!(
+        (whole.readiness, whole.writes, whole.roots_carry_the_label),
+        (Readiness::Live, 0, true),
+        "premise: the whole bring-up loads the warm device"
+    );
+    assert!(
+        whole.residents > 0,
+        "premise: the warm open restores entries"
+    );
+    assert_eq!(warm(true), whole, "a warm device");
 }
 
 #[test]

@@ -148,21 +148,14 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut tenure = tenure;
-    let enrolled = tenure.enrolled.take();
-    let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
-    if let Some(records) = records.as_deref_mut() {
-        let named = enrolled.filter(|enrollment| names_the_tenure(enrollment.read(), owner.tenure()));
-        let unproven = owner.volume_label() != Labeled::Shared && named.is_none();
-        records.enroll(named);
-        if unproven {
-            let recovery = owner.tenure().target();
-            return Err(Box::new(Unbrought {
-                exit: Exit::Held { recovery },
-                custody: Custody::Owner(Box::new(owner)),
-            }));
-        }
-    }
+    let mut owner = start_up(
+        gate,
+        tenure,
+        attachment,
+        endpoint,
+        budget,
+        records.as_deref_mut(),
+    )?;
     let ended = contain(|| {
         loop {
             match turn_up(gate, &mut owner, records.as_deref_mut(), &mut now_us) {
@@ -449,13 +442,21 @@ pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
     budget: &mut EngineBudget,
+    records: Option<&mut Renewal<'_>>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
     P: Platform,
     D: Disk,
     T: Datagrams<'a>,
 {
-    start_up_with_nonce(gate, tenure, attachment, endpoint, budget, os_entropy)
+    start_up_with_nonce(
+        gate,
+        tenure,
+        attachment,
+        endpoint,
+        (budget, records),
+        os_entropy,
+    )
 }
 
 /// [`start_up`] with the owner's boot nonce filled by `nonce` where `start_up` reads the operating system's entropy,
@@ -470,7 +471,7 @@ pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
-    budget: &mut EngineBudget,
+    (budget, records): (&mut EngineBudget, Option<&mut Renewal<'_>>),
     nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
@@ -484,7 +485,7 @@ where
         disk,
         arena,
         lineage: _,
-        enrolled: _,
+        enrolled,
     } = tenure;
     let Attachment {
         storage,
@@ -562,6 +563,19 @@ where
             "coverage: the owner refused the tenure's fencing".to_owned(),
             Custody::Owner(Box::new(owner)),
         ));
+    }
+    if let Some(records) = records {
+        let named =
+            enrolled.filter(|enrollment| names_the_tenure(enrollment.read(), owner.tenure()));
+        let unproven = owner.volume_label() != Labeled::Shared && named.is_none();
+        records.enroll(named);
+        if unproven {
+            let recovery = owner.tenure().target();
+            return Err(Box::new(Unbrought {
+                exit: Exit::Held { recovery },
+                custody: Custody::Owner(Box::new(owner)),
+            }));
+        }
     }
     Ok(owner)
 }

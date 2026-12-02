@@ -312,6 +312,7 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
     assert!(owner.coverage_mut().is_some(), "the coverage is installed");
@@ -354,6 +355,7 @@ fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
     inline(|| {
@@ -407,9 +409,16 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
                     *drawn = nonce;
                     Ok(())
                 };
-                start_up_with_nonce(&gate, tenure, attachment, endpoint, &mut budget, fill)
+                start_up_with_nonce(
+                    &gate,
+                    tenure,
+                    attachment,
+                    endpoint,
+                    (&mut budget, None),
+                    fill,
+                )
             }
-            None => start_up(&gate, tenure, attachment, endpoint, &mut budget),
+            None => start_up(&gate, tenure, attachment, endpoint, &mut budget, None),
         };
         let owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.boot_nonce()
@@ -616,6 +625,7 @@ fn driven(
                 attachment(&storage),
                 endpoint(&wire, &receive),
                 &mut budget,
+                None,
             );
             let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
             assert_eq!(
@@ -1005,6 +1015,7 @@ fn entries_over_an_earlier_format(
             attachment(&volume_storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
@@ -1207,7 +1218,7 @@ fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
     };
     let time = Rc::new(Cell::new(0));
     let (end, mut owner, medium) = inline(|| {
-        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget)
+        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget, None)
             .unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_deferral_window(WINDOW);
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
