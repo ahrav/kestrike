@@ -3,7 +3,7 @@ use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -11,6 +11,8 @@ use super::{
     CHECK_HELP, CHECK_USAGE, FLOORS_HELP, FLOORS_USAGE, HELP, Standard, USAGE, checkout_sources,
     command, refused, unresolved,
 };
+use crate::environ::set;
+use crate::fixtures::tests::script;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, READ_LIMIT, read_document};
 use crate::json::{self, Object, Value};
@@ -195,19 +197,97 @@ fn replayed(name: &str, sources: &mut Sources, base: &str) -> Ran {
     found
 }
 
-/// `idle` runs `rows` and asserts that each leaves every replying stand-in's log as it stood, then runs
-/// `control`, whose check reads every reply.
+/// `Starts` is the start log of a case's own wrappers: each of the Cargo and Python commands of a
+/// tree's `Sources` and the `git` first on its `PATH` appends its name to `log`, then runs the program
+/// it wraps by its whole path.
+struct Starts {
+    _scratch: Scratch,
+    log: PathBuf,
+}
+
+impl Starts {
+    fn lines(&self) -> Vec<String> {
+        match std::fs::read_to_string(&self.log) {
+            Ok(text) => text.lines().map(str::to_owned).collect(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("{}: {error}", self.log.display()),
+        }
+    }
+}
+
+/// `watched` returns the `Sources` of `tree` with each child it can start by name behind a wrapper of
+/// [`Starts`], and that log.
+fn watched(tree: &Tree) -> (Sources, Starts) {
+    let plain = tree.sources();
+    let scratch = Scratch::new("command-starts");
+    let log = scratch.0.join("starts.log");
+    let bin = scratch.0.join("bin");
+    directory(&bin);
+    let mut environ = plain.environ().clone();
+    let path = crate::environ::get(&environ, "PATH")
+        .cloned()
+        .expect("the case's environment holds a PATH");
+    let git = std::env::split_paths(&path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git stands on the PATH");
+    let wrapper = |name: &str, target: &Path| {
+        let at = bin.join(name);
+        for quoted in [log.as_path(), at.as_path(), target] {
+            assert!(
+                !quoted.to_string_lossy().contains('\''),
+                "{} needs no quote",
+                quoted.display()
+            );
+        }
+        script(
+            &at,
+            &format!(
+                "#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n",
+                log.display(),
+                target.display()
+            ),
+        );
+        at
+    };
+    let cargo = wrapper("cargo", Path::new(plain.cargo()));
+    let python = wrapper("python3", Path::new(plain.python()));
+    wrapper("git", &git);
+    let searched =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
+            .expect("the search path joins");
+    set(&mut environ, "PATH", searched);
+    let sources = Sources::new(
+        plain.root().to_path_buf(),
+        plain.build().to_path_buf(),
+        environ,
+    )
+    .with_cargo(cargo.into_os_string())
+    .with_python(python.into_os_string());
+    (
+        sources,
+        Starts {
+            _scratch: scratch,
+            log,
+        },
+    )
+}
+
+/// `idle` runs `rows` and asserts that each leaves every replying stand-in's log as it stood and starts
+/// no child of [`watched`], then runs `control`, whose check reads every reply and starts children.
 fn idle(rows: &[&str], control: &str) {
     let tree = tree(&[]);
-    let mut sources = tree.sources();
+    let (mut sources, starts) = watched(&tree);
     let replies = tree.unread();
     assert!(!replies.is_empty());
     for name in rows {
         replayed(name, &mut sources, "");
         assert_eq!(tree.unread(), replies, "{name}");
+        assert_eq!(starts.lines(), Vec::<String>::new(), "{name}");
     }
     replayed(control, &mut sources, "");
     assert_eq!(tree.unread(), Vec::<String>::new(), "{control}");
+    assert!(!starts.lines().is_empty(), "{control}");
 }
 
 #[test]
@@ -338,7 +418,7 @@ fn check_over_the_recorded_inputs_prints_its_open_items_whole() {
 fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_ahead_of_the_check()
 {
     let tree = tree(&[]);
-    let mut sources = tree.sources();
+    let (mut sources, starts) = watched(&tree);
     let replies = tree.unread();
     let above = row("floors above the largest");
     let script = expected(above, "", "");
@@ -356,10 +436,12 @@ fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_a
         }
     );
     assert_eq!(tree.unread(), replies);
+    assert_eq!(starts.lines(), Vec::<String>::new());
     for name in ["floors at the largest", "floors 0", "floors 4000"] {
         replayed(name, &mut sources, "");
     }
     assert_eq!(tree.unread(), Vec::<String>::new());
+    assert!(!starts.lines().is_empty());
 }
 
 fn printed(found: &Ran) -> Object {
@@ -458,12 +540,14 @@ fn the_committed_records_check_and_a_report_writes_no_pass() {
     }
     let tree = tree(&[(LOG, log.as_bytes())]);
     let base = commit(tree.root(), "base");
-    let mut sources = tree.sources();
+    let (mut sources, starts) = watched(&tree);
     let replies = tree.unread();
     replayed("an empty base", &mut sources, "");
     assert_eq!(tree.unread(), replies);
+    assert_eq!(starts.lines(), Vec::<String>::new());
     replayed("a base with the log", &mut sources, &base);
     assert_eq!(tree.unread(), Vec::<String>::new());
+    assert!(!starts.lines().is_empty());
     let live = std::fs::read_to_string(top().join(LOG)).expect("the committed log reads");
     let mut rewritten = json::parse_unique(&live).expect("the committed log is JSON");
     let steps = json::parse_unique(&format!(
@@ -530,7 +614,7 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
     written(&path, self_test_text(&manifest).as_bytes());
     let path = path.to_str().expect("a scratch path is UTF-8");
     let tree = Tree::committed(&[], &[]);
-    let mut sources = tree.sources();
+    let (mut sources, starts) = watched(&tree);
     let replies = tree.unread();
     assert!(!replies.is_empty());
     for args in [&["check"][..], &["floors", "--requests", "10"]] {
@@ -549,6 +633,7 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
             "{args:?}"
         );
         assert_eq!(tree.unread(), replies, "{args:?}");
+        assert_eq!(starts.lines(), Vec::<String>::new(), "{args:?}");
     }
     for args in [&["check"][..], &["floors", "--requests", "10"]] {
         let found = ran(
@@ -558,6 +643,7 @@ fn a_manifest_whose_large_object_ceiling_leaves_r6_is_refused() {
         assert_eq!((found.exit, found.err.as_str()), (0, ""), "{args:?}");
     }
     assert_eq!(tree.unread(), Vec::<String>::new());
+    assert!(!starts.lines().is_empty());
 }
 
 #[test]
@@ -782,7 +868,7 @@ fn a_refusal_of_the_floors_check_or_of_prior_log_comes_through_as_itself() {
 #[test]
 fn a_fault_of_a_read_comes_through_the_refusal_line_with_the_entry_s_own_sentence() {
     let tree = tree(&[]);
-    let mut sources = tree.sources();
+    let (mut sources, starts) = watched(&tree);
     let replies = tree.unread();
     let fault = row("a catalog whose records member is a number");
     let prefix = "measurement-frame: refused: ";
@@ -805,8 +891,10 @@ fn a_fault_of_a_read_comes_through_the_refusal_line_with_the_entry_s_own_sentenc
         }
     );
     assert_eq!(tree.unread(), replies);
+    assert_eq!(starts.lines(), Vec::<String>::new());
     replayed("check", &mut sources, "");
     assert_eq!(tree.unread(), Vec::<String>::new());
+    assert!(!starts.lines().is_empty());
 }
 
 #[test]
@@ -863,7 +951,7 @@ fn an_attached_value_of_two_dashes_is_the_value_itself() {
 #[test]
 fn an_empty_attachment_to_the_short_help_is_the_usage_fault_of_the_long_help() {
     let tree = tree(&[]);
-    let mut sources = tree.sources();
+    let (mut sources, starts) = watched(&tree);
     let replies = tree.unread();
     for name in [
         "an empty attachment to the long help",
@@ -887,6 +975,10 @@ fn an_empty_attachment_to_the_short_help_is_the_usage_fault_of_the_long_help() {
         assert_eq!(ran(&short, &mut sources), long, "{name}");
     }
     assert_eq!(tree.unread(), replies);
+    assert_eq!(starts.lines(), Vec::<String>::new());
+    replayed("check", &mut sources, "");
+    assert_eq!(tree.unread(), Vec::<String>::new());
+    assert!(!starts.lines().is_empty());
 }
 
 #[test]
