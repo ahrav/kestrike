@@ -304,6 +304,10 @@ fn apart_line(roots: usize, plan: super::super::Plan) -> Result<String, String> 
 ///
 /// Errors of the keys-apart run begin with `root 1 with the keys apart`;
 /// every other error begins with `root {root}: `.
+#[allow(
+    dead_code,
+    reason = "the long-run case of the simulation worker calls it, and the library's test build holds no caller"
+)]
 pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
     const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
     let mut lines = ROOTS
@@ -519,20 +523,19 @@ fn a_run_edited_out_of_the_collision_turn_order_fails_the_witness() {
     );
 }
 
+/// This test checks the closing line of `collision_lines` with a single
+/// scenario run. The long-run case
+/// `boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`
+/// in `worker.rs` covers roots 1 through 16.
 #[test]
 fn the_collision_lines_are_one_line_a_root_from_1_to_16_then_the_keys_apart_line() {
-    let mut lines: Vec<_> = (1..=16)
-        .map(|root| {
-            format!(
-                "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
-            )
-        })
-        .collect();
-    lines.push(
-        "boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive"
-            .into(),
+    assert_eq!(
+        apart_line(16, collision_plan(false)),
+        Ok(
+            "boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive"
+                .into()
+        )
     );
-    assert_eq!(collision_lines(), Ok(lines));
 }
 
 fn fills_reuse_the_hole(extents: &super::super::Extents) -> Result<(), String> {
