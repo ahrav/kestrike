@@ -126,10 +126,10 @@ fn the_decision_drops_exactly_when_every_condition_holds() {
     );
 }
 
-struct Planted;
+pub(super) struct Planted;
 
 impl Planted {
-    fn new(plant: Plant) -> Self {
+    pub(super) fn new(plant: Plant) -> Self {
         PLANT.with(|cell| cell.set(Some(plant)));
         Self
     }
@@ -343,7 +343,7 @@ fn incarnation_through<S: Store, R>(
     result
 }
 
-fn owner<'u, 's, 'a, 'm>(
+pub(super) fn owner<'u, 's, 'a, 'm>(
     unbrought: &'u crate::host::Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
 ) -> &'u crate::net::Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>> {
     let Custody::Owner(owner) = &unbrought.custody else {
@@ -352,7 +352,7 @@ fn owner<'u, 's, 'a, 'm>(
     owner
 }
 
-fn commits(store: &Shared) -> usize {
+pub(super) fn commits(store: &Shared) -> usize {
     let key = Key::Shard(crate::storage::store_tests::shard());
     store.0.borrow().commit_count(&key)
 }
@@ -862,7 +862,7 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
     });
 }
 
-fn overlong_volume() -> (Shared, Media) {
+pub(super) fn overlong_volume() -> (Shared, Media) {
     let end = crate::storage::warm_sim::region() + 1;
     let (store, media, _) = warm_volume_holding((1, end), false, |replace, _| vec![replace]);
     (store, media)
@@ -1145,7 +1145,7 @@ fn other_encoding_volume() -> (Shared, Media) {
     other_encoding_block().0
 }
 
-fn other_encoding_block() -> ((Shared, Media), u32) {
+pub(super) fn other_encoding_block() -> ((Shared, Media), u32) {
     removal_block(crate::storage::device::BlockWrite::Sealed)
 }
 
