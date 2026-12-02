@@ -344,10 +344,10 @@ pub enum EniError {
     /// one that is zero, multicast or broadcast.
     Neighbor(Ipv4Addr),
     /// Resolution passed one of its bounds: `"listing"` for a metadata
-    /// listing, or a prefetched one, of more than [`LISTING_LIMIT`]
+    /// listing, or a prefetched one, of more than `LISTING_LIMIT`
     /// interfaces, refused before any request for them starts, and
     /// `"deadline"` for a batch of requests that ended past
-    /// [`DISCOVERY_LIMIT`].
+    /// `DISCOVERY_LIMIT`.
     Limit(&'static str),
 }
 
