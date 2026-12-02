@@ -10,11 +10,12 @@ use serde_json::Value;
 use super::binding::{OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
-    custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
-    outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
-    ruled, ruled_by, settle_of, settle_step, settled_by, stated, stated_as, stop_as, stop_run,
-    stopped, taken, unit_env, within_state, yielded,
+    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, check_command, checked,
+    commanded, custody_exit, custody_held, end_published, entered, fill_command, filled, lifecycle,
+    mark_cleared, opened_by, outside_state, owner_command, patterned, peer, prelaunch, prepared_by,
+    refused_cleared, released_by, remote, ruled, ruled_by, settle_of, settle_step, settled_by,
+    start_as, start_command, stated, stop_as, stop_command, stop_run, stopped, taken, unit_env,
+    within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -74,26 +75,6 @@ fn vars(state: &std::path::Path) -> HashMap<String, String> {
     (pairs.iter())
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
         .collect()
-}
-
-/// `stated` refuses a mode-0750 state directory and a link to it, with the error prefixed `KESTRIKE_CELL_STATE: `.
-#[test]
-fn a_state_directory_outside_the_root_only_rule_is_refused() {
-    let scratch = Scratch::new();
-    let dir = scratch.path().join("state");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, Permissions::from_mode(0o750)).unwrap();
-    let link = scratch.path().join("link");
-    std::os::unix::fs::symlink(&dir, &link).unwrap();
-    for state in [&dir, &link] {
-        let vars = vars(state);
-        let read = stated(&|name| vars.get(name).cloned());
-        assert!(
-            read.as_ref()
-                .is_err_and(|why| why.starts_with("KESTRIKE_CELL_STATE: ")),
-            "{state:?}"
-        );
-    }
 }
 
 /// `ceased` measures the cleanup window from the call to `ceased`.
@@ -373,64 +354,267 @@ impl Units for Counted {
     }
 }
 
-fn stopped_as(caller: (u32, &super::binding::Host)) -> (i32, u32, bool) {
-    let scratch = Scratch::new();
-    let (dir, base) = (scratch.path(), base(scratch.path()));
-    assert_eq!(ruled_by(&base, euid()), Ok(()), "a private state directory");
-    let line = super::record::identity(&base, "vol-held", "nvme1n1");
-    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
-    let (mut units, mut released) = (Counted(0), false);
-    let release = |_: &str, _| {
-        released = true;
-        true
-    };
-    let exit = stop_as(
-        &base,
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Effects {
+    units: u32,
+    acts: u32,
+}
+
+fn tree(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut names = Vec::new();
+    let mut open = vec![dir.to_owned()];
+    while let Some(level) = open.pop() {
+        for entry in std::fs::read_dir(&level).unwrap() {
+            let path = entry.unwrap().path();
+            if std::fs::symlink_metadata(&path).unwrap().is_dir() {
+                open.push(path.clone());
+            }
+            names.push(path);
+        }
+    }
+    names.sort();
+    names
+}
+
+fn guarded(
+    vars: &HashMap<String, String>,
+    caller: (u32, &super::binding::Host),
+) -> Vec<(&'static str, i32, Effects)> {
+    let var = |name: &str| vars.get(name).cloned();
+    let mut runs = Vec::new();
+    let (made, mut effects) = (std::cell::Cell::new(0), Effects::default());
+    let exit = start_as(
+        &var,
         (euid(), caller),
-        &mut units,
-        &mut counting(),
-        release,
+        |_| {
+            made.set(made.get() + 1);
+            Counted(0)
+        },
+        |_, _, units| {
+            effects.units += units.0;
+            effects.acts += 1;
+            0
+        },
     );
-    (exit, units.0, released)
+    effects.units += made.get();
+    runs.push(("start", exit, effects));
+    for name in ["owner", "fill", "check"] {
+        let mut effects = Effects::default();
+        let exit = commanded(&var, (euid(), caller), |exercise| {
+            effects.acts += 1;
+            match name {
+                "fill" => filled(&exercise, |_, _, _| {
+                    Err::<&mut Mem, _>("no owner".to_owned())
+                }),
+                _ => 0,
+            }
+        });
+        runs.push((name, exit, effects));
+    }
+    let (mut units, mut released) = (Counted(0), 0);
+    let exit = match super::inputs::Reader(&var).base() {
+        Ok(base) => stop_as(
+            &base,
+            (euid(), caller),
+            &mut units,
+            &mut counting(),
+            |_: &str, _| {
+                released += 1;
+                true
+            },
+        ),
+        Err(_) => 2,
+    };
+    runs.push((
+        "stop",
+        exit,
+        Effects {
+            units: units.0,
+            acts: released,
+        },
+    ));
+    runs
 }
 
 #[test]
-fn stop_by_a_caller_that_is_not_root_or_outside_the_host_s_pid_namespace_exits_2_ahead_of_any_unit_or_release()
- {
+fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let scratch = Scratch::new();
-    let foreign = super::binding::Host::rooted(scratch.path(), "i-0", BOOT);
+    let root = scratch.path();
+    let foreign = super::binding::Host::rooted(&root.join("foreign"), "i-0", BOOT);
     std::fs::create_dir_all(foreign.proc().join("self/ns")).unwrap();
     std::fs::write(foreign.proc().join("self/ns/pid"), "").unwrap();
     assert_eq!(foreign.in_initial_pid_namespace().ok(), Some(false));
-    let refused = "the command runs as root in the host's PID namespace";
-    let base = base(scratch.path());
-    assert_eq!(ruled(&base, euid(), (1000, &host)), Err(refused.to_owned()));
-    assert_eq!(ruled(&base, euid(), (0, &foreign)), Err(refused.to_owned()));
-    assert_eq!(stopped_as((1000, &host)), (2, 0, false), "not root");
-    assert_eq!(
-        stopped_as((0, &foreign)),
-        (2, 0, false),
-        "another PID namespace"
+    let inputs = root.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    std::fs::write(
+        inputs.join("workload.json"),
+        include_str!("fixtures/workload.json"),
+    )
+    .unwrap();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
     );
-    assert_eq!(
-        host.in_initial_pid_namespace().ok(),
-        Some(true),
-        "the cases run in the host's PID namespace"
+    std::fs::write(inputs.join("wc"), manifest).unwrap();
+    std::fs::set_permissions(inputs.join("wc"), Permissions::from_mode(0o600)).unwrap();
+    let private = |path: &Path, mode: u32| {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    let state = root.join("state");
+    private(&state, 0o700);
+    let held = {
+        let vars = vars(&state);
+        let base = super::inputs::Reader(&|name| vars.get(name).cloned())
+            .base()
+            .unwrap();
+        super::record::identity(&base, "vol-held", "nvme1n1")
+    };
+    state::publish(&state, super::record::IDENTITY, held.as_bytes()).unwrap();
+    let shared = root.join("shared");
+    private(&shared.join("state"), 0o700);
+    std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
+    private(&root.join("open"), 0o750);
+    std::os::unix::fs::symlink(&state, root.join("link")).unwrap();
+    let set = |path: &Path| {
+        let mut vars = vars(path);
+        let input = |name: &str| inputs.join(name).to_str().unwrap().to_owned();
+        vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
+        vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
+        vars
+    };
+    let refused = |state: &Path, caller, why: &str, rows: &str| {
+        let before = tree(root);
+        let base = super::exercise_tests::base(state);
+        let ruled = ruled(&base, euid(), caller).unwrap_err();
+        assert!(ruled.contains(why), "{rows}: {ruled}");
+        for (name, exit, effects) in guarded(&set(state), caller) {
+            assert_eq!((exit, effects), (2, Effects::default()), "{rows}: {name}");
+        }
+        assert_eq!(tree(root), before, "{rows}: nothing written");
+    };
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(root, euid()).is_ok();
+    refused(
+        &state,
+        (1000, &host),
+        ROOTED_WHY,
+        "a caller that is not root",
     );
-    let (_, calls, released) = stopped_as((0, &host));
-    assert!(calls > 0 && released, "root in the host's PID namespace");
+    refused(
+        &state,
+        (0, &foreign),
+        ROOTED_WHY,
+        "a caller outside the host's PID namespace",
+    );
+    let fresh = root.join("fresh");
+    refused(
+        &fresh,
+        (1000, &host),
+        ROOTED_WHY,
+        "a missing state path and a caller that is not root",
+    );
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: the rows of the state path and the controls need the host's PID namespace and a private scratch \
+             directory (host's namespace {in_host}, private {premise})"
+        );
+        return;
+    }
+    let rows = [
+        (
+            shared.join("state"),
+            "writable by another user",
+            "a shared ancestor",
+        ),
+        (
+            shared.join("fresh"),
+            "NotFound",
+            "a missing state path under a shared ancestor",
+        ),
+        (root.join("open"), "mode 0700", "a leaf of mode 0750"),
+        (root.join("link"), "mode 0700", "a final link"),
+        (
+            root.join("link/"),
+            "spelled as its components",
+            "a final link with a trailing separator",
+        ),
+        (
+            root.join("state/../state"),
+            "no parent step",
+            "a parent step",
+        ),
+    ];
+    for (path, why, rows) in &rows {
+        refused(path, (0, &host), why, rows);
+    }
+    let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
+    match super::binding::private_state_dir(&run, euid()) {
+        Ok(()) => {
+            refused(&run, (0, &host), "outside /run", "a place under /run");
+            refused(
+                &run.join("fresh"),
+                (0, &host),
+                "NotFound",
+                "a missing state path under /run",
+            );
+        }
+        Err(_) => eprintln!(
+            "skipped: a place under /run, for no private {} stands",
+            run.display()
+        ),
+    }
+    refused(&fresh, (0, &host), "NotFound", "a missing state path");
+    let before = tree(root);
+    let runs = guarded(&set(&state), (0, &host));
+    let (_, exit, effects) = &runs[0];
+    assert_eq!(
+        (*exit, effects.units, effects.acts),
+        (0, 2, 1),
+        "start passes its guard"
+    );
+    for (name, _, effects) in &runs[1..] {
+        assert!(
+            effects.acts > 0 || effects.units > 0,
+            "{name} passes its guard"
+        );
+    }
+    assert_eq!(tree(root), before, "the guard writes nothing");
+}
+
+const ROOTED_WHY: &str = "the command runs as root in the host's PID namespace";
+
+#[test]
+fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
+    if euid() == 0 {
+        eprintln!("skipped: the test process runs as root, so the caller rule admits it");
+        return;
+    }
+    let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let vars = vars(&state);
     let var = |name: &str| vars.get(name).cloned();
-    for caller in [(1000, &host), (0, &foreign)] {
-        let read = stated_as(&var, (euid(), caller)).map(drop);
-        assert_eq!(read, Err(refused.to_owned()), "owner, fill and check");
+    let before = tree(scratch.path());
+    assert_eq!(stated(&var).map(drop), Err(ROOTED_WHY.to_owned()));
+    for (name, command) in [
+        (
+            "start",
+            start_command as fn(&dyn Fn(&str) -> Option<String>) -> i32,
+        ),
+        ("owner", owner_command),
+        ("fill", fill_command),
+        ("check", check_command),
+        ("stop", stop_command),
+    ] {
+        assert_eq!(command(&var), 2, "{name}");
     }
-    assert!(stated_as(&var, (euid(), (0, &host))).is_ok());
+    assert_eq!(tree(scratch.path()), before, "nothing written");
 }
 
 fn started(dir: &std::path::Path, ordinal: u64) {

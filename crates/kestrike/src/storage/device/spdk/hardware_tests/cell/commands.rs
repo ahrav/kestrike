@@ -68,17 +68,24 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
     if spelled.as_os_str() != base.state.as_os_str() {
         return Err(stated("a path spelled as its components".to_owned()));
     }
+    if base
+        .state
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(stated("a path with no parent step".to_owned()));
+    }
     state_rule(&base.state, owner).map_err(stated)?;
     super::binding::private_state_dir(&base.state, owner)
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
 }
 
+/// `ruled` requires effective UID 0 in the initial PID namespace before reading `base.state`.
 pub(crate) fn ruled(base: &Base, owner: u32, (euid, host): (u32, &Host)) -> Result<(), String> {
-    ruled_by(base, owner)?;
-    match rooted(euid, host) {
-        true => Ok(()),
-        false => Err(ROOTED.to_owned()),
+    if !rooted(euid, host) {
+        return Err(ROOTED.to_owned());
     }
+    ruled_by(base, owner)
 }
 
 /// `stated` requires the command to run as root in the host's PID namespace.
@@ -93,6 +100,17 @@ pub(crate) fn stated_as(
     let exercise = Exercise::read(var)?;
     ruled(&exercise.base, owner, caller)?;
     Ok(exercise)
+}
+
+pub(crate) fn commanded(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    body: impl FnOnce(Exercise) -> i32,
+) -> i32 {
+    match stated_as(var, (owner, caller)) {
+        Ok(exercise) => body(exercise),
+        Err(reason) => usage(&reason),
+    }
 }
 
 /// `ceased` starts the `base.limit_s` window before it stops the unit of `ordinal` alone, and succeeds when the active
@@ -144,13 +162,6 @@ fn own_euid() -> u32 {
 
 fn rooted(euid: u32, host: &Host) -> bool {
     euid == 0 && host.in_initial_pid_namespace().is_ok_and(|own| own)
-}
-
-fn held(base: &Base, host: &Host) -> Result<(), String> {
-    if !rooted(own_euid(), host) {
-        return Err(ROOTED.to_owned());
-    }
-    prepared_by(base, 0)
 }
 
 pub(crate) fn prepared_by(base: &Base, owner: u32) -> Result<(), String> {
@@ -628,11 +639,13 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     yielded(dir, custody, stopped, lock, freed) && served
 }
 
-fn owner_command(var: Var<'_>) -> i32 {
-    let exercise = match stated(var) {
-        Ok(exercise) => exercise,
-        Err(reason) => return usage(&reason),
-    };
+pub(crate) fn owner_command(var: Var<'_>) -> i32 {
+    commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
+        owned(var, &exercise)
+    })
+}
+
+fn owned(var: Var<'_>, exercise: &Exercise) -> i32 {
     let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
         let (_, shape) = exercise.loaded()?;
         let serial = serial_held(&exercise.base.state, &exercise.base)?;
@@ -645,7 +658,7 @@ fn owner_command(var: Var<'_>) -> i32 {
         Err(reason) => return usage(&reason),
     };
     let serving = Serving::start(Duration::MAX);
-    let ended = match tenure(&exercise, ordinal, &serial, &shape) {
+    let ended = match tenure(exercise, ordinal, &serial, &shape) {
         true => Ended::Clean,
         false => Ended::Failed,
     };
@@ -666,7 +679,7 @@ pub(crate) fn end_published(dir: &Path, ordinal: u64, ended: Ended) -> i32 {
     }
 }
 
-fn idle(units: &mut Systemd, base: &Base) -> Result<(), i32> {
+fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
     match units.active(&prefix(base)) {
         Ok(live) if live.is_empty() => Ok(()),
         Ok(live) => {
@@ -737,28 +750,62 @@ pub(crate) fn opened_by(
     false
 }
 
-fn start_command(var: Var<'_>) -> i32 {
+pub(crate) fn start_command(var: Var<'_>) -> i32 {
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
-    let (first, booted, wall) = (
+    let clocks = (
         clock_us(),
         micros(libc::CLOCK_BOOTTIME),
         micros(libc::CLOCK_REALTIME),
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
+    let host = Host::system();
+    start_as(
+        var,
+        (0, (own_euid(), &host)),
+        |base| Systemd::new(base.limit_s),
+        |exercise, manifest, units| launched(var, (exercise, manifest), units, (clocks, host_time)),
+    )
+}
+
+pub(crate) fn start_as<U: Units>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    units: impl FnOnce(&Base) -> U,
+    launch: impl FnOnce(&Exercise, &Manifest, &mut U) -> i32,
+) -> i32 {
     let read = Exercise::read(var).and_then(|exercise| {
+        ruled(&exercise.base, owner, caller)?;
         let given = [
             ("WORKLOAD", exercise.workload.as_path()),
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
         ];
         outside_state(&exercise.base.state, &given)?;
         exercise.loaded()?;
-        let manifest = Manifest::read(&exercise.base.wc_manifest, 0)
+        let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
-        Ok((exercise, manifest, first.ok_or("the clock")?))
+        Ok((exercise, manifest))
     });
-    let (exercise, manifest, first) = match read {
+    let (exercise, manifest) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
+    };
+    let mut units = units(&exercise.base);
+    if let Err(exit) = idle(&mut units, &exercise.base) {
+        return exit;
+    }
+    launch(&exercise, &manifest, &mut units)
+}
+
+type Clocks = (Option<u64>, Option<u64>, Option<u64>);
+
+fn launched(
+    var: Var<'_>,
+    (exercise, manifest): (&Exercise, &Manifest),
+    units: &mut Systemd,
+    ((first, booted, wall), host_time): (Clocks, bool),
+) -> i32 {
+    let Some(first) = first else {
+        return usage("the clock");
     };
     let (base, dir, host) = (
         &exercise.base,
@@ -771,11 +818,7 @@ fn start_command(var: Var<'_>) -> i32 {
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
-    let mut units = Systemd::new(base.limit_s);
-    if let Err(exit) = idle(&mut units, base) {
-        return exit;
-    }
-    if let Err(reason) = held(base, &host) {
+    if let Err(reason) = prepared_by(base, 0) {
         return usage(&reason);
     }
     let _cycle = match lifecycle(dir) {
@@ -785,7 +828,7 @@ fn start_command(var: Var<'_>) -> i32 {
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
-    if let Err(exit) = idle(&mut units, base) {
+    if let Err(exit) = idle(units, base) {
         return exit;
     }
     let (device, lock, ordinal) =
@@ -802,7 +845,7 @@ fn start_command(var: Var<'_>) -> i32 {
         return failed("the clock");
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
-    let bound = bind(&device, &manifest, &binder(base), lock, clock, base);
+    let bound = bind(&device, manifest, &binder(base), lock, clock, base);
     let custody = || marked(dir, &boot);
     let handed = || {
         window(&mut clock_us, base.limit_s)
@@ -820,11 +863,11 @@ fn start_command(var: Var<'_>) -> i32 {
         .run(&words)
         .map_err(|unlaunched| unlaunched.to_string())
         .and_then(|()| units.deadline())
-        .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
+        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut clock_us, limit)));
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
-    let ceased = ceased(&mut units, base, ordinal, &mut clock_us);
+    let ceased = ceased(units, base, ordinal, &mut clock_us);
     if let Err(error) = ceased {
         eprintln!("cell: {error}");
     }
@@ -834,7 +877,7 @@ fn start_command(var: Var<'_>) -> i32 {
     1
 }
 
-fn stop_command(var: Var<'_>) -> i32 {
+pub(crate) fn stop_command(var: Var<'_>) -> i32 {
     let base = match Reader(var).base() {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
@@ -991,11 +1034,10 @@ pub(crate) fn patterned(exercise: &Exercise) -> Result<(String, bool), String> {
     }
 }
 
-fn fill_command(var: Var<'_>) -> i32 {
-    match stated(var) {
-        Ok(exercise) => filled(&exercise, remote),
-        Err(reason) => usage(&reason),
-    }
+pub(crate) fn fill_command(var: Var<'_>) -> i32 {
+    commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
+        filled(&exercise, remote)
+    })
 }
 
 pub(crate) fn filled<C: Call>(
@@ -1074,23 +1116,21 @@ pub(crate) struct Seen {
     pub(crate) host_time: bool,
 }
 
-fn check_command(var: Var<'_>) -> i32 {
-    let exercise = match stated(var) {
-        Ok(exercise) => exercise,
-        Err(reason) => return usage(&reason),
-    };
-    let seen = Seen {
-        boot: boot_id(),
-        host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
-    };
-    let mut out = std::io::stdout().lock();
-    checked(
-        &exercise,
-        &seen,
-        (answering, remote),
-        &mut clock_us,
-        &mut out,
-    )
+pub(crate) fn check_command(var: Var<'_>) -> i32 {
+    commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
+        let seen = Seen {
+            boot: boot_id(),
+            host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
+        };
+        let mut out = std::io::stdout().lock();
+        checked(
+            &exercise,
+            &seen,
+            (answering, remote),
+            &mut clock_us,
+            &mut out,
+        )
+    })
 }
 
 pub(crate) fn checked<C: Call>(
