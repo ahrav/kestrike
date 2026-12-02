@@ -1255,3 +1255,67 @@ fn a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_an
         "the record keeps naming the checkpoint"
     );
 }
+
+fn the_read_stays_inside_serve(source: &str) -> Result<(), &'static str> {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let count = |line: &str| lines.iter().filter(|held| **held == line).count();
+    let fields = (lines.iter()).filter(|line| line.ends_with("named: Option<Read<ShardRecord>>,"));
+    if fields.collect::<Vec<_>>() != [&"named: Option<Read<ShardRecord>>,"] {
+        return Err("the field's visibility");
+    }
+    let takers = lines.iter().filter(|line| line.contains("fn take_named("));
+    let taker = "pub(super) fn take_named(&mut self) -> Option<Read<ShardRecord>> {";
+    if takers.collect::<Vec<_>>() != [&taker] {
+        return Err("the taker's visibility");
+    }
+    let from = source.find("pub fn bring_up<").ok_or("no bring_up")?;
+    let body = &source[from..];
+    let filled =
+        body[..body.find("\n}\n").ok_or("no end of bring_up")?].contains("        named,\n");
+    let built =
+        (lines.iter()).filter(|line| line.starts_with("named") && !line.contains("Option<"));
+    if !filled || built.collect::<Vec<_>>() != [&"named,", &"named: _,", &"named: None,"] {
+        return Err("an Unbrought built with the read outside bring_up");
+    }
+    let setter = "pub(crate) fn name(&mut self, read: Read<ShardRecord>) {";
+    let gated =
+        (lines.windows(3)).any(|held| held == ["#[cfg(test)]", setter, "self.named = Some(read);"]);
+    let assigned = lines.iter().filter(|line| line.contains(".named = "));
+    if !gated || count(setter) != 1 || assigned.count() != 1 {
+        return Err("a setter outside the test build");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_bring_ups_read_is_private_to_serve_and_only_bring_up_fills_it() {
+    let source = include_str!("serve.rs");
+    assert_eq!(the_read_stays_inside_serve(source), Ok(()));
+    let plants = [
+        (
+            "    named: Option<Read<ShardRecord>>,",
+            "    pub(super) named: Option<Read<ShardRecord>>,",
+            "the field's visibility",
+        ),
+        (
+            "pub(super) fn take_named(",
+            "pub(crate) fn take_named(",
+            "the taker's visibility",
+        ),
+        (
+            "            named: None,",
+            "            named: tenure.named,",
+            "an Unbrought built with the read outside bring_up",
+        ),
+        (
+            "    #[cfg(test)]\n    pub(crate) fn name(",
+            "    pub(crate) fn name(",
+            "a setter outside the test build",
+        ),
+    ];
+    for (line, planted, refused) in plants {
+        assert_eq!(source.matches(line).count(), 1, "{line}");
+        let planted = source.replace(line, planted);
+        assert_eq!(the_read_stays_inside_serve(&planted), Err(refused));
+    }
+}
