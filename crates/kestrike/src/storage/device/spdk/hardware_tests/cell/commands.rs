@@ -60,7 +60,8 @@ fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
     clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
 }
 
-const ROOTED: &str = "the command runs as root in the host's PID namespace";
+const NOT_ROOT: &str = "the command runs as root";
+const NOT_HOST_PID: &str = "the command runs in the host's PID namespace";
 
 pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
     let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
@@ -85,8 +86,11 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
 
 /// `ruled` requires effective UID 0 in the initial PID namespace before reading `base.state`.
 pub(crate) fn ruled(base: &Base, owner: u32, (euid, host): (u32, &Host)) -> Result<(), String> {
-    if !rooted(euid, host) {
-        return Err(ROOTED.to_owned());
+    if euid != 0 {
+        return Err(NOT_ROOT.to_owned());
+    }
+    if !host.in_initial_pid_namespace().is_ok_and(|own| own) {
+        return Err(NOT_HOST_PID.to_owned());
     }
     ruled_by(base, owner)
 }
@@ -100,7 +104,7 @@ pub(crate) fn stated_as(
     Ok(exercise)
 }
 
-pub(crate) fn commanded(
+fn commanded(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     body: impl FnOnce(Exercise) -> i32,
@@ -156,10 +160,6 @@ pub(crate) fn blank(dir: &Path, header: &Header) -> Result<(), String> {
 fn own_euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
-}
-
-fn rooted(euid: u32, host: &Host) -> bool {
-    euid == 0 && host.in_initial_pid_namespace().is_ok_and(|own| own)
 }
 
 /// `admitted_start` reads the start history under the owner lock before calling `probe` and returns the next start's
@@ -627,25 +627,32 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
-    commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
-        owned(var, &exercise)
+    owner_as(var, (0, (own_euid(), &Host::system())), served)
+}
+
+pub(crate) fn owner_as(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    serve: impl FnOnce(&Exercise, u64, &str, &Shape) -> i32,
+) -> i32 {
+    commanded(var, (owner, caller), |exercise| {
+        let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
+            let (_, shape) = exercise.loaded()?;
+            let serial = serial_held(&exercise.base.state, &exercise.base)?;
+            started(&exercise.base.state, ordinal, &exercise.base)?;
+            unentered(&exercise.base.state, ordinal)?;
+            Ok((ordinal, shape, serial))
+        });
+        match read {
+            Ok((ordinal, shape, serial)) => serve(&exercise, ordinal, &serial, &shape),
+            Err(reason) => usage(&reason),
+        }
     })
 }
 
-fn owned(var: Var<'_>, exercise: &Exercise) -> i32 {
-    let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
-        let (_, shape) = exercise.loaded()?;
-        let serial = serial_held(&exercise.base.state, &exercise.base)?;
-        started(&exercise.base.state, ordinal, &exercise.base)?;
-        unentered(&exercise.base.state, ordinal)?;
-        Ok((ordinal, shape, serial))
-    });
-    let (ordinal, shape, serial) = match read {
-        Ok(read) => read,
-        Err(reason) => return usage(&reason),
-    };
+fn served(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> i32 {
     let serving = Serving::start(Duration::MAX);
-    let ended = match tenure(exercise, ordinal, &serial, &shape) {
+    let ended = match tenure(exercise, ordinal, serial, shape) {
         true => Ended::Clean,
         false => Ended::Failed,
     };
@@ -1022,9 +1029,15 @@ pub(crate) fn patterned(exercise: &Exercise) -> Result<(String, bool), String> {
 }
 
 fn fill_command(var: Var<'_>) -> i32 {
-    commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
-        filled(&exercise, remote)
-    })
+    fill_as(var, (0, (own_euid(), &Host::system())), remote)
+}
+
+pub(crate) fn fill_as<C: Call>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> i32 {
+    commanded(var, (owner, caller), |exercise| filled(&exercise, connect))
 }
 
 fn historied(
@@ -1134,19 +1147,33 @@ pub(crate) struct Seen {
 }
 
 fn check_command(var: Var<'_>) -> i32 {
-    commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
+    let mut out = std::io::stdout().lock();
+    let caller = (own_euid(), &Host::system());
+    check_as(
+        var,
+        (0, caller),
+        (answering, remote),
+        &mut clock_us,
+        &mut out,
+    )
+}
+
+pub(crate) fn check_as<C: Call>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+) -> i32 {
+    commanded(var, (owner, caller), |exercise| {
         let seen = Seen {
             boot: boot_id(),
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
-        let mut out = std::io::stdout().lock();
-        checked(
-            &exercise,
-            &seen,
-            (answering, remote),
-            &mut clock_us,
-            &mut out,
-        )
+        checked(&exercise, &seen, seams, clock, out)
     })
 }
 

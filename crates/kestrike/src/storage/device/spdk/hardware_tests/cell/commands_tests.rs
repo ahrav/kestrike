@@ -10,11 +10,11 @@ use serde_json::Value;
 use super::binding::{OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, commanded,
-    custody_exit, custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
-    outside_state, patterned, peer, prelaunch, refused_cleared, released_by, remote, ruled,
-    ruled_by, settle_of, settle_step, settled_by, start_as, stop_as, stop_run, stopped, taken,
-    unit_env, within_state, yielded,
+    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, check_as, checked,
+    custody_exit, custody_held, end_published, entered, fill_as, filled, lifecycle, mark_cleared,
+    opened_by, outside_state, owner_as, patterned, peer, prelaunch, refused_cleared, released_by,
+    remote, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stop_as, stop_run,
+    stopped, taken, unit_env, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -378,22 +378,28 @@ struct Effects {
     acts: u32,
 }
 
-fn tree(dir: &Path) -> Vec<std::path::PathBuf> {
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
     let mut names = Vec::new();
     let mut open = vec![dir.to_owned()];
     while let Some(level) = open.pop() {
         for entry in std::fs::read_dir(&level).unwrap() {
             let path = entry.unwrap().path();
-            if std::fs::symlink_metadata(&path).unwrap().is_dir() {
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = match meta.is_file() {
+                true => std::fs::read(&path).unwrap(),
+                false => Vec::new(),
+            };
+            if meta.is_dir() {
                 open.push(path.clone());
             }
-            names.push(path);
+            names.push((path, meta.permissions().mode(), bytes));
         }
     }
     names.sort();
     names
 }
 
+/// A nonzero `Effects` count of a run identifies a command entry that reached a monitored operation past its guard.
 fn guarded(
     vars: &HashMap<String, String>,
     caller: (u32, &super::binding::Host),
@@ -416,19 +422,33 @@ fn guarded(
     );
     effects.units += made.get();
     runs.push(("start", exit, effects));
-    for name in ["owner", "fill", "check"] {
-        let mut effects = Effects::default();
-        let exit = commanded(&var, (euid(), caller), |exercise| {
-            effects.acts += 1;
-            match name {
-                "fill" => filled(&exercise, |_, _, _| {
-                    Err::<&mut Mem, _>("no owner".to_owned())
-                }),
-                _ => 0,
-            }
-        });
-        runs.push((name, exit, effects));
-    }
+    let mut served = 0;
+    let exit = owner_as(&var, (euid(), caller), |_, _, _, _| {
+        served += 1;
+        0
+    });
+    let acts = |acts| Effects { units: 0, acts };
+    runs.push(("owner", exit, acts(served)));
+    let mut connected = 0;
+    let exit = fill_as(&var, (euid(), caller), |_, _, _| {
+        connected += 1;
+        Err::<&mut Mem, _>("no owner".to_owned())
+    });
+    runs.push(("fill", exit, acts(connected)));
+    let reached = std::cell::Cell::new(0);
+    let listening = |_: &Path| {
+        reached.set(reached.get() + 1);
+        Ok(true)
+    };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+        reached.set(reached.get() + 1);
+        Err::<&mut Mem, _>("no owner".to_owned())
+    };
+    let mut out = Vec::new();
+    let seams = (listening, connect);
+    let exit = check_as(&var, (euid(), caller), seams, &mut counting(), &mut out);
+    let printed = u32::try_from(out.len()).unwrap();
+    runs.push(("check", exit, acts(reached.get() + printed)));
     let (mut units, mut released) = (Counted(0), 0);
     let exit = match super::inputs::Reader(&var).base() {
         Ok(base) => stop_as(
@@ -487,24 +507,35 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     private(&state, 0o700);
     let held = {
         let vars = vars(&state);
-        let base = super::inputs::Reader(&|name| vars.get(name).cloned())
+        super::inputs::Reader(&|name| vars.get(name).cloned())
             .base()
-            .unwrap();
-        super::record::identity(&base, "vol-held", "nvme1n1")
+            .unwrap()
     };
-    state::publish(&state, super::record::IDENTITY, held.as_bytes()).unwrap();
+    let identity = super::record::identity(&held, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&held, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let open = open_record(&held, 1, &opened(Opened::Warm));
+    state::publish(&state, &record_name("open", 1), open.as_bytes()).unwrap();
     let shared = root.join("shared");
     private(&shared.join("state"), 0o700);
     std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
-    private(&root.join("open"), 0o750);
     std::os::unix::fs::symlink(&state, root.join("link")).unwrap();
     let set = |path: &Path| {
         let mut vars = vars(path);
         let input = |name: &str| inputs.join(name).to_str().unwrap().to_owned();
         vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
         vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
+        vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
         vars
     };
+    let header = {
+        let vars = set(&state);
+        Exercise::read(&|name| vars.get(name).cloned())
+            .unwrap()
+            .header()
+    };
+    Book::create(&state, &header).unwrap();
     let refused = |state: &Path, caller, why: &str, rows: &str| {
         let before = tree(root);
         let base = super::exercise_tests::base(state);
@@ -520,20 +551,20 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     refused(
         &state,
         (1000, &host),
-        ROOTED_WHY,
+        NOT_ROOT_WHY,
         "a caller that is not root",
     );
     refused(
         &state,
         (0, &foreign),
-        ROOTED_WHY,
+        NOT_HOST_PID_WHY,
         "a caller outside the host's PID namespace",
     );
     let fresh = root.join("fresh");
     refused(
         &fresh,
         (1000, &host),
-        ROOTED_WHY,
+        NOT_ROOT_WHY,
         "a missing state path and a caller that is not root",
     );
     if !(in_host && premise) {
@@ -554,7 +585,6 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             "NotFound",
             "a missing state path under a shared ancestor",
         ),
-        (root.join("open"), "mode 0700", "a leaf of mode 0750"),
         (root.join("link"), "mode 0700", "a final link"),
         (
             root.join("link/"),
@@ -570,6 +600,14 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     for (path, why, rows) in &rows {
         refused(path, (0, &host), why, rows);
     }
+    std::fs::set_permissions(&state, Permissions::from_mode(0o750)).unwrap();
+    refused(
+        &state,
+        (0, &host),
+        "mode 0700",
+        "a leaf of mode 0750 that holds the cycle's records",
+    );
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
     match super::binding::private_state_dir(&run, euid()) {
         Ok(()) => {
@@ -589,22 +627,23 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     refused(&fresh, (0, &host), "NotFound", "a missing state path");
     let before = tree(root);
     let runs = guarded(&set(&state), (0, &host));
-    let (_, exit, effects) = &runs[0];
-    assert_eq!(
-        (*exit, effects.units, effects.acts),
-        (0, 2, 1),
-        "start passes its guard"
-    );
-    for (name, _, effects) in &runs[1..] {
-        assert!(
-            effects.acts > 0 || effects.units > 0,
-            "{name} passes its guard"
-        );
-    }
+    let exits: Vec<_> = (runs.iter())
+        .map(|(name, exit, effects)| (*name, *exit, effects.acts))
+        .collect();
+    let reached = [
+        ("start", 0, 1),
+        ("owner", 0, 1),
+        ("fill", 1, 1),
+        ("check", 1, 1),
+        ("stop", 1, 1),
+    ];
+    assert_eq!(exits, reached, "each command passes its guard and acts");
+    assert_eq!(runs[0].2.units, 2, "start lists the units");
     assert_eq!(tree(root), before, "the guard writes nothing");
 }
 
-const ROOTED_WHY: &str = "the command runs as root in the host's PID namespace";
+const NOT_ROOT_WHY: &str = "the command runs as root";
+const NOT_HOST_PID_WHY: &str = "the command runs in the host's PID namespace";
 
 #[test]
 fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
@@ -638,7 +677,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
         let said = String::from_utf8_lossy(&ran.stderr);
         assert_eq!(ran.status.code(), Some(2), "{name}: {said}");
         assert!(
-            said.contains(&format!("cell: {ROOTED_WHY}")),
+            said.contains(&format!("cell: {NOT_ROOT_WHY}\n")),
             "{name}: {said}"
         );
     }
