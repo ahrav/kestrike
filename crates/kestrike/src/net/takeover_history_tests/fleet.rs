@@ -3399,6 +3399,7 @@ struct Fleet<'c> {
     flights: Vec<Flight>,
     /// The exact-byte GETs of the sweep in progress.
     swept: u32,
+    swept_missing: u32,
     neighbours: Vec<Settled>,
     /// Open from a crash that dropped a tenure until the recovering tenure's client session is active or its
     /// recovery ends without one.
@@ -3750,6 +3751,7 @@ impl<'c> Fleet<'c> {
             wait,
             flights: Vec::new(),
             swept: 0,
+            swept_missing: 0,
             neighbours: Vec::new(),
             window: false,
             recovering: None,
@@ -4621,7 +4623,10 @@ impl<'c> Fleet<'c> {
         (served, missing): (bool, bool),
     ) {
         match purpose {
-            Purpose::Sweep => self.swept += u32::from(served),
+            Purpose::Sweep => {
+                self.swept += u32::from(served);
+                self.swept_missing += u32::from(missing);
+            }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
@@ -5013,7 +5018,9 @@ impl<'c> Fleet<'c> {
                 ancestry: Default::default(),
                 ..**named
             };
-            named.checkpoint.is_some() && **cleared == emptied
+            named.checkpoint.is_some()
+                && named.checkpoint == serving.restores
+                && **cleared == emptied
         });
         let Some((_, record)) = committed else {
             assert!(
@@ -5056,9 +5063,13 @@ impl<'c> Fleet<'c> {
             version: versions[before.len()],
             cause,
         });
-        self.refused.insert((at, member), (self.round, false));
-        self.recurred.remove(&(at, member));
-        self.rerun_starts.remove(&(at, member));
+        self.refuse_first((at, member), (self.round, false));
+    }
+
+    fn refuse_first(&mut self, process: (usize, usize), ended: (u64, bool)) {
+        self.refused.insert(process, ended);
+        self.recurred.remove(&process);
+        self.rerun_starts.remove(&process);
     }
 
     /// The volumes whose record reads `Active` while no shard record names them active or spare, read without a store

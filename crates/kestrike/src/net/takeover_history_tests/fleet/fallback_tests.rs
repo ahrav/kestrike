@@ -9,10 +9,7 @@ fn versions(report: &Report) -> &[ShardRecord] {
 }
 
 fn tenure_of(record: &ShardRecord) -> Tenure {
-    Tenure {
-        g: record.generation.get(),
-        a: u64::from(record.attempts) * 2,
-    }
+    owners::tenure_at(crate::failover::retire::Target::of(record))
 }
 
 /// When saved-state verification fails on a healthy device, the next incarnation starts cold automatically.
@@ -189,22 +186,21 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     let unactivated: Edit<'_> = &|report| {
         report.shards[FAULTED].activated.remove(0);
     };
-    let named_again: Edit<'_> = &|report| {
-        let last = report.evidence.histories[FAULTED].1.len() - 1;
-        record(report, last, &|cold| cold.checkpoint = seeded);
-    };
+    let checkpoint = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(checkpoint, hosts::CHECKPOINT);
+    assert!(
+        !legal.config.scenario.plans(),
+        "no tenure publishes a checkpoint"
+    );
     let behind = 3..versions(&legal).len();
     for at in behind {
-        for capture in [0, -1, 1] {
-            let named = seeded.map(|mut named| {
-                named.capture = named.capture.wrapping_add_signed(capture);
-                named
-            });
-            let renamed = altered(&|report| record(report, at, &|cold| cold.checkpoint = named));
-            let rule = hosts::expected(&renamed).rule();
-            let checkpoint = "a shard record dropped or replaced its named checkpoint";
-            assert_eq!(rule, Some(checkpoint), "version {at}, capture {capture:+}");
-        }
+        let renamed = altered(&|report| record(report, at, &|cold| cold.checkpoint = seeded));
+        let rule = hosts::expected(&renamed).rule();
+        assert_eq!(
+            rule,
+            Some(checkpoint),
+            "version {at} names an unpublished checkpoint"
+        );
     }
     let drop = |report: &mut Report, edit: &dyn Fn(&mut Dropped)| {
         edit(&mut report.evidence.drops[0]);
@@ -223,7 +219,20 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             .shard;
         drop(report, &|drop| drop.shard = shard);
     };
+    let twice_cleared: Edit<'_> = &|report| {
+        let (named, cleared) = (versions(report)[1], versions(report)[2]);
+        report.evidence.histories[FAULTED]
+            .1
+            .extend([named, cleared]);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let last = *stored.last().expect("a stored version");
+        stored.extend([last + 1, last + 2]);
+        let mut second = report.evidence.drops[0];
+        second.version = last + 2;
+        report.evidence.drops.push(second);
+    };
     let edits = [
+        ("a second recorded clear behind the first", twice_cleared),
         ("a clear with no recorded drop", unrecorded),
         ("a drop recorded twice", twice_recorded),
         ("a drop recorded at another store version", other_version),
@@ -242,14 +251,33 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             "a dropping tenure activated on another host",
             elsewhere_activated,
         ),
-        ("the seeded checkpoint named again", named_again),
     ];
-    let checkpoint = "a shard record dropped or replaced its named checkpoint";
-    assert_eq!(checkpoint, hosts::CHECKPOINT);
     for (name, edit) in edits {
         let rule = hosts::expected(&altered(edit)).rule();
         assert_eq!(rule, Some(checkpoint), "{name}");
     }
+    let uncertified: Edit<'_> = &|report| {
+        record(report, 1, &|bump| {
+            let mut suffix = bump.ancestry.as_slice()[0];
+            suffix.certified = suffix.start;
+            bump.ancestry = crate::failover::records::Ancestry::new(&[suffix]).expect("one suffix");
+        });
+    };
+    assert_eq!(
+        hosts::expected(&altered(uncertified)),
+        Verdict::Unrun(hosts::CHECKPOINT_DROPPED),
+        "a dropped checkpoint with no certified suffix block"
+    );
+    let intact = run_shared(&Config::cold_fallback(1, false)).expect("a run that ends");
+    assert_eq!(hosts::expected(&intact), Verdict::Pass);
+    let mut unserved = intact.clone();
+    unserved.shards[FAULTED].recoveries[0].sweep = Some((0, 0));
+    unserved.verdicts = unserved.judged();
+    assert_eq!(
+        hosts::situations(&unserved),
+        [(false, hosts::SUFFIX_RESTORED)],
+        "a warm recovery that served nothing"
+    );
     let reopened = Verdict::Unrun(hosts::COLD_REOPENED);
     let unrecovered: Edit<'_> = &|report| report.shards[FAULTED].recoveries.clear();
     let warm: Edit<'_> = &|report| report.shards[FAULTED].recoveries[0].sweep = Some((0, 1));

@@ -3001,14 +3001,19 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
     let shard = &report.shards[FAULTED];
     let stored = stored_versions(report, id, versions.len());
     let drops = &report.evidence.drops;
-    let recorded = |at: usize| {
+    let seeded = versions.first().map(|seed| seed.generation);
+    let admitted = |at: usize| {
         let pair = &versions[at..at + 2];
         let version = stored.and_then(|stored| stored.get(at + 1).copied());
-        let saved = drop_of((Some(shard), drops), &pair[0], &pair[1], version)
-            .is_some_and(|drop| drop.cause == crate::oracle::LoadCause::Saved);
-        (certified(&pair[0]) && saved).then_some(pair)
+        let of_seed = pair.iter().all(|record| Some(record.generation) == seeded);
+        drop_of((Some(shard), drops), &pair[0], &pair[1], version)
+            .filter(|_| of_seed)
+            .map(|drop| (pair, drop))
     };
-    let drop = (0..versions.len().saturating_sub(1)).find_map(recorded);
+    let first = (0..versions.len().saturating_sub(1)).find_map(admitted);
+    let drop = first
+        .filter(|(pair, drop)| certified(&pair[0]) && drop.cause == crate::oracle::LoadCause::Saved)
+        .map(|(pair, _)| pair);
     let last = shard
         .recoveries
         .last()
@@ -3046,10 +3051,7 @@ fn drop_of<'d>(
     cleared: &ShardRecord,
     version: Option<u64>,
 ) -> Option<&'d super::Dropped> {
-    let tenure = Tenure {
-        g: cleared.generation.get(),
-        a: u64::from(cleared.attempts) * 2,
-    };
+    let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(cleared));
     let emptied = ShardRecord {
         checkpoint: None,
         cut: 0,
@@ -4778,13 +4780,11 @@ impl<'c> Fleet<'c> {
         after_loss: bool,
     ) {
         if matches!(exit, crate::host::Exit::Rerun(_)) {
-            self.refused.insert((at, member), (self.round, after_loss));
             // The refusal is a first one until the rerun of a refused incarnation marks it (`Fleet::rerun_refused`).
-            self.recurred.remove(&(at, member));
-            match self.cells[at].rerun_from {
-                Some(ended) => self.rerun_starts.insert((at, member), ended),
-                None => self.rerun_starts.remove(&(at, member)),
-            };
+            self.refuse_first((at, member), (self.round, after_loss));
+            if let Some(ended) = self.cells[at].rerun_from {
+                self.rerun_starts.insert((at, member), ended);
+            }
         }
     }
 
@@ -4837,11 +4837,9 @@ impl<'c> Fleet<'c> {
                 self.mark_fresh(at, (ended, volume, member));
                 continue;
             }
-            self.refused.insert((at, member), (ended, true));
             // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
             // left behind.
-            self.recurred.remove(&(at, member));
-            self.rerun_starts.remove(&(at, member));
+            self.refuse_first((at, member), (ended, true));
             // A returned host's held restart completes its return at this rerun.
             if self.held_returns.remove(&(at, member)) {
                 self.returning.insert((at, member));
@@ -5453,15 +5451,19 @@ impl<'c> Fleet<'c> {
             let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
+            let dropped = self.cells[at].dropped;
+            let mut unanswered = false;
             let from = self.round - self.host_start;
             for n in objects {
                 let cell = &self.cells[at];
-                let counted =
-                    (n <= retained || (filled && n == fill)) && !cell.invalidated.contains(&n);
+                let captured = dropped && cell.activated_capture(tenure, n);
+                let counted = (n <= retained || (filled && n == fill) || captured)
+                    && !cell.invalidated.contains(&n);
                 eligible += u32::from(counted);
-                let before = self.swept;
+                let (before, missing) = (self.swept, self.swept_missing);
                 self.send(live, at, n, Purpose::Sweep);
                 self.drain(live)?;
+                unanswered |= dropped && self.swept == before && self.swept_missing == missing;
                 if !counted {
                     let invalidated = self.cells[at].invalidated.contains(&n);
                     self.log.stale_hits += u32::from(invalidated && self.swept > before);
@@ -5476,7 +5478,7 @@ impl<'c> Fleet<'c> {
                 let shard = self.cells[at].placement.shard.get();
                 (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }
-            Some((eligible, self.swept))
+            (!unanswered).then_some((eligible, self.swept))
         };
         self.planted |= share.owners != self.divisor(member);
         let host = self.topology.members[member].host;
