@@ -1641,8 +1641,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the receipt replay runs the hook's
-own image on the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the receipt replay and the links check
+run the hook's own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -1967,19 +1967,19 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip whose checks include, on Linux, the game-day judge's cases or the host
-stop controller's cases gets
+A tip whose checks include, on Linux, the game-day judge's cases, the host
+stop controller's cases or the links check's cases gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
-below states that directory's rules. On another host both rows are skipped,
+below states that directory's rules. On another host those rows are skipped,
 and the tip keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
-and its self-test run in the hook. The chaos contract check, the receipt
+runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the game-day judge's
-Rust cases; the `workspace` job runs them with every case of the crate once its
-workflow is enabled, and no CI job runs them until then.
+and the links check's Rust cases; the `workspace` job runs them with every case
+of the crate once its workflow is enabled, and no CI job runs them until then.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads
@@ -2002,13 +2002,35 @@ require:
   name of the fn it marks;
 - `python3 scripts/judge-verus.py reconcile` for a change under
   `verification/verus/` or to a source its inventory names;
-- at a tip that holds `verification/models/links.json`,
-  `python3 scripts/model-links.py check` for a change to the registry, a model
-  it enrolls, a file one of its rows cites, `tla/check.py`, the Verus or RC11
-  judge, or the links check or its self-test, and for a change to one of those
-  scripts also `python3 scripts/test-model-links.py`. A push that removes the
-  registry from a tip that keeps the links check runs the check, which refuses
-  the tree;
+- the links check, `bash scripts/tool.sh model-links check`, for a change to
+  `verification/models/links.json`, a model it enrolls, a file one of its rows
+  cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
+  under `crates/kestrike-tools/src/`, the tools crate's library sources, which
+  hold the check's own code and the crate modules it calls. The row is the pushing
+  checkout's tool on the tip's tree: it starts the image the hook runs with the
+  tip's worktree as the checkout, so the tool checks that worktree with the
+  tip's registry, models, cited code, `tla/check.py` and judges. At a tip cut
+  before the tool, the row's command names a tool that tree lacks, and a person
+  runs it again as that checkout's
+  `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
+  removes or renames the registry runs the check at every tip, which refuses
+  the tree. A failed start of the image fails the push, and a recorded signal
+  ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
+  each links row and runs neither, and no CI job runs the check, so a writer
+  there runs `bash scripts/tool.sh model-links check` on a Linux host before
+  the push;
+- the links check's Rust cases,
+  `cargo test --package kestrike-tools --lib --test tools -- links:: model_links::`,
+  built into `target/tools` as the host stop controller's row below is, at any
+  tip, for a change at or under `crates/kestrike-tools/src/links/`,
+  `crates/kestrike-tools/src/tools/model_links/`,
+  `crates/kestrike-tools/tests/links/`,
+  `crates/kestrike-tools/tests/model_links/` or
+  `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
+  cases read, or to
+  `crates/kestrike-tools/src/links_tests.rs`. The `workspace` job runs them
+  with every case of the crate once its workflow is enabled, and no CI job
+  runs them until then;
 - for `chaos` itself or a path under `chaos/`, the contract check
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   then, at a tip that holds `chaos/ledger.json`, the receipt replay
@@ -2434,11 +2456,13 @@ require:
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
 
-The three checks above that start as `python3 -I` take their imports from the
+The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay starts as
-the hook's own image, `/proc/self/exe <worktree> chaos-receipt-replay`, and
-its judges start as `python3 -I -B`. Each check starts with the
+the `PYTHON*` variables have no effect on them. The receipt replay and the
+links check start as the hook's own image,
+`/proc/self/exe <worktree> chaos-receipt-replay` and
+`/proc/self/exe <worktree> model-links check`; the replay's judges and the
+check's child start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
@@ -2508,8 +2532,8 @@ checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A `git show` that
 runs and exits nonzero reads as an absent file, while Git that cannot start,
 output that cannot be read and a recorded signal end the plan: an absent inventory names no
-source, and an absent registry names the registry alone at a tip that holds
-the links check and nothing at another. The selector reads no further schema:
+source, and an absent registry names the registry alone at every tip. The
+selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
 names the keys or the code points it iterates to, and a number, a Boolean or
 `null` among its items names nothing. The census and
@@ -2528,8 +2552,11 @@ environment and the tool's standard error as its report stream, and prints
 nonzero scan exit is a failed check, named
 `scripts/tool.sh scan-weakened-tests --base BASE --head TIP`, and the
 worktree checks still run after it. A ref line with no comparison base prints
-that its scan was skipped and runs every worktree check: the links checks only
-at a tip that holds the registry or the links check, the contract check only
+that its scan was skipped and runs every worktree check: the links check only
+at a tip that holds the registry or the tool's root
+`crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
+tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
+check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
 judges' test, the game-day judge's cases and the host stop controller's cases
 each only at a tip that holds it; it also
