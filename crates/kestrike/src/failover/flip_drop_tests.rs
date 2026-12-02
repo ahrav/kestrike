@@ -1,10 +1,8 @@
 use super::plant::{BREAK, Break};
 use super::*;
-use crate::failover::records::{Record, Suffix};
+use crate::failover::records::Suffix;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{
-    Alarm, Client, Key, Outcome, Read, Refusal, Regression, Store, StoreError, Write,
-};
+use crate::storage::store::{Alarm, Client, Key, Read, Refusal, Regression, StoreError};
 use crate::storage::store_tests::{client, record, seeded, shard};
 
 const NAMED: NamedCheckpoint = NamedCheckpoint {
@@ -36,18 +34,11 @@ fn named_record() -> ShardRecord {
 }
 
 fn put(store: &Shared, value: ShardRecord) {
-    let item = store.0.borrow().current(&key()).cloned().unwrap();
-    let write = Write::Exact {
-        expect: item.version,
-        value: value.encode(),
-    };
-    let outcome = store.clone().write(&key(), &write);
-    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    crate::failover::takeover::tests::rewrite(store, |_| value);
 }
 
 fn stored(store: &Shared) -> ShardRecord {
-    let item = store.0.borrow().current(&key()).cloned().unwrap();
-    ShardRecord::decode(&item.value).unwrap()
+    crate::storage::store_tests::stored(store).1
 }
 
 fn named_store() -> Shared {

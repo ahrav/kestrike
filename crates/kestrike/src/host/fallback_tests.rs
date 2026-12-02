@@ -452,6 +452,7 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
             Some(Arm::Timeout { commit: false }),
         ),
         ("unanswered, committed", Some(Arm::Timeout { commit: true })),
+        ("stop after the acknowledged write", Some(Arm::Pass)),
     ];
     let volumes: [(&str, Volume); 3] = [
         ("a damaged suffix block", || {
@@ -479,9 +480,12 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
             let mut dropping = Client::open(store.clone(), log.clone()).unwrap();
             store.schedule(arm);
             let fallen = fall_back(&gate, unbrought, &mut dropping);
-            assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "{row}");
+            match arm {
+                Arm::Pass => assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}"),
+                _ => assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "{row}"),
+            }
         });
-        let committed = arm == Some(Arm::Timeout { commit: true });
+        let committed = matches!(arm, Some(Arm::Timeout { commit: true } | Arm::Pass));
         assert_eq!(shard_now(&store).checkpoint.is_none(), committed, "{row}");
         if !committed {
             incarnation((&store, &registry, &media), |brought, read, _| {
