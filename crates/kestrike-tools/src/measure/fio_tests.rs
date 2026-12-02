@@ -2110,6 +2110,14 @@ fn the_percentiles_of_one_latency_sample_are_one_value_in_each_job_that_can_hold
             Err(Refusal::Order(job)),
             "{job}: one sample whose p50 alone differs"
         );
+        let lifted = format!("\"90.000000\" : {}", p99 + 1);
+        let lifted = percentile(&level, job, side, "90.000000", &lifted);
+        let judged = judge(workload, lifted.as_bytes());
+        assert_eq!(
+            judged,
+            Err(Refusal::Order(job)),
+            "{job}: one sample whose p90 alone is raised"
+        );
     }
 }
 

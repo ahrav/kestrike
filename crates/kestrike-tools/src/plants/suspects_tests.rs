@@ -410,10 +410,10 @@ impl<'a> Source<'a> {
                 .rposition(|&at| self.braced(at) || self.word(at) == ",")
                 .map_or(0, |closed| closed + 1);
             if self.words(&ahead[start..]) == shape {
-                arms.push((entries[arrow].line(), siblings[place + 1..].to_vec()));
+                arms.push((arrow, siblings[place + 1..].to_vec()));
             }
         }
-        let [(line, behind)] = &arms[..] else {
+        let [(arrow, behind)] = &arms[..] else {
             return Err(format!(
                 "{SEEDS} holds the arm {pattern} in fn {function} {} times where {SUSPECTS} reads \
                  the class word of one; {ROW}",
@@ -436,13 +436,54 @@ impl<'a> Source<'a> {
                 behind[..comma.unwrap_or(behind.len())].to_vec()
             }
         };
+        let line = entries[*arrow].line();
         if result
             .first()
             .is_some_and(|&first| self.word(first) == "return")
         {
             result.remove(0);
+        } else if !self.closes(body, *arrow) {
+            return Err(format!(
+                "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands in a match whose \
+                 value is not the function's, another form than the one in which {SUSPECTS} reads \
+                 its class word; {ROW}"
+            ));
         }
-        Ok((*line, result))
+        Ok((line, result))
+    }
+
+    /// `closes` accepts a tail path from the group containing `arrow` to `body`. Each intervening
+    /// group must be a bare, `match`, or labeled brace group and must end its parent or immediately
+    /// precede an arm-separating comma.
+    fn closes(&self, body: usize, arrow: usize) -> bool {
+        let entries = self.tokens.entries();
+        let mut block = entries[arrow].group();
+        while let Some(at) = block {
+            if at == body {
+                return true;
+            }
+            let siblings = self.inside(entries[at].group());
+            let place = siblings.partition_point(|&other| other < at);
+            let ahead = &siblings[..place];
+            let ends =
+                |&other: &usize| self.braced(other) || matches!(self.word(other), ";" | "," | "=>");
+            let cut = ahead.iter().rposition(ends);
+            let lead = ahead.get(cut.map_or(0, |cut| cut + 1));
+            let led = lead.is_none_or(|&first| {
+                let word = self.word(first);
+                word == "match" || word.starts_with('\'')
+            });
+            let arm = cut.is_some_and(|cut| self.word(ahead[cut]) == "=>");
+            let last = match siblings.get(place + 1) {
+                Some(&next) => arm && self.word(next) == ",",
+                None => true,
+            };
+            if !(self.braced(at) && led && last) {
+                return false;
+            }
+            block = entries[at].group();
+        }
+        false
     }
 
     fn suspect(&self, pattern: &str) -> Result<&'a str, String> {
@@ -645,7 +686,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 28] = [
+    let refused: [(&[(&str, &str)], &str); 29] = [
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
@@ -818,6 +859,15 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         (
             &[("(\"left a process\", None)", "(\"violation\", None)")],
             "writes the literal \"violation\" 1 time in fn compared",
+        ),
+        (
+            &[(
+                "..Block::default()\n            }),\n        )),\n    }",
+                "..Block::default()\n            }),\n        )),\n    }\n    .map(|(_, block)| \
+                 (\"other class\", block))",
+            )],
+            "the arm Some(replayed) of fn compared stands in a match whose value is not the \
+             function's",
         ),
         (
             &[("\"malformed summary\"", "\"pan\\x69c\"")],

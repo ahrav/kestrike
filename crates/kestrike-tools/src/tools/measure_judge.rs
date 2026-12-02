@@ -68,8 +68,9 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
 - a timed job whose driven side moved no request, and a job whose side reports a count of latency
   samples other than its requests;
 - a rate job whose side holds no bandwidth sample;
-- a job whose sampled side lacks one of the three percentiles or holds them out of order; a side
-  of one latency sample holds one value in its three percentiles;
+- a job whose driven side lacks one of the three percentiles or holds them out of order; a driven
+  side of one latency sample holds one value in its three percentiles; a sync side's percentiles
+  are not judged;
 - a timed side whose bytes do not fit its requests: requests times the block for a section of one
   block size, and for a split a total other than a sum of exactly as many of the split's sizes as
   the side has requests. In a section whose split holds several block sizes, a completion of 0
@@ -99,8 +100,9 @@ with the workload file its job file was printed from. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
-byte, no white space at either end, and is not '-'; measure-judge fio refuses an output that names
-another.
+byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes the word into its
+JSON byte for byte, and measure-judge fio refuses an output that is not UTF-8. measure-judge fio
+refuses an output whose file name breaks these rules of form.
 It checks that one name alone and no identity of the device behind it. DEVICE is a block device or
 an existing regular file: the job file makes no file at an absent path, and the prefill extends a
 regular file that is shorter than the span. DEVICE and every directory of its path exist before fio

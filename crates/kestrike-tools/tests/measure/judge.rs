@@ -527,8 +527,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              of the path takes one added backslash right before it, also where the path already \
              holds a backslash there, and fio takes out the added one alone. The word \
              holds no colon without that backslash, no ';', '#' or control byte, no white space \
-             at either end, and is not '-'; measure-judge fio refuses an output that names \
-             another. It checks that one name alone and no identity of the device behind it.",
+             at either end, and is not '-'. DEVICE is UTF-8: fio writes the word into its JSON \
+             byte for byte, and measure-judge fio refuses an output that is not UTF-8. \
+             measure-judge fio refuses an output whose file name breaks these rules of form. It \
+             checks that one name alone and no identity of the device behind it.",
             "The quotes are a shell's single quotes: fio receives each quoted word byte for byte, \
              a backslash of DEVICE included, and a word that holds a single quote takes another \
              quoting of the shell's.",
@@ -552,8 +554,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a prefill whose requests do not give the span in 1 MiB blocks",
             "a timed job whose driven side moved no request",
             "a count of latency samples other than its requests",
-            "lacks one of the three percentiles or holds them out of order",
-            "a side of one latency sample holds one value in its three percentiles",
+            "a job whose driven side lacks one of the three percentiles or holds them out of \
+             order; a driven side of one latency sample holds one value in its three \
+             percentiles; a sync side's percentiles are not judged;",
             "for a split a total other than a sum of exactly as many of the split's sizes as the \
              side has requests",
             "a split of three or more sizes whose table for the check of a byte total would hold \

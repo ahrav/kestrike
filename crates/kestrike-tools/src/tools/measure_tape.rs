@@ -43,9 +43,10 @@ DEVICE included, and a word that holds a single quote takes another quoting of t
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
-byte, no white space at either end, and is not '-'; measure-judge fio refuses an output that names
-another. It checks that one name alone and no identity of the device
-behind it. DEVICE is a block device or an existing regular file: the job file makes no file at an
+byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes the word into its
+JSON byte for byte, and measure-judge fio refuses an output that is not UTF-8. measure-judge fio
+refuses an output whose file name breaks these rules of form. It checks that one name alone and no
+identity of the device behind it. DEVICE is a block device or an existing regular file: the job file makes no file at an
 absent path, and the prefill extends a regular file that is shorter than the span. measure-judge fio
 judges the output of fio 3.32 alone: its fio version reads exactly fio-3.32. DEVICE and every
 directory of its path exist before fio starts: fio makes the missing directories of the path, with
