@@ -724,6 +724,34 @@ fn the_request_and_reply_lines_keep_their_bytes() {
 }
 
 #[test]
+fn the_session_check_s_request_and_answer_keep_their_bytes() {
+    let probe = r#"{"form":1,"id":18446744073709551615,"run":"","cycle":4,"op":"session","key":0,"version":0,"class":0}"#;
+    let answer = r#"{"form":1,"id":18446744073709551615,"session":9,"outcome":"foreign","version":null,"at_us":null,"host_time":null,"bytes":null}"#;
+    let mut desk = Desk::new("run", 4, 9);
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    assert_eq!(
+        desk.request(probe, &mut held),
+        Ok(Some(format!("{answer}\n")))
+    );
+    assert!(held.1.is_empty());
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let owner = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        reader.read_line(&mut line).unwrap();
+        (&stream)
+            .write_all(format!("{answer}\n").as_bytes())
+            .unwrap();
+        line
+    });
+    let adopted = Remote::adopt(scratch.path(), ("run", 4), 8, (clock_us, LIMIT));
+    assert_eq!(owner.join().unwrap(), format!("{probe}\n"));
+    assert!(adopted.is_ok(), "{:?}", adopted.err());
+}
+
+#[test]
 fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_error() {
     let mut desk = Desk::new("run", 4, 9);
     let read = request_line(3, "run", 4, asked(Op::Get, 1, 0));
