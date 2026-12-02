@@ -5028,3 +5028,260 @@ fn a_settling_under_a_busy_capture_lock_leaves_its_operations_pending() {
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+fn store_at(root: &std::path::Path, mark: &[u8]) {
+    private(root);
+    put(&root.join("watermark"), mark).unwrap();
+}
+
+/// Every entry of `dir` with its kind and mode: a directory with its entries' names and bytes, a file with its bytes, a link with its target.
+fn standing(dir: &std::path::Path) -> Vec<String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let kind = meta.file_type();
+        let held = if kind.is_dir() {
+            let mut records = Vec::new();
+            for record in std::fs::read_dir(&path).unwrap() {
+                let record = record.unwrap();
+                records.push((record.file_name(), std::fs::read(record.path()).ok()));
+            }
+            records.sort();
+            format!("{records:?}")
+        } else if kind.is_symlink() {
+            format!("{:?}", std::fs::read_link(&path).unwrap())
+        } else if kind.is_file() {
+            format!("{:?}", std::fs::read(&path).unwrap())
+        } else {
+            format!("{kind:?}")
+        };
+        found.push(format!("{path:?} {:o} {held}", meta.mode()));
+    }
+    found.sort();
+    found
+}
+
+/// One entry that is no store, by what it is: the function that plants it at a path, whether the mount check reads it as a mount point, and the reason the store admission gives for it.
+type Foreign = (&'static str, fn(&std::path::Path), bool, &'static str);
+
+fn foreign() -> [Foreign; 8] {
+    use std::os::unix::fs::PermissionsExt;
+    fn mode(path: &std::path::Path, mode: u32) {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+    fn fifo(at: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` owns the NUL-terminated path for the duration of the `mkfifo` call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    }
+    fn link(at: &std::path::Path) {
+        let target = at.with_file_name("elsewhere");
+        store_at(&target, b"linked");
+        std::os::unix::fs::symlink(&target, at).unwrap();
+    }
+    let none = "soak-store is no directory";
+    let open = "soak-store is no private directory of its owner";
+    let notes = "soak-store holds notes, which is no record of the store";
+    let mark = "soak-store holds watermark, which is no record of the store";
+    [
+        ("a file", |at| put(at, b"foreign").unwrap(), false, none),
+        ("a FIFO", fifo, false, none),
+        ("a link to a store", link, false, none),
+        (
+            "a directory with a group bit",
+            |at| {
+                store_at(at, b"foreign");
+                mode(at, 0o750);
+            },
+            false,
+            open,
+        ),
+        (
+            "a store that holds a file of another name",
+            |at| {
+                store_at(at, b"foreign");
+                put(&at.join("notes"), b"foreign").unwrap();
+            },
+            false,
+            notes,
+        ),
+        (
+            "a store that holds a directory",
+            |at| {
+                store_at(at, b"foreign");
+                private(&at.join("notes"));
+            },
+            false,
+            notes,
+        ),
+        (
+            "a store whose record others read",
+            |at| {
+                store_at(at, b"foreign");
+                mode(&at.join("watermark"), 0o644);
+            },
+            false,
+            mark,
+        ),
+        (
+            "a mount point",
+            |at| store_at(at, b"foreign"),
+            true,
+            "soak-store is a mount point",
+        ),
+    ]
+}
+
+/// The mount check of a case: it reads the entry at `at` as a mount point where `mounted` is set and every other directory as none.
+fn mount_at(
+    at: &std::path::Path,
+    mounted: bool,
+) -> impl Fn(&std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let inode = (std::fs::metadata(at).ok()).filter(|_| mounted);
+    let inode = inode.map(|meta| meta.ino());
+    move |root| Ok(Some(root.metadata()?.ino()) == inode)
+}
+
+const KEPT_REFUSED: &str =
+    "the kept soak-store is refused, and it and the soak-store stand as they were";
+
+/// A recovery admits the entry at the kept name by the store admission before it changes an entry. An entry that is no store is refused by name, and the live store's records, a staged retirement with its marker, the kept entry and every other entry of the state directory stand as they stood, with a live store and with none.
+#[test]
+fn a_recovery_refuses_a_kept_entry_that_is_no_store_and_leaves_the_live_store_and_the_kept_entry() {
+    for (what, plant, mounted, reason) in foreign() {
+        for (live, staged) in [(true, false), (false, false), (true, true), (false, true)] {
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+            if live {
+                store_at(&store, b"the live store");
+            }
+            if staged {
+                let removed = dir.join("soak-store.removed");
+                store_at(&removed, b"the retired store");
+                retiring(dir, &removed);
+            }
+            plant(&kept);
+            let before = standing(dir);
+            let cut = owner::recover_store_with(dir, &mount_at(&kept, mounted)).unwrap_err();
+            assert_eq!(cut.what, format!("{KEPT_REFUSED}: {reason}"), "{what}");
+            assert_eq!(standing(dir), before, "{what}, {live}, {staged}");
+        }
+    }
+}
+
+/// A recovery beside a live store that the store admission refuses changes no entry: the kept store stays at the kept name with its records.
+#[test]
+fn a_recovery_refuses_a_live_entry_that_is_no_store_and_leaves_the_kept_store() {
+    for (what, plant, mounted, reason) in foreign() {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        plant(&store);
+        store_at(&kept, b"the kept store");
+        let before = standing(dir);
+        let cut = owner::recover_store_with(dir, &mount_at(&store, mounted)).unwrap_err();
+        assert_eq!(cut.what, reason, "{what}");
+        assert_eq!(standing(dir), before, "{what}");
+    }
+}
+
+/// A store is moved to the kept name only where the store admission admits it and the entry that stands at the kept name. A refusal of either leaves both as they stood: the kept store keeps its records beside a live entry that is no store, and the live store keeps its name beside a kept entry that is no store.
+#[test]
+fn a_store_is_kept_aside_only_where_the_admission_admits_the_live_and_the_kept_entry() {
+    for (what, plant, mounted, reason) in foreign() {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        plant(&store);
+        store_at(&kept, b"the kept store");
+        let before = standing(dir);
+        let cut = owner::keep_store_with(dir, &mount_at(&store, mounted)).unwrap_err();
+        assert_eq!(cut.what, reason, "{what} at the live name");
+        assert_eq!(standing(dir), before, "{what} at the live name");
+
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, b"the live store");
+        plant(&kept);
+        let before = standing(dir);
+        let cut = owner::keep_store_with(dir, &mount_at(&kept, mounted)).unwrap_err();
+        let refused = format!("{KEPT_REFUSED}: {reason}");
+        assert_eq!(cut.what, refused, "{what} at the kept name");
+        assert_eq!(standing(dir), before, "{what} at the kept name");
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+    store_at(&store, b"the live store");
+    store_at(&kept, b"the kept store");
+    assert_eq!(owner::keep_store(dir), Ok(()));
+    assert!(!store.exists());
+    let mark = std::fs::read(kept.join("watermark")).unwrap();
+    assert_eq!(mark, b"the live store");
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+}
+
+/// The first directory sync a recovery reaches behind `passed` of them fails. The case returns the recovery's result with whether the failure was reached.
+fn recovery_cut_behind(dir: &std::path::Path, passed: usize) -> (Result<(), Cut>, bool) {
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let mut script = vec![(failed.0, Scripted::Pass); passed];
+    script.push(failed);
+    let (recovered, reached) = scripted(script, Box::new(|_| {}), || owner::recover_store(dir));
+    (recovered, reached.contains(&(failed.0, Some(failed.1))))
+}
+
+/// A recovery replaces the live store with the kept one. Cut at any directory sync, and cut again at any directory sync of the recovery that follows, it leaves the kept store's records at the kept or the live name, and the live store's records at the live or the staging name until the kept store stands at the live name. A recovery that then runs to its end leaves the kept store at the live name, where the store admission admits it and a removal empties the state directory.
+#[test]
+fn a_recovery_cut_at_any_sync_keeps_the_live_records_until_the_kept_store_stands_at_the_live_name()
+{
+    let mark = |root: std::path::PathBuf| std::fs::read(root.join("watermark")).ok();
+    let (live, kept) = (b"the live store".to_vec(), b"the kept store".to_vec());
+    let held = |dir: &std::path::Path, cut: (usize, Option<usize>)| {
+        let store = mark(dir.join(crate::soak::STORE_DIR));
+        let staged = mark(dir.join("soak-store.removed"));
+        let aside = mark(dir.join(owner::KEPT));
+        let installed = store.as_ref() == Some(&kept);
+        assert!(installed || aside.as_ref() == Some(&kept), "{cut:?}");
+        let standing = store.as_ref() == Some(&live) || staged.as_ref() == Some(&live);
+        assert!(installed || standing, "{cut:?}");
+    };
+    let (mut first_cuts, mut second_cuts) = (0, 0);
+    for (passed, again) in (0..8).flat_map(|passed| (0..8).map(move |again| (passed, again))) {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        store_at(&dir.join(crate::soak::STORE_DIR), &live);
+        store_at(&dir.join(owner::KEPT), &kept);
+        let (recovered, cut) = recovery_cut_behind(dir, passed);
+        assert_eq!(recovered.is_err(), cut, "{passed}");
+        held(dir, (passed, None));
+        first_cuts += usize::from(cut && again == 0);
+        let (recovered, cut) = recovery_cut_behind(dir, again);
+        assert_eq!(recovered.is_err(), cut, "{passed} {again}");
+        held(dir, (passed, Some(again)));
+        second_cuts += usize::from(cut);
+        assert_eq!(owner::recover_store(dir), Ok(()), "{passed} {again}");
+        assert_eq!(mark(dir.join(crate::soak::STORE_DIR)), Some(kept.clone()));
+        assert!(!dir.join(owner::KEPT).exists(), "{passed} {again}");
+        assert_eq!(owner::admit_store(dir), Ok(()), "{passed} {again}");
+        assert_eq!(owner::remove_store(dir), Ok(()), "{passed} {again}");
+        assert_eq!(
+            std::fs::read_dir(dir).unwrap().count(),
+            0,
+            "{passed} {again}"
+        );
+    }
+    assert!(
+        first_cuts >= 4,
+        "{first_cuts} syncs of a first recovery were cut"
+    );
+    assert!(
+        second_cuts >= 4,
+        "{second_cuts} syncs of a second recovery were cut"
+    );
+}
