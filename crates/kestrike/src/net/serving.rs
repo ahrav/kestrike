@@ -161,7 +161,8 @@ impl Serving {
             unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
         if opened != 0 {
             // With `blocked` false, dropping `serving` attempts to restore the saved action, then
-            // releases `ACTIVE`, and preserves the calling thread's mask.
+            // releases `ACTIVE`. The drop leaves the thread's mask as the refused `pthread_sigmask`
+            // call left it.
             return Err(std::io::Error::from_raw_os_error(opened));
         }
         // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
