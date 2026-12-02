@@ -1148,12 +1148,16 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
             owner.volume_metadata_outcome(),
             MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
         );
+        let warm = owner.recovery_report().warm;
+        assert_eq!(
+            (warm.cause, warm.unread_units, warm.suffix_missed),
+            (None, 0, 1),
+            "the failed read is the one missed block and records no cause"
+        );
+        assert_eq!((warm.suffix_overlong, warm.cold_root), (0, true));
         fall_back(&gate, unbrought, &mut client(&store))
     });
-    assert!(
-        matches!(fallen, Fallback::Held(Held::Cause | Held::Unread)),
-        "{fallen:?}"
-    );
+    assert_eq!(fallen, Fallback::Held(Held::Cause));
     let unread = ShardRecord {
         attempts: before.attempts + 1,
         ..before
