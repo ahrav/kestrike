@@ -1084,7 +1084,8 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   valid root, or under a pending label with a valid root of another format ID, the device holds roots of another
   enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll
   the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). The same code ends a
-  cold open under no label or any label, and a warm open under a committed label over two invalid nominal slots,
+  cold open under no label or any label, and a warm open under a committed label over two invalid nominal slots
+  or over a valid nominal root of the label's ID,
   where a root at another layout's position verifies with another format ID than the label's: the device was
   enrolled under another unit or layout. On a cold open the nominal slots are then either both invalid, so the
   pair alone looks blank, or hold the label's own valid roots, which the open would otherwise reset. On a cold
