@@ -46,7 +46,8 @@ block device.
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. After a change to an `invariant` of the catalog, name the base:
-  `python3 scripts/verify-receipts.py admit --base origin/main` refuses a
+  `python3 scripts/verify-receipts.py admit --base "$(git show-ref --verify --hash refs/remotes/origin/main)"`
+  refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
