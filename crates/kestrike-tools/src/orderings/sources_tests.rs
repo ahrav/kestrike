@@ -6878,7 +6878,9 @@ fn standing(include: &str, plants: Vec<(&str, Plant)>) -> ((bool, bool), Vec<Str
 /// standing even when a test-only path attribute in the crate root names the same file. Each row
 /// contains a label, the included file's path, the crate-root declarations, the module file's path,
 /// its source, and the expected `(production, excluded)` pair. In the controls, only the test-only
-/// path attribute reaches the file, so the scope classifies the file as excluded.
+/// path attribute reaches the file, so the scope classifies the file as excluded. A path attribute
+/// inside the inline module of `scope_parent/mod.rs` gives the refusal of a file declared outside
+/// its module files.
 #[test]
 fn an_inline_module_of_a_module_file_above_declares_its_file() {
     let parent = "crates/kestrike/src/scope_parent/mod.rs";
@@ -6983,6 +6985,21 @@ fn an_inline_module_of_a_module_file_above_declares_its_file() {
         let plants = vec![(TREE, text(root)), (module, text(held.to_owned()))];
         assert_eq!(standing(include, plants), (expected, vec![]), "{label}");
     }
+    let (_scratch, root, crate_dir) = scratch_crate("sources-inline-attribute");
+    let attributed = "mod ab {\n    #[path = \"leaf.rs\"]\n    mod other;\n}\n";
+    written(
+        &crate_dir,
+        &[
+            ("mod.rs", live.as_str()),
+            ("scope_parent/mod.rs", attributed),
+            ("scope_parent/ab/leaf.rs", ""),
+        ],
+    );
+    let elsewhere = format!(
+        "{leaf} is declared only by a path attribute outside its module files and the crate root, in \
+         a file whose place in the crate the scope rule does not read"
+    );
+    assert_eq!(classified(&root, leaf), (vec![], vec![], vec![elsewhere]));
 }
 
 /// `Stands` selects the filesystem state of the component immediately before `..`.

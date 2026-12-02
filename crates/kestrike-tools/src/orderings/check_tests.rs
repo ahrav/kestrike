@@ -6470,3 +6470,39 @@ fn a_model_source_behind_a_parent_step_across_no_directory_cannot_be_read() {
     assert_eq!(messages_of(&report, "scope file"), Vec::<String>::new());
     accepted(moved("../storage/fill_model.rs"));
 }
+
+/// The check over the committed tree exits 0 and keeps, for each loom test of a `kill` or an `unrun`
+/// entry of the catalog, the file of the test's module under `crates/kestrike/src` with its
+/// committed text, and each module of the table holds at least one such test.
+#[test]
+fn each_loom_test_of_the_catalog_finds_its_modules_file() {
+    let (report, code, models) =
+        super::check_models(&reader(vec![]), &top(), &top(), EXTERNAL, &package_sources);
+    assert_eq!(code, 0, "{report:?}");
+    let files = [
+        (
+            "index::scan_model::",
+            "crates/kestrike/src/index/scan_model.rs",
+        ),
+        (
+            "storage::fill_model::",
+            "crates/kestrike/src/storage/fill_model.rs",
+        ),
+        (
+            "storage::grace_model::",
+            "crates/kestrike/src/storage/grace_model.rs",
+        ),
+    ];
+    let mut found = BTreeSet::new();
+    for (test, (name, text)) in &models {
+        let test = test.to_string();
+        let (module, file) = files
+            .iter()
+            .find(|(module, _)| test.starts_with(module))
+            .unwrap_or_else(|| panic!("{test} stands in a module of the table"));
+        assert_eq!(name, file, "{test}");
+        assert_eq!(*text, committed(file), "{test}");
+        found.insert(*module);
+    }
+    assert_eq!(found.len(), files.len(), "{found:?}");
+}
