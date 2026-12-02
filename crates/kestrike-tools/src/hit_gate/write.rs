@@ -8,10 +8,7 @@
 //! until the rename, an absent destination stays absent and an existing file keeps its contents. On a
 //! failure after creating the sibling, `write_receipt` attempts to remove it and reports a failed
 //! removal. The sync covers the sibling alone: after a host crash the path can hold its earlier state,
-//! and the sibling can remain beside it. The parent check, the entry check and the rename each resolve
-//! the path by name, so each refusal describes the path when its check runs. `write_receipt` trusts the
-//! directory of the path: a writer of that directory can replace the sibling or the destination between
-//! two of its steps.
+//! and the sibling can remain beside it.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -40,6 +37,11 @@ type Failed = (&'static str, io::Error);
 /// `.` and eight letters drawn from the kernel's random bytes; `write_receipt` draws again while the
 /// name is taken, at most 10,000 times, and leaves a taken name's file as it is.
 ///
+/// The link check, the entry check, the sibling's create, the rename and the removal each resolve the
+/// path by name, so each refusal describes the path as its check found it. The caller trusts the path's
+/// directory, each directory above it and, for a relative path, the working directory: a writer of one
+/// of them can change what a later step finds.
+///
 /// # Errors
 ///
 /// Each sentence writes `path` as given by [`Text::repr`]. In order, `write_receipt` returns
@@ -51,23 +53,25 @@ type Failed = (&'static str, io::Error);
 /// NUL byte.
 ///
 /// `write_receipt` returns [`Refusal::fault`] for any other failure, with `--output <path> is not
-/// written: <step>: <error>`. `<error>` is the system's text of the failed call, or the library's
-/// own words where no system call failed: a NUL byte in the path, or no free sibling name. `<step>`
+/// written: <step>: <error>`. `<error>` is the system's text where the failed call returns an error
+/// code, without the standard library's `(os error N)` suffix, and the error's own text otherwise: the
+/// standard library's for a NUL byte in the path, `it names no umask` for a thread status with no
+/// readable `Umask:` line, and `no free name was found` when every drawn sibling name is taken. `<step>`
 /// names the failed operation:
 /// `the directory's status`, `the entry's status`, `the sibling's create`, `the mask's read`, `the
 /// mode`, `the write`, `the sync`, `the close` or `the rename`. A text longer than the soft file size
-/// limit fails `the write` with `EFBIG` before `write_receipt` writes any bytes. On a failure after
+/// limit fails `the write` with `EFBIG` before `write_receipt` writes any bytes, and a failed query of
+/// that limit fails `the write` with the query's system text. On a failure after
 /// creating the sibling, `write_receipt` attempts to remove it; if the removal fails, the sentence ends
 /// in `; the sibling <sibling> is not removed: <error>`.
 pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
-    let given = Text::from_os(path.as_os_str()).repr();
     let bytes = path.as_os_str().as_bytes();
-    // Where `..` directly precedes the last component, `..` is the parent's last component and
-    // `is_link` reads it as no link, so the `..` refusal runs ahead of the link check.
+    // A successful lookup of a parent that ends in `..` finds a directory and misses a link crossed on
+    // the way to it, so the `..` refusal precedes every lookup.
     if parts_os(bytes).1.contains(&&b".."[..]) {
         return Err(Refusal::refused(text!(
             "--output ",
-            given,
+            repr(path),
             " holds a `..` step; name the path without one"
         )));
     }
@@ -75,16 +79,16 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
     let parent = Path::new(OsStr::from_bytes(&parent_bytes));
     let linked = is_link(parent).map_err(|error| {
         Refusal::fault(faulted(
-            &given,
+            path,
             ("the directory's status", error.into_error()),
         ))
     })?;
     if linked {
         return Err(Refusal::refused(text!(
             "--output ",
-            given,
+            repr(path),
             " lies in ",
-            Text::from_os(parent.as_os_str()).repr(),
+            repr(parent),
             ", a symbolic link"
         )));
     }
@@ -94,28 +98,29 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
         Ok(found) if !found.file_type().is_file() => {
             return Err(Refusal::refused(text!(
                 "--output ",
-                given,
+                repr(path),
                 " names an existing entry that is not a regular file"
             )));
         }
         Ok(_) => {}
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {}
         Err(error) => {
-            return Err(Refusal::fault(faulted(
-                &given,
-                ("the entry's status", error),
-            )));
+            return Err(Refusal::fault(faulted(path, ("the entry's status", error))));
         }
     }
-    staged(&given, target, text, fits, File::sync_all, |from, to| {
+    staged(path, target, text, fits, File::sync_all, |from, to| {
         fs::rename(from, to)
     })
 }
 
-fn faulted(given: &str, (step, error): Failed) -> Text {
+fn repr(path: &Path) -> String {
+    Text::from_os(path.as_os_str()).repr()
+}
+
+fn faulted(path: &Path, (step, error): Failed) -> Text {
     text!(
         "--output ",
-        given,
+        repr(path),
         " is not written: ",
         step,
         ": ",
@@ -123,10 +128,10 @@ fn faulted(given: &str, (step, error): Failed) -> Text {
     )
 }
 
-/// `staged` writes `text` to a new sibling of `target`, a pure POSIX path, and renames the sibling over
-/// `target`. `fits` checks the length of `text`. `given` is the original output path's `repr`.
+/// `staged` writes `text` to a new sibling of `target`, the pure POSIX form of `path`, and renames the
+/// sibling over `target`. `fits` checks the length of `text`. A fault's sentence names `path`.
 fn staged(
-    given: &str,
+    path: &Path,
     target: &Path,
     text: &str,
     fits: impl FnOnce(usize) -> io::Result<()>,
@@ -141,6 +146,7 @@ fn staged(
     prefix.push(b'.');
     let create = |sibling: &Path| {
         OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .mode(0o600)
@@ -153,15 +159,16 @@ fn staged(
             TempDirError::Create(error) => error.into_error(),
             TempDirError::Exhausted => io::Error::other("no free name was found"),
         };
-        Refusal::fault(faulted(given, ("the sibling's create", error)))
+        Refusal::fault(faulted(path, ("the sibling's create", error)))
     })?;
     let written = filled(file, text, fits, sync)
         .and_then(|()| rename(&sibling, target).map_err(|error| ("the rename", error)));
     written.map_err(|failed| {
-        let mut sentence = faulted(given, failed);
-        if let Err(removal) = fs::remove_file(&sibling) {
+        let removal = fs::remove_file(&sibling);
+        let mut sentence = faulted(path, failed);
+        if let Err(removal) = removal {
             sentence.push_str("; the sibling ");
-            sentence.push_str(&Text::from_os(sibling.as_os_str()).repr());
+            sentence.push_str(&repr(&sibling));
             sentence.push_str(" is not removed: ");
             sentence.push_str(&strerror(&removal));
         }
@@ -185,9 +192,8 @@ fn filled(
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|error| ("the write", error))
         .and_then(|()| sync(&file).map_err(|error| ("the sync", error)));
-    close(file)
-        .map_err(|error| ("the close", error))
-        .and(written)
+    close(file).map_err(|error| ("the close", error))?;
+    written
 }
 
 #[cfg(test)]
