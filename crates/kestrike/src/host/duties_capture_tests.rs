@@ -3045,7 +3045,18 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
             )
         });
         assert_eq!(served.exit, Exit::Stopped);
-        assert!(!stopped, "no open is refused: {opens:?}");
+        assert!(!stopped, "the duty's open never stops: {opens:?}");
+        let results = [
+            Ok(false),
+            Err(WriteRefused::Store(StoreError::Unknown)),
+            Ok(false),
+            Ok(true),
+        ];
+        assert_eq!(
+            duties.lane.inline_mut().opens(),
+            results,
+            "no open is refused for its tenure, and the second ends on the store's unknown reply"
+        );
         assert_eq!(
             duties.open,
             Open::Opened,
