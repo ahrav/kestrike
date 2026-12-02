@@ -102,7 +102,7 @@ fn opened(a: &TenureA, label: Labeled) -> Opened {
 }
 
 #[test]
-fn a_single_reach_kind_attaches_with_all_four_supplies_accepted_and_opens_warm_under_a_committed_label()
+fn a_single_reach_kind_attaches_with_all_four_supplies_accepted_and_opens_warm_under_a_committed_label_after_a_report_basis_takeover()
  {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     let (returned, record) = accepted_over(captured(NVME_CD01));
