@@ -3737,6 +3737,82 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
 
+#[test]
+fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_first() {
+    use crate::failover::records::{Label, LabelState};
+    use crate::failover::retire::{Stale, Target};
+    use crate::storage::FormatId;
+    let (own, other) = (FormatId([1; 16]), FormatId([2; 16]));
+    let labelled = |label: Option<Label>| ShardRecord {
+        attempts: 1,
+        label,
+        ..instance_reach(record())
+    };
+    let pending = Some(Label {
+        state: LabelState::Pending,
+        id: own,
+    });
+    let committed = Some(Label {
+        state: LabelState::Committed,
+        id: own,
+    });
+    let key = Key::Shard(shard());
+    let stale = Err(StoreError::Stale(Stale::Target));
+    for held in [None, pending, committed] {
+        let store = planted(&labelled(held));
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let target = Target::of(read.value());
+        let earlier = Target {
+            attempts: 0,
+            ..target
+        };
+        let another = Shard::new(8).unwrap();
+        let calls = |writer: &mut Client<Shared, MemLog>| {
+            [
+                writer
+                    .label_pending(&read, (another, target), own)
+                    .map(drop),
+                writer
+                    .label_pending(&read, (shard(), earlier), own)
+                    .map(drop),
+                writer.label_commit(&read, (another, target), own).map(drop),
+                writer
+                    .label_commit(&read, (shard(), earlier), own)
+                    .map(drop),
+                writer
+                    .label_commit(&read, (shard(), target), other)
+                    .map(drop),
+            ]
+        };
+        let commits = store.0.borrow().commit_count(&key);
+        store.schedule(Arm::Unavailable);
+        assert_eq!(calls(&mut writer), [stale; 5], "{held:?}");
+        if held == committed {
+            let over = writer.label_pending(&read, (shard(), target), other);
+            assert_eq!(
+                over.map(drop),
+                stale,
+                "a pending write over a committed label"
+            );
+        }
+        if held.is_none() {
+            let unlabelled = writer.label_commit(&read, (shard(), target), own);
+            assert_eq!(unlabelled.map(drop), stale, "a commit over no label");
+        }
+        unused_arm(&store);
+        store.0.borrow_mut().namespace = other_namespace();
+        assert_eq!(
+            writer.read::<ShardRecord>(key).map(drop),
+            Err(StoreError::Namespace)
+        );
+        store.schedule(Arm::Unavailable);
+        assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 5]);
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits, "{held:?}");
+    }
+}
+
 /// A takeover whose nomination target or standby the read does not hold refuses `Stale(Target)` before any
 /// request: another `E`, owner or `g`, a record without a standby and one naming another standby. A read at
 /// `ATTEMPTS_MAX` refuses `AttemptsExhausted`, for a record created at the limit and for one a committed bump

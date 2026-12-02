@@ -1131,13 +1131,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// If [`label_pending`] refuses the transition, the client returns the error before calling `shard_write`.
-    pub fn label_pending(
+    pub(crate) fn label_pending(
         &mut self,
         read: &Read<ShardRecord>,
-        target: Target,
+        (shard, target): (Shard, Target),
         id: FormatId,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
+        if read.value.shard != shard {
+            return Err(StoreError::Stale(Stale::Target));
+        }
         let next = label_pending(&read.value, target, id)?;
         self.shard_write(read, &next)
     }
@@ -1148,13 +1151,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// If [`label_committed`] refuses the transition, the client returns the error before calling `shard_write`.
-    pub fn label_commit(
+    pub(crate) fn label_commit(
         &mut self,
         read: &Read<ShardRecord>,
-        target: Target,
+        (shard, target): (Shard, Target),
         id: FormatId,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
+        if read.value.shard != shard {
+            return Err(StoreError::Stale(Stale::Target));
+        }
         let next = label_committed(&read.value, target, id)?;
         self.shard_write(read, &next)
     }

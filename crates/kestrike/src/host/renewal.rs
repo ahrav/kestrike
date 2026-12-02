@@ -24,7 +24,7 @@ trait ShardRead {
     fn label(
         &mut self,
         read: &Read<ShardRecord>,
-        label: (Target, FormatId),
+        label: ((Shard, Target), FormatId),
         state: LabelState,
     ) -> Result<Read<ShardRecord>, StoreError>;
 }
@@ -37,7 +37,7 @@ impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
     fn label(
         &mut self,
         read: &Read<ShardRecord>,
-        (target, id): (Target, FormatId),
+        (target, id): ((Shard, Target), FormatId),
         state: LabelState,
     ) -> Result<Read<ShardRecord>, StoreError> {
         match state {
@@ -136,7 +136,7 @@ impl<'c> Renewal<'c> {
 
     pub(crate) fn write_label(
         &mut self,
-        target: Target,
+        target: (Shard, Target),
         id: FormatId,
         state: LabelState,
     ) -> Result<(), StoreError> {

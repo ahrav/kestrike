@@ -320,7 +320,7 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Err(error) => return formatted(owner.format_from(|_| Err(error))),
     };
     if records
-        .write_label(target, id, LabelState::Pending)
+        .write_label((owner.tenure().shard(), target), id, LabelState::Pending)
         .is_err()
     {
         return held;
@@ -370,7 +370,7 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         return Err(held);
     }
     records
-        .write_label(target, id, LabelState::Committed)
+        .write_label((owner.tenure().shard(), target), id, LabelState::Committed)
         .map(|_| true)
         .map_err(|_| held)
 }
