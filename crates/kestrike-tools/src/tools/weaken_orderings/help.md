@@ -283,11 +283,17 @@ reached with no module of the path left is the model
 source, returned with its declarations unread. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
-one loads from. Each link is followed before
+one loads from. The target is first held to the checkout, a missing
+entry judged by the path's text, and a target refused there ends the
+lookup as a path outside the checkout whatever stands at its entries.
+Each link is followed before
 the `..` after it, as the compiler opens the path where each component
-that a `..` cancels is a directory once its links are followed, and the
+that a `..` cancels, and each link before the file's own name, is a
+directory once its links are followed, and the
 module's children load beside that path. Where a `..` follows a missing
-component, a regular file, a dangling link or a link to a file, the
+component, a regular file, a dangling link or a link to a file, where a
+link before the file's name leads to no directory, or where the target
+ends in `/`, `.` or `..`, the
 compiler opens no file and the module has no model source. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
@@ -305,16 +311,23 @@ source directory for a root, `D` for `D/mod.rs`, `D` for the sibling
 attribute loads. A `#[path = "..."]` on a `mod` item loads that path from
 the module file's own directory, each link followed before the `..` after
 it, and loads nothing where a `..` follows a component that is no
-directory once its links are followed. A path attribute that names a
+directory once its links are followed, where a link before the file's
+name leads to no directory, or where the target ends in `/`, `.` or
+`..`. A declaration whose path crosses a
 link loads the file the link leads to, and the module's children load
-beside the link's name. Inside inline `mod` blocks both load from
+beside the link's name. A file that a symbolic link under
+`crates/kestrike/src` leads to, or that lies below a directory such a
+link leads to, is never excluded: it counts as production, since a
+declaration by the link's name can stand in a module file the search
+does not read. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
 included file's own: the module files that load from the file's
 directory, the roots and the path holders are read first, and until they
 give a production standing the module files that load from each
-directory above it, up to the crate's source directory, are read for a
-bare declaration inside inline modules. A module file's
+directory above it, up to the checkout's top, are read for a
+declaration inside inline modules; a path attribute found there is
+refused as a declaration from another crate source. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
@@ -344,7 +357,10 @@ may be raw identifiers. A `path` before the first comma of a `cfg_attr`
 stands in its predicate and is a configuration option: the declaration
 under it is a bare one. The classification reads the predicate of the
 outermost `cfg_attr` so, and refuses a module file that holds `path`
-and `=` in the predicate of a `cfg_attr` inside another. A cooked target
+and `=` in the predicate of a `cfg_attr` inside another. The search for
+path holders, the include scan of a kernel source and the scan of a
+scoped file's production text still count `path` and `=` in a predicate
+as a path attribute. A cooked target
 with a backslash is refused as an
 escape. A `mod name;` that a direct
 path attribute names loads no bare file; one whose path attributes all
@@ -486,7 +502,8 @@ reads no token of keeps its result: the search for path holders reads a
 file's whole text, comments included, and finds the same attributes under
 either line end. In a scoped file, a root file, a module file, a path
 holder and a file of the lookup, a carriage return and a line feed are
-read as a line feed ahead of every reading, so such a file reads as one
+read as a line feed ahead of every reading of the file's tokens, so such
+a file reads as one
 whose lines end in a line feed. A source of the kernel package is read by
 the tokens as its bytes decode, and its include scan alone reads a
 carriage return and a line feed as a line feed. The catalog and the
@@ -569,7 +586,9 @@ whose path, each link followed before the `..` after it, leaves the
 checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
-declared more than once is held. A module gives no model source, with its
+declared more than once is held. The classification holds each path
+attribute that pairs with its declaration, in a module file it parses,
+to the checkout the same way. A module gives no model source, with its
 attribute unheld, where the attribute stands on an inline module, holds
 an escape, or names a target other than an absolute one below an inline
 module or a module file that a path attribute moves. Build state under a `target`

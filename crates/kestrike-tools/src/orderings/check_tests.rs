@@ -1788,11 +1788,16 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
     let climbing = "mod nested {\n    mod deeper {\n        #[path = \"../../credit_steps.rs\"]\n        mod steps;\n    }\n}\n";
     let climbs = || vec![(STORAGE, text(format!("{storage}{climbing}")))];
     let scratch = planted_package(&[], Some(""));
+    let (report, code) = checked_at(&root_of(&scratch), climbs(), EXTERNAL);
+    assert_eq!(
+        (code, member(&report, "refusals")),
+        (0, &Value::Array(Vec::new())),
+        "{report:?}"
+    );
+    assert_eq!(*member(&report, "excluded"), names(&[STEPS]));
     let deeper = root_of(&scratch).join("crates/kestrike/src/storage/nested/deeper");
     fs::create_dir_all(deeper).expect("the inline modules' directories are made");
     refused_at(&root_of(&scratch), climbs(), "scope file", &lacks(STEPS));
-    let report = accepted(climbs());
-    assert_eq!(*member(&report, "excluded"), names(&[STEPS]));
 }
 
 #[test]
@@ -6462,13 +6467,27 @@ fn a_model_source_behind_a_parent_step_across_no_directory_cannot_be_read() {
         let attribute = format!("\n#[path = \"{target}\"]\nmod fill_model;\n");
         with_source(STORAGE, "\nmod fill_model;\n", &attribute)
     };
-    let report = refused(
+    let scratch = planted_package(&[], Some(""));
+    let storage = root_of(&scratch).join("crates/kestrike/src/storage");
+    fs::create_dir_all(&storage).expect("the module's directory is made");
+    let report = refused_at(
+        &root_of(&scratch),
         moved("missing/../fill_model.rs"),
         "reference",
         &format!("no model source of {FILL_MODEL}two_owners_on_one_key_and_a_servicer can be read"),
     );
     assert_eq!(messages_of(&report, "scope file"), Vec::<String>::new());
-    accepted(moved("../storage/fill_model.rs"));
+    fs::create_dir(storage.join("missing")).expect("the directory is made");
+    let (report, code) = checked_at(
+        &root_of(&scratch),
+        moved("missing/../fill_model.rs"),
+        EXTERNAL,
+    );
+    assert_eq!(
+        (code, member(&report, "refusals")),
+        (0, &Value::Array(Vec::new())),
+        "{report:?}"
+    );
 }
 
 /// The check over the committed tree exits 0 and keeps, for each loom test of a `kill` or an `unrun`
@@ -6479,6 +6498,26 @@ fn each_loom_test_of_the_catalog_finds_its_modules_file() {
     let (report, code, models) =
         super::check_models(&reader(vec![]), &top(), &top(), EXTERNAL, &package_sources);
     assert_eq!(code, 0, "{report:?}");
+    let mut named = BTreeSet::new();
+    for row in items(get(&catalog(), "rows")) {
+        let Value::Object(row) = row else {
+            panic!("a row is an object");
+        };
+        let (entries, wanted) = row_entries(row).expect("a well-formed row");
+        for entry in entries.into_iter().filter(|_| wanted != Some("survived")) {
+            if entry.get("lane") != Some(&string("loom")) {
+                continue;
+            }
+            let Some(Value::Array(tests)) = entry.get("tests") else {
+                panic!("an entry lists its tests");
+            };
+            named.extend(tests.iter().map(|test| match test {
+                Value::String(test) => test.clone(),
+                _ => panic!("a test is a string: {test:?}"),
+            }));
+        }
+    }
+    assert_eq!(models.keys().cloned().collect::<BTreeSet<Text>>(), named);
     let files = [
         (
             "index::scan_model::",
@@ -6505,4 +6544,39 @@ fn each_loom_test_of_the_catalog_finds_its_modules_file() {
         found.insert(*module);
     }
     assert_eq!(found.len(), files.len(), "{found:?}");
+}
+
+#[test]
+fn a_paired_path_attribute_out_of_the_checkout_ends_the_check_with_exit_2() {
+    let planted_file = "crates/kestrike/src/storage/planted_live.rs";
+    let tested = "#[cfg(test)]\n#[path = \"planted_live.rs\"]\nmod helper;\n";
+    let planted = |live: &str| {
+        vec![(
+            STORAGE,
+            text(format!("{}{live}{tested}", committed(STORAGE))),
+        )]
+    };
+    let scratch = planted_package(&[planted_file], None);
+    let (report, code) = checked_at(
+        &root_of(&scratch),
+        planted("#[path = \"/nowhere/planted_live.rs\"]\nmod live;\n"),
+        EXTERNAL,
+    );
+    assert_eq!(code, 2, "{report:?}");
+    let line = committed(STORAGE).matches('\n').count() + 1;
+    let error = format!(
+        "{STORAGE}:{line}: the target /nowhere/planted_live.rs of the path attribute '/nowhere/planted_live.rs' is \
+         absolute"
+    );
+    assert!(
+        matches!(member(&report, "error"), Value::String(found) if found.to_string().ends_with(&error)),
+        "{report:?}"
+    );
+    let (report, code) = checked_at(&root_of(&scratch), planted(""), EXTERNAL);
+    assert_eq!(
+        (code, member(&report, "refusals")),
+        (0, &Value::Array(Vec::new())),
+        "{report:?}"
+    );
+    assert_eq!(*member(&report, "excluded"), names(&[STEPS, planted_file]));
 }
