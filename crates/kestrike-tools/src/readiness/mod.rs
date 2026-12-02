@@ -8,6 +8,7 @@ mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
 mod effect;
+mod entry;
 mod fis_grade;
 mod gamedays;
 mod inputs;
@@ -39,6 +40,7 @@ pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
     readings, routed, shown, stated_effect, unlived,
 };
+pub use entry::{check_entry, check_rehearsal, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use inputs::{
