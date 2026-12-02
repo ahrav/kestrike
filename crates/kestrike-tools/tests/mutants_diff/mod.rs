@@ -1109,7 +1109,7 @@ fn a_failed_write_of_the_help_exits_120_with_one_line() {
 fn a_help_past_the_file_size_limit_exits_120_with_one_line() {
     let scratch = kestrike_tools::temp_dir::make_temp_dir(
         "help-limit-",
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        crate::scratch_support::scratch_root(),
     )
     .expect("the scratch is made");
     let sink = scratch.join("full.out");

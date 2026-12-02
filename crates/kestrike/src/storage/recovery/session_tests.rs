@@ -18,8 +18,13 @@ use crate::storage::store_tests::{
 
 /// A store holding the shard record at generation `generation` with `E = attempts`.
 fn store_at(generation: u64, attempts: u32) -> Shared {
+    store_on(shard(), generation, attempts)
+}
+
+fn store_on(shard: crate::net::ownership::Shard, generation: u64, attempts: u32) -> Shared {
     let store = Shared::new();
     let record = ShardRecord {
+        shard,
         generation: ShardGeneration::new(generation).unwrap(),
         attempts,
         ..crate::storage::store_tests::record()
@@ -30,6 +35,18 @@ fn store_at(generation: u64, attempts: u32) -> Shared {
 
 fn bump(store: &Shared) -> Result<Bumped, StoreError> {
     attempt(&mut client(store), OWNER)
+}
+
+/// `shard`'s acknowledged bump `E: attempts -> attempts + 1` at `generation` activates the returned session.
+pub(crate) fn session_on(
+    shard: crate::net::ownership::Shard,
+    generation: u64,
+    attempts: u32,
+) -> Session {
+    let store = store_on(shard, generation, attempts);
+    let mut client = client(&store);
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    Session::activate(client.bump(&read).unwrap()).unwrap()
 }
 
 /// The session of the acknowledged bump `E: attempts -> attempts + 1` at `generation`.
