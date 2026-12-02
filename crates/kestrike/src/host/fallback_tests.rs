@@ -825,3 +825,95 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
         "a superseded tenure clears nothing"
     );
 }
+
+fn clock_and_limit_volume(clock_first: bool) -> (Shared, Media) {
+    use crate::failover::records::Suffix;
+    use crate::host::serve::tests::content;
+    use crate::storage::warm_sim::{
+        block_unit, clock_and_limit, region, shard_store_with, suffix_block, tenure_replacing,
+    };
+    let capturing = crate::storage::session_at(3, 0);
+    let before = capturing.get();
+    let (a, replace) =
+        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
+    let replace = replace.expect("the replacement's record");
+    let records = clock_and_limit(replace, &a.entries, clock_first);
+    let lap = region();
+    let recorded = [Suffix {
+        session: before,
+        start: lap,
+        certified: lap + 1,
+        end: lap + 1,
+    }];
+    let store = shard_store_with(a.named, false, 4, (lap, &recorded));
+    let block = suffix_block(before, lap, &records);
+    let at = block_unit(lap) as usize * IO_UNIT;
+    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    (store, a.media)
+}
+
+#[test]
+fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drops_and_loses_no_invalidation()
+ {
+    use crate::storage::warm_sim::{acknowledged_invalidation, object_key};
+    let gate = HostGate::qualified();
+    let mut ends = Vec::new();
+    for clock_first in [true, false] {
+        let (store, media) = clock_and_limit_volume(clock_first);
+        let registry = own_holds();
+        acknowledged_invalidation(&store, object_key(1));
+        let before = shard_now(&store);
+        let (reason, fallen) = incarnation((&store, &registry, &media), |brought, read, _| {
+            let Err(unbrought) = brought else {
+                panic!("the load reached Live");
+            };
+            let (exit, owner) = held(unbrought);
+            let reason = owner.open_reason().to_string();
+            (
+                reason,
+                fall_back(&gate, (exit, owner), &mut client(&store), read),
+            )
+        });
+        let after = shard_now(&store);
+        let dropped = match (reason.as_str(), &fallen) {
+            ("LoadRefusal::Unrestorable cause=Clock", Fallback::Held(Held::Cause)) => {
+                let bumped = ShardRecord {
+                    attempts: before.attempts + 1,
+                    ..before
+                };
+                assert_eq!(
+                    after, bumped,
+                    "the clock's end holds with the record unchanged"
+                );
+                false
+            }
+            ("LoadRefusal::Unrestorable cause=Limit", Fallback::Dropped(_)) => {
+                assert_eq!(after.checkpoint, None);
+                true
+            }
+            other => {
+                panic!("clock first {clock_first}: an end outside the two permitted: {other:?}")
+            }
+        };
+        ends.push((clock_first, dropped));
+        if !dropped {
+            continue;
+        }
+        incarnation((&store, &registry, &media), |brought, _, cold| {
+            let Ok(owner) = brought else {
+                panic!("the cold incarnation ended short of Live");
+            };
+            assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
+            let fencing = owner.coverage_mut().expect("the installed fencing");
+            assert!(
+                !fencing.admits(&object_key(1), CacheVersion(0)),
+                "the invalidation acknowledged before the drop blocks a later fill"
+            );
+        });
+    }
+    assert_eq!(
+        ends,
+        [(true, false), (false, true)],
+        "the first refused entry decides: the clock's holds and the limit's drops"
+    );
+}

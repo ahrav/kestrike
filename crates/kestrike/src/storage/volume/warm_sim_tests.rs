@@ -438,6 +438,46 @@ pub(crate) fn past_limits(
     Record::Replace { old, cause, new }
 }
 
+pub(crate) fn clock_and_limit(
+    record: SuffixRecord,
+    captured: &[CaptureEntry],
+    clock_on_kept: bool,
+) -> Vec<SuffixRecord> {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    let Record::Replace { old, cause, new } = record else {
+        panic!("{record:?}");
+    };
+    let of = |n: u8| captured.iter().find(|entry| entry.key == key(n));
+    let kept = of(3).expect("the checkpoint holds object 3");
+    let replaced = of(2).expect("the checkpoint holds object 2");
+    let withheld = |entry: &CaptureEntry| CaptureEntry {
+        deadline_ns: u64::MAX / 2,
+        lifetime_ms: 1,
+        ..entry.clone()
+    };
+    let several = |entry: &CaptureEntry| {
+        let mut entry = entry.clone();
+        entry.extents.extend(&replaced.extents);
+        entry
+    };
+    let rewritten = CaptureEntry {
+        version: kept.version + 1,
+        ..kept.clone()
+    };
+    let (rewritten, new) = match clock_on_kept {
+        true => (withheld(&rewritten), several(&new)),
+        false => (several(&rewritten), withheld(&new)),
+    };
+    vec![
+        Record::Replace {
+            old: identity_of(kept),
+            cause: Cause::Evict,
+            new: rewritten,
+        },
+        Record::Replace { old, cause, new },
+    ]
+}
+
 /// The device unit of the payload a replacement record's new entry names.
 pub(crate) fn replacement_unit(record: &SuffixRecord) -> u32 {
     match record {
