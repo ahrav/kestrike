@@ -660,6 +660,66 @@ fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
 }
 
 #[test]
+fn a_start_whose_coverage_install_is_refused_returns_an_owner_that_holds_no_read() {
+    let gate = HostGate::qualified();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (other_store, other_media, _) = warm_volume_with(true);
+    let other_registry = own_holds();
+    drop(restarted(
+        (&other_store, &other_registry, &other_media),
+        &arena,
+        &clock,
+    ));
+    let (other, _) = restarted(
+        (&other_store, &other_registry, &other_media),
+        &arena,
+        &clock,
+    );
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let (own, control) = restarted((&store, &registry, &media), &arena, &clock);
+    assert_ne!(own.target(), other.target());
+    assert!(
+        own.named().is_some(),
+        "the restart's tenure carries its read"
+    );
+    let mismatched = crate::host::recover::Tenure {
+        fencing: other.fencing,
+        ..own
+    };
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let started = start_up(
+        &gate,
+        mismatched,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let Err(mut unbrought) = started else {
+        panic!("the owner took another tenure's fencing");
+    };
+    assert!(
+        matches!(&unbrought.exit, Exit::Fault(text) if text.starts_with("coverage")),
+        "{:?}",
+        unbrought.exit
+    );
+    let at = requests(&store);
+    let Custody::Owner(owner) = &mut unbrought.custody else {
+        panic!("a refused coverage install returns the owner");
+    };
+    assert!(crate::host::serve::take_named(owner).is_none());
+    unbrought.exit = Exit::Held {
+        recovery: owner.tenure().target(),
+    };
+    let fallen = fall_back(&gate, &mut unbrought, &mut client(&store));
+    assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
+    drop(release(unbrought.custody, &control));
+}
+
+#[test]
 fn a_takeover_returns_the_read_of_its_last_tenure_check() {
     use crate::failover::restart::tests as restart_tests;
     use crate::failover::takeover::tests as takeover_tests;
