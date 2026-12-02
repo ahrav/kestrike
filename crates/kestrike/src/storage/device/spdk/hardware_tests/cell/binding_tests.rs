@@ -576,6 +576,23 @@ fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
     }
 }
 
+/// `warmed.patch` carries the function `warmed` into a checkout of the start commit. Its added lines, in order, stand as one contiguous run of lines in this tree's `storage/volume/warm_cycle_tests.rs`, so the case fails where that function and the patch differ in a line.
+#[test]
+fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
+    let patch = include_str!("warmed.patch");
+    let file = include_str!("../../../../volume/warm_cycle_tests.rs");
+    let added: Vec<&str> = (patch.lines())
+        .filter(|line| !line.starts_with("+++"))
+        .filter_map(|line| line.strip_prefix('+'))
+        .collect();
+    assert_eq!(added.len(), 7, "{added:#?}");
+    let named = |line: &&&str| line.starts_with("pub(crate) fn warmed(");
+    assert_eq!(added.iter().filter(named).count(), 1);
+    let lines: Vec<&str> = file.lines().collect();
+    let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
+    assert_eq!(runs.count(), 1, "{added:#?}");
+}
+
 #[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));
