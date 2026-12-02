@@ -2681,8 +2681,33 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         assert_eq!(local.held(), Ok(landed), "{step:?}");
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
         assert_eq!(setup.lock.release_held(), Ok(()), "{step:?}");
-        let _ = fs::remove_file(hold_path(&setup, &own).with_extension("tmp"));
+        assert_eq!(
+            local.hold(&own),
+            Ok(()),
+            "{step:?}: the next write passes over what the failed one left"
+        );
+        assert_eq!(hold_files(&setup), 1, "{step:?}: no staging file stays");
+        assert_eq!(setup.lock.release_held(), Ok(()), "{step:?}");
     }
+    // A hold read as absent is synced before it counts as absent, so an unlink whose directory sync never ran
+    // cannot come back behind a tenure that the read let through. A hold that stands needs no sync.
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        failing(step);
+        let read = (local.held(), setup.lock.held());
+        SCRIPT.take().unwrap();
+        assert_eq!(read.0, Err(Local::Unreadable), "{step:?}");
+        assert_eq!(read.1, Ok(false), "{step:?}: the script fails one read");
+    }
+    let absent = reached(|| assert_eq!(setup.lock.held(), Ok(false)));
+    assert_eq!(
+        absent,
+        [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+        "an absent hold is read behind a directory sync"
+    );
+    local.hold(&own).unwrap();
+    let standing = reached(|| assert_eq!(setup.lock.held(), Ok(true)));
+    assert!(standing.is_empty(), "{standing:?}");
+    assert_eq!(setup.lock.release_held(), Ok(()));
     for step in [
         RecordStep::Unlink,
         RecordStep::DirectoryOpen,

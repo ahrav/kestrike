@@ -221,7 +221,7 @@ impl Restart<'_> {
         page_cap(&record).map_err(refuse)?;
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
-        if record.checkpoint.is_some() && held(local).map_err(refuse)? {
+        if record.checkpoint.is_some() && hold_stands(local).map_err(refuse)? {
             return Err(refuse(SingleReachCheck::Unconfirmed));
         }
         connect(device, own, record.reach).map_err(refuse)?;
@@ -252,12 +252,20 @@ impl Restart<'_> {
     }
 }
 
-fn held(local: &impl LocalSource) -> Result<bool, SingleReachCheck> {
+fn hold_stands(local: &impl LocalSource) -> Result<bool, SingleReachCheck> {
     #[cfg(test)]
     if tests::planted(tests::Plant::IgnoresHold) {
         return Ok(false);
     }
     local.held().map_err(SingleReachCheck::Local)
+}
+
+fn hold(local: &mut impl LocalRecords, persisted: &LocalRecord) -> Result<(), SingleReachCheck> {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::SkipsHold) {
+        return Ok(());
+    }
+    local.hold(persisted).map_err(SingleReachCheck::Hold)
 }
 
 fn names_nothing(record: &ShardRecord) -> bool {
@@ -462,15 +470,7 @@ impl Fresh {
         if tests::planted(tests::Plant::RetainsMarker) {
             let _ = local.retain_refusal(&persisted);
         }
-        #[cfg(test)]
-        let holds = !tests::planted(tests::Plant::SkipsHold);
-        #[cfg(not(test))]
-        let holds = true;
-        if holds {
-            local
-                .hold(&persisted)
-                .map_err(|error| refuse(SingleReachCheck::Hold(error)))?;
-        }
+        hold(local, &persisted).map_err(refuse)?;
         let own = persisted.pair();
         let enrolled = match held.enroll(host, own, &self.bounds) {
             Ok(Some(next)) => client

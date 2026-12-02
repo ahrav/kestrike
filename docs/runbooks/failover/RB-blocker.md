@@ -1036,7 +1036,10 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   [the store hold](#a-restart-held-on-a-store-error) or [RB-unknown-write](RB-unknown-write.md), and `coverage`
   to [a coverage fencing refusal](#a-coverage-fencing-refusal). `release` is a failed removal of the hold's
   file behind the restart's own acknowledged bump: no page is fenced and nothing is served, and the next
-  restart bumps again and removes the file.
+  restart bumps again and removes the file. Each such restart spends one attempt, so a `release` that recurs
+  on consecutive restarts is a state directory that refuses the removal (a read-only file system, an I/O
+  error, an entry under the name that is no file): escalate to `{escalation_owner}` with the entries and a
+  listing of the directory before the attempts run out (`exhausted`).
 - Every other refusal of the fresh acquisition ends the incarnation `Rerun::Unactivated`. `next` reads `stop`
   where the refusal left the record at `E = 0`, and the next incarnation runs the fresh acquisition again;
   `volume` with `entries.ended` `rerun` is a volume that holds no attach event yet, and the acquisition passes

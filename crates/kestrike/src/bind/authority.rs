@@ -83,6 +83,10 @@ pub(super) fn unconfirmed_name(binding: &Binding, incarnation: Incarnation) -> S
     format!("{UNCONFIRMED_PREFIX}{}", super::wc::hex(digest.finalize()))
 }
 
+fn hold_name(record: &LocalRecord) -> String {
+    unconfirmed_name(record.binding(), record.pair().key.incarnation())
+}
+
 /// Checks that the state directory is a 0700 directory of this process's
 /// user that passes `private_canonical`, with a canonical form outside
 /// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
@@ -200,24 +204,34 @@ impl OwnerLock {
 
     /// The hold stands while any entry carries its name, whatever the entry's type or bytes.
     fn hold_stands(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
-        let name = unconfirmed_name(record.binding(), record.pair().key.incarnation());
-        match fs::symlink_metadata(self.state_dir().join(name)) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(crate::failover::restart::Local::Unreadable),
-        }
+        let path = self.state_dir().join(hold_name(record));
+        let absent = match fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Mappings::sync_directory_of(&path)
+            }
+            Err(error) => Err(error),
+        };
+        absent
+            .map(|()| false)
+            .map_err(|_| crate::failover::restart::Local::Unreadable)
+    }
+
+    fn stored(&self) -> Result<LocalRecord, AdmissionError> {
+        let owner = self.check_authority_directory()?;
+        self.read_local(owner)?
+            .ok_or(AdmissionError::Record)?
+            .map_err(AdmissionError::RecordCodec)
     }
 
     fn write_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.check_authority_directory()?;
-        let name = unconfirmed_name(record.binding(), record.pair().key.incarnation());
-        self.write_record_file(&name, record)
+        self.write_record_file(&hold_name(record), record)
     }
 
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.check_authority_directory()?;
-        let name = unconfirmed_name(record.binding(), record.pair().key.incarnation());
-        let path = self.state_dir().join(name);
+        let path = self.state_dir().join(hold_name(record));
         let removed = match Mappings::discard(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Mappings::sync_directory_of(&path)
@@ -471,12 +485,7 @@ impl crate::failover::restart::LocalSource for OwnerLock {
     }
 
     fn release_held(&self) -> Result<(), AdmissionError> {
-        let owner = self.check_authority_directory()?;
-        let record = self
-            .read_local(owner)?
-            .ok_or(AdmissionError::Record)?
-            .map_err(AdmissionError::RecordCodec)?;
-        self.discard_hold(&record)
+        self.discard_hold(&self.stored()?)
     }
 }
 
@@ -519,7 +528,8 @@ impl crate::failover::restart::LocalSource for FreshRecords<'_> {
     }
 
     fn release_held(&self) -> Result<(), AdmissionError> {
-        let record = self.local().map_err(|_| AdmissionError::Record)?;
+        let record = self.lock.stored()?;
+        self.own_record(&record)?;
         self.lock.discard_hold(&record)
     }
 }

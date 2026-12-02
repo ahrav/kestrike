@@ -163,6 +163,7 @@ pub(crate) struct Locals {
     pub(crate) held: Cell<bool>,
     pub(crate) fail_hold: bool,
     pub(crate) fail_release: bool,
+    pub(crate) fail_held: bool,
 }
 
 impl Locals {
@@ -189,6 +190,9 @@ impl LocalSource for Locals {
     }
 
     fn held(&self) -> Result<bool, Local> {
+        if self.fail_held {
+            return Err(Local::Unreadable);
+        }
         Ok(self.held.get())
     }
 
@@ -712,13 +716,40 @@ fn single_reach_check_unconfirmed_on_a_raced_name_under_the_hold() {
             Some(RecoveryRefusal::of_single_reach(&named, RecoveryNext::Stop)),
             "the report reads the named label and no next start"
         );
-        let released = Locals::holding(record.clone(), false);
+        let mut released = Locals::holding(record.clone(), false);
+        released.fail_release = true;
         let (restarted, _) = restart_for(restart_holder(), instance())
             .run(&mut client(&store), &released, &mut restart_script())
             .expect("the name a served tenure published opens");
-        assert!(restarted.warm().is_some(), "warm on the record's name");
+        assert!(
+            restarted.warm().is_some(),
+            "warm on the record's name, with no release behind a record that names one"
+        );
         assert_eq!(shard_now(&store).attempts, attempts + 1);
     }
+}
+
+/// A hold whose presence cannot be read is no absent hold: the restart over a named record ends `Local(Unreadable)`
+/// before its connect, and the next incarnation reads its role again.
+#[test]
+fn a_restart_whose_read_of_the_hold_fails_refuses_unreadable_before_its_connect() {
+    use crate::host::{Exit, Rerun, Role};
+    let store = restart_store(naming(1, 2));
+    let (before, version) = (shard_now(&store), shard_version(&store));
+    let mut local = Locals::holding(restart_fixture::sample().0.unwrap(), false);
+    local.fail_held = true;
+    let (refused, calls) = restart_refuses(&store, &local);
+    assert_eq!(refused.check, SingleReachCheck::Local(Local::Unreadable));
+    assert!(calls.is_empty(), "no device call: {calls:?}");
+    assert_eq!(
+        (shard_now(&store), shard_version(&store)),
+        (before, version),
+        "no bump"
+    );
+    assert_eq!(
+        crate::host::recover::single_exit(&refused, Role::Restart).0,
+        Exit::Rerun(Rerun::Records)
+    );
 }
 
 #[test]
@@ -858,9 +889,15 @@ enum Lands {
     Nothing,
     Checkpoint,
     Suffix,
+    Both,
 }
 
-const LANDS: [Lands; 3] = [Lands::Nothing, Lands::Checkpoint, Lands::Suffix];
+const LANDS: [Lands; 4] = [
+    Lands::Nothing,
+    Lands::Checkpoint,
+    Lands::Suffix,
+    Lands::Both,
+];
 
 /// Names in the shard record a checkpoint or a suffix of the session its attempt counter gives, by another client.
 fn lands(store: &Shared, landed: Lands) {
@@ -870,26 +907,30 @@ fn lands(store: &Shared, landed: Lands) {
     let held = *read.value();
     let session =
         crate::net::ownership::session_of(held.generation.get() as u32, 2 * held.attempts);
+    let checkpoint = NamedCheckpoint {
+        slot: 1,
+        session,
+        capture: 1,
+        units: 2,
+    };
+    let ancestry = Ancestry::new(&[Suffix {
+        session,
+        start: 0,
+        certified: 3,
+        end: 3,
+    }])
+    .unwrap();
     let next = match landed {
         Lands::Nothing => return,
         Lands::Checkpoint => ShardRecord {
-            checkpoint: Some(NamedCheckpoint {
-                slot: 1,
-                session,
-                capture: 1,
-                units: 2,
-            }),
+            checkpoint: Some(checkpoint),
             cut: 5,
             ..held
         },
-        Lands::Suffix => ShardRecord {
-            ancestry: Ancestry::new(&[Suffix {
-                session,
-                start: 0,
-                certified: 3,
-                end: 3,
-            }])
-            .unwrap(),
+        Lands::Suffix => ShardRecord { ancestry, ..held },
+        Lands::Both => ShardRecord {
+            checkpoint: Some(checkpoint),
+            ancestry,
             ..held
         },
     };
@@ -914,10 +955,15 @@ fn fresh_e_behind(row: FreshCrash) -> u32 {
 /// Whether the hold stands behind the stop of `row`: from its write, behind the host-local record's, to its release,
 /// behind the acknowledged confirming write.
 fn hold_behind(row: FreshCrash) -> bool {
-    !matches!(
-        row,
-        FreshCrash::Persist | FreshCrash::Hold | FreshCrash::PartialFence
-    )
+    match row {
+        FreshCrash::Persist | FreshCrash::Hold | FreshCrash::PartialFence => false,
+        FreshCrash::Enroll(_)
+        | FreshCrash::Bump(_)
+        | FreshCrash::Connect
+        | FreshCrash::Confirm(_)
+        | FreshCrash::Release
+        | FreshCrash::Named => true,
+    }
 }
 
 /// Whether the next start refuses under the hold and leaves it standing: a restart at `E = 1` whose record names a
@@ -927,9 +973,15 @@ fn hold_stays(row: FreshCrash, landed: Lands) -> bool {
     named && fresh_e_behind(row) == 1 && hold_behind(row)
 }
 
-/// A row and a landing that the table runs: a name lands only behind a bump, and the `Named` row brings its own.
-fn fresh_case(row: FreshCrash, landed: Lands) -> bool {
-    landed == Lands::Nothing || (fresh_e_behind(row) == 1 && !matches!(row, FreshCrash::Named))
+/// The rows and landings the table runs: a name lands only behind a bump, and the `Named` row brings its own.
+fn fresh_cases() -> impl Iterator<Item = (FreshCrash, Lands)> {
+    FRESH_ROWS
+        .into_iter()
+        .flat_map(|row| LANDS.map(|landed| (row, landed)))
+        .filter(|(row, landed)| {
+            *landed == Lands::Nothing
+                || (fresh_e_behind(*row) == 1 && !matches!(row, FreshCrash::Named))
+        })
 }
 
 const FRESH_ROWS: [FreshCrash; 16] = [
@@ -1076,8 +1128,7 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
         "{row:?}: a committed bump holds the stopped run's binding"
     );
     lands(store, landed);
-    let named = shard_now(store);
-    if named.checkpoint.is_some() || !named.ancestry.as_slice().is_empty() {
+    if !names_nothing(&shard_now(store)) {
         return fresh_next_start_over_a_name(store, reach, row, &*local);
     }
     let again = Fresh {
@@ -1175,13 +1226,18 @@ fn fresh_next_start_over_a_name(
 ) {
     let (before, version) = (shard_now(store), shard_version(store));
     let held = local.held();
+    assert_eq!(
+        held,
+        Ok(hold_behind(row)),
+        "{row:?}: the hold the next start reads is the one the stop left"
+    );
     let mut script = fresh_script().mapping(reach);
     let run = Restart {
         execution: rerun_execution(),
         ..restart_for(fresh_fixture::holder(), reach)
     }
     .run(&mut client(store), local, &mut script);
-    if before.checkpoint.is_some() && held == Ok(false) {
+    if before.checkpoint.is_some() && !hold_behind(row) {
         let (restarted, _) = run.expect("the restart runs behind a release");
         assert!(
             restarted.warm().is_some(),
@@ -1216,11 +1272,7 @@ fn fresh_next_start_over_a_name(
 
 fn fresh_crash_table() {
     for reach in reaches() {
-        for (row, landed) in FRESH_ROWS
-            .into_iter()
-            .flat_map(|row| LANDS.map(|landed| (row, landed)))
-            .filter(|(row, landed)| fresh_case(*row, *landed))
-        {
+        for (row, landed) in fresh_cases() {
             let store = fresh_store(single(fresh_fixture::shard_record(0), reach));
             let mut local = Locals {
                 fail_persist: matches!(row, FreshCrash::Persist),
@@ -1278,11 +1330,7 @@ fn negative_control_a_restart_that_ignores_the_hold() {
 fn fresh_crash_table_over_files() {
     use crate::bind::authority_tests::{hold_files, marker_files, owner_records, owner_setup};
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
-    for (row, landed) in FRESH_ROWS
-        .into_iter()
-        .flat_map(|row| LANDS.map(|landed| (row, landed)))
-        .filter(|(row, landed)| fresh_case(*row, *landed))
-    {
+    for (row, landed) in fresh_cases() {
         if matches!(row, FreshCrash::Persist) {
             continue;
         }
@@ -2035,7 +2083,9 @@ fn single_reach_check_superseded_when_another_tenure_moves_the_record() {
         let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         other.bump(&read).unwrap();
     });
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
+    let mut local = Locals::default();
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert!(local.held.get(), "the hold stands behind Superseded");
     assert_eq!(refused.check, SingleReachCheck::Superseded);
     assert_eq!(shard_now(&store).attempts, 2);
 }
@@ -2605,7 +2655,9 @@ fn a_confirm_reread_that_does_not_succeed_the_bump_refuses_superseded() {
             crate::storage::store::Outcome::Committed(_)
         ));
     });
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
+    let mut local = Locals::default();
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert!(local.held.get(), "the hold stands behind Superseded");
     assert_eq!(refused.check, SingleReachCheck::Superseded);
     assert_eq!(shard_now(&store).attempts, 1, "the tenure's fields stay");
 }
@@ -2651,7 +2703,9 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         })),
         ..script
     };
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
+    let mut local = Locals::default();
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert!(local.held.get(), "the hold stands behind SuffixOnly");
     assert_eq!(refused.check, SingleReachCheck::SuffixOnly);
     assert_eq!(shard_now(&store).attempts, 1);
     assert!(!shard_now(&store).ancestry.as_slice().is_empty());
