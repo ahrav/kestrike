@@ -52,7 +52,7 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
-use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, Disk, EngineBudget, FormatId, MetadataOutcome, PhysicalClock, Platform,
     RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
@@ -94,6 +94,7 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
+    pub(super) named: Option<Read<ShardRecord>>,
 }
 
 /// An owner, or the bring-up that ended before it with its exit and custody. [`bring_up`]'s owner is `Live`.
@@ -148,6 +149,7 @@ where
     if let Some(records) = records.as_deref_mut() {
         records.enroll(tenure.enrolled.take());
     }
+    let named = tenure.named.take();
     let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
     let ended = contain(|| {
         loop {
@@ -167,6 +169,7 @@ where
     Err(Box::new(Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
+        named,
     }))
 }
 
@@ -443,6 +446,7 @@ where
         Box::new(Unbrought {
             exit: Exit::Fault(text),
             custody,
+            named: None,
         })
     };
     if storage.is_issued() {

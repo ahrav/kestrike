@@ -292,7 +292,7 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
             "LoadRefusal::StaleWrite cause=Saved"
         );
         let at = commits(&store);
-        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(read));
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert_eq!(commits(&store), at + 1, "the drop is one write");
         let Fallback::Dropped(dropped) = fallen else {
             panic!("the fallback ended {fallen:?}");
@@ -374,18 +374,30 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
         };
         crate::failover::takeover::tests::rewrite(&store, |_| moved);
         let at = commits(&store);
-        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(read));
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert_eq!(
             fallen,
             Fallback::Refused(StoreError::Refused(Refusal::Condition))
         );
         assert_eq!(commits(&store), at, "a moved record refuses the drop");
         assert_eq!(shard_now(&store), moved);
+        let newer = reconciler
+            .read::<ShardRecord>(Key::Shard(read.value().shard))
+            .expect("the moved record");
         assert_eq!(
-            fall_back(&gate, held(unbrought), &mut client(&store), None),
-            Fallback::Kept
+            (newer.value().checkpoint, newer.version() > read.version()),
+            (read.value().checkpoint, true),
+            "a newer read names the same checkpoint at the same tenure"
         );
-        assert_eq!(shard_now(&store).checkpoint, read.value().checkpoint);
+        let key = Key::Shard(read.value().shard);
+        let requests = store.0.borrow().requests(&key);
+        assert_eq!(
+            fall_back(&gate, unbrought, &mut client(&store)),
+            Fallback::Kept,
+            "the bring-up's read serves one call"
+        );
+        assert_eq!(store.0.borrow().requests(&key), requests);
+        assert_eq!(shard_now(&store), moved);
         let Custody::Owner(owner) = &unbrought.custody else {
             panic!("the bring-up returns its owner");
         };
@@ -402,13 +414,13 @@ fn negative_control_a_drop_that_conditions_on_a_fresh_read_clears_a_record_moved
     let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();
     let gate = HostGate::qualified();
-    incarnation((&store, &registry, &media), |brought, read, _| {
+    incarnation((&store, &registry, &media), |brought, _, _| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
         crate::failover::takeover::tests::rewrite(&store, |record| record);
         let _planted = Planted::new(Plant::FreshRead);
-        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), read);
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert!(
             matches!(fallen, Fallback::Dropped(_)),
             "a record moved since the read is cleared: {fallen:?}"
@@ -446,14 +458,14 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
         let named = shard_now(&store).checkpoint;
         let gate = HostGate::qualified();
         let log = MemLog::default();
-        incarnation((&store, &registry, &media), |brought, read, _| {
+        incarnation((&store, &registry, &media), |brought, _, _| {
             let Err(unbrought) = brought else {
                 panic!("{row}: the damaged load reached Live");
             };
             let Some(arm) = arm else { return };
             let mut dropping = Client::open(store.clone(), log.clone()).unwrap();
             store.schedule(arm);
-            let fallen = fall_back(&gate, held(unbrought), &mut dropping, read);
+            let fallen = fall_back(&gate, unbrought, &mut dropping);
             assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "{row}");
         });
         let committed = arm == Some(Arm::Timeout { commit: true });
@@ -465,7 +477,7 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
                 };
                 assert_eq!(read.and_then(|read| read.value().checkpoint), named);
                 let mut dropping = Client::open(store.clone(), log.clone()).unwrap();
-                let fallen = fall_back(&gate, held(unbrought), &mut dropping, read);
+                let fallen = fall_back(&gate, unbrought, &mut dropping);
                 assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
             });
         }
@@ -532,13 +544,15 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
             .expect("the second shard's read");
         assert_eq!(*foreign.value(), twin);
         let at = (commits(&store), store.0.borrow().commit_count(&key));
-        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(&foreign));
+        unbrought.named = Some(foreign);
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert_eq!(fallen, Fallback::Kept);
         let after = (commits(&store), store.0.borrow().commit_count(&key));
         assert_eq!(after, at);
         let after = client(&store).read::<ShardRecord>(key).unwrap();
         assert_eq!(*after.value(), twin, "the other shard keeps its checkpoint");
-        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(read));
+        unbrought.named = Some(read.clone());
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     });
 }
@@ -577,21 +591,20 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
         let registry = own_holds();
         let before = shard_now(&store);
         let failing = failing.then_some(inside);
-        let fallen =
-            incarnation_failing((&store, &registry, &media), failing, |brought, read, _| {
-                let Err(unbrought) = brought else {
-                    panic!("the overlong suffix loaded");
-                };
-                let (exit, owner) = held(unbrought);
-                let warm = owner.recovery_report().warm;
-                assert_eq!(warm.suffix_overlong, 1);
-                assert_eq!(warm.suffix_missed, u64::from(failing.is_some()));
-                assert_eq!(
-                    owner.open_reason().to_string(),
-                    "LoadRefusal::Unreadable cause=Saved"
-                );
-                fall_back(&gate, (exit, owner), &mut client(&store), read)
-            });
+        let fallen = incarnation_failing((&store, &registry, &media), failing, |brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("the overlong suffix loaded");
+            };
+            let (_, owner) = held(unbrought);
+            let warm = owner.recovery_report().warm;
+            assert_eq!(warm.suffix_overlong, 1);
+            assert_eq!(warm.suffix_missed, u64::from(failing.is_some()));
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::Unreadable cause=Saved"
+            );
+            fall_back(&gate, unbrought, &mut client(&store))
+        });
         let after = shard_now(&store);
         if failing.is_some() {
             assert_eq!(fallen, Fallback::Held(Held::Unread));
@@ -630,11 +643,11 @@ fn a_prior_invalidation_blocks_a_later_fill(
             .map(|page| store.commit_count(&Key::Page(record.shard, page)))
             .collect()
     };
-    let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+    let fallen = incarnation((&store, &registry, &media), |brought, _, _| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        fall_back(&gate, held(unbrought), &mut client(&store), read)
+        fall_back(&gate, unbrought, &mut client(&store))
     });
     if !matches!(fallen, Fallback::Dropped(_)) {
         return Err(format!("the fallback ended {fallen:?}"));
@@ -735,13 +748,13 @@ fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_c
         let (store, media) = limit_volume(several_extents);
         let registry = own_holds();
         let before = shard_now(&store);
-        let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+        let fallen = incarnation((&store, &registry, &media), |brought, _, _| {
             let Err(unbrought) = brought else {
                 panic!("{reason}: the load reached Live");
             };
-            let (exit, owner) = held(unbrought);
+            let (_, owner) = held(unbrought);
             assert_eq!(owner.open_reason().to_string(), reason);
-            fall_back(&gate, (exit, owner), &mut client(&store), read)
+            fall_back(&gate, unbrought, &mut client(&store))
         });
         assert!(
             matches!(fallen, Fallback::Dropped(_)),
@@ -801,16 +814,16 @@ fn a_suffix_block_of_the_other_encoding_drops_through_the_clear_and_the_next_inc
     let registry = own_holds();
     let before = shard_now(&store);
     assert!(before.checkpoint.is_some(), "the record names a checkpoint");
-    let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+    let fallen = incarnation((&store, &registry, &media), |brought, _, _| {
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        let (exit, owner) = held(unbrought);
+        let (_, owner) = held(unbrought);
         assert_eq!(
             owner.open_reason().to_string(),
             "LoadRefusal::OtherEncoding cause=Limit"
         );
-        fall_back(&gate, (exit, owner), &mut client(&store), read)
+        fall_back(&gate, unbrought, &mut client(&store))
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     incarnation((&store, &registry, &media), |brought, read, _| {
@@ -840,21 +853,17 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
     let ((store, media), block) = other_encoding_block();
     let registry = own_holds();
     let before = shard_now(&store);
-    let fallen = incarnation_failing(
-        (&store, &registry, &media),
-        Some(block),
-        |brought, read, _| {
-            let Err(unbrought) = brought else {
-                panic!("the load reached Live");
-            };
-            let (exit, owner) = held(unbrought);
-            assert_eq!(
-                owner.volume_metadata_outcome(),
-                MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
-            );
-            fall_back(&gate, (exit, owner), &mut client(&store), read)
-        },
-    );
+    let fallen = incarnation_failing((&store, &registry, &media), Some(block), |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live");
+        };
+        let (_, owner) = held(unbrought);
+        assert_eq!(
+            owner.volume_metadata_outcome(),
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
+        );
+        fall_back(&gate, unbrought, &mut client(&store))
+    });
     assert!(
         matches!(fallen, Fallback::Held(Held::Cause | Held::Unread)),
         "{fallen:?}"
@@ -879,7 +888,7 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
         standby
             .take_over(&current, target, successor)
             .expect("the standby's takeover commits");
-        fall_back(&gate, held(unbrought), &mut client(&store), Some(read))
+        fall_back(&gate, unbrought, &mut client(&store))
     });
     assert_eq!(
         fallen,
@@ -930,16 +939,13 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drop
         let registry = own_holds();
         acknowledged_invalidation(&store, object_key(1));
         let before = shard_now(&store);
-        let (reason, fallen) = incarnation((&store, &registry, &media), |brought, read, _| {
+        let (reason, fallen) = incarnation((&store, &registry, &media), |brought, _, _| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
-            let (exit, owner) = held(unbrought);
+            let (_, owner) = held(unbrought);
             let reason = owner.open_reason().to_string();
-            (
-                reason,
-                fall_back(&gate, (exit, owner), &mut client(&store), read),
-            )
+            (reason, fall_back(&gate, unbrought, &mut client(&store)))
         });
         let after = shard_now(&store);
         let dropped = match (reason.as_str(), &fallen) {

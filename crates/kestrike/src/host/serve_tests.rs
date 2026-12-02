@@ -479,7 +479,7 @@ fn unbrought_reading(
     let Err(unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
-    let Unbrought { exit, custody } = *unbrought;
+    let Unbrought { exit, custody, .. } = *unbrought;
     let (kind, outcome) = match &custody {
         Custody::Driver { .. } => ("driver", None),
         Custody::Volume { volume, .. } => ("volume", Some(volume.metadata_outcome())),

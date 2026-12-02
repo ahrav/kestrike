@@ -3,10 +3,11 @@
 
 use super::exit::Exit;
 use super::gate::HostGate;
+use super::serve::{Custody, Unbrought};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
-use crate::net::{Datagrams, Owner};
+use crate::net::Datagrams;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Disk, FormatId, LoadCause, MetadataOutcome, Platform};
 
@@ -86,11 +87,15 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
     }
 }
 
+/// `fall_back` takes the shard read stored in `unbrought`, so a second call on the same `unbrought` finds none.
+/// A [`Verdict::Drop`] from [`decide`] issues one [`Client::drop_checkpoint`] call conditioned on that read's
+/// version. That call requires an owner in custody, [`Exit::Held`] at the owner's tenure, and a stored read that
+/// names a checkpoint under the owner's shard, active volume and `(g, owner, E)`; every other input returns
+/// [`Fallback::Kept`].
 pub fn fall_back<'a, P, D, T, S, L>(
     _gate: &HostGate,
-    (exit, owner): (&Exit, &Owner<'_, 'a, '_, P, D, T>),
+    unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
     client: &mut Client<S, L>,
-    read: Option<&Read<ShardRecord>>,
 ) -> Fallback
 where
     P: Platform,
@@ -99,12 +104,16 @@ where
     S: Store,
     L: WatermarkLog,
 {
+    let read = unbrought.named.take();
+    let Custody::Owner(owner) = &unbrought.custody else {
+        return Fallback::Kept;
+    };
     let session = owner.tenure();
     let target = session.target();
-    if *exit != (Exit::Held { recovery: target }) {
+    if unbrought.exit != (Exit::Held { recovery: target }) {
         return Fallback::Kept;
     }
-    let Some(read) = read else {
+    let Some(read) = read.as_ref() else {
         return Fallback::Kept;
     };
     let record = read.value();
