@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -102,7 +102,14 @@ pending receipt step 2 admits, does not wait for it.
 - **Expected invariant:** `held: true`, `released: false`, the request's generation is one above the shard
   record's, and the shard record states shared reach (`Reach::Shared`).
 - **Timeout:** none.
-- **Deviation:** The shard record states single reach (`Reach::Instance` or `Reach::Attached`): stop, release
+- **Deviation:** The shard's row reads `RetirementRequested` and step 3 of
+  [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds its request at its first decision, a
+  `foreign-format` request whose root version reads `0x8005`, is unread in either slot, or is a newer build's
+  while a rollback is open: steps 1 and 2 read and record for that shard, release nothing, and escalate to
+  `{escalation_owner}` with the receipt, the record and the request. The hold of one shard stops no release of
+  another shard's receipt that passes step 4's target proof. An owner entry that is missing or unread does not
+  show the hold resolved: such a shard stays held until its entry and its root version are read.
+  The shard record states single reach (`Reach::Instance` or `Reach::Attached`): stop, release
   nothing and escalate to `{escalation_owner}` with the receipt and the record. No step of the loop advances a
   receipt beside such a record (`pending` in `failover/zone_loop/plan.rs`). While the receipt reads held,
   `Reconciler::create_attempt` refuses it `Held` ahead of its shard read and `Reconciler::abandon` refuses it
@@ -167,8 +174,12 @@ pending receipt step 2 admits, does not wait for it.
 - **Precondition:** step 3 concluded the volume is lost; `{approver}` is not the requester.
 - **Target proof:** read now, right before this attempt and before every retry of it: the receipt names the request
   of step 2 (namespace, shard, generation) and still reads `held: true`; the shard record is one generation below
-  the request and states shared reach, read again now; step 1's reads repeated now still show the held volume lost; and both persons confirm that step 3's
-  diagnosis still applies to the same namespace, shard, active volume and request. If any read moved, is
+  the request and states shared reach, read again now; step 1's reads repeated now still show the held volume lost; the owner entry of the receipt's shard, read again
+  now, raises no `foreign-format` request that step 3 of
+  [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its first decision (a root version of
+  `0x8005`, one unread in either slot, or a newer build's while a rollback is open); and both persons confirm that step 3's
+  diagnosis still applies to the same namespace, shard, active volume and request. For such a shard, and for
+  one whose owner entry is missing or unread, release nothing and escalate to `{escalation_owner}`. If any read moved, is
   incomplete, or the diagnosis changed, keep the hold and return to step 3.
 - **Action:** `TBD - BLOCKS EXECUTION`. The release is `Reconciler::release_hold(&OperatorRelease, request)`
   (`failover/reconcile.rs`); `OperatorRelease` has a test-only constructor and no production command reaches the

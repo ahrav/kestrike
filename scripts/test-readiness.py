@@ -3586,6 +3586,22 @@ class Runbooks(unittest.TestCase):
         with self.subTest("step 6's precondition"):
             self.assertIn("a `foreign-format` request whose root version step M1 read as `0x8005` or could not read "
                           "has no exit B, also where its active volume reads lost", declared)
+        newer = ("A `foreign-format` request whose root version step M1 read above this build's `VERSION` and not as "
+                 "`0x8005`, a newer build's root, takes no exit while a rollback is open, also where the loop reads "
+                 "its active volume lost")
+        with self.subTest("a newer build's root during an open rollback is held ahead of every exit"):
+            self.assertIn(newer, exits)
+            for later in ("exit A", "exit B"):
+                self.assertNotIn(later, exits.partition(newer)[0])
+        for mark, text in (("the one gate of every `foreign-format` request", exits),
+                           ("Once no rollback is open such a request leaves the hold", exits),
+                           ("each leave a held request held", exits),
+                           ("a newer build's root, above this build's `VERSION` and not `0x8005`, has no exit B "
+                            "while a rollback is open", declared),
+                           ("takes no step M3 while a rollback is open (step M1), also where the loop reads the "
+                            "volume lost", precondition)):
+            with self.subTest("the rollback hold", mark=mark):
+                self.assertIn(mark, text)
 
     def test_a_committed_blocker_runbook_keeps_each_sentence_that_holds_a_sealed_or_unread_root_from_exit_b(self):
         find, recognise = self.step("RB-blocker.md", 1), self.step("RB-blocker.md", "M1")
@@ -7889,6 +7905,30 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("Procedure, the request step 3 holds"):
             self.assertIn("whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or "
                           "unread at no exit, whatever the list reads", retired)
+        for mark in ("for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and "
+                     "record only, release nothing and escalate, and its step 4 leaves the shard's receipt held",
+                     "for every other request, with two or more volumes in that list, or with a receipt that reads "
+                     "`held: true`, that procedure goes on from its step 1 beside the retirement"):
+            with self.subTest("Procedure, the hold ahead of the correlated-hold continuation", mark=mark):
+                self.assertIn(mark, retired)
+        release = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+        for field, mark in (
+                ("Deviation", "The shard's row reads `RetirementRequested` and step 3 of "
+                              "[RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds its request at its first "
+                              "decision"),
+                ("Deviation", "steps 1 and 2 read and record for that shard, release nothing, and escalate to "
+                              "`{escalation_owner}`"),
+                ("Deviation", "The hold of one shard stops no release of another shard's receipt"),
+                ("Deviation", "An owner entry that is missing or unread does not show the hold resolved")):
+            with self.subTest("RB-correlated-hold step 2 stops at a request step 3 holds", mark=mark):
+                self.assertIn(mark, step_field(release, "2", field))
+        for mark in ("the owner entry of the receipt's shard, read again now, raises no `foreign-format` request "
+                     "that step 3 of [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its first "
+                     "decision",
+                     "For such a shard, and for one whose owner entry is missing or unread, release nothing and "
+                     "escalate to `{escalation_owner}`"):
+            with self.subTest("RB-correlated-hold step 4, the target proof", mark=mark):
+                self.assertIn(mark, step_field(release, "4", "Target proof"))
         hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
         with self.subTest("the invariant the row states"):
             self.assertEqual(step_field(hold, "1", "Expected invariant"),
