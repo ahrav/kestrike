@@ -531,9 +531,9 @@ impl<'a> ArenaRegistration<'a> {
         self.id
     }
 
-    /// Counts leased devices awaiting proof of their stop. An attach leases its device before it configures the
-    /// controller. The device stays counted when the attach refuses or unwinds with the controller still attached;
-    /// a refused attach whose rollback detach returned zero returns the lease.
+    /// Counts leased devices awaiting proof of their stop. An SPDK attach leases its device before it configures the
+    /// controller, and the device stays counted when that attach refuses or unwinds with the controller still
+    /// attached; a refused attach whose rollback detach returned zero returns the lease.
     pub(crate) fn devices(&self) -> u32 {
         self.devices
     }
