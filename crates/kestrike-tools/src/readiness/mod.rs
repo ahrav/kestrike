@@ -12,6 +12,7 @@ pub(crate) mod documents_support;
 mod effect;
 mod entry;
 mod fis_grade;
+mod gameday_grade;
 mod gamedays;
 mod inputs;
 #[cfg(test)]
@@ -29,6 +30,9 @@ mod runbooks;
 mod scan;
 mod sections;
 mod sources;
+mod verdict;
+#[cfg(test)]
+pub(crate) mod verdict_support;
 
 pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
@@ -48,6 +52,7 @@ pub use effect::{
 };
 pub use entry::{check_entry, check_rehearsal, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
+pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
@@ -84,3 +89,4 @@ pub use sources::{
     Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
     check_sections, source_text,
 };
+pub use verdict::{class_cells, lift_contradictions, register, valid_until, verdict};
