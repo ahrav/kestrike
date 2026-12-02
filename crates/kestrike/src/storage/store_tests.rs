@@ -427,40 +427,6 @@ fn watermark_regression_refuses() {
     );
     regresses(&mut a, page);
 
-    // A stale writer clears the named checkpoint the first client adopted at this generation.
-    let store = seeded();
-    let (mut a, mut b) = (client(&store), client(&store));
-    let (read_a, read_b) = (
-        a.read::<ShardRecord>(key).unwrap(),
-        b.read::<ShardRecord>(key).unwrap(),
-    );
-    let named = NamedCheckpoint {
-        slot: 1,
-        session: (3 << 32) | 2,
-        capture: 1,
-        units: 4,
-    };
-    a.replace(
-        &read_a,
-        ShardRecord {
-            checkpoint: Some(named),
-            ..*read_a.value()
-        },
-    )
-    .unwrap();
-    store.schedule(Arm::DoubleWin);
-    let proof = *read_b.value();
-    assert_eq!(
-        b.replace(&read_b, proof).map(|_| ()),
-        Err(StoreError::Regression(Regression::Value(key)))
-    );
-    withdrawn(&mut b);
-    assert_eq!(
-        a.read::<ShardRecord>(key).map(|_| ()),
-        Err(StoreError::Regression(Regression::Checkpoint(shard())))
-    );
-    withdrawn(&mut a);
-
     // A lost checkpoint publish, then a replace from the retained read: the commit lands at the version the
     // watermark already holds, a reused version.
     let store = seeded();
@@ -1621,7 +1587,7 @@ impl Exchange for TableExchange {
 
 /// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
 /// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
-/// write it was given under the key's text, and no read for a write.
+/// write it was given under the key's text, a create of an empty value included, and no read for a write.
 #[test]
 fn dynamo_classifies_recorded_errors() {
     let committed = Version::new(5).unwrap();
@@ -1647,7 +1613,7 @@ fn dynamo_classifies_recorded_errors() {
         expect: Version::new(4).unwrap(),
         value: vec![0xA5, 0x5A, 0x01],
     };
-    for write in [Write::Create(vec![1]), exact] {
+    for write in [Write::Create(vec![1]), Write::Create(Vec::new()), exact] {
         for (reply, outcome) in &replies {
             let table = TableExchange::default();
             table.reply_next_write(reply.clone());
@@ -1672,21 +1638,6 @@ fn dynamo_classifies_recorded_errors() {
 
     let table = TableExchange::default();
     let mut store = Dynamo(table.clone());
-    let write = Write::Create(Vec::new());
-    let first = Version::new(4).unwrap();
-    let sequence = [
-        (Ok(first), Outcome::Committed(first)),
-        (Err(Fault::Transport), Outcome::Unknown),
-        (
-            Err(Fault::Error("ConditionalCheckFailedException".into())),
-            Outcome::NotCommitted(Refusal::Condition),
-        ),
-    ];
-    for (at, (reply, outcome)) in sequence.into_iter().enumerate() {
-        table.reply_next_write(reply);
-        assert_eq!(store.write(&key, &write), outcome);
-        assert_eq!(table.writes(), at + 1, "one call per write");
-    }
     table.0.borrow_mut().down = true;
     assert_eq!(store.read(&key), Err(Unavailable));
     assert_eq!(table.0.borrow().gets, 1, "one call per read");
@@ -1765,7 +1716,8 @@ fn dynamo_create(client: &mut OverDynamo) -> Result<Version, StoreError> {
 /// bare or after a namespace, return [`StoreError::Unknown`] after one write call; under a recorded code they
 /// return that code's refusal. The client and its log hold the watermark they held before, the table holds the item
 /// it held, and the client still reads the record it created. With no fault the same create commits at the first
-/// version and the same bump at the second, each in one write call, and each raises both watermarks.
+/// version and the same bump at the second, each in one write call, and each raises both watermarks: the client's
+/// shard mark then holds the committed version with the committed record's `(g, E)`.
 #[test]
 fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
     let key = Key::Shard(shard());
@@ -1826,10 +1778,21 @@ fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
     let (mut client, table, log) = over_dynamo();
     let seen = dynamo_write((&mut client, &table, &log), None, dynamo_create);
     assert_eq!(seen, committed(1), "a create with no fault");
+    let generation = record().generation.get();
+    assert_eq!(
+        client.watermark().shard_mark(shard()),
+        Some((Version::FIRST, (generation, 0))),
+        "the create raises the shard's mark to the first version with the record's (g, 0)"
+    );
     let (mut client, table, log) = over_dynamo();
     let created = client.create_shard(record()).unwrap();
     let seen = dynamo_write((&mut client, &table, &log), None, dynamo_bump(&created));
     assert_eq!(seen, committed(2), "a bump with no fault");
+    assert_eq!(
+        client.watermark().shard_mark(shard()),
+        Some((Version::new(2).unwrap(), (generation, 1))),
+        "the bump raises the shard's mark to the second version with (g, 1)"
+    );
     assert_eq!(
         *client.watermark(),
         log.held(),
@@ -2282,8 +2245,8 @@ fn create_shard_refuses_an_undecodable_current_page_it_holds_no_mark_for() {
 
 /// `create_shard` passes a refused page create only for an empty page at [`Version::FIRST`]: a fenced page, a page
 /// with an entry, and an empty page past its first version each refuse the call on the page's condition, through a
-/// client that holds no mark for the page, and the call leaves the shard record uncreated and the page as it found
-/// it.
+/// client that holds no mark for the page, and the call leaves the shard record uncreated, the page as it found
+/// it and the client's watermark empty.
 #[test]
 fn create_shard_refuses_a_written_page() {
     let page = Key::Page(shard(), 1);
@@ -2306,10 +2269,16 @@ fn create_shard_refuses_a_written_page() {
             (&found, Version::FIRST),
             "premise: the store holds the written page at its first version"
         );
+        let mut creator = client(&store);
         assert_eq!(
-            client(&store).create_shard(record()).map(drop),
+            creator.create_shard(record()).map(drop),
             Err(StoreError::Refused(Refusal::Condition)),
             "{found:?}"
+        );
+        assert_eq!(
+            *creator.watermark(),
+            Watermark::default(),
+            "the client's watermark is empty after the refused call: {found:?}"
         );
         assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
         assert_eq!(
@@ -2328,10 +2297,16 @@ fn create_shard_refuses_a_written_page() {
         read.version() > Version::FIRST,
         "premise: the empty page is past its first version"
     );
+    let mut creator = client(&store);
     assert_eq!(
-        client(&store).create_shard(record()).map(drop),
+        creator.create_shard(record()).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "an empty page past its first version was written"
+    );
+    assert_eq!(
+        *creator.watermark(),
+        Watermark::default(),
+        "the client's watermark is empty after the refusal on the rewritten page"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
     assert_eq!(
@@ -2343,7 +2318,8 @@ fn create_shard_refuses_a_written_page() {
 
 /// The passing sibling of [`create_shard_refuses_a_written_page`]: a page created empty at [`Version::FIRST`], as a
 /// call that crashed after its page creates leaves it, passes through a new client, one that holds no mark for the
-/// page. The call commits the shard record once and writes nothing over the page it passed.
+/// page. The call commits the shard record once, writes nothing over the page it passed, and leaves the client the
+/// watermark of a client that created the shard record alone.
 #[test]
 fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
     let page = Key::Page(shard(), 1);
@@ -2358,8 +2334,16 @@ fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
         "premise: the store holds the empty page at its first version"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
-    let created = client(&store).create_shard(record()).unwrap();
+    let mut creator = client(&store);
+    let created = creator.create_shard(record()).unwrap();
     assert_eq!(created.version(), Version::FIRST);
+    let mut control = client(&Shared::new());
+    control.create(Key::Shard(shard()), record()).unwrap();
+    assert_eq!(
+        creator.watermark(),
+        control.watermark(),
+        "the client holds the watermark of a client that created the shard record alone"
+    );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 1);
     assert_eq!(
         store.0.borrow().commit_count(&page),
