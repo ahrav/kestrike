@@ -3552,3 +3552,54 @@ fn a_cold_single_reach_open_whose_tenure_is_superseded_ends_with_the_withdrawal(
         "{first:?}"
     );
 }
+
+#[test]
+fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
+    use crate::storage::Readiness;
+    const POLLS: usize = 512;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut sim, tenure).unwrap();
+    let steps = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let fallback_at = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (counted, fell) = (std::rc::Rc::clone(&steps), std::rc::Rc::clone(&fallback_at));
+    let mut closed = false;
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
+        counted.set(counted.get() + 1);
+        if !closed && volume.readiness() == Readiness::Loaded {
+            let now = volume.serving_now();
+            volume.authority_event(crate::failover::serving::Event::Expire { now });
+            closed = true;
+        } else if closed && volume.readiness().initializing() && fell.get().is_none() {
+            fell.set(Some(counted.get()));
+        }
+    }));
+    let mut rig = Tight::<POLLS> { sim, steps: 0 };
+    let storages = Storages::default();
+    let (second, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert!(
+        second.fallback,
+        "the warm open's replay ran out: {second:?}"
+    );
+    let warm = fallback_at.get().expect("the fallback's cold open stepped") - 1;
+    assert!(
+        warm <= POLLS,
+        "the warm open stepped {warm} times, past {POLLS}"
+    );
+    if let Some(tenure) = tenure {
+        let _ = clean_stop(&mut rig, tenure);
+    }
+}
