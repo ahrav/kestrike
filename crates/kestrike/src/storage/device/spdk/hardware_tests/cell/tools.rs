@@ -319,7 +319,7 @@ fn over(name: &str, budget: u64) -> String {
     format!("{name}: printed more than {budget} bytes")
 }
 
-/// `turn` gives a wait error precedence over an output error, and both take precedence over `timely`. The capture ends at the pipe's end: while `timely` holds, an `Ended` turn returns the exit code of a child that has exited or reports its signal termination, and every other turn requests another one, a `Quiet` turn behind the child's exit included, since a process that inherited the pipe may still write. A turn that is not `timely` names what stood unfinished: the child, or the output of a child that has exited.
+/// `turn` rules on one turn of the capture, in this order. A wait error is returned first, an `Over` output's budget error second and an output error third; each of the three is returned whether or not the turn is `timely`. A `timely` turn that read the pipe's end and the child's exit ends the capture: it returns the exit code, or an error for a child that a signal ended. Every other `timely` turn requests another one. That includes a `Quiet` or `Staged` turn behind the child's exit, since a process that inherited the pipe may still write, and a turn at the pipe's end that read the child as running. A turn that is not `timely` names what it read at the limit: a child still running, a child that exited while the turn read no end of its output, or a child that exited with its output at its end.
 pub(crate) fn turn(
     (name, budget): (&str, u64),
     output: io::Result<Output>,
@@ -336,7 +336,7 @@ pub(crate) fn turn(
         (Ok(_), Ok(_)) if timely => Ok(None),
         (Ok(Output::Ended), Ok(Some(_))) => Err(format!("{name}: ended at or past the limit")),
         (Ok(_), Ok(Some(_))) => Err(format!(
-            "{name}: exited with its output open at or past the limit"
+            "{name}: exited with the end of its output unread at or past the limit"
         )),
         (Ok(_), Ok(None)) => Err(format!("{name}: unfinished at the limit")),
     }

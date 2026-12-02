@@ -302,11 +302,11 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         (Output::Ended, "ended at or past the limit"),
         (
             Output::Quiet,
-            "exited with its output open at or past the limit",
+            "exited with the end of its output unread at or past the limit",
         ),
         (
             Output::Staged,
-            "exited with its output open at or past the limit",
+            "exited with the end of its output unread at or past the limit",
         ),
     ] {
         assert_eq!(turn(named, Ok(output), ended(0), false), refused(late));
@@ -456,6 +456,23 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     assert_eq!(child.calls, ["try_wait"]);
 }
 
+/// A turn that stages the last bytes of a pipe whose writers have all closed has read neither the pipe's end nor an open writer. Behind the child's exit at the limit, its text says that the end stayed unread and says nothing of a writer.
+#[test]
+fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {
+    let (mut pipe, mut out) = piped().unwrap();
+    out.write_all(b"last").unwrap();
+    drop(out);
+    let scratch = Scratch::new();
+    let mut stage = File::create(scratch.path().join("stage")).unwrap();
+    let mut left = 9;
+    let mut child = Scripted::new([Ok(Some(ExitStatus::from_raw(0)))]);
+    let output = || drained(&mut pipe, &mut stage, &mut left);
+    let ended = watched(("cell-out", 9), &mut child, output, || false);
+    let unread = "cell-out: exited with the end of its output unread at or past the limit";
+    assert_eq!(ended, Err(unread.to_owned()));
+    assert_eq!((child.calls, left), (vec!["try_wait"], 5));
+}
+
 /// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.
 struct Traced<'t>(Scripted, &'t std::cell::RefCell<Vec<&'static str>>);
 
@@ -531,7 +548,7 @@ fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_
     assert_eq!((ended, trace.take()), (Ok(3), vec!["try_wait"]));
 }
 
-/// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a pipe that such a process holds open to the limit is named and yields no output.
+/// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a capture that reaches the limit behind the child's exit with the pipe's end unread is named and yields no output.
 #[test]
 fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends_it() {
     let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
@@ -559,7 +576,7 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
         readings < 3
     };
     let ended = watched(named, &mut child, || Ok(Output::Quiet), timely);
-    let open = "cell-out: exited with its output open at or past the limit".to_owned();
+    let open = "cell-out: exited with the end of its output unread at or past the limit".to_owned();
     assert_eq!(ended, Err(open.clone()));
     assert_eq!(child.calls, ["try_wait"; 3]);
 
