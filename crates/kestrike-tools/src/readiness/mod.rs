@@ -11,6 +11,7 @@ mod gamedays;
 mod inputs;
 #[cfg(test)]
 pub(crate) mod inputs_support;
+mod items;
 mod marks;
 mod reads;
 mod record;
@@ -39,6 +40,7 @@ pub use inputs::{
     VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs, dated_source, graded,
     unusable, worst,
 };
+pub use items::{check_item, check_items, check_launch, item_source};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
