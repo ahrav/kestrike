@@ -987,7 +987,7 @@ fn the_two_suffixes_are_tried_in_code_point_order_and_as_written_first() {
     let root = scratch_tree(&scratch);
     let tools = stand_ins(&scratch.0);
     let mut sources = built(&root, &tools);
-    let (mut decided, mut faults) = (0, 0);
+    let (mut decided, mut faulted) = (Vec::new(), Vec::new());
     for row in rows {
         let Value::Array(parts) = row else {
             panic!("a row of orders is an array, not {row:?}");
@@ -1000,16 +1000,17 @@ fn the_two_suffixes_are_tried_in_code_point_order_and_as_written_first() {
             Ok(citations) => listed_citations(citations),
             Err(fault) => {
                 assert_eq!(fault.kind(), Kind::Fault, "{name:?}");
-                faults += 1;
                 text("ValueError")
             }
         };
         assert_eq!(&outcome, sorted, "{name:?}");
-        decided += usize::from(sorted != reversed);
+        decided.push(sorted != reversed);
+        faulted.push(outcome == text("ValueError"));
         let read = agrees(content, &resumes(content));
         assert_eq!(read.is_err(), outcome == text("ValueError"), "{name:?}");
     }
-    assert_eq!((decided, faults), (2, 1));
+    assert_eq!(decided, [true, true, false]);
+    assert_eq!(faulted, [false, true, false]);
 }
 
 /// The counts of [`counted`]: the readings tried at a `<`, the searches with a pattern that holds the
