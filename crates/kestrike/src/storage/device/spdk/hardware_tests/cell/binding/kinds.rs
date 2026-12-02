@@ -1,1 +1,528 @@
+//! Setting `KESTRIKE_CELL_SERIAL` selects `nvme` for `KESTRIKE_CELL_VOLUME`; leaving it unset selects `hdd`. The matching `IDENTITIES` row supplies the PCI pair.
 
+use std::cell::Cell;
+use std::fs::{self, File};
+use std::io;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::super::commands::{Owner, owner_of, start_of, stop_of};
+use super::super::device::started;
+use super::super::exercise::USAGE;
+use super::super::inputs::{Reader, Workload};
+use super::super::measure::{Reads, Steps, Untenured, command, marked, regular};
+use super::super::owner::Refused;
+use super::super::tools::{children_awaited, limits_as_errors};
+use super::{
+    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
+    discarded, handed, handoff_cleared,
+};
+use crate::bind::{
+    self, BindError, BindRequest, DeviceKind, DeviceRequest, IDENTITIES, Kernel, Mappings,
+    MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, is_cache_volume,
+    is_serial, serial_of,
+};
+use crate::native::Environment;
+
+pub(crate) const OWNER_CASE: &str =
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
+pub(crate) const VOLUME: &str = "VOLUME";
+pub(crate) const SERIAL: &str = "SERIAL";
+
+type Var<'v> = &'v dyn Fn(&str) -> Option<String>;
+
+/// `volume` stores the `vol-` form of `KESTRIKE_CELL_VOLUME`. `serial` stores `KESTRIKE_CELL_SERIAL` for `nvme` or the volume ID's `vol` form for `hdd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stated {
+    kind: DeviceKind,
+    given: String,
+    volume: String,
+    serial: String,
+    stated: Option<String>,
+    pci: (u16, u16),
+}
+
+impl Stated {
+    pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
+        let reader = Reader(var);
+        let given = reader.text(VOLUME)?;
+        let stated = reader.set(SERIAL);
+        let (kind, rule, serial) = match &stated {
+            Some(serial) if !is_serial(serial) => {
+                let rule = "1 to 20 printable ASCII characters with no space and no =";
+                return Err(format!("{}: {rule}", Reader::name(SERIAL)));
+            }
+            Some(_) if !is_cache_volume(&given) => {
+                let rule = "the cache's name, vol- and 1 to 17 lowercase hexadecimal digits";
+                return Err(format!("{}: {rule}", Reader::name(VOLUME)));
+            }
+            Some(serial) => (DeviceKind::Nvme, SerialRule::Stated, serial.clone()),
+            None => {
+                let named = || format!("{}: the volume ID of an st1 volume", Reader::name(VOLUME));
+                let serial = serial_of(&given).ok_or_else(named)?;
+                (DeviceKind::Hdd, SerialRule::VolumeId, serial)
+            }
+        };
+        let row = (IDENTITIES.iter()).find(|row| row.kind == kind && row.serial == rule);
+        let pci = row
+            .map(|row| row.identity.pci)
+            .ok_or("the kind's identity row")?;
+        let digits = serial_of(&given).ok_or_else(|| Reader::name(VOLUME))?;
+        let volume = format!("vol-{}", &digits["vol".len()..]);
+        Ok(Self {
+            kind,
+            given,
+            volume,
+            serial,
+            stated,
+            pci,
+        })
+    }
+
+    pub(crate) fn kind(&self) -> DeviceKind {
+        self.kind
+    }
+
+    pub(crate) fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    pub(crate) fn named(&self, word: &str) -> Result<(), String> {
+        match DeviceKind::parse(word) {
+            Some(kind) if kind == self.kind => Ok(()),
+            Some(DeviceKind::Nvme) => Err(format!("kind nvme: {} is unset", Reader::name(SERIAL))),
+            Some(DeviceKind::Hdd) => Err(format!(
+                "kind hdd: {} is stated for nvme alone",
+                Reader::name(SERIAL)
+            )),
+            _ => Err(format!("kind {word}: these entries bind nvme or hdd alone")),
+        }
+    }
+
+    pub(crate) fn request(&self) -> DeviceRequest<'_> {
+        DeviceRequest::stated(Some(self.kind), &self.given, self.stated.as_deref())
+    }
+
+    fn other_part(&self, nvme: &NvmeBinding) -> Option<&'static str> {
+        let parts = [
+            (nvme.kind == self.kind, "kind"),
+            (nvme.volume == self.volume, "cache name or volume ID"),
+            (nvme.serial == self.serial, "serial"),
+            (nvme.pci == self.pci, "PCI pair"),
+            (nvme.original_driver == KERNEL_DRIVER, "original driver"),
+        ];
+        (parts.iter()).find_map(|(same, part)| (!same).then_some(*part))
+    }
+
+    fn standing(
+        &self,
+        mappings: &Mappings,
+        check: Result<(), MappingsError>,
+    ) -> Result<(Recorded, bool), String> {
+        if mappings.eni.is_some() {
+            return Err("the mappings file records an ENI".to_owned());
+        }
+        let nvme = (mappings.nvme.as_ref()).ok_or("the mappings file records no volume")?;
+        if let Some(part) = self.other_part(nvme) {
+            return Err(format!("the mappings file records another {part}"));
+        }
+        match check {
+            Ok(()) => Ok((Recorded(nvme.clone()), true)),
+            Err(MappingsError::Boot) => Ok((Recorded(nvme.clone()), false)),
+            Err(error) => Err(format!("the mappings file: {error:?}")),
+        }
+    }
+}
+
+/// `Local` binds `nvme` and `hdd` commands.
+pub(crate) struct Local {
+    binder: Binder,
+    stated: Stated,
+}
+
+impl Local {
+    pub(crate) fn new(binder: Binder, stated: Stated) -> Self {
+        Self { binder, stated }
+    }
+
+    pub(crate) fn stated(&self) -> &Stated {
+        &self.stated
+    }
+
+    pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
+        Stated::read(var).map(|stated| Self::new(binder, stated))
+    }
+
+    /// `worded` reads the binding variables only after validating the workload kind as `nvme` or `hdd`, then requires the stated kind to match the workload kind.
+    pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Self, String> {
+        let path = Reader(var).path("WORKLOAD")?;
+        let bytes = regular(&path).map_err(|_| Reader::name("WORKLOAD"))?;
+        let workload = Workload::parse(&bytes)
+            .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
+        let word = workload.kind.as_str();
+        if !matches!(
+            DeviceKind::parse(word),
+            Some(DeviceKind::Nvme | DeviceKind::Hdd)
+        ) {
+            return Err(format!("kind {word}: these entries bind nvme or hdd alone"));
+        }
+        let local = Self::of(var, binder)?;
+        local.stated.named(word).map(|()| local)
+    }
+
+    fn admitted_record(
+        &self,
+        lock: &OwnerLock,
+        (instance, boot): (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<(Mappings, Recorded), Refused> {
+        let mappings = lock.0.mappings().map_err(|_| Refused::new("mappings"))?;
+        let check = mappings.check_current(instance, boot);
+        match self.stated.standing(&mappings, check) {
+            Ok((nvme, true))
+                if nvme.serial() == serial && whole.is_none_or(|expected| *expected == nvme) =>
+            {
+                Ok((mappings, nvme))
+            }
+            Ok((_, true)) => Err(Refused::new("mappings-volume")),
+            _ => Err(Refused::new("mappings")),
+        }
+    }
+
+    fn holds(&self, record: &Recorded) -> bool {
+        (self.resolved(record.serial())).is_ok_and(|live| live.sits_at(record))
+    }
+}
+
+impl Reads for Local {
+    fn host(&self) -> &Host {
+        self.binder.host()
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        (instance, boot): (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        let mappings = match lock.0.mappings() {
+            Ok(mappings) => mappings,
+            Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("the mappings file: {error:?}")),
+        };
+        let check = mappings.check_current(instance, boot);
+        self.stated.standing(&mappings, check).map(Some)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        if serial != self.stated.serial {
+            return Err(format!("the serial {serial:?} is not the stated one"));
+        }
+        let controller = (self.host().0.resolve(&self.stated.request()))
+            .map_err(|error| format!("{error:?}"))?;
+        let stated = (
+            self.stated.kind,
+            self.stated.pci,
+            self.stated.serial.as_str(),
+        );
+        match (controller.kind, controller.pci, controller.serial.as_str()) == stated {
+            true => Ok(Resolved(controller)),
+            false => {
+                Err("the controller's kind, PCI pair or serial is not the stated one".to_owned())
+            }
+        }
+    }
+}
+
+impl Steps for Local {
+    fn attached(&self, kind: &str) -> Result<(), String> {
+        self.stated.named(kind)
+    }
+
+    fn state_dir(&self) -> &Path {
+        self.binder.state_dir()
+    }
+
+    fn bind(
+        &self,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        let refused = |why: &str| Unbound {
+            why: why.to_owned(),
+            unrestored: false,
+            manifest: false,
+        };
+        if serial != self.stated.serial {
+            return Err(refused("the serial is not the stated one"));
+        }
+        let request = BindRequest {
+            device: Some(self.stated.request()),
+            eni: None,
+            posture: VfioPosture { allow_no_iommu },
+            wc: &manifest.wc,
+            others: &[],
+        };
+        let product = (self.binder).product_at(self.state_dir().to_owned(), SysfsKernel);
+        match product.bind(&request) {
+            Ok(mappings) => match mappings.nvme {
+                Some(nvme) if self.stated.other_part(&nvme).is_some() => {
+                    Err(refused("the bound record is not of the stated parts"))
+                }
+                nvme => Ok(nvme.map(Recorded)),
+            },
+            Err(error) => Err(Unbound {
+                why: error.to_string(),
+                unrestored: matches!(error, BindError::Unrestored(_)),
+                manifest: matches!(error, BindError::Wc(_)),
+            }),
+        }
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &Recorded,
+        boot: &str,
+    ) -> Result<(OwnerLock, Environment), Untenured> {
+        let refused = |refused: Refused| Untenured::refused(refused.code);
+        let lock = OwnerLock::acquire(state).map_err(|_| refused(Refused::new("lock")))?;
+        let pair = self.host().instance_and_boot();
+        let (instance, now) = pair.ok_or_else(|| refused(Refused::new("host")))?;
+        let serial = binding.serial();
+        let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
+        let nvme = nvme.map_err(refused)?;
+        marked(state, boot).map_err(Untenured::marked)?;
+        let env = started(&nvme).map_err(refused)?;
+        Ok((lock, env))
+    }
+
+    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
+        self.released(serial, whole)
+    }
+}
+
+impl Owner for Local {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, Refused> {
+        self.admitted_record(lock, pair, serial, whole)
+            .map(|(_, nvme)| nvme)
+    }
+
+    fn case(&self) -> &'static str {
+        OWNER_CASE
+    }
+
+    fn passed(&self) -> Vec<(String, String)> {
+        let volume = (Reader::name(VOLUME), self.stated.given.clone());
+        let serial = (self.stated.stated.clone()).map(|serial| (Reader::name(SERIAL), serial));
+        [Some(volume), serial].into_iter().flatten().collect()
+    }
+}
+
+impl Local {
+    /// `released` holds the owner lock from the stop-mark check through record admission, release on the handoff copy, conditional record removal, and handoff cleanup.
+    fn released(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
+        let state = self.state_dir();
+        let lock = OwnerLock::acquire(state)
+            .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        let (instance, boot) =
+            (self.host().instance_and_boot()).ok_or("release: the host's identity")?;
+        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        let (record, admitted) =
+            (self.admitted_record(&lock, (&instance, &boot), serial, whole))
+                .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+        let dir = handed(&lock, &record)
+            .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
+        let copy = bind::mappings_path(&dir);
+        let restoring = Restoring::of(self, &admitted);
+        let released = self.binder.product_at(dir.clone(), restoring).release(&[]);
+        let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let unlinked = matches!(
+            &released,
+            Err(BindError::Step {
+                step: "mappings",
+                ..
+            })
+        );
+        let removed = match released.is_ok() || (unlinked && gone) {
+            true => discarded(&lock, &record),
+            false => Ok(()),
+        };
+        let cleared = handoff_cleared(&dir).map_err(|error| {
+            let kind = error.kind();
+            format!("the handoff directory behind the product's release: {kind:?}")
+        });
+        let failed: Vec<String> = [
+            released.map_err(|error| error.to_string()),
+            removed,
+            cleared,
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+        match failed.is_empty() {
+            true => Ok(admitted),
+            false => Err(format!("release: {}", failed.join("; "))),
+        }
+    }
+}
+
+/// When the recorded controller is on the kernel driver, `Restoring` requires `local.holds(record)` for `driver_override` writes until its own kernel-driver bind succeeds for that controller.
+struct Restoring<'r> {
+    local: &'r Local,
+    record: &'r Recorded,
+    kernel: SysfsKernel,
+    bound: Cell<bool>,
+}
+
+impl<'r> Restoring<'r> {
+    fn of(local: &'r Local, record: &'r Recorded) -> Self {
+        Self {
+            local,
+            record,
+            kernel: SysfsKernel,
+            bound: Cell::new(false),
+        }
+    }
+}
+
+impl Kernel for Restoring<'_> {
+    fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        let (host, bdf) = (self.local.host(), self.record.bdf());
+        let overrides = path == host.0.pci(bdf).join("driver_override");
+        let standing = overrides && !self.bound.get() && host.on_kernel(bdf);
+        if standing && !self.local.holds(self.record) {
+            let why = "the recorded address holds another device than the recorded one";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        self.kernel.write(path, value)?;
+        if path == host.0.bind_file(KERNEL_DRIVER) && value == bdf {
+            self.bound.set(true);
+        }
+        Ok(())
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start(program, args)
+    }
+
+    fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
+        self.kernel.solicit(netdev, hop)
+    }
+
+    fn settle(&self, interval: Duration) {
+        self.kernel.settle(interval);
+    }
+
+    fn now(&self) -> Instant {
+        self.kernel.now()
+    }
+
+    fn open_group(&self, path: &Path) -> io::Result<File> {
+        self.kernel.open_group(path)
+    }
+
+    fn group_status(&self, group: &File) -> io::Result<u32> {
+        self.kernel.group_status(group)
+    }
+}
+
+fn owned(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
+    Local::worded(var, binder).map(|local| Box::new(local) as Box<dyn Owner>)
+}
+
+fn measure_command(var: Var<'_>) -> i32 {
+    command(var, &|binder| {
+        Local::worded(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
+    })
+}
+
+fn owner_command(var: Var<'_>) -> i32 {
+    owner_of(var, &|binder| owned(var, binder))
+}
+
+fn start_command(var: Var<'_>) -> i32 {
+    start_of(var, &|binder| owned(var, binder))
+}
+
+fn stop_command(var: Var<'_>) -> i32 {
+    stop_of(var, &|binder| {
+        Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Owner>)
+    })
+}
+
+fn run(command: fn(Var<'_>) -> i32) -> ! {
+    let status = match limits_as_errors().and_then(|()| children_awaited()) {
+        Ok(()) => command(&|name| std::env::var(name).ok()),
+        Err(reason) => {
+            eprintln!("cell: {reason}\n{USAGE}");
+            2
+        }
+    };
+    std::process::exit(status)
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+fn measure() {
+    std::process::exit(measure_command(&|name| std::env::var(name).ok()));
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme; start runs it as a unit"]
+fn owner() {
+    run(owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+fn start() {
+    run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+fn stop() {
+    run(stop_command);
+}
+
+pub(crate) const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
+pub(crate) const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
+
+impl Record {
+    pub(crate) fn local() -> Self {
+        let mut record = Self::sample().of_kind(DeviceKind::Nvme);
+        if let Some(nvme) = record.0.nvme.as_mut() {
+            nvme.volume = CACHE_NAME.to_owned();
+            nvme.serial = LOCAL_SERIAL.to_owned();
+            nvme.pci = (0x1d0f, 0xcd01);
+        }
+        record
+    }
+
+    pub(crate) fn st1() -> Self {
+        Self::sample().of_kind(DeviceKind::Hdd)
+    }
+
+    pub(crate) fn of_kind(&self, kind: DeviceKind) -> Self {
+        let mut other = self.clone();
+        if let Some(nvme) = other.0.nvme.as_mut() {
+            nvme.kind = kind;
+        }
+        other
+    }
+}
+
+#[cfg(test)]
+#[path = "kinds_tests.rs"]
+mod tests;

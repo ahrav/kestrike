@@ -1007,10 +1007,10 @@ class SelectTests(unittest.TestCase):
                 interpreted[(name, re.sub(r"\\(.)", r"\1", cause))] += 1
         self.assertEqual(unexplained, [], "cfg_attr(miri, ignore) attributes without cause text on a test fn")
         # Under the interpreter a test keeps its ordinary ignore text, which takes precedence over a miri attribute.
-        kestrike = {row["id"].rsplit("::", 1)[-1]: row["cause"] for row in REGISTRY["rows"] if row["cfg"] == "ordinary" and row["target"] == "kestrike"}
+        kestrike = {(row["id"].rsplit("::", 1)[-1], row["cause"]) for row in REGISTRY["rows"] if row["cfg"] == "ordinary" and row["target"] == "kestrike"}
         effective = Counter(interpreted)
         for (name, cause), count in source.items():
-            if kestrike.get(name) == cause:
+            if (name, cause) in kestrike:
                 effective[(name, cause)] += count
         for cfg, expected in (("ordinary", source), ("miri", effective)):
             cfgs = (cfg, "loom", "asan") if cfg == "ordinary" else (cfg,)
@@ -1265,6 +1265,7 @@ class SelectTests(unittest.TestCase):
         cell_path = "storage::device::spdk::hardware_tests::cell::"
         measure = f"{cell_path}measure::measure"
         cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        cases += [f"{cell_path}binding::kinds::{case}" for case in ("measure", "owner", "start", "stop")]
         required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
         self.assertEqual({(row["cfg"], row["target"], row["id"]) for row in cell}, required)
