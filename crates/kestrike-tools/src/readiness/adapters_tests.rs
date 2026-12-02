@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::acceptance::context_support;
 use crate::environ::Environ;
+use crate::hardware_lane;
 use crate::hit_gate::Kind;
 use crate::json;
 use crate::measurement_frame::edits_support::{apply, string};
@@ -539,7 +540,17 @@ fn run(
             .push(Value::String(Text::from(canonical(profiles))));
         let mut refusals = refusals.borrow_mut();
         match (!refusals.is_empty()).then(|| refusals.remove(0)) {
-            Some(Value::String(refusal)) => Err(refusal),
+            Some(Value::String(refusal)) => Err(hardware_lane::Error::Refused(refusal)),
+            Some(Value::Object(failed)) => {
+                Err(hardware_lane::Error::System(std::io::Error::other(
+                    plain(
+                        failed
+                            .get("system")
+                            .expect("a failed check names its error"),
+                    )
+                    .to_owned(),
+                )))
+            }
             _ => Ok(()),
         }
     };
@@ -848,7 +859,7 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
      -> Result<Vec<Text>, Text> {
         Err(Text::from("the lane function judges no lane tree"))
     };
-    let registry = |_: &Value| Ok(());
+    let registry = |_: &Value| Ok::<(), hardware_lane::Error>(());
     for (planted, named_entry) in [
         (&["b-pipe"][..], "b-pipe"),
         (&["b-pipe", "a-link"][..], "a-link"),
@@ -927,7 +938,7 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
      -> Result<Vec<Text>, Text> {
         Err(Text::from("the lane function judges no acceptance input"))
     };
-    let registry = |_: &Value| Ok(());
+    let registry = |_: &Value| Ok::<(), hardware_lane::Error>(());
     let root = Scratch::new("readiness-adapters");
     let inputs = root.0.join("acc.json");
     put(
@@ -1012,7 +1023,7 @@ fn the_other_calls_are_the_first_adapters() {
      -> Result<Vec<Text>, Text> {
         Err(Text::from("the lane function judges no other call"))
     };
-    let registry = |_: &Value| Ok(());
+    let registry = |_: &Value| Ok::<(), hardware_lane::Error>(());
     let root = Scratch::new("readiness-adapters");
     let record = root.0.join("gd.json");
     put(&record, br#"{"id": "GD-9", "date": "2026-11-20"}"#);

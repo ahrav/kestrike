@@ -31,8 +31,9 @@ pub static FIS_ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
 });
 
 /// The hardware lane's check of its registry rows against the manifest's `profiles`, which it is
-/// handed; an `Err` holds the sentence of its refusal.
-pub type Registry<'r> = dyn Fn(&Value) -> Result<(), Text> + 'r;
+/// handed. [`hardware_lane::Error::Refused`] is the lane's refusal of its manifest, and every
+/// other error is a fault.
+pub type Registry<'r> = dyn Fn(&Value) -> Result<(), hardware_lane::Error> + 'r;
 
 const EPISODE: &str = "fault-injection receipt";
 const LANE_RECEIPT: &str = "hardware lane receipt";
@@ -245,7 +246,7 @@ impl<'a> OwningJudges<'a> {
     /// object must be str, bytes or bytearray, not NoneType` where the pinned manifest is absent;
     /// `the hardware lane refuses its manifest:
     /// <sentence>` with the sentence of a refusal of [`check_manifest`] or of the registry's check;
-    /// a [`Refusal::fault`] where [`check_manifest`] fails with
+    /// a [`Refusal::fault`] where [`check_manifest`] or the registry's check fails with
     /// another kind of error.
     pub fn manifest(&mut self) -> Result<(&Value, &Object, &Text), Refusal> {
         let kept = checked(&mut self.manifest, self.ctx, self.registry)?;
@@ -580,16 +581,18 @@ fn admitted(ctx: &Committed, registry: &Registry<'_>) -> Result<Manifest, Refusa
         )));
     };
     let document = recovery_packages::parse(data, &Text::from(WHAT))?;
-    let platforms = match check_manifest(&document) {
-        Ok(platforms) => platforms.clone(),
-        Err(hardware_lane::Error::Refused(sentence)) => return Err(refuses(&sentence)),
-        Err(error) => {
-            return Err(Refusal::fault(text!(
-                "the hardware lane's check of its manifest failed: ",
-                error.to_string()
-            )));
-        }
+    let lane_error = |error: hardware_lane::Error, check: &str| match error {
+        hardware_lane::Error::Refused(sentence) => refuses(&sentence),
+        error => Refusal::fault(text!(
+            "the hardware lane's check of its ",
+            check,
+            " failed: ",
+            error.to_string()
+        )),
     };
+    let platforms = check_manifest(&document)
+        .map_err(|error| lane_error(error, "manifest"))?
+        .clone();
     let profiles = match &document {
         Value::Object(top) => got(top, "profiles"),
         _ => &Value::Null,
@@ -600,7 +603,7 @@ fn admitted(ctx: &Committed, registry: &Registry<'_>) -> Result<Manifest, Refusa
             python::type_name(profiles)
         )));
     };
-    registry(profiles).map_err(|sentence| refuses(&sentence))?;
+    registry(profiles).map_err(|error| lane_error(error, "registry"))?;
     Ok(Manifest {
         platforms: Value::Object(platforms),
         profiles: listed.clone(),
