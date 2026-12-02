@@ -7,6 +7,7 @@ mod admit;
 mod check;
 #[cfg(test)]
 pub(crate) mod check_support;
+mod command;
 mod constants;
 mod evaluate;
 #[cfg(test)]
@@ -17,6 +18,7 @@ mod receipt;
 
 pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use check::{LEVELS, PINNED, STORE, WORKSHEET, check, load};
+pub use command::run;
 pub use constants::{Constants, constant, declared};
 pub use evaluate::{ENVELOPE, ESTIMATE, Judges, PROVENANCE, evaluate};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};

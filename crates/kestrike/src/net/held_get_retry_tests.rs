@@ -9,7 +9,9 @@
 //!
 //! - At the deadline the request ends `TimedOut` with CANCEL `TimedOut`.
 //! - The control: a release before the deadline lets the transfer go on to `Complete`.
-//! - A cancel, an owner ERROR and the session's end each still end a held-back request.
+//! - A cancel, an owner ERROR and the session's end each still end a held-back request: it reads the
+//!   outcome its status names, waits on no timer, returns its untaken fragments' boxes to the pool and
+//!   queues the frame its decider sends.
 
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -306,20 +308,34 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
 }
 
 /// A cancel, an owner ERROR and the session's end each still end a held-back request
-/// before its deadline, after the same quiet wait through the retry schedule.
+/// before its deadline, after the same quiet wait through the retry schedule. Each ending decides the
+/// outcome its status names with nothing handed out, leaves no timer, returns the two untaken fragments'
+/// boxes to the pool at once, and queues the one frame its decider sends: CANCEL `Cancelled` for the
+/// cancel, nothing for the owner ERROR and the session's end.
 #[test]
 fn a_cancel_an_owner_error_and_the_session_end_still_end_a_held_back_get() {
     let pool = super::packet::test_pool(8, 2).unwrap();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut verdicts = Vec::new();
-    for (ending, decider) in [
-        ("cancel", Decider::Cancel),
-        ("owner error", Decider::Owner),
-        ("session end", Decider::Session),
+    for (ending, decider, status, cancel) in [
+        (
+            "cancel",
+            Decider::Cancel,
+            Status::Cancelled,
+            vec![(Kind::Cancel, Status::Cancelled as u16)],
+        ),
+        ("owner error", Decider::Owner, Status::DeviceError, vec![]),
+        (
+            "session end",
+            Decider::Session,
+            Status::SessionMismatch,
+            vec![],
+        ),
     ] {
         let mut client = client(&releases);
         let (id, start, acks) = held_back(&mut client, &pool);
         let waited = wait(&mut client, id, 1_000_000);
+        let free_before = pool.report().free;
         match decider {
             Decider::Cancel => client.cancel(id),
             Decider::Owner => client.error(
@@ -336,15 +352,26 @@ fn a_cancel_an_owner_error_and_the_session_end_still_end_a_held_back_get() {
             .core
             .terminal(&client.requests, id)
             .map(|terminal| terminal.decided_by);
+        let outcome = client.outcome(id);
+        let timer = client.deadline();
+        let free = pool.report().free;
+        let frames: Vec<(Kind, u16)> = sent(&mut client, 1_000_000)
+            .iter()
+            .map(|frame| (frame.kind, frame.status))
+            .collect();
         let spent = retries(&client.report());
-        if acks != [(Kind::Ack, 2, 2)]
-            || waited != QUIET
-            || decided != Some(decider)
-            || spent != (0, 0, 0)
-        {
-            verdicts.push(format!(
-                "{ending}: acks {acks:?}, waited {waited:?}, decided by {decided:?}, retries {spent:?}"
-            ));
+        let read = (
+            (acks, waited, free_before),
+            (decided, outcome, timer, free),
+            (frames, spent),
+        );
+        let expected = (
+            (vec![(Kind::Ack, 2, 2)], QUIET, 6),
+            (Some(decider), Some(Outcome::Failed(status)), None, 8),
+            (cancel, (0, 0, 0)),
+        );
+        if read != expected {
+            verdicts.push(format!("{ending}: read {read:?}, expected {expected:?}"));
         }
     }
     assert!(verdicts.is_empty(), "{verdicts:#?}");

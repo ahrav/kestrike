@@ -287,9 +287,10 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
 const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
+const VERDICT: &str = "verdict";
 
-/// The replacements that turn `binding.rs` into `binding_start.rs`, in the files' order: the word of the difference, the head form's text and the start form's. `adapter` is the start commit's `bind` module seen through the file, `attach` the driver's attach, and `forward` the capped driver's single-reach forward with its case. Each head text holds whole lines and at least one.
-const REPLACEMENTS: [(&str, &str, &str); 28] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
+const REPLACEMENTS: [(&str, &str, &str); 32] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -326,6 +327,59 @@ const REPLACEMENTS: [(&str, &str, &str); 28] = [
         ATTACH,
         "    SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)\n",
         "    SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)\n",
+    ),
+    (
+        VERDICT,
+        "type Seal = (Crc32c, crate::storage::device::BlockWrite);\n",
+        "type Seal = Crc32c;\n",
+    ),
+    (
+        VERDICT,
+        "    Some((Crc32c::detect(), storage.block_write()?))\n",
+        concat!("    let _ = storage;\n", "    Some(Crc32c::detect())\n"),
+    ),
+    (
+        VERDICT,
+        "    Area::new(profile, units, facts.block_write)\n",
+        concat!("    let _ = facts;\n", "    Area::new(profile, units)\n"),
+    ),
+    (
+        VERDICT,
+        concat!(
+            "\n",
+            "mod verdict_tests {\n",
+            "    use super::{area, seal};\n",
+            "    use crate::failover::records::ACTIVATION_UNIT;\n",
+            "    use crate::storage::PersistenceProfile;\n",
+            "    use crate::storage::device::BlockWrite;\n",
+            "    use crate::storage::recovery::AreaRefusal;\n",
+            "\n",
+            "    #[test]\n",
+            "    fn the_seal_holds_no_verdict_until_the_storage_does_and_then_the_storage_s() {\n",
+            "        let storage = crate::storage::owner_fixture::storage(2);\n",
+            "        assert!(seal(&storage).is_none());\n",
+            "        for write in [BlockWrite::Sealed, BlockWrite::Atomic] {\n",
+            "            storage.set_block_write(write);\n",
+            "            assert_eq!(seal(&storage).map(|(_, held)| held), Some(write));\n",
+            "        }\n",
+            "    }\n",
+            "\n",
+            "    /// The fixture's 4096-byte unit distinguishes the two verdicts: `Area::new` accepts it under `Atomic` and returns `AreaRefusal::SealedUnit` under `Sealed`.\n",
+            "    #[test]\n",
+            "    fn the_area_is_built_under_the_block_write_verdict_of_the_attach_facts() {\n",
+            "        let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);\n",
+            "        let profile = PersistenceProfile::derive(&facts).expect(\"the fixture's profile derives\");\n",
+            "        let units = ACTIVATION_UNIT + 1;\n",
+            "        facts.block_write = BlockWrite::Atomic;\n",
+            "        let atomic = area(profile.clone(), units, &facts).map(|area| area.block_write());\n",
+            "        assert_eq!(atomic, Ok(BlockWrite::Atomic));\n",
+            "        facts.block_write = BlockWrite::Sealed;\n",
+            "        let sealed = area(profile, units, &facts).map(|area| area.block_write());\n",
+            "        assert_eq!(sealed, Err(AreaRefusal::SealedUnit { unit: 4096 }));\n",
+            "    }\n",
+            "}\n",
+        ),
+        "",
     ),
     (
         FORWARD,
