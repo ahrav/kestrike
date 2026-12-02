@@ -2015,7 +2015,7 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
 }
 
 /// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
-/// [`crate::storage::recovery::session::Session::activate`] refuses, matches a shard record of that generation and
+/// [`crate::storage::Session::activate`] refuses, matches a shard record of that generation and
 /// carries an activated low word, and admits no standby.
 #[test]
 fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
@@ -4298,6 +4298,82 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
         Ok(Some(host(first))),
         "the owner's pair on its detached format-2 attach still serves the volume"
     );
+}
+
+/// `reserve` refuses `Stale` and writes no census for a target other than the `(g, owner, E)` the shard record holds.
+/// A target read before the owner's bump differs in `E` alone and refuses with no census, with a census that lists
+/// the slot at the record's own target, where a reservation at that target takes no write, and with a census that
+/// lists the slot at the earlier target. A target that differs from the record's in generation, in owner or in `E`
+/// alone refuses the same way.
+#[test]
+fn a_reserve_at_a_moved_target_refuses_stale_before_any_census_write() {
+    let gate = StandbyGate::qualified();
+    let first = SPARE + 1;
+    let reserve = |store: &Shared, target: Target| {
+        reconciler(store).reserve(
+            &gate,
+            &Population { cap: 1 },
+            &wide(),
+            ZONE,
+            sid(),
+            target,
+            &roomy(host(first)),
+            |_| None,
+            |_| false,
+        )
+    };
+    let held = |store: &Shared| crate::storage::store_tests::target_now(store, sid());
+    let refuses = |store: &Shared, target: Target, case: &str| {
+        let before = commits(store, Key::Standbys(ZONE));
+        assert_eq!(reserve(store, target), Err(ReconcileError::Stale), "{case}");
+        assert_eq!(commits(store, Key::Standbys(ZONE)), before, "{case}");
+    };
+
+    let store = standby_world(&[first], &[first]);
+    let judged = held(&store);
+    bump(&store);
+    let bumped = Target {
+        attempts: judged.attempts + 1,
+        ..judged
+    };
+    assert_eq!(held(&store), bumped);
+    assert_eq!(commits(&store, Key::Standbys(ZONE)), 0);
+    refuses(&store, judged, "no census");
+    let slot = reserve(&store, bumped).unwrap();
+    assert_eq!((slot.target(), slot.host()), (bumped, host(first)));
+    refuses(&store, judged, "the census lists the record's target");
+    for (target, case) in [
+        (
+            Target {
+                generation: ShardGeneration::new(bumped.generation.get() + 1).unwrap(),
+                ..bumped
+            },
+            "another generation",
+        ),
+        (
+            Target {
+                owner: host(first),
+                ..bumped
+            },
+            "another owner",
+        ),
+        (
+            Target {
+                attempts: bumped.attempts + 1,
+                ..bumped
+            },
+            "another E",
+        ),
+    ] {
+        refuses(&store, target, case);
+    }
+
+    let store = standby_world(&[first], &[first]);
+    let judged = held(&store);
+    let slot = reserve(&store, judged).unwrap();
+    assert_eq!((slot.target(), slot.host()), (judged, host(first)));
+    bump(&store);
+    refuses(&store, judged, "the census lists the judged target");
 }
 
 /// `serving` accepts the owner's recorded pair on an ended entry: a designation over a record that ends the
