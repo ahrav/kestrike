@@ -27,7 +27,9 @@ use super::bootstrap_tests::{
 use super::metadata::{JOURNAL, Target};
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, predecessor_session as session, storage as suffix_storage, tenure};
+use super::warm::sim_tests::{
+    PREFIX, predecessor_session as session, storage as suffix_storage, tenure,
+};
 use crate::failover::records::{Layout as Slots, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [

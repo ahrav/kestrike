@@ -118,7 +118,10 @@ fn the_wrapper_forwards_the_reservation_methods_to_the_inner_driver() {
     let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
     assert_eq!(capped.reservation_limits(), Some(gate_fixture::limits()));
     assert!(capped.single_reach().is_none());
-    control.state_single_reach(gate_fixture::own());
+    control.state_single_reach(
+        gate_fixture::own(),
+        crate::failover::records::Reach::Instance,
+    );
     let reach = capped.single_reach().map(|reach| reach.own());
     assert_eq!(reach, Some(gate_fixture::own()));
     registry.borrow_mut().report_check = Some(ReportError::DuplicateKey);
