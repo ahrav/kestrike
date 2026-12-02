@@ -1305,6 +1305,8 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
                 .unwrap() as u8;
             let planted = NoRead::planted();
             let admitted = scene.soak.next_id;
+            let control = scene.soak.device.clone().unwrap();
+            let commands = control.accepted(Operation::Read) + control.pending();
             STEP_AT.set(Some((n, WINDOW)));
             let _ = scene.soak.read(key);
             let reached = STEP_AT.take().is_none();
@@ -1318,6 +1320,11 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
                 assert!(
                     scene.soak.paused(),
                     "reading {n}: the refusal is the pause's"
+                );
+                assert_eq!(
+                    control.accepted(Operation::Read) + control.pending(),
+                    commands,
+                    "reading {n}: the volume sent no device command"
                 );
             }
             drop(planted);
@@ -1549,10 +1556,15 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
             .unwrap() as u8;
         scene.now.set(WINDOW);
         assert!(scene.soak.paused(), "premise: the window reads closed");
-        scene.soak.storage.close();
+        super::CLOSE_AT_LOOKUP.set(true);
         let _ = scene.soak.read(key);
         assert!(
-            matches!(scene.soak.failure(), Some(SoakFailure::Lookup { .. })),
+            !super::CLOSE_AT_LOOKUP.get(),
+            "premise: the lookup took the lease"
+        );
+        assert!(scene.soak.storage.is_closed(), "premise");
+        assert!(
+            matches!(scene.soak.failure(), Some(SoakFailure::Refused { .. })),
             "{:?}",
             scene.soak.failure()
         );

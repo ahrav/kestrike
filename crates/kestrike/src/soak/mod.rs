@@ -97,6 +97,7 @@ fn candidate(action: Action) -> Candidate {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -897,6 +898,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let Some(lease) = self.lookup(n) else {
             return Ok(());
         };
+        #[cfg(test)]
+        if CLOSE_AT_LOOKUP.take() {
+            self.storage.close();
+        }
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
                 let id = self.admit();
