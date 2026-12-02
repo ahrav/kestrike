@@ -764,7 +764,7 @@ fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds
         let (store, media, _) = warm_volume_with(true);
         if wide {
             let candidate = 2 * IO_UNIT;
-            let whole = crate::storage::wide_root(candidate as u32, false);
+            let whole = crate::storage::wide_root(candidate as u32, false, crate::storage::Slot::B);
             media.borrow_mut()[candidate..2 * candidate].copy_from_slice(&whole);
         }
         let world = World::over(store);

@@ -1503,7 +1503,7 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
 const CANDIDATE: usize = 2 * IO_UNIT;
 
 fn a_whole_longer_root(media: &Media) {
-    let whole = crate::storage::wide_root(CANDIDATE as u32, false);
+    let whole = crate::storage::wide_root(CANDIDATE as u32, false, crate::storage::Slot::B);
     media.borrow_mut()[CANDIDATE..2 * CANDIDATE].copy_from_slice(&whole);
 }
 

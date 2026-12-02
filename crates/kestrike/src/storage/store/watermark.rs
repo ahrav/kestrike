@@ -248,7 +248,9 @@ impl Watermark {
         version: Version,
     ) -> Result<(), Regression> {
         #[cfg(test)]
-        if crate::failover::flip::plant::set(crate::failover::flip::plant::Break::IgnoresPresence) {
+        if crate::failover::flip::plant::planted(
+            crate::failover::flip::plant::Break::IgnoresPresence,
+        ) {
             return Ok(());
         }
         let at = (version, (record.generation.get(), record.attempts));
@@ -283,7 +285,7 @@ impl Watermark {
             return;
         };
         #[cfg(test)]
-        if crate::failover::flip::plant::set(crate::failover::flip::plant::Break::ErasesAdopted)
+        if crate::failover::flip::plant::planted(crate::failover::flip::plant::Break::ErasesAdopted)
             && record.checkpoint.is_none()
         {
             mark.adopted = None;

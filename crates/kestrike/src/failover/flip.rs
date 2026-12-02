@@ -260,7 +260,7 @@ pub fn label_committed(
 /// A clear requires a capturing session value that [`Session::activate`] can return.
 pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
     #[cfg(test)]
-    if plant::set(plant::Break::AdmitsUnnamed) {
+    if plant::planted(plant::Break::AdmitsUnnamed) {
         return after.checkpoint.is_none();
     }
     let (generation, epoch) = (named.session >> 32, u64::from(named.session as u32));
@@ -285,7 +285,7 @@ pub fn dropped(
     refused: NamedCheckpoint,
 ) -> Result<ShardRecord, TenureRefusal> {
     #[cfg(test)]
-    if plant::set(plant::Break::KeepsCheckpoint) {
+    if plant::planted(plant::Break::KeepsCheckpoint) {
         return Ok(ShardRecord {
             ancestry: Ancestry::default(),
             ..*read
@@ -352,8 +352,8 @@ pub(crate) mod plant {
         pub(crate) static BREAK: Cell<Option<Break>> = const { Cell::new(None) };
     }
 
-    pub(crate) fn set(planted: Break) -> bool {
-        BREAK.with(Cell::get) == Some(planted)
+    pub(crate) fn planted(plant: Break) -> bool {
+        BREAK.with(Cell::get) == Some(plant)
     }
 }
 
