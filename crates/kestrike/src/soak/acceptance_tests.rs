@@ -279,7 +279,7 @@ fn refused_nvme(provenance: &str, bdf: &str) -> String {
         "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736",
         PAIR,
         "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-        "S2 SupplyRefusal::NoMechanism sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+        "S2 Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
         &format!(
             "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true {FACTS}"
         ),
@@ -335,7 +335,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "kind=nvme serial=AWS1F2E3D4C5B6A79801",
                     format!("{instance_model} pci=1d0f:cd01 sector_size=512"),
                     "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-                    "SupplyRefusal::NoMechanism sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+                    "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
                     "extended_host_id=false reservations=false",
                 ),
                 (

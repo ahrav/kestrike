@@ -14,7 +14,7 @@ use crate::native::{
     ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
 };
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, RefusalReason};
-use crate::storage::device::{Live, recorded_attach};
+use crate::storage::device::{BlockWrite, Live, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
 
 const LEN: u32 = 4096;
@@ -170,6 +170,32 @@ fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_anothe
     assert!(!disk.medium_withheld());
     assert_eq!(device_commands(&calls()), 0);
     finish(disk, registration);
+}
+
+#[test]
+fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
+    for (row, kind) in LOCAL {
+        let bdf = format!("0000:5d:18.{row}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let _assumed = assume_supplies(kind);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+        let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
+        let verdict = disk.acceptance().block_write();
+        let expected = match row {
+            1 => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        };
+        assert_eq!(
+            (disk.acceptance().verdicts()[1] == sealed, verdict),
+            (row == 1, expected),
+            "row {row}: the capture with a one-block unit alone reads Sealed"
+        );
+        let facts = disk.attach_facts().unwrap();
+        assert_eq!(facts.block_write, verdict, "row {row}");
+        finish(disk, registration);
+    }
 }
 
 #[test]

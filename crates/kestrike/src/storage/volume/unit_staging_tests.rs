@@ -50,7 +50,10 @@ fn reserved() -> (PossiblyNamed, StagedCheckpoint) {
         capture: CAPTURE,
     };
     let stage = StagedCheckpoint::new(
-        super::super::record::Crc32c::detect(),
+        (
+            super::super::record::Crc32c::detect(),
+            crate::storage::device::BlockWrite::Atomic,
+        ),
         &mut possible,
         (checkpoint, &entries),
         &crate::storage::EngineBudget::unlimited(),

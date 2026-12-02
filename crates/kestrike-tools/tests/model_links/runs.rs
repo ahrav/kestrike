@@ -1,7 +1,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use kestrike_tools::json::Value;
 
@@ -238,7 +242,8 @@ enum Sink {
 }
 
 impl Sink {
-    fn stdio(self) -> Stdio {
+    /// For `Sink::Closed`, [`unread`] includes `label` in its timeout and poll-error panics.
+    fn stdio(self, label: &str) -> Stdio {
         let device = |path: &str| {
             Stdio::from(
                 fs::OpenOptions::new()
@@ -257,12 +262,111 @@ impl Sink {
                     .expect("the device opens"),
             ),
             Self::Closed => {
-                let (reader, writer) = std::io::pipe().expect("the pipe is made");
-                drop(reader);
-                Stdio::from(writer)
+                let pipe = io::pipe().expect("the pipe is made");
+                Stdio::from(unread(pipe, label, UNREAD_WITHIN))
             }
         }
     }
+}
+
+/// The bound that [`Sink::Closed`] gives [`unread`] for the last reader of its pipe to close.
+const UNREAD_WITHIN: Duration = Duration::from_secs(120);
+
+/// `unread` closes the reading end it is given and returns the writing end once no open file reads
+/// the pipe, so a write to it fails with `EPIPE`.
+///
+/// Dropping the reading end closes this process's descriptor alone. A child that another test
+/// thread starts while both ends are open inherits a copy of the reading end and holds it until its
+/// `execve`, and a read of this process's descriptors under `/proc` can keep the open file
+/// referenced after the drop. A write to the pipe succeeds while either stands, so `unread` returns
+/// the writing end only after [`readerless`] confirms that the pipe has no readers.
+///
+/// # Panics
+///
+/// `unread` panics if no poll shows the pipe without a reader within `within`, or `poll` fails with
+/// an error other than `EINTR`.
+fn unread(
+    (reader, writer): (io::PipeReader, io::PipeWriter),
+    label: &str,
+    within: Duration,
+) -> io::PipeWriter {
+    drop(reader);
+    readerless(&writer, label, within);
+    writer
+}
+
+/// `readerless` returns once every reading end of `writer`'s pipe is closed. `poll` reports
+/// `POLLERR` for the writing end of a pipe in that state, the state in which a write fails, and
+/// `readerless` waits for that report. It polls once before it tests `within`, so a bound of zero
+/// returns for a pipe without a reader. From then on a reader exists again only where a process
+/// opens the writing end's entry under `/proc` for reading.
+///
+/// # Panics
+///
+/// `readerless` panics with `label` when no poll has reported that state after `within`, an
+/// interrupted poll reporting nothing, and when `poll` fails other than by an interrupting signal.
+fn readerless(writer: &io::PipeWriter, label: &str, within: Duration) {
+    let begun = Instant::now();
+    loop {
+        let left = within.saturating_sub(begun.elapsed());
+        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&mut state, 1, timeout) };
+        if polled < 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::Interrupted,
+                "{label} on Closed: the pipe is polled: {error}"
+            );
+        } else if state.revents & libc::POLLERR != 0 {
+            return;
+        }
+        assert!(
+            !left.is_zero(),
+            "{label} on Closed: no poll shows the pipe without a reader within {within:?}"
+        );
+    }
+}
+
+/// A duplicate of the reading end stands in for the copy that a child of another test thread holds
+/// until its `execve`. The second wait takes [`UNREAD_WITHIN`]: such a child can hold a copy of
+/// either reading end of this case. The closing thread sets `closed` before it drops the last
+/// copy, so a wait that returns while the copy is open can read `closed` unset.
+#[test]
+fn a_pipe_with_a_copy_of_its_reading_end_left_is_not_unread() {
+    let (reader, writer) = io::pipe().expect("the pipe is made");
+    let copy = reader.try_clone().expect("the reading end is duplicated");
+    let mut kept = writer.try_clone().expect("the writing end is duplicated");
+    let held =
+        std::panic::catch_unwind(move || unread((reader, writer), "tool-held", Duration::ZERO));
+    let message = held.expect_err("a pipe with a reader is refused");
+    assert_eq!(
+        message.downcast_ref::<String>().map(String::as_str),
+        Some("tool-held on Closed: no poll shows the pipe without a reader within 0ns")
+    );
+    kept.write_all(b"x")
+        .expect("a pipe with a reader takes a write");
+    let closed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let closed = &closed;
+        scope.spawn(move || {
+            closed.store(true, Ordering::SeqCst);
+            drop(copy);
+        });
+        readerless(&kept, "tool-held", UNREAD_WITHIN);
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "the wait returned ahead of the last copy's close"
+        );
+    });
+    let unwritten = kept.write_all(b"x").map_err(|error| error.kind());
+    assert_eq!(unwritten, Err(io::ErrorKind::BrokenPipe));
 }
 
 /// When `model-links` writes to `/dev/full`, a pipe with no reader or a descriptor opened read-only, it
@@ -317,9 +421,9 @@ fn a_line_that_cannot_be_written_exits_120() {
             let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
             let mut started = command(&tree, &tree.scratch.0, &args);
             let (out, err) = if on_stdout {
-                (sink.stdio(), Stdio::null())
+                (sink.stdio(label), Stdio::null())
             } else {
-                (Stdio::null(), sink.stdio())
+                (Stdio::null(), sink.stdio(label))
             };
             let status = started
                 .stdout(out)
