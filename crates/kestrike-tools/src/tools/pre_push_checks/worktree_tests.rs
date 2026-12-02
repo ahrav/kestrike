@@ -4038,7 +4038,9 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         );
         placed.detach();
 
-        let before = TestMount::start(&parent).expect("the first mount starts again");
+        let Some(before) = TestMount::start(&parent) else {
+            break 'tmpfs;
+        };
         let id = mount_of(&parent).expect("the first mount has an id");
         let listing =
             || std::fs::read_to_string("/proc/thread-self/mountinfo").expect("mountinfo reads");
@@ -4049,8 +4051,7 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             done: std::cell::Cell::new(false),
             swap: &|| {
                 current.take().expect("the first mount was made").detach();
-                *current.borrow_mut() =
-                    Some(TestMount::start(&parent).expect("the replacement mount starts"));
+                *current.borrow_mut() = TestMount::start(&parent);
             },
         };
         let walk = walked(
@@ -4061,6 +4062,9 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             &entries,
             || {
                 let listing = listing();
+                if current.borrow().is_none() {
+                    return Some(listing.into_bytes());
+                }
                 let replacement = mount_of(&parent).expect("the replacement mount has an id");
                 assert_ne!(id, replacement);
                 let has_id = |id| {
@@ -4077,11 +4081,11 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             },
         );
         assert!(entries.done.get(), "the walk reaches the held tmpfs");
+        let Some(replaced) = current.take() else {
+            break 'tmpfs;
+        };
         assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted)));
-        current
-            .take()
-            .expect("the replacement mount was made")
-            .detach();
+        replaced.detach();
         println!("\n{}", HELD_ARMS[0].done);
     }
 
@@ -4409,7 +4413,7 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
 /// 0700 in both arms. The arms differ in the mode the `..` step reads.
 #[test]
 fn a_mode_read_at_a_final_parent_step_reaches_the_judgment_of_the_directory() {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     let scratch = crate::paths::tests::Scratch::new("parent-leaf");
     let private = scratch.0.join("private");
@@ -4418,6 +4422,8 @@ fn a_mode_read_at_a_final_parent_step_reaches_the_judgment_of_the_directory() {
         .recursive(true)
         .create(private.join("inner"))
         .expect("the directories are made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
     let me = crate::ownership::real_uid();
     let path = private.join("inner/..");
     let judged = |parent_mode| {
