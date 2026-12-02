@@ -11,7 +11,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::iter::Peekable;
 use std::ops::Range;
 
 #[cfg(doc)]
@@ -53,53 +52,27 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
 }
 
 /// `complete` yields the byte range of each complete line of `text`, in order and without its break:
-/// the text up to and with its last line feed, split at each line break that [`Text::splitlines`]
-/// takes, treating CR LF as one break. An empty line yields an empty range, and a text with no line
-/// feed yields nothing.
+/// the lines of [`Text::line_ranges`] whose break stands in the text up to and with its last line
+/// feed. An empty line yields an empty range, and a text with no line feed yields nothing.
 fn complete(text: &Text) -> impl Iterator<Item = Range<usize>> + '_ {
     let last = text.as_bytes().iter().rposition(|&byte| byte == b'\n');
     let end = last.map_or(0, |at| at + 1);
-    let mut codes = text
-        .spans()
-        .take_while(move |&(at, ..)| at < end)
-        .peekable();
-    let mut start = 0;
-    std::iter::from_fn(move || {
-        let (at, mut next, code) = codes.find(|&(.., code)| is_line_break(code))?;
-        if code == 0xd
-            && let Some((_, behind, _)) = codes.next_if(|&(.., code)| code == 0xa)
-        {
-            next = behind;
-        }
-        let line = start..at;
-        start = next;
-        Some(line)
-    })
+    text.line_ranges().take_while(move |line| line.end < end)
 }
 
-fn append(
-    copy: &mut Text,
-    codes: &mut Peekable<impl Iterator<Item = (usize, usize, u32)>>,
-    range: &Range<usize>,
-) {
-    while let Some((at, _, code)) = codes.next_if(|&(at, ..)| at < range.end) {
-        if at >= range.start {
-            copy.push_code_point(code)
-                .expect("the code points of a text are each at most U+10FFFF");
-        }
-    }
+/// `filled` returns the bytes `range` of `text` as a text that keeps `space`, an empty buffer, as its
+/// own. A buffer with capacity of at least `range.len()` needs no further allocation for the copy.
+fn filled(space: Vec<u8>, text: &Text, range: Range<usize>) -> Text {
+    let mut copy = Text::from(String::from_utf8(space).expect("an empty buffer is UTF-8"));
+    copy.push_range(text, range);
+    copy
 }
 
 /// `complete_lines` splits `text` up to and with its last line feed at each line break that
 /// [`Text::splitlines`] takes, treating CR LF as one break. A text with no line feed has no line.
 pub fn complete_lines(text: &Text) -> Vec<Text> {
-    let mut codes = text.spans().peekable();
     complete(text)
-        .map(|line| {
-            let mut copy = Text::new();
-            append(&mut copy, &mut codes, &line);
-            copy
-        })
+        .map(|line| filled(Vec::with_capacity(line.len()), text, line))
         .collect()
 }
 
@@ -112,14 +85,7 @@ pub fn complete_lines(text: &Text) -> Vec<Text> {
 fn copied(text: &Text, range: &Range<usize>, what: &str) -> Result<Text, Refusal> {
     let mut space = Vec::new();
     room(&mut space, range.len(), what)?;
-    // The text takes the reserved buffer as its own, and the code points fill exactly its capacity.
-    let mut copy = Text::from(String::from_utf8(space).expect("an empty buffer is UTF-8"));
-    match std::str::from_utf8(&text.as_bytes()[range.clone()]) {
-        Ok(valid) => copy.push_str(valid),
-        // The range holds a lone surrogate, which a text keeps in three bytes that are no UTF-8.
-        Err(_) => append(&mut copy, &mut text.spans().peekable(), range),
-    }
-    Ok(copy)
+    Ok(filled(space, text, range.clone()))
 }
 
 fn prefix(name: &str) -> Text {
@@ -154,22 +120,23 @@ fn observed(
     entry: &Object,
     stderr: &Text,
     name: &str,
-    raw: Seen,
-    printed: &Seen,
+    on_stderr: &Seen,
+    on_stdout: &Seen,
 ) -> Result<Line, Refusal> {
-    let count = raw.count;
-    let (Some((position, behind)), 1) = (raw.first, count) else {
+    let count = on_stderr.count;
+    let (Some((position, behind)), 1) = (&on_stderr.first, count) else {
         return Err(Refusal::refused(Text::from(format!(
             "the raw stderr artifact holds {count} {name} lines, not one"
         ))));
     };
-    if printed.count > 0 {
+    if on_stdout.count > 0 {
         return Err(Refusal::refused(Text::from(format!(
             "the raw stdout artifact holds a {name} line"
         ))));
     }
     let what = format!("the detail bytes of the raw stderr artifact's {name} line");
-    let detail = copied(stderr, &behind, &what)?;
+    let detail = copied(stderr, behind, &what)?;
+    let position = *position;
     let events: &[Value] = match entry.get("observed") {
         Some(Value::Array(events)) => events,
         // Iterating a text or an object yields texts, none of which is an event object.
@@ -201,7 +168,9 @@ fn observed(
 /// `lines` returns the line of each name of [`WITNESS`] and then of `injection`'s label, from the
 /// [complete lines](complete_lines) of `stdout` and `stderr` and the receipt's case `entry`. A line's
 /// position is its index among the complete lines of `stderr`. An `entry` without `observed` holds no
-/// event.
+/// event. `lines` walks each stream once and keeps a count and one byte range for each name, so the
+/// storage of that walk stays the same whatever the count of lines or of matches; it copies the text
+/// behind the prefix of each name's one line of `stderr` once that name's stream checks pass.
 ///
 /// # Errors
 ///
@@ -220,14 +189,13 @@ pub fn lines(
     let [retained, residual, persisted] = WITNESS;
     let names = [retained, residual, persisted, injection.label()];
     let prefixes = names.map(prefix);
-    let (raw, printed) = (scan(stderr, &prefixes), scan(stdout, &prefixes));
-    let line = |at: usize, raw: Seen| observed(entry, stderr, names[at], raw, &printed[at]);
-    let [first, second, third, fourth] = raw;
+    let (on_stderr, on_stdout) = (scan(stderr, &prefixes), scan(stdout, &prefixes));
+    let line = |at: usize| observed(entry, stderr, names[at], &on_stderr[at], &on_stdout[at]);
     Ok(Lines {
-        retained: line(0, first)?,
-        residual: line(1, second)?,
-        persisted: line(2, third)?,
-        injection: line(3, fourth)?,
+        retained: line(0)?,
+        residual: line(1)?,
+        persisted: line(2)?,
+        injection: line(3)?,
     })
 }
 

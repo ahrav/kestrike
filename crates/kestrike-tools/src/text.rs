@@ -19,6 +19,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -204,6 +205,21 @@ impl Text {
         self.0.extend_from_slice(&text.0);
     }
 
+    /// `push_range` appends the bytes `range` of `text`, which holds whole code points.
+    ///
+    /// # Panics
+    ///
+    /// `push_range` panics in every build if `range` starts or ends inside a code point of `text` or
+    /// reaches past its end. Each code point starts with an ASCII byte or a multibyte leading byte.
+    pub(crate) fn push_range(&mut self, text: &Text, range: Range<usize>) {
+        let between = |at: usize| text.0.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
+        assert!(
+            between(range.start) && between(range.end),
+            "the range starts and ends between two code points"
+        );
+        self.0.extend_from_slice(&text.0[range]);
+    }
+
     /// `from_os` decodes as Python's `os.fsdecode` does under a UTF-8 locale with `surrogateescape`: each
     /// valid UTF-8 sequence becomes its scalar value and each other byte the surrogate U+DC00 plus the byte.
     pub fn from_os(bytes: &OsStr) -> Self {
@@ -276,7 +292,7 @@ impl Text {
     }
 
     /// `spans` yields each code point with its start and end byte offsets.
-    pub(crate) fn spans(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
+    fn spans(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
         let mut at = 0;
         std::iter::from_fn(move || {
             let rest = self.0.get(at..).filter(|rest| !rest.is_empty())?;
@@ -336,22 +352,32 @@ impl Text {
     /// `splitlines` follows Python's `str.splitlines()`: `\r\n` counts as one terminator, and
     /// `is_line_break` identifies the single-code-point terminators. Each line excludes its terminator.
     pub fn splitlines(&self) -> Vec<Self> {
-        let mut lines = Vec::new();
+        self.line_ranges()
+            .map(|line| self.slice(line.start, line.end))
+            .collect()
+    }
+
+    /// `line_ranges` yields the byte range of each line that [`Text::splitlines`] returns, in order.
+    pub(crate) fn line_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut codes = self.spans();
         let mut start = 0;
         let mut after_cr = false;
-        for (at, end, code) in self.spans() {
-            if after_cr && code == 0xa {
-                start = end;
-            } else if is_line_break(code) {
-                lines.push(self.slice(start, at));
-                start = end;
+        std::iter::from_fn(move || {
+            for (at, end, code) in codes.by_ref() {
+                let joined = after_cr && code == 0xa;
+                after_cr = code == 0xd;
+                if joined {
+                    start = end;
+                } else if is_line_break(code) {
+                    let line = start..at;
+                    start = end;
+                    return Some(line);
+                }
             }
-            after_cr = code == 0xd;
-        }
-        if start < self.0.len() {
-            lines.push(self.slice(start, self.0.len()));
-        }
-        lines
+            let last = start..self.0.len();
+            start = self.0.len();
+            (!last.is_empty()).then_some(last)
+        })
     }
 
     /// `join` writes `items` in order with `separator` between each two.

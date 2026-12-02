@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use super::{Repeat, admit, carried, complete, complete_lines, copied, lines, parse, stem};
+use super::{Repeat, admit, carried, complete, complete_lines, copied, lines, named, parse, stem};
 use crate::hardware_lane::artifact_name;
 use crate::heap::asked;
 use crate::hit_gate::run_support::parsed;
@@ -1363,7 +1363,8 @@ fn split(text: &Text) -> Vec<Text> {
 }
 
 /// The alphabet covers all four encoded widths, including a lone surrogate, so a range that started
-/// or ended inside a code point would differ from its line.
+/// or ended inside a code point would differ from its line. It holds every line break, so each ordered
+/// pair of breaks stands side by side in some text.
 #[test]
 fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_break() {
     let breaks: Vec<u32> = (0..=0x10_ffff)
@@ -1373,28 +1374,40 @@ fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_bre
         breaks,
         [0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029]
     );
+    let mut alphabet = vec![u32::from(b'a'), 0xe9, 0xd800, 0x1_f600];
+    alphabet.extend(&breaks);
     let mut lined = 0;
-    for code in breaks {
-        let alphabet = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, 0xa, 0xd, code];
-        for length in 0..=4 {
-            for number in 0..alphabet.len().pow(length) {
-                let codes = (0..length)
-                    .map(|place| alphabet[number / alphabet.len().pow(place) % alphabet.len()]);
-                let text = Text::from_code_points(codes).expect("each code point is in range");
-                let found = complete_lines(&text);
-                assert_eq!(found, split(&text), "{text:?}");
-                let ranges: Vec<&[u8]> =
-                    complete(&text).map(|line| &text.as_bytes()[line]).collect();
-                let bytes: Vec<&[u8]> = found.iter().map(Text::as_bytes).collect();
-                assert_eq!(ranges, bytes, "{text:?}");
-                lined += usize::from(found.len() > 1);
-            }
+    for length in 0..=4 {
+        for number in 0..alphabet.len().pow(length) {
+            let codes = (0..length)
+                .map(|place| alphabet[number / alphabet.len().pow(place) % alphabet.len()]);
+            let text = Text::from_code_points(codes).expect("each code point is in range");
+            let found = complete_lines(&text);
+            assert_eq!(found, split(&text), "{text:?}");
+            let ranges: Vec<&[u8]> = complete(&text).map(|line| &text.as_bytes()[line]).collect();
+            let bytes: Vec<&[u8]> = found.iter().map(Text::as_bytes).collect();
+            assert_eq!(ranges, bytes, "{text:?}");
+            lined += usize::from(found.len() > 1);
         }
     }
     assert!(lined > 5_000, "{lined} texts hold two lines or more");
+    let ranges = |codes: &[u32]| {
+        let text = Text::from_code_points(codes.iter().copied()).expect("code points in range");
+        complete(&text).collect::<Vec<_>>()
+    };
+    // U+0085 takes two bytes and U+2028 three; the empty line between them starts behind the first.
+    assert_eq!(
+        ranges(&[0x61, 0x85, 0x2028, 0x62, 0xd, 0xa, 0xd, 0x63, 0xa]),
+        [0..1, 3..3, 6..7, 9..9, 10..11]
+    );
+    assert_eq!(
+        ranges(&[0x61, 0x2028, 0x85, 0x62, 0xa, 0x63]),
+        [0..1, 4..4, 6..7]
+    );
 }
 
-/// The byte total detects allocation requests that exceed the range's byte length in aggregate.
+/// The byte total detects allocation requests that exceed the range's byte length in aggregate. The
+/// last range is longer than any allocation, so the allocator itself refuses its reservation.
 #[test]
 fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let codes = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, u32::from(b'b')];
@@ -1412,6 +1425,19 @@ fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
         assert_eq!(copy.expect("the reservation is granted"), held, "{range:?}");
         assert_eq!(bytes, range.len(), "{range:?}");
     }
+    let refusal = copied(&text, &(0..usize::MAX), "the bytes").expect_err("no such allocation");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
+}
+
+#[test]
+fn six_more_bytes_of_a_line_ask_for_six_more_bytes_of_complete_lines() {
+    let (short, long) = (Text::from("abc\n"), Text::from("abcdefghi\n"));
+    let (lines, few) = asked(|| complete_lines(&short));
+    assert_eq!(lines, [Text::from("abc")]);
+    let (lines, many) = asked(|| complete_lines(&long));
+    assert_eq!(lines, [Text::from("abcdefghi")]);
+    assert_eq!(few + 6, many);
 }
 
 fn lines_input(name: &str) -> (Object, Text, Text) {
@@ -1530,14 +1556,8 @@ fn empty_lines_ahead_of_the_observed_lines_move_each_position_and_ask_for_no_byt
     const BLANK: usize = 100_000;
     let (near, few) = padded(0);
     let (far, many) = padded(BLANK);
-    let each = |found: &Lines| {
-        [
-            found.retained.clone(),
-            found.residual.clone(),
-            found.persisted.clone(),
-            found.injection.clone(),
-        ]
-    };
+    let each =
+        |found: &Lines| named(found, Injection::ControllerDisable).map(|(_, line)| line.clone());
     let positions = |found: &Lines| each(found).map(|line| line.position);
     assert_eq!(positions(&near), [2, 3, 1, 0]);
     assert_eq!(positions(&far), positions(&near).map(|at| at + BLANK));
@@ -1546,6 +1566,96 @@ fn empty_lines_ahead_of_the_observed_lines_move_each_position_and_ask_for_no_byt
         each(&far).map(|line| line.detail)
     );
     assert_eq!(few, many, "the bytes `lines` asks of the allocator");
+}
+
+fn measured(entry: &Object, stdout: &Text, stderr: &Text) -> (Result<Lines, String>, usize) {
+    let (found, bytes) = asked(|| lines(entry, stdout, stderr, Injection::ControllerDisable));
+    (found.map_err(|refusal| refusal.to_string()), bytes)
+}
+
+/// Each arm changes the count of lines or of matches in one stream and holds the other stream and the
+/// matched details, so storage that grew with either count would change the bytes asked.
+#[test]
+fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_stream() {
+    const NOISE: usize = 10_000;
+    let (entry, stdout, stderr) = lines_input("lines/the lines of a repeat");
+    let with = |lead: &str, text: &Text, tail: &str| {
+        Text::from(format!("{lead}{}{tail}", text.to_str().expect("UTF-8")))
+    };
+    let (found, bytes) = measured(&entry, &stdout, &stderr);
+    let found = found.expect("the lines are read");
+    let noise = "noise of a test\r\n".repeat(NOISE);
+    assert_eq!(
+        measured(&entry, &with(&noise, &stdout, ""), &stderr),
+        (Ok(found.clone()), bytes)
+    );
+    let mut moved = found;
+    for line in [
+        &mut moved.retained,
+        &mut moved.residual,
+        &mut moved.persisted,
+        &mut moved.injection,
+    ] {
+        line.position += NOISE;
+    }
+    assert_eq!(
+        measured(&entry, &stdout, &with(&noise, &stderr, "")),
+        (Ok(moved), bytes)
+    );
+    let again = "observe: retained x\n";
+    let twice = |count: usize| measured(&entry, &stdout, &with("", &stderr, &again.repeat(count)));
+    let held = |count: usize| {
+        Err(format!(
+            "the raw stderr artifact holds {count} retained lines, not one"
+        ))
+    };
+    let (few, few_bytes) = twice(9);
+    assert_eq!(few, held(10));
+    assert_eq!(twice(89), (held(90), few_bytes));
+    let printed =
+        |count: usize| measured(&entry, &with("", &stdout, &again.repeat(count)), &stderr);
+    let on_stdout = Err("the raw stdout artifact holds a retained line".to_owned());
+    let (one, one_bytes) = printed(1);
+    assert_eq!(one, on_stdout);
+    assert_eq!(printed(NOISE), (on_stdout, one_bytes));
+    assert!(
+        few_bytes < 1024 && one_bytes < 1024,
+        "{few_bytes} and {one_bytes} bytes asked for a refusal"
+    );
+}
+
+/// For a 1 MiB detail, the test allows fewer than 4096 extra bytes, ruling out a second full copy.
+#[test]
+fn lines_asks_for_one_copy_of_a_long_detail() {
+    const LONG: usize = 1 << 20;
+    let long = "x".repeat(LONG);
+    let details = [
+        ("controller-reset", "c"),
+        ("persisted", "p"),
+        ("retained", long.as_str()),
+        ("residual", "r"),
+    ];
+    let events = details
+        .iter()
+        .map(|(name, detail)| object([("name", string(name)), ("detail", string(detail))]))
+        .collect();
+    let Value::Object(entry) = object([("observed", Value::Array(events))]) else {
+        unreachable!("object builds an object");
+    };
+    let stderr: String = details
+        .iter()
+        .map(|(name, detail)| format!("observe: {name} {detail}\n"))
+        .collect();
+    let (found, bytes) = measured(&entry, &Text::from("\n"), &Text::from(stderr));
+    let found = found.expect("the lines are read");
+    assert_eq!(
+        (found.retained.position, found.retained.detail),
+        (2, Text::from(long))
+    );
+    assert!(
+        (LONG..LONG + 4096).contains(&bytes),
+        "{bytes} bytes asked for a detail of {LONG}"
+    );
 }
 
 /// The residual line's detail is longer than 1 MiB, so a copy of that line would ask for more than

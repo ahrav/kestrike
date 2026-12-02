@@ -2223,9 +2223,9 @@ fn judge_hands_each_run_the_manifest_digest_and_writes_the_given_digests() {
     assert_eq!(*at(&receipt, "judge_sha256"), Value::String(judge_sha256));
 }
 
-/// `judged_granting` judges CR-1 over `runs`. The lane's call comes ahead of every reservation of its
-/// repeat's admission, so the lane sets `GRANTS` before calling `stand_in`: `grants` for the first
-/// repeat and `None` for each later one.
+/// `judged_granting` judges CR-1 over `runs`. The lane's call comes ahead of every call of `room` in
+/// its repeat's admission, so the lane sets `GRANTS` before calling `stand_in`: `grants` for the first
+/// repeat and `None`, which refuses no call of `room`, for each later one.
 fn judged_granting(runs: &[Value], grants: Option<usize>) -> Value {
     let calls = std::cell::Cell::new(0_usize);
     let lane = |platforms: &Value,
@@ -2252,15 +2252,16 @@ fn judged_granting(runs: &[Value], grants: Option<usize>) -> Value {
 }
 
 /// The first repeat's raw standard error holds 100,000 short and empty lines ahead of its four lines.
-/// Its admission makes three reservations ahead of the four details, so three to six grants reject
-/// one detail each, and seven grants admit the repeat as the control does.
+/// Its admission calls `room` for the two decoded artifacts and their joined text ahead of the four
+/// details, so three to six grants reject one detail each, and seven grants admit the repeat as the
+/// control does.
 #[test]
 fn a_rejected_reservation_of_a_lines_detail_makes_its_repeat_missing_and_the_next_is_admitted() {
     let mut c = Campaigns::new("a-rejected-detail");
     let id = format!("{}-CR-1-r1", campaign("CR-1"));
-    let printed: String = ["controller-reset", "persisted", "retained", "residual"]
+    let printed: String = observed_lines(1)
         .iter()
-        .map(|name| format!("observe: {name} {}\n", base(name).replace("{run}", &id)))
+        .map(|line| format!("{line}\n"))
         .collect();
     let mut long = Run::new("CR-1");
     long.raw = Some("\nx\n".repeat(50_000) + &printed);
