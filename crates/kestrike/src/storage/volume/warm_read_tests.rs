@@ -2609,31 +2609,40 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         bytes[..root_area() as usize].fill(0);
         bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
     };
-    let elsewhere = |bytes: &mut Vec<u8>| {
-        use super::super::super::recovery::FormatId;
+    let rooted = |bytes: &mut Vec<u8>, format| {
         use super::super::super::volume_fixture::root_of_unit;
         bytes[..root_area() as usize].fill(0);
-        let root = root_of_unit(8192, FormatId([0x5a; 16]), 3, Slot::B);
+        let root = root_of_unit(8192, format, 3, Slot::B);
         bytes[8192..16_384].copy_from_slice(&root);
     };
+    let elsewhere = |bytes: &mut Vec<u8>| {
+        rooted(bytes, super::super::super::recovery::FormatId([0x5a; 16]));
+    };
+    let own_elsewhere = |bytes: &mut Vec<u8>| rooted(bytes, own);
     let version = u16::from_le_bytes([clean[8] ^ 0x01, clean[9]]);
     let blocks = |count: u64| -> Vec<(u64, u32)> { (0..count).map(|n| (n * 4096, 4096)).collect() };
     for (case, plant, ended, reads) in [
         (
             "blank",
-            zeroed as fn(&mut Vec<u8>),
+            &zeroed as &dyn Fn(&mut Vec<u8>),
             MetadataOutcome::BlankDevice,
             blocks(8),
         ),
         (
             "a root at another layout's position",
-            elsewhere,
+            &elsewhere,
             MetadataOutcome::OtherDevice,
             blocks(4),
         ),
         (
+            "the label's own root at another layout's position",
+            &own_elsewhere,
+            MetadataOutcome::FormatMismatch,
+            blocks(4),
+        ),
+        (
             "damaged version",
-            damaged,
+            &damaged,
             MetadataOutcome::Unsupported {
                 slot: Slot::A,
                 version,
@@ -2642,7 +2651,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         ),
         (
             "another version",
-            previous,
+            &previous,
             MetadataOutcome::ForeignFormat {
                 slot: Slot::A,
                 version: 0x8003,

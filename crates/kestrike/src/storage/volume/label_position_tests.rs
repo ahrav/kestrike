@@ -301,6 +301,8 @@ fn a_close_during_the_read_of_another_position_ends_the_open_with_no_write() {
         tick(&mut volume, &control);
     }
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+    assert_eq!(volume.report().metadata_failed, 1);
+    assert_eq!(read_starts(&control), [0, 4096, 8192]);
     assert!(storage.is_closed(), "a stopped scan closes admission");
     assert_eq!(volume.format(), Err(MetadataOutcome::Bootstrapping));
     assert!(writes(&control).is_empty());
@@ -409,6 +411,25 @@ fn under_the_shared_label_the_open_issues_the_two_nominal_reads_and_formats_over
                     writes: vec![0, block],
                 },
                 "unit {unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_own_roots_beside_another_position_s_root_are_refused_ahead_of_their_reset() {
+    for (format, ended) in [
+        (OTHER, MetadataOutcome::OtherDevice),
+        (FORMAT, MetadataOutcome::FormatMismatch),
+    ] {
+        for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+            let store = own_roots(4096);
+            let root = atomic_root(16_384, format, Slot::B);
+            store.borrow_mut()[16_384..32_768].copy_from_slice(&root);
+            assert_eq!(
+                unchanged(&store, || open(&store, 4096, label, None)),
+                refused(ended, &every_block(4096)),
+                "{label:?}"
             );
         }
     }

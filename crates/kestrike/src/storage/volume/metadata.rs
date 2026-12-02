@@ -613,13 +613,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe(slot)
         };
         let generation = written.map_or(0, |(_, session)| session);
-        let block = match metadata.phase {
+        let at = match metadata.phase {
             Phase::Scan { block, .. } if metadata.area.block_write() == BlockWrite::Atomic => block,
             _ => slot.block(),
         };
         let command = match piece {
             Some((block, range)) => Command::unit(target, block, range, buffer),
-            None => Command::staged(&metadata.area, target, (block, generation), buffer),
+            None => Command::staged(&metadata.area, target, (at, generation), buffer),
         };
         metadata.stage(ROOT, command);
     }
@@ -848,15 +848,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let last = usize::try_from(after).unwrap_or(usize::MAX);
         let to = last.saturating_add(1).saturating_mul(unit).min(read.len());
-        let from = match after == Slot::B.block() {
-            true => 0,
-            false => last.saturating_mul(unit),
-        };
         let own = match self.authority.label {
             Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
             Labeled::Shared | Labeled::Unlabeled => None,
         };
-        match elsewhere(self.crc, &self.metadata.area, &read[..to], from)? {
+        match elsewhere(self.crc, &self.metadata.area, &read[..to])? {
             Ok(format) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
             Ok(_) => Some(MetadataOutcome::OtherDevice),
             Err(whole) => Some(beside(&pair.0, &pair.1, whole)),
@@ -870,16 +866,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         else {
             unreachable!("a candidate's probe follows the scan's start")
         };
-        if self.metadata.area.block_write() == BlockWrite::Atomic && candidate.is_none() {
-            return self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B });
+        let atomic = self.metadata.area.block_write() == BlockWrite::Atomic;
+        match (atomic, candidate) {
+            (true, None) => self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+            (false, Some(Err(whole))) if whole != Undecodable::Invalid => {
+                self.end(beside(&pair.0, &pair.1, whole));
+            }
+            _ => self.scan(pair, block, warm),
         }
-        if let Some(Err(whole)) = candidate
-            && whole != Undecodable::Invalid
-            && self.metadata.area.block_write() == BlockWrite::Sealed
-        {
-            return self.end(beside(&pair.0, &pair.1, whole));
-        }
-        self.scan(pair, block, warm);
     }
 
     /// A valid wider slot A result and a recorded `wide_a` block place slot B's probe at the corresponding layout offset. Otherwise, `warm_gate_under` uses the wider A result, the nominal B result, and the authority label to gate the scan.

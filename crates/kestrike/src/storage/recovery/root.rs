@@ -273,29 +273,26 @@ pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item =
     longer.chain(older)
 }
 
-/// Checks alternate-layout root slots with end offsets in `(from, read.len()]`; `read` must start at root-area offset
-/// zero. Returns the first result of [`block::verified`] other than `Invalid`.
+/// Checks alternate-layout root slots that end inside `read`.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
     read: &[u8],
-    from: usize,
 ) -> Option<Result<FormatId, Undecodable>> {
-    let unit = super::layout::UNIT_BYTES;
-    let own = (area.layout().unit, area.block_write() == BlockWrite::Sealed);
-    let atomic = (1..=MAX_ROOT_UNIT / unit).map(|n| (n * unit, false));
+    let unit = super::layout::UNIT_BYTES as usize;
+    let own = (
+        area.layout().unit as usize,
+        area.block_write() == BlockWrite::Sealed,
+    );
+    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, false));
     std::iter::once((unit, true))
         .chain(atomic)
-        .filter_map(|(len, sealed)| Some((u32::try_from(len).ok()?, sealed)))
         .filter(|&layout| layout != own)
-        .flat_map(|(len, sealed)| [Slot::A, Slot::B].map(|slot| (slot, len as usize, sealed)))
+        .flat_map(|(len, sealed)| [Slot::A, Slot::B].map(|slot| (slot, len, sealed)))
         .find_map(|(slot, len, sealed)| {
             let at = slot.block() as usize * len;
-            let end = at + len;
-            if end <= from || end > read.len() {
-                return None;
-            }
-            match block::verified(crc, &read[at..end], sealed, slot.block()) {
+            let block = read.get(at..at + len)?;
+            match block::verified(crc, block, sealed, slot.block()) {
                 Err(Undecodable::Invalid) => None,
                 found => Some(found),
             }
