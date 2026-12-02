@@ -64,6 +64,8 @@ pub mod serving;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod serving_kani;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod single_reach;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod standbys;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod symbolic_kani;
@@ -96,6 +98,8 @@ mod flip_for_tests;
 mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_no_observation_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod poll_own_ended_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

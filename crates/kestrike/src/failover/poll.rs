@@ -524,12 +524,15 @@ fn owner_events(holder: &Holder, volume: &VolumeRecord, peers: &[Peer]) -> bool 
             })
 }
 
-fn recorded(
+/// ENDED-GRANTS-NOTHING for the holder's own attach, judged from `volume`'s entries and pairs alone, whatever state
+/// the record shows. True when [`VolumeRecord::ended`] holds for the holder's host. `own` is the own pair with the
+/// number of the attach entry the admission's volume record enrolled it for; with it, also true when the record pins
+/// that pair to one entry while the host's live attach is another, or when the host [`left`] the numbered entry.
+pub(crate) fn own_ended(
     holder: &Holder,
     volume: &VolumeRecord,
-    owner_peers: Option<&[Peer]>,
     own: Option<(Pair, Option<u32>)>,
-) -> Option<Contradiction> {
+) -> bool {
     let superseded = || {
         let Some((own, admitted)) = own else {
             return false;
@@ -539,8 +542,17 @@ fn recorded(
             .is_some_and(|recorded| live.is_some_and(|live| live != recorded));
         pinned_behind || admitted.is_some_and(|attach| left(holder, volume, attach, live))
     };
+    volume.ended(holder.host) || superseded()
+}
+
+fn recorded(
+    holder: &Holder,
+    volume: &VolumeRecord,
+    owner_peers: Option<&[Peer]>,
+    own: Option<(Pair, Option<u32>)>,
+) -> Option<Contradiction> {
     let attached = match owner_peers {
-        Some(_) if volume.ended(holder.host) || superseded() => {
+        Some(_) if own_ended(holder, volume, own) => {
             return Some(Contradiction::Ended);
         }
         Some(peers) => owner_events(holder, volume, peers),
