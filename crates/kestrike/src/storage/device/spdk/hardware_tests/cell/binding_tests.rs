@@ -235,8 +235,11 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
         source[from..from + end].to_owned()
     };
     let (head, start) = ("attach_without_authority", "attach_qualification");
-    let built = attach_of(include_str!("binding.rs"));
-    assert!(built == forward(head) || built == forward(start), "{built}");
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => forward(start),
+        false => forward(head),
+    };
+    assert_eq!(attach_of(include_str!("binding.rs")), expected);
     assert_eq!(attach_of(include_str!("binding_start.rs")), forward(start));
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
         assert_eq!(source.matches("fn attach<").count(), 1);
@@ -256,8 +259,11 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         let to = source[from..].find(end).unwrap() + end.len();
         &source[from..from + to]
     };
-    let built = forward_of(include_str!("binding.rs"));
-    assert!(built == stated || built == absent, "{built}");
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => absent,
+        false => stated,
+    };
+    assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
         assert_eq!(source.matches("macro_rules!").count(), 1);
