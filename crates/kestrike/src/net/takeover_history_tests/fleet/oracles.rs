@@ -1607,8 +1607,10 @@ enum Held {
 /// acknowledged (`DutyLog::acknowledged`) number the report's shards, and each shard is one the hosts booted
 /// (`HostLog::boot`) whose acknowledged INVALIDATEs hold the workload's object (`ShardReport::invalidated`,
 /// `fleet::BOOT_INVALIDATE`). [`Held::Booted`] holds that and one booted row ([`DegradedLog::booted`]) for each
-/// zone of the shape, each a zone the loops' log holds booted (`ReconLog::booted`) and logged by a tick of that
-/// zone's loops ([`of_loop`]) in its round (`DegradedLog::ticks`). [`Held::Reserved`] holds from the first tick of
+/// zone of the shape, each a zone the loops' log holds booted (`ReconLog::booted`) and logged by an actuated tick
+/// of that zone's loops ([`of_loop`]) in its round (`DegradedLog::ticks`): a loop logs its zone booted inside an
+/// actuation, and [`unplanned`] fails a tick that did not actuate only where it holds a step. [`Held::Reserved`]
+/// holds from the first tick of
 /// a zone's loop, in run order, whose plan reserved a replacement, which is also the run's first tick whose requests
 /// hold a write of its zone's census: the replacement's reservation is the loops' first census write.
 /// [`Held::AttachRecorded`] holds from the first tick of the stuck cell's zone loop whose plan holds the recorded
@@ -1662,7 +1664,8 @@ fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
                 return None;
             };
             let mut ticks = degraded.ticks.iter();
-            let ticked = ticks.any(|tick| of_loop(shape, tick, zone) && tick.round == round);
+            let ticked = ticks
+                .any(|tick| of_loop(shape, tick, zone) && tick.actuated && tick.round == round);
             (report.recon.booted.contains(&zone) && ticked).then_some(())?;
             from = from.max(round.checked_add(1)?);
         }
@@ -1693,14 +1696,20 @@ fn planned_write(
 /// The counts of `pattern` the hosts' rows give for the firing at `index` of the script's log in round `fired`:
 /// those the hosts logged before that firing, and those they logged in rounds before `fired`. A row logged before
 /// the firing ([`Attempt::firings`] at or below `index`) is logged at or before `fired`, and one logged after it at
-/// or after `fired`. The rows of [`Pattern::TakeOver`] are the takeovers that returned a session, each on a host
+/// or after `fired`. The rows of [`Pattern::TakeOver`] are the takeovers that returned a tenure, each on a host
 /// its agent addressed a nomination witness for its shard at or before the takeover's round
-/// (`HostLog::addressed_witnesses`), and each the one returned takeover the hosts logged for the run of a takeover
-/// of its shard on its host that began in the takeover's round and ended with a tenure
-/// (`RestartLog::incarnations`); those of [`Pattern::Nominated`] are the
+/// (`HostLog::addressed_witnesses`), and each the one returned takeover the hosts logged for the one run of a
+/// takeover of its shard on its host that began in the takeover's round and acquired a tenure
+/// (`RestartLog::incarnations`): the fleet logs the row as the takeover returns its tenure, ahead of the bring-up
+/// that ends the run with a session or with none, so the run ended served or unopened. A run that ended with its
+/// tenure dropped, which the fleet logs for a restart alone, holds a tenure too and is read as those two are.
+/// Every such run has a returned takeover of its round, shard and host among them in turn, so the rows and those
+/// runs stand one to one: a log that leaves the row of a takeover that acquired a tenure out is unbound, and so
+/// is one that holds two such runs at one round, shard and host, which one row would answer for. A run that
+/// restarted, or a takeover that acquired no tenure, takes no row. Those of [`Pattern::Nominated`] are the
 /// nominations the agents published
-/// (`HostLog::published`), whose rows sum to the hosts' count (`HostLog::nominations`). `None` when a row is
-/// unbound.
+/// (`HostLog::published`), whose rows sum to the hosts' count (`HostLog::nominations`). `None` when a row or a run
+/// is unbound.
 ///
 /// [`Attempt::firings`]: super::hosts::Attempt::firings
 /// [`Pattern::TakeOver`]: super::faults::Pattern::TakeOver
@@ -1715,6 +1724,16 @@ fn counted_at(
     let rows: Vec<(u64, usize, u32)> = match pattern {
         Pattern::TakeOver => {
             let returned = (hosts.takeovers.iter()).filter(|attempt| attempt.refused.is_none());
+            // A takeover's run that acquired a tenure: the row is logged at the takeover's return, ahead of the
+            // bring-up that ends the run served or unopened. A dropped tenure is the third ending that holds one.
+            let acquired = |run: &super::restarting::Incarnation| {
+                use super::restarting::Ending;
+                let ended = matches!(
+                    run.ending,
+                    Ending::Tenure { .. } | Ending::Unopened | Ending::Discarded
+                );
+                run.takeover && ended
+            };
             let rows = returned.clone().map(|attempt| {
                 let mut witnesses = hosts.addressed_witnesses.iter();
                 let addressed = witnesses.any(|&(at, host, shard, _)| {
@@ -1724,14 +1743,22 @@ fn counted_at(
                 let logged =
                     |other: &&super::hosts::Attempt| (other.round, other.shard, other.host) == of;
                 let once = returned.clone().filter(logged).count() == 1;
-                let mut runs = report.degraded.restarts.incarnations.iter();
-                let ran = runs.any(|run| {
-                    let tenure = matches!(run.ending, super::restarting::Ending::Tenure { .. });
-                    run.takeover && tenure && (run.round, run.shard, run.host) == of
-                });
+                let runs = report.degraded.restarts.incarnations.iter();
+                let began = |run: &&super::restarting::Incarnation| {
+                    acquired(run) && (run.round, run.shard, run.host) == of
+                };
+                let ran = runs.filter(began).count() == 1;
                 (addressed && once && ran).then_some((attempt.round, attempt.firings, 1))
             });
-            rows.collect::<Option<_>>()?
+            let rows = rows.collect::<Option<_>>()?;
+            let mut runs = report.degraded.restarts.incarnations.iter();
+            let logged = runs.all(|run| {
+                let of = (run.round, run.shard, run.host);
+                let mut returned = returned.clone();
+                !acquired(run)
+                    || returned.any(|attempt| (attempt.round, attempt.shard, attempt.host) == of)
+            });
+            logged.then_some(rows)?
         }
         Pattern::Nominated => {
             let total =
