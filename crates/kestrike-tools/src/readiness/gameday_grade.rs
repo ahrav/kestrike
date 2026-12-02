@@ -54,12 +54,17 @@ fn hashable(value: &Value, what: &str) -> Result<(), Refusal> {
     }
 }
 
-/// A verdict that is no text has no row of [`VERDICT_GRADES`].
-fn verdict_grade(causal: bool, verdict: &Value) -> Option<&'static str> {
-    VERDICT_GRADES
+/// A verdict that is no text has no row of [`VERDICT_GRADES`]; an array or an object faults.
+fn verdict_grade(
+    causal: bool,
+    verdict: &Value,
+    what: &str,
+) -> Result<Option<&'static str>, Refusal> {
+    hashable(verdict, what)?;
+    Ok(VERDICT_GRADES
         .iter()
         .find(|(flag, word, _)| *flag == causal && is(verdict, word))
-        .map(|(_, _, grade)| *grade)
+        .map(|(_, _, grade)| *grade))
 }
 
 /// An id that is no text names no package of `confirms`; an array or an object faults.
@@ -152,13 +157,15 @@ fn summarized(
 ///
 /// # Errors
 ///
-/// The function returns a fault for a missing required field: `entry` requires `id` and `mode`,
-/// `package` requires `digest` and `blocked`, and `ev` requires `record`, `identity` and `input`.
-/// The function propagates faults from [`unusable`], [`bound`] and the confirming function. It also
-/// returns a fault for array or text evidence, a non-object record or inputs entry, an inputs entry
-/// without `catalog_sha256` or `package_sha256`, an array or an object as either `catalog_sha256`,
-/// `digest`, the entry's `id` or the verdict of rule 8, and a truthy `blocked` value that is no array
-/// or text.
+/// The function reads `entry.id` first and returns a fault where it is absent. It reads `entry.mode`,
+/// `package.digest`, `ev.record` and `ev.identity` once `ev` is an object [`unusable`] passes,
+/// `ev.input` once the record's mode and id match the entry's, and `package.blocked` only where the
+/// grade of rule 8 is neither `FAILED` nor `MISSING`, and returns a fault where the member read is
+/// absent. The function propagates faults from [`unusable`], [`bound`] and the confirming function.
+/// It also returns a fault for array or text evidence, a non-object record or inputs entry, an inputs
+/// entry without `catalog_sha256` or `package_sha256`, an array or an object as either
+/// `catalog_sha256`, `digest`, the entry's `id` or the verdict of rule 8, and a truthy `blocked` value
+/// that is no array or text.
 pub fn gameday_grade(
     item: &Text,
     entry: &Object,
@@ -242,8 +249,8 @@ pub fn gameday_grade(
     if let Some(clause) = clause {
         reason.push_text(&clause);
     }
-    hashable(&verdict, "the run record's verdict")?;
-    let grade = verdict_grade(causal, &verdict).unwrap_or("UNVERIFIED");
+    let grade =
+        verdict_grade(causal, &verdict, "the run record's verdict")?.unwrap_or("UNVERIFIED");
     if grade == "FAILED" || grade == "MISSING" {
         return Ok(graded(grade, reason, identity.clone()));
     }
@@ -363,8 +370,7 @@ pub fn confirmation(
         return Ok((None, None));
     }
     let verdict = member(judged, "verdict", "the rerun's record")?;
-    hashable(verdict, "the rerun's verdict")?;
-    let grade = match verdict_grade(true, verdict) {
+    let grade = match verdict_grade(true, verdict, "the rerun's verdict")? {
         Some("FAILED") => "FAILED",
         _ => "MISSING",
     };

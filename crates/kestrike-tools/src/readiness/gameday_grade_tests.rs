@@ -388,6 +388,17 @@ fn only_the_stated_differences_hold_a_library_outcome() {
         "confirmation: a rerun's missing true",
     ];
     assert_eq!(differing, stated);
+    for row in rows()
+        .iter()
+        .filter(|row| members(row).get("library").is_some())
+    {
+        assert_ne!(
+            field_of(row, "library"),
+            field_of(row, "expected"),
+            "{}",
+            name(row)
+        );
+    }
 }
 
 #[test]
