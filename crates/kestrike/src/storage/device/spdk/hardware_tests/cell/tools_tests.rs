@@ -570,7 +570,8 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
         assert_eq!(ended, Err(late));
         assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{left}");
     }
-    let ends: [(fn() -> io::Result<Output>, &str); 2] = [
+    type Read = fn() -> io::Result<Output>;
+    let ends: [(Read, &str); 2] = [
         (|| Ok(Output::Over), "printed more than 9 bytes"),
         (
             || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
