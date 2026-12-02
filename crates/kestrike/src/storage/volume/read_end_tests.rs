@@ -4,11 +4,14 @@
 //!
 //! Each test places one sealed one-extent record on the simulated device and reads it with `Volume::read_raw`
 //! under a locator of the record's unit count whose tail ends the read at a chosen sector. Two records are
-//! read, each under two tails that stop short of the record length its header's lengths derive and under its
-//! true tail. A short tail must finish `Done` with `Lengths` naming the header's two lengths, with no verified
-//! header, no `Chunk` before it, no payload byte and no device byte moved past the tail's sector. The true
-//! tail must give the record's chunks, then `Done` `Complete` under the verified header, with exactly the
-//! record's payload.
+//! read, each under tails that stop short of the record length its header's lengths derive and under its true
+//! tail. `LONG` is read under one short tail, the first sector of its last unit, set once from a length one
+//! byte into that unit and once from that sector's end: `ExtentLocator::ending_at` rounds both to the same
+//! tail, and the premise on the locator's end fails for the one-byte length if it rounds down. `SHORT` is read
+//! under two short tails, the first sector of its last unit and one sector short of its true end. A short tail
+//! must finish `Done` with `Lengths` naming the header's two lengths, with no verified header, no `Chunk`
+//! before it, no payload byte and no device byte moved past the tail's sector. The true tail must give the
+//! record's chunks, then `Done` `Complete` under the verified header, with exactly the record's payload.
 //!
 //! Each read decides its verdict into plain values, lets its fixtures go, and the test asserts afterwards, so a
 //! failure ends in a result line. A read that panics inside the cache, or that reaches no `Done`, leaks its
@@ -16,12 +19,11 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::super::device::sim::{Event, SimControl};
 use super::super::device::{IO_UNIT, SECTOR};
 use super::super::record::HeaderMismatch;
 use super::super::volume_fixture::drive;
 use super::ReadStatus;
-use super::volume_tests::{CHUNK, SESSION, TICK, arena, attach, place, record, storage};
+use super::volume_tests::{CHUNK, SESSION, TICK, arena, attach, moved, place, record, storage};
 
 const SECTOR_BYTES: u64 = SECTOR as u64;
 const UNIT_BYTES: u64 = IO_UNIT as u64;
@@ -84,17 +86,6 @@ struct Seen {
     /// derive.
     read_end: u64,
     record_len: u64,
-}
-
-fn moved(control: &SimControl) -> u64 {
-    control
-        .events()
-        .iter()
-        .filter_map(|event| match event {
-            Event::Executed { len, .. } => Some(*len as u64),
-            _ => None,
-        })
-        .sum()
 }
 
 /// Places the record `inputs` describes and reads it under `end`. `Err` names a premise that failed to form or
@@ -277,11 +268,8 @@ fn the_same_record_under_its_true_end_completes_with_every_payload_byte() {
             seen.payload.len()
         );
         assert_eq!(
-            (seen.moved, seen.read_end),
-            (
-                seen.record_len.next_multiple_of(SECTOR_BYTES),
-                seen.record_len.next_multiple_of(SECTOR_BYTES)
-            ),
+            seen.moved,
+            seen.record_len.next_multiple_of(SECTOR_BYTES),
             "the read of {inputs:?} under the true end covers the record's bytes, rounded up to the device block"
         );
     }
