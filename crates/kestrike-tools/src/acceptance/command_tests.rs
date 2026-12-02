@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -304,8 +305,8 @@ fn arguments(row: &Object, at: &str) -> Vec<String> {
 }
 
 /// `listing` holds each entry under `root`, links unfollowed, by its path relative to `root`, its kind
-/// and a link's target.
-fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Option<PathBuf>)> {
+/// and a link's target or a file's bytes.
+fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -320,12 +321,12 @@ fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Option<PathBuf>)> {
                 .to_path_buf();
             if kind.is_symlink() {
                 let target = fs::read_link(&path).expect("the link reads");
-                found.push((relative, "link", Some(target)));
+                found.push((relative, "link", target.into_os_string().into_vec()));
             } else if kind.is_dir() {
-                found.push((relative, "dir", None));
+                found.push((relative, "dir", Vec::new()));
                 pending.push(path);
             } else {
-                found.push((relative, "file", None));
+                found.push((relative, "file", fs::read(&path).expect("the file reads")));
             }
         }
     }
@@ -489,14 +490,16 @@ fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_
 fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
     let twin = Twin::new();
     let mut sources = twin.sources(Summary::Unset);
-    for (name, line) in [
+    for (name, line, script) in [
         (
             "an absent manifest",
             "acceptance: refused: manifest '{dir}/absent.json' is unreadable: No such file or directory\n",
+            "acceptance: refused: manifest '{dir}/absent.json' is unreadable: [Errno 2] No such file or directory: '{dir}/absent.json'\n",
         ),
         (
             "an output under an absent parent",
             "acceptance: refused: --output '{dir}/absent/out.json' is not written: the sibling's create: No such file or directory\n",
+            "acceptance: refused: [Errno 2] No such file or directory: '{dir}/absent/.out.json.",
         ),
     ] {
         assert!(differs(name), "{name}");
@@ -507,11 +510,12 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
         let found = ran(twin.root(), &arguments(row, at), &mut sources);
         assert_eq!(found, expect(2, "", line.replace(TOKEN, at)), "{name}");
         assert_eq!(recorded_exit(row), 2, "{name}");
-        assert_ne!(
-            line,
-            word(row.get("stderr").expect("a row holds stderr")),
-            "{name}"
+        let recorded = word(row.get("stderr").expect("a row holds stderr"));
+        assert!(
+            recorded.starts_with(script) && recorded.ends_with("\n"),
+            "{name}: {recorded}"
         );
+        assert_ne!(line, recorded, "{name}");
         assert_eq!(listing(&scratch.0), before, "{name}");
     }
     let scratch = laid_out();
@@ -521,6 +525,9 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
     let control = owned(&["judge", "--inputs", &inputs, "--output", &output]);
     assert_eq!(ran(twin.root(), &control, &mut sources).exit, 1);
     assert_ne!(listing(&scratch.0), before);
+    let written = listing(&scratch.0);
+    fs::write(scratch.0.join("in.json"), b"{}").expect("the inputs file is rewritten");
+    assert_ne!(listing(&scratch.0), written);
 }
 
 #[test]
