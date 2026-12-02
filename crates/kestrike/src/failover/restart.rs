@@ -229,11 +229,16 @@ pub trait LocalSource {
     fn local(&self) -> Result<LocalRecord, Local>;
 
     /// Returns `true` while the single-reach hold of the local record's attachment stands.
-    fn held(&self) -> Result<bool, Local> {
+    fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
+        let _ = record;
         Ok(false)
     }
 
-    fn release_held(&self) -> Result<(), crate::failover::admission::AdmissionError> {
+    fn release_held(
+        &self,
+        record: &LocalRecord,
+    ) -> Result<(), crate::failover::admission::AdmissionError> {
+        let _ = record;
         Ok(())
     }
 }

@@ -189,14 +189,14 @@ impl LocalSource for Locals {
         self.record.clone().ok_or(Local::Absent)
     }
 
-    fn held(&self) -> Result<bool, Local> {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
         if self.fail_held {
             return Err(Local::Unreadable);
         }
         Ok(self.held.get())
     }
 
-    fn release_held(&self) -> Result<(), AdmissionError> {
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
         self.release()
     }
 }
@@ -465,6 +465,11 @@ fn assert_partial_fence(store: &Shared, refused: &Refused, seeded: u64) {
     assert_eq!(page_fence(store, 1), seeded, "page 1 keeps its fence");
 }
 
+/// Whether the hold of `local`'s own record stands.
+fn hold_of(local: &impl LocalSource) -> Result<bool, Local> {
+    local.held(&local.local()?)
+}
+
 fn reruns(refused: &Refused, role: crate::host::Role) -> bool {
     !crate::host::recover::single_exit(refused, role).0.parks()
 }
@@ -507,6 +512,10 @@ fn restart_crash_table(reach: Reach, held: bool) {
     let n = 3;
     let holder = restart_holder();
     for row in rows {
+        // A restart with no hold runs no release, so the release's row needs one.
+        if matches!(row, RestartCrash::Release) && !held {
+            continue;
+        }
         let store = restart_store(single(restart_fixture::shard_record(n), reach));
         let seeded = page_fence(&store, 1);
         let mut script = restart_script().mapping(reach);
@@ -750,6 +759,27 @@ fn a_restart_whose_read_of_the_hold_fails_refuses_unreadable_before_its_connect(
         crate::host::recover::single_exit(&refused, Role::Restart).0,
         Exit::Rerun(Rerun::Records)
     );
+
+    // The read stands at the local-record step for every record: a record that names nothing refuses there too,
+    // with E unchanged and no attempt spent.
+    let empty = restart_store(single(restart_fixture::shard_record(1), instance()));
+    let version = shard_version(&empty);
+    let (refused, calls) = restart_refuses(&empty, &local);
+    assert_eq!(refused.check, SingleReachCheck::Local(Local::Unreadable));
+    assert!(calls.is_empty(), "no device call: {calls:?}");
+    assert_eq!(shard_version(&empty), version, "no bump");
+
+    // The read stands behind the `Named` refusal: a name the predicate refuses ends `Named` whatever the hold
+    // reads, a failed read and a standing hold alike.
+    let impossible = restart_store(naming(1, 4));
+    for local in [
+        local,
+        Locals::holding(restart_fixture::sample().0.unwrap(), true),
+    ] {
+        let (refused, calls) = restart_refuses(&impossible, &local);
+        assert_eq!(refused.check, SingleReachCheck::Named);
+        assert!(calls.is_empty());
+    }
 }
 
 #[test]
@@ -1128,7 +1158,19 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
         "{row:?}: a committed bump holds the stopped run's binding"
     );
     lands(store, landed);
-    if !names_nothing(&shard_now(store)) {
+    let record = shard_now(store);
+    assert_eq!(
+        (
+            record.checkpoint.is_some(),
+            !record.ancestry.as_slice().is_empty()
+        ),
+        (
+            matches!(landed, Lands::Checkpoint | Lands::Both) || matches!(row, FreshCrash::Named),
+            matches!(landed, Lands::Suffix | Lands::Both)
+        ),
+        "{row:?}, {landed:?}: the record holds what landed"
+    );
+    if !names_nothing(&record) {
         return fresh_next_start_over_a_name(store, reach, row, &*local);
     }
     let again = Fresh {
@@ -1192,7 +1234,7 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
     );
     assert!(fenced, "{row:?}: every page fenced again");
     assert_eq!(
-        local.held(),
+        hold_of(local),
         Ok(false),
         "{row:?}: the hold is released at the fencing boundary"
     );
@@ -1225,7 +1267,7 @@ fn fresh_next_start_over_a_name(
     local: &impl LocalSource,
 ) {
     let (before, version) = (shard_now(store), shard_version(store));
-    let held = local.held();
+    let held = hold_of(local);
     assert_eq!(
         held,
         Ok(hold_behind(row)),
@@ -1267,7 +1309,7 @@ fn fresh_next_start_over_a_name(
         !reruns(&refused, crate::host::Role::Restart),
         "{row:?}: the incarnation parks"
     );
-    assert_eq!(local.held(), held, "{row:?}: the refusal leaves the hold");
+    assert_eq!(hold_of(local), held, "{row:?}: the refusal leaves the hold");
 }
 
 fn fresh_crash_table() {

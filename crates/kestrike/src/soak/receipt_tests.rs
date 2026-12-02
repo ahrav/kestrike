@@ -218,3 +218,19 @@ fn a_receipt_naming_or_linking_a_hold_file_or_its_staging_file_is_refused_and_th
     }
     assert_eq!(beside, None, "a receipt beside a hold file opens");
 }
+
+/// A receipt that names a hold's path where no hold stands is refused before the open creates anything: an entry
+/// under the name would read as a standing hold.
+#[test]
+fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
+    use crate::bind::authority_tests::{hold_files, hold_path, owner_setup};
+    let setup = owner_setup();
+    let hold = hold_path(&setup, &crate::failover::fresh::tests::local_record());
+    let refusal = open_receipt(&hold, &setup.state).unwrap_err();
+    let name = hold.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(refusal.contains(&format!("{name} record")), "{refusal}");
+    assert_eq!(hold_files(&setup), 0, "the refused open created no entry");
+    let staging = hold.with_extension("tmp");
+    assert!(open_receipt(&staging, &setup.state).is_err());
+    assert_eq!(hold_files(&setup), 0);
+}

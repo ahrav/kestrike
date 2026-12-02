@@ -1902,16 +1902,18 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
     let log = MemLog::default();
     let (fail, stale, flipped) = (Rc::clone(&log.fail), store.clone(), store.clone());
     let refuses_the_confirm = (class == Withdraws::Confirm).then(|| Rc::clone(&log.fail));
-    let (apply, after): (bool, Box<dyn FnOnce()>) = match class {
-        Withdraws::Confirm => (true, Box::new(|| {})),
-        Withdraws::Log => (true, Box::new(move || fail.set(true))),
+    let (apply, after): (bool, Option<Box<dyn FnOnce()>>) = match class {
+        Withdraws::Confirm => (true, None),
+        Withdraws::Log => (true, Some(Box::new(move || fail.set(true)))),
         Withdraws::Regression => (
             false,
-            Box::new(move || stale.schedule(Arm::StaleCurrentRead)),
+            Some(Box::new(move || stale.schedule(Arm::StaleCurrentRead))),
         ),
         Withdraws::Namespace => (
             true,
-            Box::new(move || flipped.0.borrow_mut().namespace = other_namespace()),
+            Some(Box::new(move || {
+                flipped.0.borrow_mut().namespace = other_namespace()
+            })),
         ),
     };
     let writer = store.clone();
@@ -1954,7 +1956,7 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
         store: store.clone(),
         left: 2,
         apply,
-        after: (class != Withdraws::Confirm).then_some(after),
+        after,
     };
     let mut parked = Client::open(lost, log.clone()).unwrap();
     let mut local = Locals::default();

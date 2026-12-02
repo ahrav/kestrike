@@ -204,6 +204,8 @@ impl OwnerLock {
 
     /// The hold stands while any entry carries its name, whatever the entry's type or bytes.
     fn hold_stands(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.check_authority_directory()
+            .map_err(|_| crate::failover::restart::Local::Unreadable)?;
         let path = self.state_dir().join(hold_name(record));
         let absent = match fs::symlink_metadata(&path) {
             Ok(_) => return Ok(true),
@@ -217,13 +219,6 @@ impl OwnerLock {
             .map_err(|_| crate::failover::restart::Local::Unreadable)
     }
 
-    fn stored(&self) -> Result<LocalRecord, AdmissionError> {
-        let owner = self.check_authority_directory()?;
-        self.read_local(owner)?
-            .ok_or(AdmissionError::Record)?
-            .map_err(AdmissionError::RecordCodec)
-    }
-
     fn write_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.check_authority_directory()?;
         self.write_record_file(&hold_name(record), record)
@@ -232,11 +227,12 @@ impl OwnerLock {
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.check_authority_directory()?;
         let path = self.state_dir().join(hold_name(record));
-        let removed = match Mappings::discard(&path) {
+        let removed = match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Mappings::sync_directory_of(&path)
             }
-            removed => removed,
+            Err(error) => Err(error),
+            Ok(_) => Mappings::discard(&path),
         };
         removed.map_err(|_| AdmissionError::DurableWrite)
     }
@@ -480,12 +476,12 @@ impl crate::failover::restart::LocalSource for OwnerLock {
         }
     }
 
-    fn held(&self) -> Result<bool, crate::failover::restart::Local> {
-        self.hold_stands(&self.local()?)
+    fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.hold_stands(record)
     }
 
-    fn release_held(&self) -> Result<(), AdmissionError> {
-        self.discard_hold(&self.stored()?)
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.discard_hold(record)
     }
 }
 
@@ -523,14 +519,15 @@ impl crate::failover::restart::LocalSource for FreshRecords<'_> {
         Ok(record)
     }
 
-    fn held(&self) -> Result<bool, crate::failover::restart::Local> {
-        self.lock.hold_stands(&self.local()?)
+    fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.own_record(record)
+            .map_err(|_| crate::failover::restart::Local::Binding)?;
+        self.lock.hold_stands(record)
     }
 
-    fn release_held(&self) -> Result<(), AdmissionError> {
-        let record = self.lock.stored()?;
-        self.own_record(&record)?;
-        self.lock.discard_hold(&record)
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        self.lock.discard_hold(record)
     }
 }
 

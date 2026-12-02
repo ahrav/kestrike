@@ -34,6 +34,12 @@ pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
     let (file, created) = match entry.open(libc::O_WRONLY) {
         Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if entry.names_a_hold(state).map_err(|_| cannot())? {
+                return Err(format!(
+                    "KESTRIKE_SOAK_RECEIPT names the {} record",
+                    entry.name.to_string_lossy()
+                ));
+            }
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
                 .map_err(|_| cannot())?;
@@ -97,6 +103,15 @@ impl Entry {
             .custom_flags(libc::O_DIRECTORY)
             .open(Path::new(std::ffi::OsStr::from_bytes(directory)))?;
         Ok(Self { directory, name })
+    }
+
+    fn names_a_hold(&self, state: &Path) -> io::Result<bool> {
+        let (own, state) = (self.directory.metadata()?, std::fs::metadata(state)?);
+        Ok((own.dev(), own.ino()) == (state.dev(), state.ino())
+            && self
+                .name
+                .to_bytes()
+                .starts_with(UNCONFIRMED_PREFIX.as_bytes()))
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
