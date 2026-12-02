@@ -50,7 +50,8 @@ pub enum Regression {
     /// the adopted checkpoint's `(session, capture)`. It flags an unnamed record at that generation if the cut is
     /// nonzero, the record has a suffix, or its `E` is at or below the capturing session's `E`. It also flags a record
     /// at the shard's marked version and `(g, E)` whose checkpoint presence differs from the presence this client
-    /// last observed.
+    /// last observed, and an unnamed record above the mark that fails [`cleared`] for the checkpoint this client last
+    /// observed at the record's generation.
     Checkpoint(Shard),
 }
 
