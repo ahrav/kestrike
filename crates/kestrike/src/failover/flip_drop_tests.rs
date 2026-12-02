@@ -641,3 +641,44 @@ fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presen
         "the client that holds the acknowledged clear refuses the same record"
     );
 }
+
+fn a_clear_read_behind_a_newer_observed_checkpoint(attempts: u32) -> Observed {
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let newer = NamedCheckpoint {
+        session: (3 << 32) | 4,
+        ..NAMED
+    };
+    let renamed = ShardRecord {
+        checkpoint: Some(newer),
+        ..*committed.value()
+    };
+    put(&store, renamed);
+    let observed = owner.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(observed.value().checkpoint, Some(newer));
+    let unnamed = ShardRecord {
+        attempts,
+        ..cleared_of(&renamed)
+    };
+    assert!(cleared(&NAMED, &unnamed), "the adopted floor admits it");
+    put(&store, unnamed);
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    (read, owner.alarm())
+}
+
+#[test]
+fn an_unnamed_record_at_the_capturing_attempt_of_a_newer_observed_checkpoint_withdraws_the_client()
+{
+    assert_eq!(
+        a_clear_read_behind_a_newer_observed_checkpoint(2),
+        (
+            Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+            Alarm::Checkpoint
+        )
+    );
+    assert_eq!(
+        a_clear_read_behind_a_newer_observed_checkpoint(3),
+        (Ok(()), Alarm::Clear),
+        "a clear above the observed checkpoint's capturing attempt is admitted"
+    );
+}

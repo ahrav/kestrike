@@ -110,9 +110,10 @@ pub struct Watermark {
     named: Presence,
 }
 
-/// `Presence` tracks whether the last record observed for each shard named a checkpoint.
+/// `Presence` holds, for each shard, the checkpoint named by the last record observed, with that record's
+/// generation.
 #[derive(Debug, Default)]
-struct Presence(BTreeMap<Shard, bool>);
+struct Presence(BTreeMap<Shard, Option<(ShardGeneration, NamedCheckpoint)>>);
 
 /// A clone of `Presence` is empty, so a clone of the [`Watermark`] holds the marks alone.
 impl Clone for Presence {
@@ -250,18 +251,29 @@ impl Watermark {
             return Ok(());
         }
         let at = (version, (record.generation.get(), record.attempts));
-        let marked = (self.marks.get(&Entry::Shard(record.shard)))
-            .is_some_and(|held| (held.version, held.value) == at);
-        match self.named.0.get(&record.shard) {
-            Some(&named) if marked && named != record.checkpoint.is_some() => {
-                Err(Regression::Checkpoint(record.shard))
-            }
-            _ => Ok(()),
+        let held = self.marks.get(&Entry::Shard(record.shard));
+        let marked = held.is_some_and(|held| (held.version, held.value) == at);
+        let above = held.is_some_and(|held| held.version < version && held.value <= at.1);
+        let Some(&seen) = self.named.0.get(&record.shard) else {
+            return Ok(());
+        };
+        let conflicts = marked && seen.is_some() != record.checkpoint.is_some();
+        // If the last observed record named a checkpoint, an unnamed record above the mark in the same generation
+        // must satisfy `cleared` for that checkpoint.
+        let erased = above
+            && record.checkpoint.is_none()
+            && seen.is_some_and(|(generation, named)| {
+                generation == record.generation && !cleared(&named, record)
+            });
+        match conflicts || erased {
+            true => Err(Regression::Checkpoint(record.shard)),
+            false => Ok(()),
         }
     }
 
     pub(super) fn note_presence(&mut self, record: &ShardRecord) {
-        (self.named.0).insert(record.shard, record.checkpoint.is_some());
+        let named = record.checkpoint.map(|named| (record.generation, named));
+        self.named.0.insert(record.shard, named);
     }
 
     /// Records the checkpoint `record` names as adopted at its generation.
