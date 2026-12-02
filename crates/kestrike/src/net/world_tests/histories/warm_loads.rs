@@ -811,9 +811,10 @@ fn bumped(world: &mut Mixed<'_, '_, '_>) -> Option<(ShardRecord, Session)> {
 
 fn probed_open(
     world: &Mixed<'_, '_, '_>,
+    now: u64,
     (record, layout): (&ShardRecord, Layout),
     successor: u64,
-    coverage: Option<&Coverage>,
+    inputs: (Option<LoadClock>, Option<&Coverage>),
 ) -> Option<Result<Vec<u8>, MetadataOutcome>> {
     let session = crate::storage::session_at(record.generation.get(), record.attempts - 1);
     assert_eq!(
@@ -830,7 +831,7 @@ fn probed_open(
         .iter()
         .map(|p| p.0)
         .collect();
-    world.probe_warm((record, layout, session), coverage, |storage| {
+    world.probe_warm(now, (record, layout, session), inputs, |storage| {
         let held = |&&n: &&u8| resident_unit(storage, n).is_some();
         keys.iter().filter(held).copied().collect()
     })
@@ -848,8 +849,8 @@ fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> 
         Some(None) => return premised(world, false, SUCCESSOR_FENCED),
         fenced => fenced.flatten(),
     };
-    let coverage = fencing.as_ref().and_then(Fencing::coverage);
-    let open = relaunched_covered(world, now, (&record, layout, session), coverage);
+    let inputs = (None, fencing.as_ref().and_then(Fencing::coverage));
+    let open = relaunched_covered(world, now, (&record, layout, session), inputs);
     let Some(fencing) = fencing.filter(|_| open != 0) else {
         return open;
     };
@@ -864,9 +865,21 @@ fn relaunched_covered(
     world: &mut Mixed<'_, '_, '_>,
     now: u64,
     (record, layout, session): Named<'_>,
-    coverage: Option<&Coverage>,
+    (clock, coverage): (Option<LoadClock>, Option<&Coverage>),
 ) -> u64 {
-    match probed_open(world, (record, layout), session.get(), coverage) {
+    let inputs = (clock, coverage);
+    let probed = probed_open(world, now, (record, layout), session.get(), inputs);
+    relaunched_after(world, now, (record, layout, session), inputs, probed)
+}
+
+fn relaunched_after(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    (record, layout, session): Named<'_>,
+    (clock, coverage): (Option<LoadClock>, Option<&Coverage>),
+    probed: Option<Result<Vec<u8>, MetadataOutcome>>,
+) -> u64 {
+    match probed {
         Some(Ok(resident)) => warm_state(world).probe_kept = Some(resident),
         Some(Err(MetadataOutcome::Unloadable(_))) => {
             warm_state(world).probed = Some(Vec::new());
@@ -878,7 +891,17 @@ fn relaunched_covered(
         None | Some(Err(_)) => return premised(world, false, LOADED_OPEN),
     }
     let media = world.scene.control.shared_media();
-    let loaded = world.relaunch_warm(now, (record, layout, session), coverage);
+    let named = (record, layout, session);
+    let loaded = match clock {
+        Some(clock) => {
+            assert!(
+                coverage.is_none(),
+                "a relaunch under a load clock checks an empty fenced coverage"
+            );
+            world.relaunch_warm_after(now, (named, clock), |_| ()).0
+        }
+        None => world.relaunch_warm(now, named, coverage),
+    };
     let shared = Rc::ptr_eq(&media, &world.scene.control.shared_media());
     if premised(world, shared, RELAUNCHED) == 0 {
         return 0;
@@ -905,7 +928,7 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         let held = |&&n: &&u8| resident_unit(storage, n).is_some();
         keys.iter().filter(held).copied().collect::<Vec<_>>()
     };
-    let probed = world.probe_warm((&record, CAPPED, session), None, resident);
+    let probed = world.probe_warm(now, (&record, CAPPED, session), (None, None), resident);
     mark(world, PROBED);
     let (resident, witness) = match probed {
         Some(Ok(resident)) => (resident, LOADED_OPEN),
@@ -993,12 +1016,18 @@ fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) ->
         let before = media.borrow().clone();
         let named = (&tenure.0, layout, tenure.1);
         let payload = (unit as u64 - layout.units, 1);
-        let ran = loaded_over(media, named, (Some(first), None), |storage, device| {
-            let (volume, control) = (&mut device.volume, &device.control);
-            let held = !units_free(storage, payload);
-            let tenure = fill_beside(storage, volume, control, &key(2), (&key(3), &UNRECORDED));
-            (tenure, held && !units_free(storage, payload))
-        });
+        let ran = loaded_over(
+            media,
+            named,
+            (Some(first), None),
+            None,
+            |storage, device| {
+                let (volume, control) = (&mut device.volume, &device.control);
+                let held = !units_free(storage, payload);
+                let tenure = fill_beside(storage, volume, control, &key(2), (&key(3), &UNRECORDED));
+                (tenure, held && !units_free(storage, payload))
+            },
+        );
         let after = media.borrow();
         let span = unit * IO_UNIT..(unit + 1) * IO_UNIT;
         let (tenure, held) = match ran {
