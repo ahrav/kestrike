@@ -1342,3 +1342,69 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         assert!(held_short(&run), "{commit}: {run:?}");
     }
 }
+
+fn production_sources(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).expect("a source directory") {
+        let path = entry.expect("an entry").path();
+        let name = path.to_string_lossy().into_owned();
+        if path.is_dir() {
+            if !name.ends_with("tests") {
+                production_sources(&path, found);
+            }
+        } else if name.ends_with(".rs") && !name.contains("test") {
+            found.push((name, std::fs::read_to_string(&path).expect("a source file")));
+        }
+    }
+}
+
+#[test]
+fn only_recover_makes_an_enrollment_and_only_the_handle_calls_the_label_writers() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    production_sources(&root, &mut sources);
+    assert!(sources.len() > 100, "premise: the crate's sources are read");
+    let source = |suffix: &str| {
+        let found = sources.iter().find(|(name, _)| name.ends_with(suffix));
+        &found.expect("the source file").1
+    };
+    let recover = source("host/recover.rs");
+    assert!(
+        recover.contains("pub(crate) struct Enrollment(Read<ShardRecord>);"),
+        "the enrollment's read is private to host::recover"
+    );
+    assert_eq!(
+        recover.matches("Some(Enrollment(read))").count(),
+        2,
+        "the fresh and the restart sequence each make one"
+    );
+    assert!(
+        recover.contains(
+            "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {"
+        ),
+        "the planted constructor is the test build's"
+    );
+    let renewal = source("host/renewal.rs");
+    assert_eq!(renewal.matches("fn enroll(").count(), 1);
+    assert!(
+        renewal.contains(
+            "pub(crate) fn enroll(&mut self, enrollment: Option<super::recover::Enrollment>) {"
+        ),
+        "the handle enrolls an Enrollment alone"
+    );
+    for (name, text) in &sources {
+        let calls =
+            text.matches(".label_pending(").count() + text.matches(".label_commit(").count();
+        let expected = if name.ends_with("host/renewal.rs") {
+            2
+        } else {
+            0
+        };
+        assert_eq!(calls, expected, "{name}: the label writers' callers");
+        if !name.ends_with("host/recover.rs") {
+            assert!(
+                !text.contains("recover::Enrollment(") && !text.contains("Enrollment::planted"),
+                "{name}: an Enrollment is made in host::recover alone"
+            );
+        }
+    }
+}
