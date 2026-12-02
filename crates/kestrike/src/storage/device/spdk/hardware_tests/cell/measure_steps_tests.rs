@@ -11,10 +11,10 @@ use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by, admitted,
     admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared,
-    closed, concluded, custody_begun, custody_ended, device as probed, finished, handed_back,
-    load_of, mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned,
-    placed, published, read_label, released_then, retired, runnable, sealed, sealed_by, settled,
-    shed, shown_attribute, staged, stale_step,
+    closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
+    handed_back, load_of, mark, marked, node_entry, node_serial, outside_run, persisted,
+    persisted_by, pinned, placed, published, read_label, released_then, retired, runnable, sealed,
+    sealed_by, settled, shed, shown_attribute, staged, stale_step,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
@@ -1262,9 +1262,35 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         let kept = std::fs::read_to_string(&held).unwrap();
         assert_eq!(kept, super::measure_tests::WORKLOAD);
     }
-    let absent = alias.join("absent/targets.json");
-    let refused = refusal("TARGETS", &absent);
-    assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
+    let direct = scratch.path().join("direct");
+    symlink(&away, &direct).unwrap();
+    let dangling = scratch.path().join("dangling");
+    symlink(state.join("cell-release/unmade"), &dangling).unwrap();
+    let unowned = scratch.path().join("unowned");
+    symlink(away.join("unmade"), &unowned).unwrap();
+    let ended = |link: &Path, ending: &str| PathBuf::from(format!("{}{ending}", link.display()));
+    for name in ["WC_MANIFEST", "TOP"] {
+        let named = Some(format!("KESTRIKE_CELL_{name}"));
+        assert_eq!(refusal(name, &alias.join("absent/tail")), named);
+        assert_eq!(refusal(name, &direct.join("absent/tail")), None);
+        for ending in ["/", "//", "/.", "/./"] {
+            assert_eq!(refusal(name, &ended(&dangling, ending)), named, "{ending}");
+            assert_eq!(refusal(name, &ended(&direct, ending)), None, "{ending}");
+        }
+    }
+    for name in ["WORKLOAD", "TOOLS", "TARGETS"] {
+        let named = Some(format!("KESTRIKE_CELL_{name}"));
+        assert_eq!(refusal(name, &ended(&dangling, "/")), named);
+    }
+    for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
+        let crossed = collides(&state, &ended(&dangling, ending));
+        assert!(matches!(crossed, Ok(true)), "{ending}: {crossed:?}");
+        let clear = collides(&state, &ended(&direct, ending));
+        assert!(matches!(clear, Ok(false)), "{ending}: {clear:?}");
+        let unread = collides(&state, &ended(&unowned, ending));
+        assert!(unread.is_err(), "{ending}: {unread:?}");
+    }
+    assert!(dangling.is_symlink() && !state.join("cell-release/unmade").exists());
 }
 
 #[test]

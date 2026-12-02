@@ -1200,10 +1200,17 @@ pub(crate) struct Checked {
     limit_us: u64,
 }
 
-/// `located` canonicalizes the deepest prefix for which `symlink_metadata` succeeds and appends the remaining components as written.
+fn deepest(path: &Path) -> &Path {
+    let named = |level: &&Path| match (level.parent(), level.file_name()) {
+        (Some(parent), Some(name)) => fs::symlink_metadata(parent.join(name)).is_ok(),
+        _ => fs::symlink_metadata(level).is_ok(),
+    };
+    path.ancestors().find(named).unwrap_or(Path::new("/"))
+}
+
+/// `located` accepts a missing suffix when the ancestor returned by `deepest` resolves. A dangling symlink at that ancestor causes `located` to return a canonicalization error.
 fn located(path: &Path) -> io::Result<PathBuf> {
-    let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
-    let standing = standing.unwrap_or(Path::new("/"));
+    let standing = deepest(path);
     let below = path.strip_prefix(standing).unwrap_or(Path::new(""));
     Ok(fs::canonicalize(standing)?.join(below))
 }
@@ -1231,15 +1238,13 @@ fn owned(state: &Path, entry: &Path) -> bool {
 }
 
 /// `collides` reports a collision when `owned` accepts an entry visited by `walked`, including entries of symlink targets, or the path `located` returns.
-fn collides(state: &Path, path: &Path) -> io::Result<bool> {
-    let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
+pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let mut crossed = false;
     let entry = |holder: &Path, level: &Path| match level.file_name() {
         Some(name) => holder.join(name),
         None => level.to_owned(),
     };
-    let standing = standing.unwrap_or(Path::new("/"));
-    walked(standing, 40, &entry, &mut |holder, level| {
+    walked(deepest(path), 40, &entry, &mut |holder, level| {
         crossed |= level.file_name().is_some() && owned(state, &entry(holder, level));
     })?;
     Ok(crossed || owned(state, &located(path)?))
