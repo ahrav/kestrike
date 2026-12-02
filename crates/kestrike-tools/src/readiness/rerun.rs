@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 
 use crate::environ::{self, Environ};
-use crate::fixtures::close;
+use crate::fixtures::{close, fits};
 use crate::git;
 use crate::hit_gate::{Form, Refusal, read_file};
 use crate::json::{self, Object, Value};
@@ -70,12 +70,19 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 /// # Errors
 ///
 /// Behind the three `{missing}` returns, `rerun` returns a [`Refusal::fault`] if `command` is empty or
-/// its first word is empty, and then if `target` has no absolute path or cannot be created; if a
-/// scratch file or directory cannot be created, written, closed or set to its mode; if an output file
+/// its first word is empty, and then if `target` is empty, has no absolute path or cannot be created;
+/// if a scratch file or directory cannot be created, written, closed or set to its mode, or a scratch
+/// file is longer than the soft `RLIMIT_FSIZE`; if an output file
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
 /// an output file cannot be read or closed. A symbolic link at the scratch directory's name, or a
 /// failed removal of the scratch directory, replaces the earlier result with a fault.
+///
+/// # Panics
+///
+/// Where the standard library starts the child by fork and exec, a failed exec under a SIGCHLD
+/// disposition with `SA_NOCLDWAIT` panics inside `Command::spawn`; the unwind removes the scratch
+/// directory.
 pub fn rerun(
     command: &[OsString],
     target: &Path,
@@ -111,8 +118,9 @@ pub fn rerun(
 }
 
 /// `ended` interprets the result of [`rerun`]'s child as `{missing, image_sha256}` or
-/// `{record, identity, image_sha256}`. `code` is `python::returncode` of the child's status, or `None`
-/// where its status was lost. `printed` and `said` are the child's standard output and standard
+/// `{record, identity, image_sha256}`. `code` is `python::returncode` of the status of a child that
+/// exited or that a signal ended, or `None` where its status was lost; a stopped child has no code.
+/// `printed` and `said` are the child's standard output and standard
 /// error, `written` is the path the child was given for its record, and `evidence` is the path a
 /// `missing` sentence quotes.
 ///
@@ -139,19 +147,34 @@ pub fn ended(
     let Some(code) = code else {
         return with_image(Text::from(LOST), Value::Null);
     };
+    concluded(code, image_line(printed), said, written, evidence)
+}
+
+/// `concluded` is [`ended`] for a child that ended with `code`, where `image` is the digest of its
+/// image line.
+fn concluded(
+    code: i32,
+    image: Option<&str>,
+    said: &[u8],
+    written: &Path,
+    evidence: &Text,
+) -> Value {
     // A launcher's exit 126 or 127 reports that the tool did not run, so `printed` names no image.
-    let image = match image_line(printed) {
+    let image = match image {
         Some(digits) if code != 126 && code != 127 => Value::String(Text::from(digits)),
         _ => Value::Null,
     };
-    let mut said = backslashed(said);
-    if said.ends_with('\n') {
-        said.pop();
-    }
-    let last = &said[said.rfind('\n').map_or(0, |at| at + 1)..];
+    let decoded = || {
+        let mut said = backslashed(said);
+        if said.ends_with('\n') {
+            said.pop();
+        }
+        said
+    };
     if code == 2 {
+        let said = decoded();
         // The refusal runs to the end of `said`: a name the judge quotes can hold a line feed.
-        let whole = lead_at(&said).map_or(last, |at| &said[at..]);
+        let whole = lead_at(&said).map_or(last_line(&said), |at| &said[at..]);
         let refused = whole
             .strip_prefix(LEAD)
             .and_then(|rest| rest.strip_suffix(UNWRITTEN))
@@ -165,56 +188,79 @@ pub fn ended(
         return with_image(sentence, image);
     }
     if matches!(code, 0 | 1)
-        && let Some((record, identity)) = judged(written)
+        && let Some(record) = parsed(written)
+        && let Some([seal, run_status, verdict]) = identity(&record)
     {
-        return admitted(code, record, identity, image);
+        if (code == 0) != (*verdict == "HELD") {
+            let sentence = text!(
+                "the game-day judge's exit ",
+                code,
+                " contradicts its record's verdict ",
+                verdict.clone()
+            );
+            return with_image(sentence, image);
+        }
+        let mut named = Object::new();
+        named.insert("seal_sha256", Value::String(seal.clone()));
+        named.insert("run_status", Value::String(run_status.clone()));
+        named.insert("verdict", Value::String(verdict.clone()));
+        let mut result = Object::new();
+        result.insert("record", record);
+        result.insert("identity", Value::Object(named));
+        result.insert("image_sha256", image);
+        return Value::Object(result);
     }
+    let said = decoded();
     let sentence = text!(
         "the game-day judge fails on the evidence directory ",
         evidence.repr(),
         ": exit ",
         code,
         ": ",
-        last
+        last_line(&said)
     );
     with_image(sentence, image)
 }
 
-/// `judged_record` returns the record at `path` if it parses as a JSON object whose `seal` is an
-/// object and whose `run_status`, `verdict` and `seal.sha256` are strings. It returns `None` if
-/// reading, parsing or shape validation fails.
+fn last_line(said: &str) -> &str {
+    &said[said.rfind('\n').map_or(0, |at| at + 1)..]
+}
+
+/// `judged_record` reads the entire file at `path` and returns its record if it parses as a JSON
+/// object whose `seal` is an object and whose `run_status`, `verdict` and `seal.sha256` are strings.
+/// It returns `None` if reading, parsing or shape validation fails, and checks the record's shape
+/// alone.
 pub fn judged_record(path: &Path) -> Option<Value> {
-    judged(path).map(|(record, _)| record)
+    parsed(path).filter(|record| identity(record).is_some())
 }
 
-struct Identity {
-    seal: Text,
-    run_status: Text,
-    verdict: Text,
-}
-
-fn judged(path: &Path) -> Option<(Value, Identity)> {
+fn parsed(path: &Path) -> Option<Value> {
     let what = Text::from(RECORD_WHAT);
-    // `Some(u64::MAX)` lifts the size limit that `None` applies: the record is the output of the
-    // child that `rerun` starts.
+    // `Some(u64::MAX)` overrides the reader's default size limit, so the record is read whole.
     let bytes = read_file(path, Form::Text, &what, Some(u64::MAX)).ok()?;
-    let record = recovery_packages::parse(&bytes, &what).ok()?;
-    let Value::Object(members) = &record else {
+    recovery_packages::parse(&bytes, &what).ok()
+}
+
+/// `identity` returns `seal.sha256`, `run_status` and `verdict` of `record` where each is a string and
+/// `record` and its `seal` are objects.
+fn identity(record: &Value) -> Option<[&Text; 3]> {
+    let Value::Object(members) = record else {
         return None;
     };
     let Some(Value::Object(seal)) = members.get("seal") else {
         return None;
     };
-    let text = |member: Option<&Value>| match member {
-        Some(Value::String(text)) => Some(text.clone()),
-        _ => None,
-    };
-    let identity = Identity {
-        seal: text(seal.get("sha256"))?,
-        run_status: text(members.get("run_status"))?,
-        verdict: text(members.get("verdict"))?,
-    };
-    Some((record, identity))
+    fn text(member: Option<&Value>) -> Option<&Text> {
+        match member {
+            Some(Value::String(text)) => Some(text),
+            _ => None,
+        }
+    }
+    Some([
+        text(seal.get("sha256"))?,
+        text(members.get("run_status"))?,
+        text(members.get("verdict"))?,
+    ])
 }
 
 struct Request<'a> {
@@ -239,6 +285,11 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
             "the launcher's words are empty, so the game-day judge cannot start",
         )));
     };
+    if request.target.as_os_str().is_empty() {
+        return Err(Refusal::fault(Text::from(
+            "the directory '' is an empty path and holds no scratch directory",
+        )));
+    }
     let target = std::path::absolute(request.target).map_err(|error| {
         failed(
             "the directory ",
@@ -256,15 +307,15 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
             " cannot be made: ",
             error.error(),
         ),
-        other => Refusal::fault(text!(
+        TempDirError::Random(error) => Refusal::fault(text!(
             "the rerun's scratch directory cannot be made: ",
-            other.to_string()
+            strerror(&error)
+        )),
+        TempDirError::Exhausted => Refusal::fault(Text::from(
+            "the rerun's scratch directory cannot be made: no usable temporary directory name found",
         )),
     })?;
-    let result = {
-        let _unwound = Unwound(&scratch);
-        inside(request, program, words, &scratch)
-    };
+    let result = guarded(&scratch, || inside(request, program, words, &scratch));
     match removed(&scratch) {
         Ok(()) => result,
         Err(error) => Err(failed(
@@ -276,14 +327,29 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
     }
 }
 
-/// During unwinding, `Unwound` attempts to remove the scratch directory and ignores cleanup errors. A
-/// drop outside a panic leaves the directory in place.
-struct Unwound<'a>(&'a Path);
+/// `guarded` arms an [`Unwound`] for `scratch` before calling `body`. If `body` unwinds, [`Unwound`]
+/// attempts to remove `scratch`; if `body` returns, `guarded` disarms it and leaves `scratch` to the
+/// checked removal in [`reran`].
+fn guarded<T>(scratch: &Path, body: impl FnOnce() -> T) -> T {
+    let mut unwound = Unwound {
+        scratch,
+        armed: true,
+    };
+    let value = body();
+    unwound.armed = false;
+    value
+}
+
+/// `Unwound` attempts to remove `scratch` on drop while `armed` holds, and ignores cleanup errors.
+struct Unwound<'a> {
+    scratch: &'a Path,
+    armed: bool,
+}
 
 impl Drop for Unwound<'_> {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            let _ = removed(self.0);
+        if self.armed {
+            let _ = removed(self.scratch);
         }
     }
 }
@@ -310,66 +376,99 @@ fn inside(
     owner_only(&build)?;
     let catalog = dumped(scratch.join("catalog.json"), request.catalog)?;
     let profiles = dumped(scratch.join("profiles.json"), request.profiles)?;
-    let record = scratch.join("record.json");
-    let mut out = unnamed(scratch)?;
-    let mut err = unnamed(scratch)?;
+    let paths = Paths {
+        build,
+        catalog,
+        profiles,
+        record: scratch.join("record.json"),
+    };
+    let out = unnamed(scratch)?;
+    let err = unnamed(scratch)?;
+    let ran = started(request, program, words, &paths, &out, &err);
+    let out_closed = close(out);
+    let err_closed = close(err);
+    let ran = ran?;
+    out_closed.and(err_closed).map_err(|error| {
+        Refusal::fault(text!(
+            "an output file of the game-day judge cannot be closed: ",
+            strerror(&error)
+        ))
+    })?;
+    Ok(match ran {
+        Ran::Lost => ended(None, &[], &[], &paths.record, request.evidence),
+        Ran::Ended { code, image, said } => concluded(
+            code,
+            image.as_deref(),
+            &said,
+            &paths.record,
+            request.evidence,
+        ),
+    })
+}
+
+struct Paths {
+    build: PathBuf,
+    catalog: PathBuf,
+    profiles: PathBuf,
+    record: PathBuf,
+}
+
+enum Ran {
+    Lost,
+    Ended {
+        code: i32,
+        image: Option<String>,
+        said: Vec<u8>,
+    },
+}
+
+fn started(
+    request: &Request<'_>,
+    program: &OsStr,
+    words: &[OsString],
+    paths: &Paths,
+    out: &File,
+    err: &File,
+) -> Result<Ran, Refusal> {
     let mut given = request.environ.clone();
     // Under `bash`, a launcher sources the file `BASH_ENV` names and `SHELLOPTS` can trace its
     // commands onto standard error, where `ended` reads the refusal.
     environ::remove(&mut given, "BASH_ENV");
     environ::remove(&mut given, "SHELLOPTS");
-    environ::check(&given).map_err(|error| {
-        Refusal::fault(text!(
-            "the game-day judge cannot start: ",
-            error.to_string()
-        ))
-    })?;
+    environ::check(&given).map_err(|error| cannot_start(&error.to_string()))?;
     let mut judge = git::command(&given, program);
     judge
+        .env_remove("BASH_ENV")
+        .env_remove("SHELLOPTS")
         .args(words)
         .arg("--fresh-build")
-        .arg(&build)
+        .arg(&paths.build)
         .arg(gameday_judge::NAME)
         .arg(joined("--evidence=", &request.path))
-        .arg(joined("--record=", record.as_os_str()))
-        .arg(joined("--catalog=", catalog.as_os_str()))
-        .arg(joined("--profiles=", profiles.as_os_str()))
+        .arg(joined("--record=", paths.record.as_os_str()))
+        .arg(joined("--catalog=", paths.catalog.as_os_str()))
+        .arg(joined("--profiles=", paths.profiles.as_os_str()))
         .arg("--identity")
         .stdin(Stdio::null())
-        .stdout(cloned(&out)?)
-        .stderr(cloned(&err)?);
-    let started = judge.spawn();
-    // The command holds a descriptor of each output file; dropping it makes the two closes below
-    // the last of each file in this process.
+        .stdout(cloned(out)?)
+        .stderr(cloned(err)?);
+    let spawned = judge.spawn();
+    // The command holds a descriptor of each output file; dropping it makes the two closes in
+    // `inside` the last of each file in this process.
     drop(judge);
-    let result = started
-        .map_err(|error| {
-            Refusal::fault(text!("the game-day judge cannot start: ", strerror(&error)))
-        })
-        .and_then(|child| reaped(child, &mut out, &mut err, &record, request.evidence));
-    let closed = [close(out), close(err)];
-    let value = result?;
-    for closing in closed {
-        closing.map_err(|error| {
-            Refusal::fault(text!(
-                "an output file of the game-day judge cannot be closed: ",
-                strerror(&error)
-            ))
-        })?;
-    }
-    Ok(value)
+    let mut child = spawned.map_err(|error| cannot_start(&strerror(&error)))?;
+    let status = waited(child.wait());
+    reaped(&mut child, status, out, err)
 }
 
-fn reaped(
-    mut child: Child,
-    out: &mut File,
-    err: &mut File,
-    record: &Path,
-    evidence: &Text,
-) -> Result<Value, Refusal> {
-    let code = match waited(child.wait()) {
+fn cannot_start(reason: &str) -> Refusal {
+    Refusal::fault(text!("the game-day judge cannot start: ", reason))
+}
+
+fn reaped(child: &mut Child, status: Waited, out: &File, err: &File) -> Result<Ran, Refusal> {
+    let code = match status {
         Waited::Code(code) => code,
-        Waited::Lost => return Ok(ended(None, &[], &[], record, evidence)),
+        Waited::Lost => return Ok(Ran::Lost),
         Waited::Stopped(signal) => {
             return Err(Refusal::fault(text!(
                 "the game-day judge stopped on signal ",
@@ -377,11 +476,13 @@ fn reaped(
                 " and has not ended"
             )));
         }
-        Waited::Failed(error) => return Err(killed(&mut child, &error)),
+        Waited::Failed(error) => return Err(killed(child, &error)),
     };
-    let printed = whole(out)?;
-    let said = whole(err)?;
-    Ok(ended(Some(code), &printed, &said, record, evidence))
+    rewound(out)?;
+    rewound(err)?;
+    let image = image_line(&read_all(out)?).map(str::to_owned);
+    let said = read_all(err)?;
+    Ok(Ran::Ended { code, image, said })
 }
 
 enum Waited {
@@ -432,27 +533,6 @@ fn with_image(sentence: Text, image: Value) -> Value {
     Value::Object(result)
 }
 
-fn admitted(code: i32, record: Value, identity: Identity, image: Value) -> Value {
-    if (code == 0) != (identity.verdict == "HELD") {
-        let sentence = text!(
-            "the game-day judge's exit ",
-            code,
-            " contradicts its record's verdict ",
-            identity.verdict
-        );
-        return with_image(sentence, image);
-    }
-    let mut named = Object::new();
-    named.insert("seal_sha256", Value::String(identity.seal));
-    named.insert("run_status", Value::String(identity.run_status));
-    named.insert("verdict", Value::String(identity.verdict));
-    let mut result = Object::new();
-    result.insert("record", record);
-    result.insert("identity", Value::Object(named));
-    result.insert("image_sha256", image);
-    Value::Object(result)
-}
-
 fn image_line(printed: &[u8]) -> Option<&str> {
     let digits = printed.strip_prefix(b"sha256 ")?.strip_suffix(b"\n")?;
     let digits = std::str::from_utf8(digits).ok()?;
@@ -486,12 +566,15 @@ fn owner_only(path: &Path) -> Result<(), Refusal> {
 }
 
 fn dumped(path: PathBuf, value: &Value) -> Result<PathBuf, Refusal> {
+    let line = json::line(value);
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .and_then(|mut file| {
-            let written = file.write_all(json::line(value).as_bytes());
+            // `fits` returns `EFBIG` for a line past the soft `RLIMIT_FSIZE`, whose write would
+            // raise SIGXFSZ.
+            let written = fits(line.len()).and_then(|()| file.write_all(line.as_bytes()));
             written.and(close(file))
         })
         .map_err(|error| failed("the file ", &path, " cannot be written: ", &error))?;
@@ -499,7 +582,7 @@ fn dumped(path: PathBuf, value: &Value) -> Result<PathBuf, Refusal> {
 }
 
 /// `unnamed` opens an anonymous file in `scratch` with requested mode 0600; the filesystem reclaims it
-/// when its last descriptor closes.
+/// when its last descriptor closes. `O_EXCL` makes the kernel refuse a later `linkat` of the file.
 fn unnamed(scratch: &Path) -> Result<File, Refusal> {
     OpenOptions::new()
         .read(true)
@@ -525,18 +608,22 @@ fn joined(name: &str, value: &OsStr) -> OsString {
     joined
 }
 
-/// `whole` reads `file` from its start; the ended child shared its offset.
-fn whole(file: &mut File) -> Result<Vec<u8>, Refusal> {
+/// `rewound` moves the offset of `file`, which the ended child shared, to the file's start.
+fn rewound(mut file: &File) -> Result<(), Refusal> {
+    file.seek(SeekFrom::Start(0)).map(drop).map_err(unread)
+}
+
+fn read_all(mut file: &File) -> Result<Vec<u8>, Refusal> {
     let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(0))
-        .and_then(|_| file.read_to_end(&mut bytes))
-        .map_err(|error| {
-            Refusal::fault(text!(
-                "an output of the game-day judge cannot be read: ",
-                strerror(&error)
-            ))
-        })?;
+    file.read_to_end(&mut bytes).map_err(unread)?;
     Ok(bytes)
+}
+
+fn unread(error: io::Error) -> Refusal {
+    Refusal::fault(text!(
+        "an output of the game-day judge cannot be read: ",
+        strerror(&error)
+    ))
 }
 
 fn failed(what: &str, path: &Path, how: &str, error: &io::Error) -> Refusal {

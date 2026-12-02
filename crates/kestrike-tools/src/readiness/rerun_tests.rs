@@ -6,8 +6,8 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -365,8 +365,10 @@ fn a_wait_that_finds_no_child_gives_no_record_and_no_digest() {
     holds_its_rows("a_wait_that_finds_no_child_gives_no_record_and_no_digest");
     let lost = waited(Err(io::Error::from_raw_os_error(libc::ECHILD)));
     assert!(matches!(lost, Waited::Lost));
-    let failed = waited(Err(io::Error::from_raw_os_error(libc::EINVAL)));
-    assert!(matches!(failed, Waited::Failed(error) if error.raw_os_error() == Some(libc::EINVAL)));
+    let wait_failed = waited(Err(io::Error::from_raw_os_error(libc::EINVAL)));
+    assert!(
+        matches!(wait_failed, Waited::Failed(error) if error.raw_os_error() == Some(libc::EINVAL))
+    );
     assert!(matches!(
         waited(Ok(ExitStatus::from_raw(0))),
         Waited::Code(0)
@@ -416,6 +418,12 @@ fn each_state_of_the_first_three_steps_reads_as_the_script_gives() {
         });
         if let Some(at) = given.as_ref().and_then(Text::to_os) {
             let at = PathBuf::from(at);
+            if name_of(row) == "a path with an escaped byte" {
+                assert!(
+                    at.as_os_str().as_bytes().ends_with(b"/evidence\xff"),
+                    "{at:?}"
+                );
+            }
             match plain(member(row, "tree")) {
                 "directory" if at != bench.evidence => folder(&at),
                 "dangling" => symlink("nowhere", &at).expect("linked"),
@@ -508,7 +516,7 @@ fn an_ignored_sigchld_ends_the_rerun_before_the_tool_starts() {
     let (evidence, environ) = (text_of(&bench.evidence), environ());
     let request = request(&bench.target, &command, &evidence, &environ);
     let ignored = reran(&request, Err(SIGCHLD_IGNORED.to_owned())).expect("the rerun ends");
-    assert_eq!(ignored, missing(Text::from(IGNORED)));
+    assert_eq!(&ignored, expected(named("an ignored SIGCHLD")));
     assert_eq!((stands(&marker), stands(&bench.target)), (false, false));
     let control = reran(&request, Ok(())).expect("the rerun ends");
     assert!(stands(&marker), "the control starts the stand-in");
@@ -540,7 +548,9 @@ fn a_reading_of_sigchld_other_than_ignored_lets_the_rerun_start_its_child() {
 }
 
 fn record_text(seal: &str) -> String {
-    format!(r#"{{"run_status": "COMPLETED", "verdict": "HELD", "seal": {{"sha256": "{seal}"}}}}"#)
+    format!(
+        r#"{{"schema": 1, "run_status": "COMPLETED", "verdict": "HELD", "seal": {{"sha256": "{seal}", "algorithm": "sha256"}}}}"#
+    )
 }
 
 #[test]
@@ -583,18 +593,21 @@ fn judged_record_reads_a_regular_file_of_utf_8_json_alone() {
     );
     assert_eq!(judged_record(&surrogate), None);
     let escaped = scratch.0.join("escaped.json");
-    put(&escaped, record_text("a seal \\ud800").as_bytes());
-    assert!(judged_record(&escaped).is_some(), "the escape is admitted");
+    let record_escaped = record_text("a seal \\ud800");
+    put(&escaped, record_escaped.as_bytes());
+    let parsed = json::parse_unique(&record_escaped).expect("the record is JSON");
+    assert_eq!(
+        judged_record(&escaped),
+        Some(parsed),
+        "the escape is admitted"
+    );
     for (levels, admitted) in [(json::MAX_DEPTH, true), (json::MAX_DEPTH + 1, false)] {
         let nested = scratch.0.join(format!("nested-{levels}.json"));
         let (open, shut) = ("[".repeat(levels - 1), "]".repeat(levels - 1));
         let record = record.replacen('{', &format!("{{\"deep\": {open}{shut}, "), 1);
         put(&nested, record.as_bytes());
-        assert_eq!(
-            judged_record(&nested).is_some(),
-            admitted,
-            "{levels} levels"
-        );
+        let wanted = admitted.then(|| json::parse_unique(&record).expect("the record is JSON"));
+        assert_eq!(judged_record(&nested), wanted, "{levels} levels");
     }
 }
 
@@ -632,7 +645,7 @@ fn a_child_that_cannot_start_and_a_target_that_is_a_file_leave_no_scratch_direct
     assert_eq!(refused.sentence(), &sentence);
     assert_eq!(fs::read(&filed.target).expect("reads"), b"a file\n");
     assert_eq!(names_in(&filed.scratch.0), ["evidence", "target"]);
-    let unnamed = rerun(
+    let empty_target = rerun(
         &command,
         Path::new(""),
         Some(&text_of(&bench.evidence)),
@@ -640,10 +653,16 @@ fn a_child_that_cannot_start_and_a_target_that_is_a_file_leave_no_scratch_direct
         &Value::Null,
         &environ(),
     )
-    .expect_err("an empty target has no absolute path");
-    assert_eq!(unnamed.kind(), Kind::Fault);
-    let sentence = "the directory '' has no absolute path: cannot make an empty path absolute";
-    assert_eq!(unnamed.sentence(), &Text::from(sentence));
+    .expect_err("an empty target is refused");
+    assert_eq!(empty_target.kind(), Kind::Fault);
+    let sentence = "the directory '' is an empty path and holds no scratch directory";
+    assert_eq!(empty_target.sentence(), &Text::from(sentence));
+    let here = std::env::current_dir().expect("the working directory");
+    let made = names_in(&here);
+    assert!(
+        !made.iter().any(|name| name.starts_with(SCRATCH_PREFIX)),
+        "{made:?}"
+    );
 }
 
 #[test]
@@ -663,11 +682,12 @@ fn a_target_that_takes_no_entry_is_a_fault_that_names_the_scratch_directory() {
     assert_eq!(refused.kind(), Kind::Fault);
     let sentence = refused.sentence().to_str().expect("plain").to_owned();
     let quoted = text_of(&bench.target).repr();
-    let unclosed = quoted.strip_suffix('\'').expect("the path is quoted");
+    let quote = quoted.chars().last().expect("the path is quoted");
+    let unclosed = quoted.strip_suffix(quote).expect("the path is quoted");
     let opening = format!("the directory {unclosed}/readiness-rerun-");
     assert!(sentence.starts_with(&opening), "{sentence}");
     assert!(
-        sentence.ends_with("' cannot be made: Permission denied"),
+        sentence.ends_with(&format!("{quote} cannot be made: Permission denied")),
         "{sentence}"
     );
     assert!(!stands(&bench.marker()), "the child started");
@@ -697,19 +717,42 @@ fn a_scratch_file_is_created_exclusively() {
 
 #[test]
 fn a_null_catalog_and_null_profiles_are_written_as_null_with_no_line_feed() {
-    let bench = Bench::new();
     let body = "for arg do\n  case $arg in\n    --catalog=*) catalog=${arg#--catalog=} ;;\n    \
                 --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n\
-                /usr/bin/cat \"$catalog\" \"$profiles\" >&2\nprintf . >&2\nexit 3\n";
-    let command = bench.launcher(body);
-    let got = bench.rerun(&command, &environ()).expect("the rerun ends");
-    let sentence = text!(
-        "the game-day judge fails on the evidence directory ",
-        text_of(&bench.evidence).repr(),
-        ": exit 3: nullnull."
-    );
-    assert_eq!(got, with_image(sentence, Value::Null));
-    bench.emptied();
+                /usr/bin/cp \"$catalog\" \"$0.catalog\"\n/usr/bin/cp \"$profiles\" \"$0.profiles\"\nexit 3\n";
+    let object = catalog();
+    let cases: [(&Value, &Value, &[u8], &[u8]); 3] = [
+        (&Value::Null, &Value::Null, b"null", b"null"),
+        (&object, &Value::Null, CATALOG_TEXT.as_bytes(), b"null"),
+        (&Value::Null, &object, b"null", CATALOG_TEXT.as_bytes()),
+    ];
+    for (catalog, profiles, catalog_bytes, profiles_bytes) in cases {
+        let bench = Bench::new();
+        let command = bench.launcher(body);
+        let evidence = text_of(&bench.evidence);
+        let got = rerun(
+            &command,
+            &bench.target,
+            Some(&evidence),
+            catalog,
+            profiles,
+            &environ(),
+        )
+        .expect("the rerun ends");
+        let sentence = text!(
+            "the game-day judge fails on the evidence directory ",
+            evidence.repr(),
+            ": exit 3: "
+        );
+        assert_eq!(got, with_image(sentence, Value::Null));
+        let copy = |suffix: &str| {
+            fs::read(bench.scratch.0.join(format!("stand-in.sh.{suffix}")))
+                .expect("the stand-in copied the file")
+        };
+        assert_eq!(copy("catalog"), catalog_bytes);
+        assert_eq!(copy("profiles"), profiles_bytes);
+        bench.emptied();
+    }
 }
 
 #[test]
@@ -726,8 +769,7 @@ fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
     let refused = bench
         .rerun(&command, &environ())
         .expect_err("a link stands at the scratch directory's name");
-    let scratch =
-        PathBuf::from(fs::read_to_string(bench.made()).expect("the stand-in names its directory"));
+    let scratch = path_in(&bench.made());
     assert_eq!(refused.kind(), Kind::Fault);
     let sentence = text!(
         "the directory ",
@@ -773,8 +815,7 @@ fn a_variable_name_with_an_equals_sign_is_a_fault_ahead_of_the_child() {
     let bench = Bench::new();
     let marker = bench.marker();
     let seen = bench.scratch.0.join("stand-in.sh.environ");
-    let body =
-        format!("{STARTING}/usr/bin/tr '\\0' '\\n' < /proc/$$/environ > \"$0.environ\"\nexit 0\n");
+    let body = format!("{STARTING}/usr/bin/cat /proc/$$/environ > \"$0.environ\"\nexit 0\n");
     let command = bench.launcher(&body);
     let mut given = environ();
     given.push((OsString::from("A=B"), OsString::from("a value")));
@@ -786,16 +827,33 @@ fn a_variable_name_with_an_equals_sign_is_a_fault_ahead_of_the_child() {
     assert_eq!(refused.sentence(), &Text::from(sentence));
     assert!(!stands(&marker), "the child of A=B started");
     bench.emptied();
-    let mut given = environ();
-    given.push((OsString::from("=A"), OsString::from("a value")));
-    let control = bench.rerun(&command, &given).expect("the rerun ends");
-    assert_eq!(control, exit_zero(&text_of(&bench.evidence)));
-    assert!(stands(&marker), "the control starts the stand-in");
-    let entries = fs::read_to_string(&seen).expect("the stand-in wrote its variables");
-    assert!(
-        entries.lines().any(|entry| entry == "=A=a value"),
-        "{entries}"
-    );
+    let opening: [(&str, &str); 2] = [("=A", "a value\r"), ("=B", "b value")];
+    for count in [1, 2] {
+        let mut given = environ();
+        given.extend(
+            opening[..count]
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        let control = bench.rerun(&command, &given).expect("the rerun ends");
+        assert_eq!(control, exit_zero(&text_of(&bench.evidence)));
+        assert!(stands(&marker), "the control starts the stand-in");
+        let raw = fs::read(&seen).expect("the stand-in wrote its variables");
+        fs::remove_file(&seen).expect("the variables are removed");
+        let mut entries: Vec<&[u8]> = raw
+            .strip_suffix(b"\0")
+            .expect("each entry ends with a NUL byte")
+            .split(|&byte| byte == 0)
+            .collect();
+        entries.sort_unstable();
+        let mut wanted: Vec<Vec<u8>> = opening[..count]
+            .iter()
+            .map(|(name, value)| format!("{name}={value}").into_bytes())
+            .collect();
+        wanted.push(b"PATH=/usr/bin:/bin".to_vec());
+        wanted.sort_unstable();
+        assert_eq!(entries, wanted, "{count} entries that open with =");
+    }
 }
 
 fn locking(lock: bool) -> String {
@@ -812,21 +870,28 @@ fn locking(lock: bool) -> String {
 
 #[test]
 fn a_scratch_directory_that_cannot_be_removed_is_a_fault_in_the_place_of_the_result() {
+    let control = Bench::new();
+    let command = control.launcher(&locking(false));
+    let unlocked_result = control.rerun(&command, &environ()).expect("the rerun ends");
+    assert_eq!(unlocked_result, exit_zero(&text_of(&control.evidence)));
+    control.emptied();
     let bench = Bench::new();
-    if fs::metadata(&bench.scratch.0)
-        .map(|status| status.uid())
-        .ok()
-        == Some(0)
-    {
+    let _unlocking = Unlocking(bench.scratch.0.clone());
+    let probe = bench.scratch.0.join("probe");
+    folder(&probe);
+    put(&probe.join("entry"), b"");
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o000)).expect("locked");
+    if fs::remove_dir_all(&probe).is_ok() {
         return;
     }
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).expect("unlocked");
+    fs::remove_dir_all(&probe).expect("the probe is removed");
     let made = bench.made();
     let command = bench.launcher(&locking(true));
     let refused = bench
         .rerun(&command, &environ())
         .expect_err("the removal fails");
-    let scratch =
-        PathBuf::from(fs::read_to_string(&made).expect("the stand-in names its directory"));
+    let scratch = path_in(&made);
     let locked = scratch.join("locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlocked");
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
@@ -837,23 +902,82 @@ fn a_scratch_directory_that_cannot_be_removed_is_a_fault_in_the_place_of_the_res
         " cannot be removed: Permission denied"
     );
     assert_eq!(refused.sentence(), &sentence);
-    let control = Bench::new();
-    let command = control.launcher(&locking(false));
-    let ended = control.rerun(&command, &environ()).expect("the rerun ends");
-    assert_eq!(ended, exit_zero(&text_of(&control.evidence)));
-    control.emptied();
 }
 
-#[test]
-fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
-    let mut child = Command::new("/usr/bin/sleep")
+fn path_in(file: &Path) -> PathBuf {
+    let bytes = fs::read(file).unwrap_or_else(|error| panic!("{} reads: {error}", file.display()));
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+fn unlocked(path: &Path) {
+    let Ok(status) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !status.is_dir() {
+        return;
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            unlocked(&entry.path());
+        }
+    }
+}
+
+/// On drop, `Unlocking` tries to set mode 0700 on each directory it reaches, so a [`Scratch`]
+/// declared ahead of it removes a tree a failed case left locked.
+struct Unlocking(PathBuf);
+
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        unlocked(&self.0);
+    }
+}
+
+fn sleeping() -> Child {
+    Command::new("/usr/bin/sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("sleep starts");
-    let fault = killed(&mut child, &io::Error::from_raw_os_error(libc::EINVAL));
+        .expect("sleep starts")
+}
+
+#[test]
+fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
+    let scratch = Scratch::new("readiness-rerun");
+    let (out, err) = (
+        unnamed(&scratch.0).expect("made"),
+        unnamed(&scratch.0).expect("made"),
+    );
+    let printed = format!("sha256 {}\n", "ab".repeat(32));
+    (&out).write_all(printed.as_bytes()).expect("written");
+    (&err).write_all(b"the last line\n").expect("written");
+    let mut child = sleeping();
+    let Err(stopped) = reaped(&mut child, Waited::Stopped(libc::SIGSTOP), &out, &err) else {
+        panic!("a stopped child is a fault");
+    };
+    assert_eq!(stopped.kind(), Kind::Fault);
+    let sentence = format!(
+        "the game-day judge stopped on signal {} and has not ended",
+        libc::SIGSTOP
+    );
+    assert_eq!(stopped.sentence(), &Text::from(sentence));
+    let offsets = [(&out).stream_position(), (&err).stream_position()];
+    assert_eq!(
+        offsets.map(Result::ok),
+        [Some(72), Some(14)],
+        "an output was read"
+    );
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the stopped arm reaped the child"
+    );
+    let wait_failed = Waited::Failed(io::Error::from_raw_os_error(libc::EINVAL));
+    let Err(fault) = reaped(&mut child, wait_failed, &out, &err) else {
+        panic!("a failed wait is a fault");
+    };
     assert_eq!(fault.kind(), Kind::Fault);
     let sentence = "the wait for the game-day judge failed: Invalid argument";
     assert_eq!(fault.sentence(), &Text::from(sentence));
@@ -864,12 +988,21 @@ fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
         status.and_then(|status| status.signal()),
         Some(libc::SIGKILL)
     );
+    let mut ended_child = sleeping();
+    ended_child.kill().expect("killed");
+    let status = waited(ended_child.wait());
+    let Ok(Ran::Ended { code, image, said }) = reaped(&mut ended_child, status, &out, &err) else {
+        panic!("an ended child's outputs are read");
+    };
+    assert_eq!(code, -libc::SIGKILL);
+    assert_eq!(image.as_deref(), Some("ab".repeat(32).as_str()));
+    assert_eq!(said, b"the last line\n");
 }
 
 fn with_variable(name: &str, value: &Path) -> Environ {
-    let mut whole = environ();
-    whole.push((OsString::from(name), value.as_os_str().to_owned()));
-    whole
+    let mut full_env = environ();
+    full_env.push((OsString::from(name), value.as_os_str().to_owned()));
+    full_env
 }
 
 #[test]
@@ -881,8 +1014,8 @@ fn a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child() {
     let body = format!(": > \"${{BASH_SOURCE[0]}}.mark\"\nprintf 'sha256 {image}\\n'\nexit 2\n");
     put(&startup, body.as_bytes());
     let command = bench.launcher_of(BASH, "echo 'the stand-in ran' >&2\nexit 3\n");
-    let whole = with_variable("BASH_ENV", &startup);
-    let again = bench.rerun(&command, &whole).expect("the rerun ends");
+    let full_env = with_variable("BASH_ENV", &startup);
+    let again = bench.rerun(&command, &full_env).expect("the rerun ends");
     let sentence = text!(
         "the game-day judge fails on the evidence directory ",
         text_of(&bench.evidence).repr(),
@@ -890,7 +1023,7 @@ fn a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child() {
     );
     assert_eq!(again, with_image(sentence, Value::Null));
     assert!(!stands(&mark), "the startup file ran in the rerun's child");
-    let control = git::command(&whole, &command[0])
+    let control = git::command(&full_env, &command[0])
         .args(&command[1..])
         .stdin(Stdio::null())
         .output()
@@ -907,15 +1040,15 @@ fn a_trace_of_the_launchers_shell_does_not_reach_the_refusal() {
     folder(&bench.evidence);
     let body = ": \"$@\"\necho 'gameday-judge: the tool refuses; no record written' >&2\nexit 2\n";
     let command = bench.launcher_of(BASH, body);
-    let whole = with_variable("SHELLOPTS", Path::new("xtrace"));
-    let again = bench.rerun(&command, &whole).expect("the rerun ends");
+    let full_env = with_variable("SHELLOPTS", Path::new("xtrace"));
+    let again = bench.rerun(&command, &full_env).expect("the rerun ends");
     let sentence = text!(
         "the game-day judge refuses the evidence directory ",
         text_of(&bench.evidence).repr(),
         ": the tool refuses"
     );
     assert_eq!(again, with_image(sentence, Value::Null));
-    let control = git::command(&whole, &command[0])
+    let control = git::command(&full_env, &command[0])
         .args(&command[1..])
         .arg(joined("--evidence=", bench.evidence.as_os_str()))
         .stdin(Stdio::null())
@@ -964,28 +1097,32 @@ fn files_environ() -> Environ {
     given
 }
 
+const EVIDENCE_BYTES: &[u8] = b"evidence\n\xff";
+
+fn files_evidence(top: &Path) -> PathBuf {
+    top.join(OsStr::from_bytes(EVIDENCE_BYTES))
+}
+
 fn files_input(top: &Path) {
-    for name in ["evidence", "seen"] {
-        folder(&top.join(name));
+    for path in [files_evidence(top), top.join("seen")] {
+        folder(&path);
     }
 }
 
-fn files_body() -> String {
-    "seen=${0%/*}/seen\ncase $2 in /*) ;; *) exit 9 ;; esac\nfor arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n\
+const FILES_BODY: &str = "seen=${0%/*}/seen\ncase $2 in /*) ;; *) exit 9 ;; esac\nfor arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n\
      --catalog=*) catalog=${arg#--catalog=} ;;\n    --profiles=*) profiles=${arg#--profiles=} ;;\n\
      esac\ndone\n\
-     { printf '%s\\n' \"$@\"; if test -d \"${record%/*}\"; then echo stands; fi; } > \"$seen/arguments\"\n\
+     printf '%s\\0' \"$@\" > \"$seen/arguments\"\n\
+     if test -d \"${record%/*}\"; then echo stands; fi > \"$seen/stands\"\n\
      { stat -c %a \"${record%/*}\" \"$2\"; ls -A \"$2\"; ls -A \"${record%/*}\"; } > \"$seen/modes\"\n\
      readlink /proc/self/fd/0 > \"$seen/input\"\n\
      /usr/bin/tr '\\0' '\\n' < /proc/$$/environ | /usr/bin/sort > \"$seen/environ\"\n\
      pwd -P > \"$seen/cwd\"\n\
      stat -L -c %a /proc/$$/fd/1 /proc/$$/fd/2 > \"$seen/streams\"\n\
-     /usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 > \"$seen/outputs\"\n\
+     /usr/bin/readlink -z /proc/$$/fd/1 /proc/$$/fd/2 > \"$seen/outputs\"\n\
      for n in 1 2; do\n  if /usr/bin/ln -L /proc/$$/fd/$n \"$seen/linked-$n\" 2>/dev/null\n  \
      then echo linked >> \"$seen/links\"; else echo refused >> \"$seen/links\"; fi\ndone\n\
-     cp \"$catalog\" \"$seen/catalog.json\"\ncp \"$profiles\" \"$seen/profiles.json\"\nexit 2\n"
-        .to_owned()
-}
+     cp \"$catalog\" \"$seen/catalog.json\"\ncp \"$profiles\" \"$seen/profiles.json\"\nexit 2\n";
 
 #[test]
 fn files_role() {
@@ -994,12 +1131,18 @@ fn files_role() {
     }
     let top = role_top(FILES_ROLE);
     let script = top.join("stand-in.sh");
-    put(&script, files_body().as_bytes());
+    put(&script, FILES_BODY.as_bytes());
     let command = [OsString::from(SH), script.into_os_string()];
-    let evidence = text_of(&top.join("evidence"));
+    let evidence = text_of(&files_evidence(&top));
+    let here = std::env::current_dir().expect("the working directory");
+    let target = if here == top.join("seen") {
+        PathBuf::from("../target")
+    } else {
+        top.join("target")
+    };
     let result = rerun(
         &command,
-        Path::new("../target"),
+        &target,
         Some(&evidence),
         &catalog(),
         &json::parse_unique(PROFILES_TEXT).expect("the profiles are JSON"),
@@ -1007,11 +1150,10 @@ fn files_role() {
     )
     .expect("the rerun ends");
     put(&top.join("result.json"), json::line(&result).as_bytes());
-    let here = std::env::current_dir().expect("the working directory");
     let here = here.canonicalize().expect("the working directory resolves");
-    put(&top.join("own-cwd"), here.as_os_str().as_encoded_bytes());
+    put(&top.join("own-cwd"), here.as_os_str().as_bytes());
     let own = fs::read_link("/proc/self/fd/0").expect("the role reads its own input's link");
-    put(&top.join("own-input"), own.as_os_str().as_encoded_bytes());
+    put(&top.join("own-input"), own.as_os_str().as_bytes());
 }
 
 fn role_ran(mut role: Command, started: &str) -> String {
@@ -1036,6 +1178,10 @@ fn role_reported(prefix: &[&str], case: &str, variable: &str, started: &str, top
         .env(variable, top)
         .stdin(Stdio::null());
     let printed = role_ran(role, started);
+    reported(&printed)
+}
+
+fn reported(printed: &str) -> Value {
     let line = printed
         .lines()
         .find_map(|line| line.strip_prefix(REPORTED))
@@ -1055,24 +1201,30 @@ fn the_rerun_names_its_files_in_a_directory_it_makes_and_removes() {
     role_ran(role, FILES_STARTED);
     let (seen, target) = (scratch.0.join("seen"), scratch.0.join("target"));
     let read = |name: &str| fs::read_to_string(seen.join(name)).expect("the stand-in wrote it");
-    let arguments = read("arguments");
-    let lines: Vec<&str> = arguments.split_terminator('\n').collect();
-    let record = lines
+    let fields = |name: &str| -> Vec<Vec<u8>> {
+        let bytes = fs::read(seen.join(name)).expect("the stand-in wrote it");
+        let bytes = bytes
+            .strip_suffix(b"\0")
+            .expect("each field ends with a NUL byte");
+        bytes.split(|&byte| byte == 0).map(<[u8]>::to_vec).collect()
+    };
+    let arguments = fields("arguments");
+    let record = arguments
         .get(4)
-        .and_then(|line| line.strip_prefix("--record="))
+        .and_then(|field| field.strip_prefix(b"--record="))
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
         .expect("the fifth argument names the record");
-    assert!(record.starts_with('/'), "{record}");
-    let made = Path::new(record)
-        .parent()
-        .expect("the record has a directory");
+    assert!(record.is_absolute(), "{}", record.display());
+    let made = record.parent().expect("the record has a directory");
     assert_eq!(made.parent(), Some(seen.join("../target").as_path()));
-    let name = made.file_name().expect("named").to_string_lossy();
-    assert!(name.starts_with("readiness-rerun-"), "{name}");
-    let outputs = format!("{}/#", target.join(&*name).display());
-    for output in read("outputs").lines() {
-        assert!(output.starts_with(&outputs), "{output}");
+    let name = made.file_name().expect("named");
+    assert!(name.as_bytes().starts_with(b"readiness-rerun-"), "{name:?}");
+    let outputs = [target.join(name).as_os_str().as_bytes(), b"/#"].concat();
+    let linked = fields("outputs");
+    assert_eq!(linked.len(), 2);
+    for output in linked {
+        assert!(output.starts_with(&outputs), "{output:?}");
     }
-    assert_eq!(read("outputs").lines().count(), 2);
     assert_eq!(read("links"), "refused\nrefused\n");
     let plain = OpenOptions::new()
         .read(true)
@@ -1089,20 +1241,27 @@ fn the_rerun_names_its_files_in_a_directory_it_makes_and_removes() {
         .status()
         .expect("ln starts");
     assert!(linked.success() && stands(&seen.join("linked-control")));
-    let made = made.display();
-    let evidence = scratch.0.join("evidence");
-    let wanted = [
-        "--fresh-build".to_owned(),
-        format!("{made}/build"),
-        "gameday-judge".to_owned(),
-        format!("--evidence={}", evidence.display()),
-        format!("--record={made}/record.json"),
-        format!("--catalog={made}/catalog.json"),
-        format!("--profiles={made}/profiles.json"),
-        "--identity".to_owned(),
-        "stands".to_owned(),
+    let evidence = files_evidence(&scratch.0);
+    let joined_bytes =
+        |name: &str, path: &Path| [name.as_bytes(), path.as_os_str().as_bytes()].concat();
+    let wanted = vec![
+        b"--fresh-build".to_vec(),
+        made.join("build").into_os_string().into_vec(),
+        b"gameday-judge".to_vec(),
+        [
+            b"--evidence=",
+            scratch.0.as_os_str().as_bytes(),
+            b"/",
+            EVIDENCE_BYTES,
+        ]
+        .concat(),
+        joined_bytes("--record=", &made.join("record.json")),
+        joined_bytes("--catalog=", &made.join("catalog.json")),
+        joined_bytes("--profiles=", &made.join("profiles.json")),
+        b"--identity".to_vec(),
     ];
-    assert_eq!(lines, wanted);
+    assert_eq!(arguments, wanted);
+    assert_eq!(read("stands"), "stands\n");
     assert_eq!(
         read("modes"),
         "700\n700\nbuild\ncatalog.json\nprofiles.json\n"
@@ -1117,11 +1276,14 @@ fn the_rerun_names_its_files_in_a_directory_it_makes_and_removes() {
     assert_eq!(read("profiles.json"), PROFILES_TEXT);
     let given = format!("{MARKER}=a value\nPATH=/usr/bin:/bin\n");
     assert_eq!(read("environ"), given);
-    let own = fs::read_to_string(scratch.0.join("own-cwd")).expect("the role wrote it");
-    assert_eq!(read("cwd"), format!("{own}\n"));
-    assert_eq!(Path::new(&own), seen.as_path());
+    let own = fs::read(scratch.0.join("own-cwd")).expect("the role wrote it");
+    assert_eq!(
+        fs::read(seen.join("cwd")).expect("the stand-in wrote it"),
+        [&own[..], b"\n"].concat()
+    );
+    assert_eq!(Path::new(OsStr::from_bytes(&own)), seen.as_path());
     assert_eq!(read("streams"), "600\n600\n");
-    assert!(!stands(Path::new(record).parent().expect("named")));
+    assert!(!stands(made));
     assert_eq!(names_in(&target), Vec::<String>::new());
     let result = fs::read_to_string(scratch.0.join("result.json")).expect("the role wrote it");
     let sentence = text!(
@@ -1130,6 +1292,7 @@ fn the_rerun_names_its_files_in_a_directory_it_makes_and_removes() {
         ": "
     );
     assert_eq!(result, json::line(&with_image(sentence, Value::Null)));
+    assert!(result.contains(r"/evidence\\n\\udcff'"), "{result}");
 }
 
 fn umask_input(top: &Path) {
@@ -1172,6 +1335,7 @@ fn umask_role() {
 #[test]
 fn a_umask_that_denies_the_owner_leaves_no_scratch_directory() {
     let scratch = Scratch::new("readiness-rerun");
+    let _unlocking = Unlocking(scratch.0.clone());
     umask_input(&scratch.0);
     let prefix = [SH, "-c", "umask 0777; exec \"$@\"", "sh"];
     let reported = role_reported(&prefix, "umask_role", UMASK_ROLE, UMASK_STARTED, &scratch.0);
@@ -1219,72 +1383,160 @@ fn lost_role() {
     }
     let top = role_top(LOST_ROLE);
     let script = top.join("stand-in.sh");
-    let body = format!("{STARTING}{}", stand_in(named(LOST_ROW)));
+    let writing = stand_in(named(LOST_ROW));
+    let writing = writing.strip_suffix("exit 0\n").expect("the row exits 0");
+    let body = format!("{STARTING}{writing}echo >> \"$0.done\"\nexit 0\n");
     put(&script, body.as_bytes());
     let marker = top.join("stand-in.sh.started");
+    let done = top.join("stand-in.sh.done");
+    let finished = || {
+        let count = fs::read(&done).map_or(0, |lines| lines.len());
+        Value::Integer(json::Integer::from(count as u64))
+    };
     let command = [OsString::from(SH), script.into_os_string()];
     let (evidence, environ) = (text_of(&top.join("evidence")), environ());
+    let absent = text_of(&top.join("absent"));
     let target = top.join("target");
     let ignored = refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED);
-    let public = rerun(
-        &command,
-        &target,
-        Some(&evidence),
-        &Value::Null,
-        &Value::Null,
-        &environ,
-    )
-    .expect("the public rerun ends");
-    let (made, started) = (stands(&target), stands(&marker));
+    let public = |evidence: Option<&Text>| {
+        rerun(
+            &command,
+            &target,
+            evidence,
+            &Value::Null,
+            &Value::Null,
+            &environ,
+        )
+        .expect("the public rerun ends")
+    };
+    let mut report = Object::new();
+    report.insert("ignored", Value::Bool(ignored));
+    report.insert("none", public(None));
+    report.insert("absent", public(Some(&absent)));
+    report.insert("early_made", Value::Bool(stands(&target)));
+    report.insert("early_started", Value::Bool(stands(&marker)));
+    report.insert("public", public(Some(&evidence)));
+    report.insert("made", Value::Bool(stands(&target)));
+    report.insert("started", Value::Bool(stands(&marker)));
+    report.insert("public_done", finished());
     let request = request(&target, &command, &evidence, &environ);
-    let result = reran(&request, Ok(())).expect("the rerun ends");
+    report.insert("private", reran(&request, Ok(())).expect("the rerun ends"));
+    report.insert("private_done", finished());
     let left = names_in(&target)
         .into_iter()
         .map(|name| Value::String(Text::from(name)))
         .collect();
-    let report = Value::Array(vec![
-        Value::Bool(ignored),
-        public,
-        Value::Bool(made),
-        Value::Bool(started),
-        result,
-        Value::Array(left),
-    ]);
-    println!("{REPORTED}{}", json::line(&report));
+    report.insert("left", Value::Array(left));
+    println!("{REPORTED}{}", json::line(&Value::Object(report)));
 }
 
-fn lost_ran(disposition: &str) -> Vec<Value> {
+fn lost_ran(disposition: &str) -> (Value, Text) {
     let scratch = Scratch::new("readiness-rerun");
     lost_input(&scratch.0);
     let prefix = ["/usr/bin/env", disposition];
     let reported = role_reported(&prefix, "lost_role", LOST_ROLE, LOST_STARTED, &scratch.0);
-    items(&reported).to_vec()
+    (reported, text_of(&scratch.0.join("absent")))
+}
+
+fn count(value: u64) -> Value {
+    Value::Integer(json::Integer::from(value))
 }
 
 #[test]
 fn a_status_lost_under_an_ignored_sigchld_gives_no_record_and_no_digest_through_the_rerun() {
     let row = named(LOST_ROW);
-    let empty = Value::Array(Vec::new());
-    let lost = lost_ran("--ignore-signal=CHLD");
-    let wanted = [
-        Value::Bool(true),
-        expected(named("an ignored SIGCHLD")).clone(),
-        Value::Bool(false),
-        Value::Bool(false),
-        expected(row).clone(),
-        empty.clone(),
-    ];
-    assert_eq!(lost, wanted);
-    let control = lost_ran("--default-signal=CHLD");
-    let flags = [Value::Bool(false), Value::Bool(true), Value::Bool(true)];
-    assert_eq!([&control[0], &control[2], &control[3]], flags.each_ref());
-    assert_eq!(control[5], empty);
+    let held = String::from_utf8(written(row).expect("the lost row writes a record"))
+        .expect("the record is UTF-8");
+    let held = json::parse_unique(&held).expect("the record is JSON");
     let image = Value::String(Text::from("ef".repeat(32)));
-    for result in [&control[1], &control[4]] {
-        let held = members(result);
-        assert!(held.get("record").is_some(), "the control reads the record");
-        assert_eq!(held.get("image_sha256"), Some(&image));
+    for (disposition, ignored) in [
+        ("--ignore-signal=CHLD", true),
+        ("--default-signal=CHLD", false),
+    ] {
+        let (report, absent) = lost_ran(disposition);
+        let report = members(&report);
+        let keys: Vec<&str> = report.iter().map(|(key, _)| plain_text(key)).collect();
+        let wanted_keys = [
+            "ignored",
+            "none",
+            "absent",
+            "early_made",
+            "early_started",
+            "public",
+            "made",
+            "started",
+            "public_done",
+            "private",
+            "private_done",
+            "left",
+        ];
+        assert_eq!(keys, wanted_keys, "{disposition}");
+        assert_eq!(
+            member(report, "ignored"),
+            &Value::Bool(ignored),
+            "{disposition}"
+        );
+        assert_eq!(
+            member(report, "none"),
+            expected(named("no evidence")),
+            "{disposition}"
+        );
+        let absent_row = named("an absent directory");
+        let relative = row_evidence(absent_row).expect("the row names its path");
+        let wanted = moved(expected(absent_row), relative, &absent);
+        assert_eq!(member(report, "absent"), &wanted, "{disposition}");
+        assert_eq!(
+            member(report, "early_made"),
+            &Value::Bool(false),
+            "{disposition}"
+        );
+        assert_eq!(
+            member(report, "early_started"),
+            &Value::Bool(false),
+            "{disposition}"
+        );
+        assert_eq!(
+            member(report, "made"),
+            &Value::Bool(!ignored),
+            "{disposition}"
+        );
+        assert_eq!(
+            member(report, "started"),
+            &Value::Bool(!ignored),
+            "{disposition}"
+        );
+        assert_eq!(
+            member(report, "left"),
+            &Value::Array(Vec::new()),
+            "{disposition}"
+        );
+        let (public_done, private_done) = if ignored { (0, 1) } else { (1, 2) };
+        assert_eq!(
+            member(report, "public_done"),
+            &count(public_done),
+            "{disposition}"
+        );
+        assert_eq!(
+            member(report, "private_done"),
+            &count(private_done),
+            "{disposition}"
+        );
+        if ignored {
+            let public = member(report, "public");
+            assert_eq!(public, expected(named("an ignored SIGCHLD")));
+            assert_eq!(member(report, "private"), expected(row));
+            continue;
+        }
+        for key in ["public", "private"] {
+            let result = members(member(report, key));
+            assert_eq!(member(result, "record"), &held, "{key}");
+            assert_eq!(member(result, "image_sha256"), &image, "{key}");
+        }
     }
+}
+
+fn plain_text(text: &Text) -> &str {
+    text.to_str().expect("the text holds no surrogate")
 }
 
 #[test]
@@ -1313,6 +1565,200 @@ fn the_rerun_roles_run_only_with_the_token_of_their_start() {
         &umask_input,
         "missing cannot be listed",
     );
+    role_needs_its_token(
+        module_path!(),
+        "raw_role",
+        RAW_STARTED,
+        &[RAW_ROLE],
+        &raw_input,
+        "missing cannot be listed",
+    );
+    role_needs_its_token(
+        module_path!(),
+        "fsize_role",
+        FSIZE_STARTED,
+        &[FSIZE_ROLE],
+        &fsize_input,
+        "missing cannot be listed",
+    );
+}
+
+const RAW_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_RAW_ROLE";
+const RAW_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_RAW_STARTED";
+const RAW_VALUE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_RAW";
+
+fn raw_input(top: &Path) {
+    folder(&top.join("evidence"));
+}
+
+fn raw_entry() -> Vec<u8> {
+    format!("={RAW_VALUE}").into_bytes()
+}
+
+fn holds_raw(environ: &[u8]) -> bool {
+    environ
+        .split(|&byte| byte == 0)
+        .any(|entry| entry == raw_entry())
+}
+
+#[test]
+fn raw_role() {
+    if started_again(RAW_STARTED).is_none() {
+        return;
+    }
+    let top = role_top(RAW_ROLE);
+    let script = top.join("stand-in.sh");
+    put(
+        &script,
+        b"/usr/bin/cat /proc/$$/environ > \"$0.environ\"\nexit 0\n",
+    );
+    let seen = top.join("stand-in.sh.environ");
+    let command = [OsString::from(SH), script.into_os_string()];
+    let evidence = text_of(&top.join("evidence"));
+    let own: Environ = std::env::vars_os().collect();
+    let mut named_too = own.clone();
+    named_too.push((OsString::new(), OsString::from(RAW_VALUE)));
+    let mut report = Object::new();
+    let held = fs::read("/proc/self/environ").expect("the role reads its own variables");
+    report.insert("held", Value::Bool(holds_raw(&held)));
+    report.insert(
+        "parsed",
+        Value::Bool(own.iter().any(|(name, _)| name.is_empty())),
+    );
+    for (key, given) in [("own", &own), ("named", &named_too)] {
+        let result = rerun(
+            &command,
+            &top.join("target"),
+            Some(&evidence),
+            &Value::Null,
+            &Value::Null,
+            given,
+        )
+        .expect("the rerun ends");
+        let child = fs::read(&seen).map_or(Value::Null, |raw| Value::Bool(holds_raw(&raw)));
+        let _ = fs::remove_file(&seen);
+        report.insert(key, Value::Array(vec![result, child]));
+    }
+    println!("{REPORTED}{}", json::line(&Value::Object(report)));
+}
+
+#[test]
+fn the_reruns_child_takes_its_variables_from_the_environment_it_is_given() {
+    let scratch = Scratch::new("readiness-rerun");
+    raw_input(&scratch.0);
+    let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+    role.args(["--exact", &case_id("raw_role"), "--test-threads=1"])
+        .args(["--nocapture", "-q"])
+        .env(RAW_ROLE, &scratch.0)
+        .env("", RAW_VALUE)
+        .stdin(Stdio::null());
+    let report = reported(&role_ran(role, RAW_STARTED));
+    let report = members(&report);
+    assert_eq!(member(report, "held"), &Value::Bool(true));
+    assert_eq!(member(report, "parsed"), &Value::Bool(false));
+    let ran = exit_zero(&text_of(&scratch.0.join("evidence")));
+    let own = Value::Array(vec![ran.clone(), Value::Bool(false)]);
+    assert_eq!(member(report, "own"), &own);
+    let named_too = Value::Array(vec![ran, Value::Bool(true)]);
+    assert_eq!(member(report, "named"), &named_too);
+}
+
+const FSIZE_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_FSIZE_ROLE";
+const FSIZE_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_FSIZE_STARTED";
+
+fn fsize_input(top: &Path) {
+    folder(&top.join("evidence"));
+    put(
+        &top.join("stand-in.sh"),
+        format!("{STARTING}exit 0\n").as_bytes(),
+    );
+}
+
+#[test]
+fn fsize_role() {
+    if started_again(FSIZE_STARTED).is_none() {
+        return;
+    }
+    let top = role_top(FSIZE_ROLE);
+    let script = top.join("stand-in.sh");
+    let marker = top.join("stand-in.sh.started");
+    let command = [OsString::from(SH), script.into_os_string()];
+    let evidence = text_of(&top.join("evidence"));
+    let target = top.join("target");
+    let long = Value::String(Text::from("a".repeat(600)));
+    let mut report = Object::new();
+    report.insert(
+        "limited",
+        Value::Bool(fits(512).is_ok() && fits(513).is_err()),
+    );
+    for (key, catalog, profiles) in [
+        ("catalog", &long, &Value::Null),
+        ("profiles", &Value::Null, &long),
+        ("fits", &Value::Null, &Value::Null),
+    ] {
+        let result = rerun(
+            &command,
+            &target,
+            Some(&evidence),
+            catalog,
+            profiles,
+            &environ(),
+        )
+        .unwrap_or_else(|refusal| {
+            let mut fault = Object::new();
+            fault.insert("fault", Value::String(refusal.sentence().clone()));
+            Value::Object(fault)
+        });
+        let started = stands(&marker);
+        let _ = fs::remove_file(&marker);
+        let left = names_in(&target)
+            .into_iter()
+            .map(|name| Value::String(Text::from(name)))
+            .collect();
+        report.insert(
+            key,
+            Value::Array(vec![result, Value::Bool(started), Value::Array(left)]),
+        );
+    }
+    println!("{REPORTED}{}", json::line(&Value::Object(report)));
+}
+
+#[test]
+fn a_scratch_file_past_the_file_size_limit_is_a_fault_ahead_of_the_child() {
+    let scratch = Scratch::new("readiness-rerun");
+    fsize_input(&scratch.0);
+    let prefix = [
+        "/usr/bin/env",
+        "--default-signal=XFSZ",
+        SH,
+        "-c",
+        "ulimit -f 1; exec \"$@\"",
+        "sh",
+    ];
+    let report = role_reported(&prefix, "fsize_role", FSIZE_ROLE, FSIZE_STARTED, &scratch.0);
+    let report = members(&report);
+    assert_eq!(member(report, "limited"), &Value::Bool(true));
+    let opening = format!(
+        "the file {}/readiness-rerun-",
+        text_of(&scratch.0.join("target"))
+            .repr()
+            .trim_end_matches('\'')
+    );
+    for name in ["catalog", "profiles"] {
+        let entry = items(member(report, name));
+        let sentence = plain(member(members(&entry[0]), "fault"));
+        assert!(sentence.starts_with(&opening), "{sentence}");
+        let closing = format!("/{name}.json' cannot be written: File too large");
+        assert!(sentence.ends_with(&closing), "{sentence}");
+        assert_eq!(
+            entry[1..],
+            [Value::Bool(false), Value::Array(Vec::new())],
+            "{name}"
+        );
+    }
+    let ran = exit_zero(&text_of(&scratch.0.join("evidence")));
+    let fitting = Value::Array(vec![ran, Value::Bool(true), Value::Array(Vec::new())]);
+    assert_eq!(member(report, "fits"), &fitting);
 }
 
 #[test]
@@ -1320,21 +1766,70 @@ fn an_unwind_past_the_guard_removes_the_scratch_directory_and_a_plain_drop_leave
     let scratch = Scratch::new("readiness-rerun");
     let made = |name: &str| {
         let path = scratch.0.join(name);
-        fs::create_dir(&path).expect("made");
+        folder(&path);
         put(&path.join("entry"), b"");
         path
     };
     let unwound = made("unwound");
     let caught = std::panic::catch_unwind(|| {
-        let _guard = Unwound(&unwound);
-        panic!("a panic inside the rerun");
+        guarded(&unwound, || {
+            assert!(stands(&unwound.join("entry")));
+            panic!("a panic inside the rerun");
+        })
     });
     assert!(caught.is_err());
-    assert!(
-        fs::symlink_metadata(&unwound).is_err(),
-        "the unwind left the scratch directory"
-    );
+    assert!(!stands(&unwound), "the unwind left the scratch directory");
     let kept = made("kept");
-    drop(Unwound(&kept));
-    assert!(fs::symlink_metadata(kept.join("entry")).is_ok());
+    assert_eq!(guarded(&kept, || 7), 7);
+    assert!(stands(&kept.join("entry")));
+    let bench = Bench::new();
+    let command = bench.launcher("exit 0\n");
+    let got = std::cell::RefCell::new(None);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _during = During(|| {
+            let inner = made("inner");
+            let returned = guarded(&inner, || 7);
+            let rerun = bench.rerun(&command, &environ());
+            *got.borrow_mut() = Some((returned, stands(&inner.join("entry")), rerun));
+        });
+        panic!("an outer panic");
+    }));
+    assert!(caught.is_err());
+    let (returned, kept, rerun) = got.into_inner().expect("the drop ran");
+    assert_eq!(
+        (returned, kept),
+        (7, true),
+        "a return during an unwind removed the directory"
+    );
+    let rerun = rerun.unwrap_or_else(|refusal| panic!("{:?}", refusal.sentence()));
+    assert_eq!(rerun, exit_zero(&text_of(&bench.evidence)));
+    bench.emptied();
+}
+
+/// `During` calls its closure on drop, so a case runs code while a panic unwinds past it.
+struct During<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for During<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+#[test]
+fn a_scratch_file_holds_a_value_nested_to_the_readers_depth() {
+    let scratch = Scratch::new("readiness-rerun");
+    for levels in [1, json::MAX_DEPTH] {
+        let mut nested = Value::Array(Vec::new());
+        for _ in 1..levels {
+            nested = Value::Array(vec![nested]);
+        }
+        let path = scratch.0.join(format!("nested-{levels}.json"));
+        assert_eq!(dumped(path.clone(), &nested).expect("written"), path);
+        let wanted = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        assert_eq!(
+            fs::read(&path).expect("reads"),
+            wanted.into_bytes(),
+            "{levels} levels"
+        );
+    }
 }
