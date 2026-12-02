@@ -1124,9 +1124,11 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
                     rewritten_refuses_binding(&setup, locks, rewrite, restart_over);
                 }
             }
-            for locks in [Locks::Held, Locks::Free] {
-                let setup = instance_bound("0000:ab:10.4");
-                rewritten_refuses_binding(&setup, locks, VOLUME_ALONE, restart_over);
+            for rewrite in [VOLUME_ALONE, INSTANCE_PAIR] {
+                for locks in [Locks::Held, Locks::Free] {
+                    let setup = instance_bound("0000:ab:10.4");
+                    rewritten_refuses_binding(&setup, locks, rewrite, restart_over);
+                }
             }
         },
     );

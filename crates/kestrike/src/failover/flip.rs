@@ -833,6 +833,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bound_bump_whose_watermark_log_fails_behind_its_commit_returns_log_and_withdraws() {
+        use crate::failover::attachments::InstanceId;
+        use crate::failover::records::{Execution, Reach, Record};
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(*b"incarnat"),
+        };
+        let key = Key::Shard(record().shard);
+        for reach in [Reach::Instance, Reach::Attached] {
+            let single = ShardRecord {
+                reach,
+                spare: None,
+                attempts: 2,
+                ..record()
+            };
+            let store = single_reach_store(single);
+            let log = MemLog::default();
+            let mut writer = Client::open(store.clone(), log.clone()).unwrap();
+            let read = writer.read::<ShardRecord>(key).unwrap();
+            let held = log.held();
+            log.fail.set(true);
+            assert_eq!(
+                writer.bump_bound(&read, binding).map(drop),
+                Err(StoreError::Log),
+                "{reach:?}: a commit whose watermark the log refuses yields no witness"
+            );
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            assert_eq!(
+                (item.version, ShardRecord::decode(&item.value).unwrap()),
+                (
+                    read.version().next().unwrap(),
+                    ShardRecord {
+                        attempts: 3,
+                        binding: Some(binding),
+                        ..single
+                    }
+                ),
+                "{reach:?}: the write stands in the store"
+            );
+            assert!(
+                log.held() == held,
+                "{reach:?}: the log holds the watermark of the read"
+            );
+            log.fail.set(false);
+            assert_eq!(
+                writer.read::<ShardRecord>(key).map(drop),
+                Err(StoreError::Withdrawn),
+                "{reach:?}: the client reads nothing behind the failed log write"
+            );
+            assert_eq!(
+                writer.bump_bound(&read, binding).map(drop),
+                Err(StoreError::Withdrawn),
+                "{reach:?}"
+            );
+            assert!(log.held() == held, "{reach:?}");
+        }
+    }
+
     /// Every distinct ordering of `events` in which each reconciler's first event, its read, precedes its second.
     fn permutations(
         events: &[usize],

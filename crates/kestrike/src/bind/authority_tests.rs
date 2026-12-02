@@ -461,6 +461,18 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
         );
     }
     let setup = Setup::new();
+    let mut bare = setup.lock.mappings().unwrap();
+    bare.nvme = None;
+    bare.eni = Some(mappings_tests::eni(1));
+    bare.write(&setup.state.join("mappings")).unwrap();
+    assert_eq!(setup.lock.mappings().unwrap().nvme, None);
+    let refused = setup.lock.restart_authority(setup.host(), record());
+    assert_eq!(
+        refused.unwrap().map(drop),
+        Err(AdmissionError::Binding),
+        "a mappings file with no device entry"
+    );
+    let setup = Setup::new();
     fs::remove_file(setup.state.join("mappings")).unwrap();
     assert!(
         setup
@@ -469,12 +481,35 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
             .is_err(),
         "an absent mappings file is the outer error"
     );
+    type Missing = (&'static str, fn(&super::Host) -> PathBuf);
+    let missing: [Missing; 2] = [
+        ("instance", |host| {
+            host.sys.join("devices/virtual/dmi/id/board_asset_tag")
+        }),
+        ("boot", |host| host.proc.join("sys/kernel/random/boot_id")),
+    ];
+    for (name, identifier) in missing {
+        for mapped in [true, false] {
+            let setup = Setup::new();
+            fs::remove_file(identifier(setup.host())).unwrap();
+            assert_eq!(setup.host().instance_and_boot(), None, "{name}");
+            if !mapped {
+                fs::remove_file(setup.state.join("mappings")).unwrap();
+            }
+            let refused = setup.lock.restart_authority(setup.host(), record());
+            assert_eq!(
+                refused.unwrap().map(drop),
+                Err(AdmissionError::Instance),
+                "a host with no {name} refuses Instance ahead of the mappings read; mappings file present: {mapped}"
+            );
+        }
+    }
 }
 
 #[test]
 fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
+    let (mut found, mut taken) = (Vec::new(), Vec::new());
     let mut dirs = vec![root.clone()];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir).unwrap() {
@@ -490,44 +525,75 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();
-            let end = source.find("#[cfg(test)]\nmod ").unwrap_or(source.len());
-            let flat: String = source[..end]
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
+            let mut production = String::new();
+            let mut rest = source.as_str();
+            while let Some(at) = rest.find("#[cfg(test)]\nmod ") {
+                production.push_str(&rest[..at]);
+                let module = &rest[at..];
+                let line = module.find('\n').unwrap() + 1;
+                let declared = line + module[line..].find('\n').unwrap_or(module.len() - line);
+                if module[line..declared].trim_end().ends_with(';') {
+                    rest = &module[declared..];
+                } else {
+                    rest = "";
+                }
+            }
+            production.push_str(rest);
+            let flat: String = production.chars().filter(|c| !c.is_whitespace()).collect();
             let file = path
                 .strip_prefix(&root)
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
             for pattern in [
-                "AttachAuthority{record,mapped}",
-                "Self{record,mapped}",
+                "AttachAuthority{",
+                "Self{record",
+                "Self{mapped",
                 ".restart_authority(",
                 "AttachAuthority::of(",
-                "connect_admitted(",
             ] {
-                for _ in flat.matches(pattern) {
+                let own = !pattern.starts_with("Self{") || file == "bind/authority.rs";
+                for _ in flat.matches(pattern).filter(|_| own) {
                     found.push((file.clone(), pattern));
+                }
+            }
+            for by_value in [":AttachAuthority,", ":AttachAuthority)"] {
+                for (at, _) in flat.match_indices(by_value) {
+                    let before = &flat[..at];
+                    let function = before.rfind("fn").map_or("", |start| &before[start + 2..]);
+                    let function = function.split(['(', '<']).next().unwrap();
+                    taken.push((file.clone(), function.to_owned()));
                 }
             }
         }
     }
     found.sort();
     let expected = [
-        ("bind/authority.rs", "AttachAuthority{record,mapped}"),
-        ("bind/authority.rs", "AttachAuthority{record,mapped}"),
-        ("bind/authority.rs", "Self{record,mapped}"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "Self{record"),
         ("storage/device/spdk/disk.rs", ".restart_authority("),
-        ("storage/device/spdk/disk.rs", "connect_admitted("),
-        ("storage/device/spdk/disk.rs", "connect_admitted("),
-        ("storage/device/spdk/disk.rs", "connect_admitted("),
     ];
     let expected: Vec<(String, &str)> = expected
         .iter()
         .map(|(file, pattern)| (file.to_string(), *pattern))
         .collect();
-    assert_eq!(found, expected);
+    assert_eq!(
+        found, expected,
+        "the struct, its impl, the preparation's and the restart's literal, the test build's constructor and the driver's one call"
+    );
+    taken.sort();
+    let driver = "storage/device/spdk/disk.rs".to_owned();
+    assert_eq!(
+        taken,
+        [
+            (driver.clone(), "connect_admitted".to_owned()),
+            (driver, "set_authority".to_owned())
+        ],
+        "the functions outside tests that take an authority by value"
+    );
     let authority = fs::read_to_string(root.join("bind/authority.rs")).unwrap();
     assert!(
         authority.contains("    #[cfg(test)]\n    pub(crate) fn of(record: LocalRecord, mapped: NvmeBinding) -> Self {"),
@@ -542,6 +608,10 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     assert!(
         disk.contains("\n    fn connect_admitted(\n"),
         "the connect under an authority is private to the driver"
+    );
+    assert!(
+        disk.contains("    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"),
+        "the driver's setter of an authority stands in the test build alone"
     );
 }
 

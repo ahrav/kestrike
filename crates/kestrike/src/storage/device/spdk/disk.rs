@@ -545,7 +545,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// `connect_locked` connects the controller that the locked mappings file records under `own`. With
+    /// `connect_locked` connects the controller that the locked mappings file records. With
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
     /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
     /// before taking the device lock or connecting, so the check and the connect use one device entry.
