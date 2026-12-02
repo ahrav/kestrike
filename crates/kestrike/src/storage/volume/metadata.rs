@@ -20,8 +20,9 @@ use super::super::device::{
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, FormatId, IoClass, MetadataOutcome, Persisted, Probe, Probed, Recorded, Root,
-    Slot, Undecodable, Wide, beside, candidates, decide_under, encode_in, probe, warm_gate_under,
+    Area, Decision, FormatId, IoClass, Labeled, MetadataOutcome, Persisted, Probe, Probed,
+    Recorded, Root, Slot, Undecodable, Wide, beside, candidates, decide_under, encode_in, probe,
+    warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -748,7 +749,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         let writes = !matches!(
-            decide_under(&a, &probed, self.authority.session(), label),
+            decide_under(&a, &probed, self.authority.session(), Labeled::Shared),
             Decision::Refused(_)
         );
         if self.metadata.area.block_write() == BlockWrite::Sealed && writes {

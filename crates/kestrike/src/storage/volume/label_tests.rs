@@ -101,3 +101,33 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
         );
     }
 }
+
+#[test]
+fn a_sealed_cold_attach_under_a_label_reads_the_longer_layouts_slot_b_before_its_label_refusal() {
+    use super::super::device::BlockWrite;
+    use super::super::volume_fixture::OneBlock;
+    use super::sealed_sim_tests::{planted, refusals, wide_root};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let unit = 8192;
+    for other_version in [false, true] {
+        let mut slot_a = wide_root(unit, other_version, Slot::A);
+        slot_a[5000] ^= 1;
+        let store = planted(0, &slot_a);
+        let whole_b = wide_root(unit, other_version, Slot::B);
+        store.borrow_mut()[unit as usize..2 * unit as usize].copy_from_slice(&whole_b);
+        let before = store.borrow().clone();
+        for label in [
+            Labeled::Unlabeled,
+            Labeled::Pending(FORMAT),
+            Labeled::Committed(FORMAT),
+            Labeled::Committed(OTHER),
+        ] {
+            assert_eq!(
+                opened(&store, label),
+                (refusals(other_version, Slot::B), 0),
+                "{label:?}, another version {other_version}"
+            );
+            assert!(*store.borrow() == before, "{label:?}: the media is unchanged");
+        }
+    }
+}
