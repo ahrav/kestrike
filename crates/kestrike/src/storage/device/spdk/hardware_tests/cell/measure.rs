@@ -20,7 +20,9 @@ use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, ended, ide
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, Tools, Unpinned, judged, sha256_of, sha256_through, taped};
+use super::tools::{
+    MEASURES, TAPE, Tools, Unpinned, judged, limits_as_errors, sha256_of, sha256_through, taped,
+};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -1195,6 +1197,9 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
 }
 
 fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+    if let Err(reason) = limits_as_errors() {
+        return usage(&reason);
+    }
     let Checked {
         inputs,
         workload,

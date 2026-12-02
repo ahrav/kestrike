@@ -8,17 +8,18 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 use super::inputs::Workload;
+use super::measure::published;
 use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
-    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, memory_file, relayed,
-    sha256_of, sha256_through, sha256_within, taped, tool, turn, watched,
+    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, limits_as_errors,
+    memory_file, relayed, sha256_of, sha256_through, sha256_within, taped, tool, turn, watched,
 };
 
-fn staged(scratch: &Scratch) -> Vec<String> {
+fn staged_names(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
     names.filter(|name| name.starts_with('.')).collect()
@@ -54,7 +55,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let child = std::fs::read_to_string(&pid).unwrap();
     let gone = !std::path::Path::new(&format!("/proc/{}", child.trim())).exists();
     assert!(gone, "{child}");
-    assert_eq!(staged(&scratch), Vec::<String>::new());
+    assert_eq!(staged_names(&scratch), Vec::<String>::new());
     assert!(!scratch.path().join("cell-out").exists());
 }
 
@@ -84,7 +85,7 @@ fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
     let (mut turns, mut kept, mut named) = (0, None, Vec::new());
     let mut clock = || {
         turns += 1;
-        named.extend(staged(&scratch));
+        named.extend(staged_names(&scratch));
         if kept.is_none() {
             kept = unnamed_stage(&scratch);
             if kept.is_some() {
@@ -390,6 +391,49 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], named.as_str());
     assert_eq!(end.record["kernel_read"], "ok");
+}
+
+// The case runs in a fresh child of the test executable that runs only this case, since the file size limit and the disposition of `SIGXFSZ` are the process's.
+#[test]
+fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal",
+        std::time::Duration::from_secs(60),
+        the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit,
+    );
+}
+
+/// Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
+fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
+    assert_eq!(limits_as_errors(), Ok(()));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let held = sh();
+    stand_in(&inputs, "head -c 1000000 /dev/zero");
+    let limit = libc::rlimit {
+        rlim_cur: 4096,
+        rlim_max: 4096,
+    };
+    // SAFETY: `limit` is a valid `rlimit` for the call, which reads it and lowers the file size limit of this process alone. The standard library has no call that sets a resource limit.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let staged = tool(
+        (&inputs, &held),
+        &words,
+        ("cell-out", 1 << 21),
+        (&mut clock(), u64::MAX),
+    );
+    let named = "cell-out: its output: FileTooLarge".to_owned();
+    assert_eq!(staged, Err(named));
+    let copied = Tools::pinned(std::path::Path::new("/bin/sh")).err();
+    let named = "the tools image: copy: FileTooLarge".to_owned();
+    assert_eq!(copied, Some(Unpinned::Image(named)));
+    let text = "0".repeat(1 << 16);
+    let (lock, digest) = published(scratch.path(), &text, None);
+    assert!(lock.is_some() && digest.is_none());
+    assert!(!scratch.path().join(super::record::SAMPLES).exists());
+    assert_eq!(staged_names(&scratch), Vec::<String>::new());
 }
 
 fn line(target: &str, value: &str, low: &str, high: &str) -> String {

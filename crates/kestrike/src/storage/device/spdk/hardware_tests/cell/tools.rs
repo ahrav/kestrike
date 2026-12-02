@@ -42,6 +42,18 @@ pub(crate) struct Tools {
     sha256: String,
 }
 
+/// `limits_as_errors` sets this process to ignore `SIGXFSZ`, so a write that meets the process's file size limit returns `EFBIG` to its caller and the kernel ends no process for it. Every child inherits the disposition, the two tools among them.
+pub(crate) fn limits_as_errors() -> Result<(), String> {
+    // SAFETY: `SIG_IGN` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGXFSZ` alone. The standard library has no call that sets a disposition.
+    match unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } {
+        libc::SIG_ERR => Err(format!(
+            "SIGXFSZ stays as it was: {:?}",
+            io::Error::last_os_error().kind()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `memory_file` asks `create` for a memory file that admits seals and carries the execute right. A kernel that does not know `MFD_EXEC` refuses the flag with `EINVAL` and gives every memory file that right, so `create` is called once more without the flag; any other refusal is returned as it is.
 pub(crate) fn memory_file(
     mut create: impl FnMut(libc::c_uint) -> io::Result<File>,
