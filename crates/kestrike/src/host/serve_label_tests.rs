@@ -487,6 +487,57 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
     );
 }
 
+#[test]
+fn a_loaded_volume_under_a_pending_label_with_no_enrolled_read_holds_short_of_live_at_the_commit() {
+    let (own_roots, id) = formatted();
+    let pending = label(LabelState::Pending, id);
+    let device = cut_with(&own_roots, None);
+    let world = World::new();
+    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+        label: pending,
+        attempts: 1,
+        ..record
+    });
+    let arena = arena_with(16, 9);
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
+    let (_, named) = shard_now(&world.store);
+    tenure.authority = tenure
+        .authority
+        .labeled(crate::host::recover::labeled(&named));
+    let commits = world.store.0.borrow().commit_count(&super::key());
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+        None,
+    );
+    let mut owner =
+        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+    assert!(held_short(&run), "{run:?}");
+    assert_eq!(
+        run.readiness,
+        Readiness::Loaded,
+        "premise: the start handed no read, so the turns reach the commit over both RESET roots"
+    );
+    assert_eq!(run.label, pending, "the label stays pending");
+    assert_eq!(
+        world.store.0.borrow().commit_count(&super::key()),
+        commits,
+        "no label write reaches the store"
+    );
+}
+
 struct Planted;
 
 impl Planted {
