@@ -998,6 +998,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Ends a bootstrap the volume's loss or a stop cut short and closes the storage's admission; the outcome stays as it was, `Bootstrapping` or `Unformatted`, because a lost or stopped command's persistence remains uncertain.
     pub(super) fn stop(&mut self) {
         self.cancel_helpers();
+        if matches!(self.metadata.phase, Phase::Scan { .. })
+            && self.metadata.area.block_write() == BlockWrite::Atomic
+        {
+            self.metadata.outcome = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        }
         // The stop drops the commands the device still holds; the terminals that drain afterward belong to the teardown, and a later stop finds the cells empty.
         for cell in &mut self.metadata.commands {
             if let Some(failed) = cell.take().and_then(|command| unit_failed(command.target)) {

@@ -303,11 +303,12 @@ fn a_close_during_the_read_of_another_position_ends_the_open_with_no_write() {
         let _ = volume.close();
         tick(&mut volume, &control);
     }
-    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+    let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+    assert_eq!(volume.metadata_outcome(), unread);
     assert_eq!(volume.report().metadata_failed, 1);
     assert_eq!(read_starts(&control), [0, 4096, 8192]);
     assert!(storage.is_closed(), "a stopped scan closes admission");
-    assert_eq!(volume.format(), Err(MetadataOutcome::Bootstrapping));
+    assert_eq!(volume.format(), Err(unread));
     assert!(writes(&control).is_empty());
 }
 

@@ -2744,6 +2744,54 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
     }
 }
 
+#[test]
+fn a_close_during_an_atomic_warm_attach_s_read_of_another_position_ends_it_slot_unreadable() {
+    use super::super::super::device::sim::QuiesceMode;
+    use super::super::super::recovery::{Labeled, Slot};
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let before = store.borrow().clone();
+    let ended = relaunched_under(
+        sourced(),
+        (&store, 1, true),
+        Labeled::Committed(own),
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            let held = (0..64).find_map(|_| {
+                super::tests::tick(volume, control);
+                let reads = submitted(control, Operation::Read);
+                reads.iter().find(|(_, start)| *start == 8192).copied()
+            });
+            let (token, _) = held.expect("the scan's read at byte 8,192");
+            control.hold(token);
+            control.set_quiesce(QuiesceMode::Reset);
+            for _ in 0..4 {
+                let _ = volume.close();
+                super::tests::tick(volume, control);
+            }
+            assert!(storage.is_closed(), "a stopped scan closes admission");
+            assert!(
+                prefix_reads(control).is_empty(),
+                "no read past the root area"
+            );
+            assert_eq!(resident(storage), 0, "nothing restored");
+            assert_eq!(writes(control), 0, "no write");
+            (volume.metadata_outcome(), volume.format())
+        },
+    );
+    let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+    assert_eq!(ended, (unread, Err(unread)));
+    assert!(*store.borrow() == before, "the medium is unchanged");
+}
+
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
 /// the refusal a failed data unit brings: the replay lists the region's end unread, and the stage reads an unread
 /// block before it reads the loss. The media holds its slots from unit 1 under a `0x8003` root whose version field is
