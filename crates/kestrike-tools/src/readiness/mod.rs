@@ -28,6 +28,9 @@ mod runbooks;
 mod scan;
 mod sections;
 mod sources;
+mod verdict;
+#[cfg(test)]
+pub(crate) mod verdict_support;
 
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
@@ -82,3 +85,4 @@ pub use sources::{
     Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
     check_sections, source_text,
 };
+pub use verdict::{class_cells, lift_contradictions, register, valid_until, verdict};
