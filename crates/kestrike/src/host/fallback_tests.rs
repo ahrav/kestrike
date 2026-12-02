@@ -840,22 +840,63 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
     }
 }
 
+fn page_commits(store: &Shared) -> Vec<usize> {
+    let record = shard_now(store);
+    let store = store.0.borrow();
+    (0..record.pages.get())
+        .map(|page| store.commit_count(&Key::Page(record.shard, page)))
+        .collect()
+}
+
+fn each_page_holds_the_tenures_own_acknowledged_fence(
+    fencing: &crate::storage::page_coverage::Fencing,
+    session: u64,
+    (store, ahead): (&Shared, &[usize]),
+) -> Result<(), String> {
+    use crate::failover::records::{CoveragePage, Record};
+    let record = shard_now(store);
+    let store = store.0.borrow();
+    for (page, ahead) in (0..record.pages.get()).zip(ahead) {
+        let key = Key::Page(record.shard, page);
+        let commits = store.commit_count(&key);
+        let stored = store.current(&key).expect("a stored page");
+        let fence = CoveragePage::decode(&stored.value).unwrap().fence;
+        let known = fencing
+            .known(page)
+            .map(|read| (read.version(), read.value().fence));
+        let acknowledged = store.acknowledged(&key).last() == Some(&commits);
+        let fenced = fence == session
+            && commits == ahead + 1
+            && acknowledged
+            && known == Some((stored.version, fence));
+        if !fenced {
+            return Err(format!(
+                "page {page}: no acknowledged fence of the tenure's own session: fence {fence}, \
+                 {ahead} commits ahead of the tenure and {commits} behind its fencing, \
+                 acknowledged {acknowledged}, known {known:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColdCoverage {
+    Fenced,
+    Empty,
+    ReadAsFenced,
+}
+
 fn a_prior_invalidation_blocks_a_later_fill(
     (store, media): (Shared, Media),
-    empty_coverage: bool,
+    cold: ColdCoverage,
 ) -> Result<(), String> {
-    use crate::storage::page_coverage::Coverage;
+    use crate::storage::page_coverage::{Coverage, Fencing};
     use crate::storage::warm_sim::{acknowledged_invalidation, object_key};
     let registry = own_holds();
     let gate = HostGate::qualified();
     acknowledged_invalidation(&store, object_key(1));
-    let pages: Vec<_> = {
-        let record = shard_now(&store);
-        let store = store.0.borrow();
-        (0..record.pages.get())
-            .map(|page| store.commit_count(&Key::Page(record.shard, page)))
-            .collect()
-    };
+    let pages = page_commits(&store);
     let fallen = incarnation((&store, &registry, &media), |brought, _, _| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
@@ -866,25 +907,39 @@ fn a_prior_invalidation_blocks_a_later_fill(
         return Err(format!("the fallback ended {fallen:?}"));
     }
     let record = shard_now(&store);
-    for (page, before) in (0..record.pages.get()).zip(&pages) {
-        let commits = store
-            .0
-            .borrow()
-            .commit_count(&Key::Page(record.shard, page));
-        if commits != before + 1 {
+    let dropped = page_commits(&store);
+    for (page, (before, commits)) in pages.iter().zip(&dropped).enumerate() {
+        if *commits != before + 1 {
             return Err(format!(
                 "page {page}: {before} commits before the tenure, {commits} after its drop"
             ));
         }
     }
-    incarnation((&store, &registry, &media), |brought, _, _| {
+    let unfenced = copy_of(&store);
+    incarnation((&store, &registry, &media), |brought, read, _| {
         let Ok(owner) = brought else {
             panic!("the cold incarnation ended short of Live");
         };
+        let session = owner.tenure().get();
+        let mut adopted = None;
+        if cold == ColdCoverage::ReadAsFenced {
+            let read = read.expect("a restart returns its committed read");
+            let mut unwritten = Fencing::new(read.value(), owner.tenure(), 4).expect("a fencing");
+            for page in 0..record.pages.get() {
+                unwritten.read_as_fenced(&mut client(&unfenced), page);
+            }
+            assert!(unwritten.coverage().is_some(), "every page reads as fenced");
+            adopted = Some(unwritten);
+        }
         let fencing = owner.coverage_mut().expect("the installed fencing");
-        if empty_coverage {
+        if cold == ColdCoverage::Empty {
             fencing.replace_coverage(Coverage::of_pages(record.pages, &[]));
         }
+        let (fencing, pages) = match &adopted {
+            Some(adopted) => (adopted, &unfenced),
+            None => (&*fencing, &store),
+        };
+        each_page_holds_the_tenures_own_acknowledged_fence(fencing, session, (pages, &dropped))?;
         let version = CacheVersion(0);
         if fencing.admits(&object_key(1), version) {
             return Err("the cold incarnation admits a fill the invalidation covers".to_owned());
@@ -908,7 +963,7 @@ fn an_invalidation_acknowledged_before_the_fallback_blocks_a_later_fill_and_the_
     ];
     for (at, volume) in volumes.into_iter().enumerate() {
         assert_eq!(
-            a_prior_invalidation_blocks_a_later_fill(volume, false),
+            a_prior_invalidation_blocks_a_later_fill(volume, ColdCoverage::Fenced),
             Ok(()),
             "volume {at}"
         );
@@ -919,8 +974,20 @@ fn an_invalidation_acknowledged_before_the_fallback_blocks_a_later_fill_and_the_
 fn negative_control_a_cold_incarnation_over_an_empty_coverage_admits_a_covered_fill() {
     let (store, media, _) = warm_volume_with(true);
     assert_eq!(
-        a_prior_invalidation_blocks_a_later_fill((store, media), true),
+        a_prior_invalidation_blocks_a_later_fill((store, media), ColdCoverage::Empty),
         Err("the cold incarnation admits a fill the invalidation covers".to_owned())
+    );
+}
+
+#[test]
+fn negative_control_a_cold_incarnation_that_reads_its_pages_as_fenced_fails_the_fence_check() {
+    let (store, media, _) = warm_volume_with(true);
+    let read_as_fenced =
+        a_prior_invalidation_blocks_a_later_fill((store, media), ColdCoverage::ReadAsFenced);
+    let refused = read_as_fenced.expect_err("pages read as fenced pass the fence check");
+    assert!(
+        refused.starts_with("page 0: no acknowledged fence of the tenure's own session"),
+        "{refused}"
     );
 }
 
