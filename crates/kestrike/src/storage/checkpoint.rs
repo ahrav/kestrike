@@ -1032,11 +1032,12 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     storage: &super::Storage<P>,
     bounds: SuffixBounds,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
-    let floor = settled_floor(possible, read.value());
-    // A read outside the possible tenure preserves the log's inheritance flag.
-    let inherited = possible
-        .of_tenure(read.value())
-        .then(|| inherited(read.value(), possible.tenure.1));
+    let held = possible.holds(read.value(), own);
+    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
+    let floor = held
+        .then(|| settled_floor(possible, read.value()))
+        .flatten();
+    let inherited = held.then(|| inherited(read.value(), possible.tenure.1));
     let state = storage.with_suffix(|log| {
         if let Some(inherited) = inherited {
             log.inherits(inherited);
