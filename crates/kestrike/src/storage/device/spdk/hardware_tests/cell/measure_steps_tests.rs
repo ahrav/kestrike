@@ -1845,6 +1845,51 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     assert!(!mappings_path(&state).exists());
 }
 
+/// `bind` reads the clock for the bind once, behind the removal of a stale record and the release of the owner lock. A reading at the limit, past it or absent refuses the bind with no bind standing for either step: the reading finds the mappings name empty and the owner lock free.
+#[test]
+fn a_bind_refused_at_its_own_clock_reading_finds_no_record_and_the_owner_lock_free() {
+    use super::binding::{BOOT, Binder, Check, mappings_path};
+    use super::binding_tests::{EBS, planted};
+    use super::measure::{Standing, bind};
+    const LIMIT: u64 = 20;
+    for step in [Binding::Bind, Binding::RemoveThenBind] {
+        for reading in [Some(LIMIT), Some(LIMIT + 1), None] {
+            let scratch = Scratch::new();
+            let state = scratch.path().join("state");
+            std::fs::create_dir(&state).unwrap();
+            let inputs = inputs(&state);
+            let mappings = Record::sample();
+            let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+            let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+            let renumbered = "0000:00:1e.0";
+            planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
+            std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
+            let driver = host.sys().join("bus/pci/devices").join(renumbered);
+            symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
+            if step == Binding::RemoveThenBind {
+                mappings.write(&state);
+            }
+            let path = mappings_path(&state);
+            let taken = || OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned());
+            let lock = freed(taken).unwrap();
+            let device = probed(&inputs, &host, &lock).unwrap();
+            assert_eq!(device.step, step);
+            let binder = Binder::new(host, state.clone());
+            let manifest = mappings.manifest();
+            let mut seen = Vec::new();
+            let mut now = || {
+                seen.push((path.exists(), freed(taken).is_ok()));
+                reading
+            };
+            let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, LIMIT);
+            let bound = bind(&device, &manifest, &binder, lock, limit, &inputs);
+            let why = "the limit passed ahead of the bind".to_owned();
+            assert_eq!(bound, Err((why, Standing::None)), "{step:?} {reading:?}");
+            assert_eq!(seen, [(false, true)], "{step:?} {reading:?}");
+        }
+    }
+}
+
 #[test]
 fn a_stale_record_whose_controller_is_off_its_kernel_driver_is_refused_at_the_bind_and_stands() {
     use super::binding::{BOOT, Binder, Check, mappings_path};
