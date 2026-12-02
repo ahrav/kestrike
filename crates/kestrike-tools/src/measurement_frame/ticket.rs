@@ -2,8 +2,11 @@
 //! bound verdict and a `head` equal to the unpatched candidate the campaign measured, and refuses
 //! an unprintable character in any line, since such a character could add a line to the block.
 
-use super::bound::{bound_entries, fault, index, object};
+use std::collections::HashMap;
+
+use super::bound::{fault, index, object};
 use super::campaign::is_revision;
+use super::measure::word as printed;
 use super::patterns::COMMIT;
 use super::vocabulary::{H, NO_PATCH, PASS, VERDICTS};
 use crate::hit_gate::Refusal;
@@ -25,8 +28,22 @@ pub fn bound_text(value: Option<f64>, absent: &str) -> String {
     value.map_or_else(|| absent.to_owned(), format_g)
 }
 
-/// `ticket` renders a block whose `Retained receipt SHA-256:` line holds `receipt_sha256` and
-/// whose `Gate head:` line holds `head`; the text ends with a line feed.
+/// `ticket` renders a block whose `Retained receipt SHA-256:` line holds `receipt_sha256` as given
+/// and whose `Gate head:` line holds `head`; the text ends with a line feed. The table holds one
+/// row for each member of the ticket's `members`, in that object's order.
+///
+/// # Errors
+///
+/// `ticket` returns [`Kind::Refused`](crate::hit_gate::Kind::Refused) for the first matching
+/// condition: a receipt whose comparison's ticket holds no verdict of [`VERDICTS`], a `head` that
+/// is no 40-hex commit, a candidate or a baseline that [`is_revision`] refuses, and a `head` other
+/// than the unpatched candidate. Next, `ticket` returns
+/// [`Kind::Fault`](crate::hit_gate::Kind::Fault) if a member the block reads is missing or has the
+/// wrong type (text, list of texts, or double or null). `ticket` reports the first fault in reading
+/// order: the target, the bounds, the members, each row's sides, tolerance and verdict, the
+/// target's cell and digests, the reasons, the requalification and the frozen rules. Last, `ticket`
+/// returns [`Kind::Refused`](crate::hit_gate::Kind::Refused) if a nonempty line contains a
+/// character that is not printable.
 pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Text, Refusal> {
     let refused = |sentence: &str| Err(Refusal::refused(Text::from(sentence)));
     let section = match receipt {
@@ -59,38 +76,22 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
     if commit != head || *patch != NO_PATCH {
         return Err(Refusal::refused(text!(
             "gate head ",
-            head.clone(),
+            head,
             " is not the unpatched candidate ",
-            commit.clone(),
+            commit,
             " the campaign measured"
         )));
     }
     let target = index(result, "ticket", "target")?;
-    let table = bound_entries(index(section, "comparison", "bounds")?)?;
+    let table = entries(index(section, "comparison", "bounds")?)?;
     let mut rows = Vec::new();
     for (key, member) in object(index(result, "ticket", "members")?, "ticket's members")?.iter() {
-        rows.push(match table.get_text(key) {
-            None | Some(Value::Null) => {
-                let judge = if *key == H { "hit gate" } else { "no judge" };
-                let verdict = printed(member, "member verdict")?;
-                text!(
-                    "| ",
-                    key.clone(),
-                    " | ",
-                    judge,
-                    " | | | ",
-                    verdict.clone(),
-                    " |"
-                )
-            }
-            Some(entry) => row(key, entry, member)?,
-        });
+        rows.push(row(key, table.get(key).copied(), member)?);
     }
     let cites = match target {
         Value::Object(_) => {
-            let named = |name: &str| {
-                printed(index(target, "target", name)?, &format!("target's {name}")).cloned()
-            };
+            let named =
+                |name: &str| printed(index(target, "target", name)?, &format!("target's {name}"));
             text!(
                 "Target: cell ",
                 named("cell")?,
@@ -106,15 +107,10 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
     let merges = if *verdict == PASS { "yes" } else { "no" };
     let mut lines = vec![
         cites,
-        text!("Bound verdict: ", verdict.clone()),
+        text!("Bound verdict: ", verdict),
         text!("Merges as a performance change: ", merges),
-        text!("Candidate: ", commit.clone(), " patch ", patch.clone()),
-        text!(
-            "Baseline: ",
-            base_commit.clone(),
-            " patch ",
-            base_patch.clone()
-        ),
+        text!("Candidate: ", commit, " patch ", patch),
+        text!("Baseline: ", base_commit, " patch ", base_patch),
         Text::new(),
         Text::from("| member | low | high | tolerance | verdict |"),
         Text::from("| --- | --- | --- | --- | --- |"),
@@ -147,12 +143,12 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
         ),
     ] {
         lines.extend([Text::new(), Text::from(heading)]);
-        lines.extend(items.into_iter().map(|item| text!("- ", item.clone())));
+        lines.extend(items.into_iter().map(|item| text!("- ", item)));
     }
     lines.extend([
         Text::new(),
-        text!("Retained receipt SHA-256: ", receipt_sha256.clone()),
-        text!("Gate head: ", head.clone()),
+        text!("Retained receipt SHA-256: ", receipt_sha256),
+        text!("Gate head: ", head),
         Text::new(),
     ]);
     if lines
@@ -174,14 +170,36 @@ fn revision(value: Option<&Value>) -> Option<[&Text; 2]> {
     }
 }
 
-fn row(key: &Text, entry: &Value, member: &Value) -> Result<Text, Refusal> {
+/// `entries` maps each `class/posture/member` key of `bounds` to a borrowed entry; where two keys
+/// join to one text, the later entry replaces the earlier.
+fn entries(bounds: &Value) -> Result<HashMap<Text, &Value>, Refusal> {
+    let mut table = HashMap::new();
+    for (class, postures) in object(bounds, "bounds")?.iter() {
+        for (posture, rows) in object(postures, "class's postures")?.iter() {
+            for (key, entry) in object(rows, "posture's entries")?.iter() {
+                table.insert(text!(class, "/", posture, "/", key), entry);
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// When `entry` is `None` or null, `row` puts `hit gate` in the low-bound column if `key` equals
+/// `H` and `no judge` otherwise, leaves the high-bound and tolerance columns empty and puts the
+/// member verdict in the final column.
+fn row(key: &Text, entry: Option<&Value>, member: &Value) -> Result<Text, Refusal> {
+    let Some(entry) = entry.filter(|entry| !matches!(entry, Value::Null)) else {
+        let judge = if *key == H { "hit gate" } else { "no judge" };
+        let verdict = printed(member, "member verdict")?;
+        return Ok(text!("| ", key, " | ", judge, " | | | ", verdict, " |"));
+    };
     let low = double(side(entry, key, 0)?, key)?;
     let high = double(side(entry, key, 1)?, key)?;
     let tolerance = double(index(entry, "bound entry", "tolerance")?, key)?;
     let verdict = printed(member, "member verdict")?;
     Ok(text!(
         "| ",
-        key.clone(),
+        key,
         " | ",
         bound_text(low, "unbounded"),
         " | ",
@@ -189,7 +207,7 @@ fn row(key: &Text, entry: &Value, member: &Value) -> Result<Text, Refusal> {
         " | ",
         bound_text(tolerance, "unscored"),
         " | ",
-        verdict.clone(),
+        verdict,
         " |"
     ))
 }
@@ -220,13 +238,6 @@ fn double(value: &Value, key: &Text) -> Result<Option<f64>, Refusal> {
             key.repr(),
             " is no double"
         ))),
-    }
-}
-
-fn printed<'a>(value: &'a Value, of: &str) -> Result<&'a Text, Refusal> {
-    match value {
-        Value::String(text) => Ok(text),
-        other => Err(fault(text!("the ", of, " ", repr(other), " is no text"))),
     }
 }
 
