@@ -5349,6 +5349,7 @@ fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refus
         let foreign = host.read::<ShardRecord>(Key::Shard(other)).unwrap();
         let attached = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, other);
+        let set = format!("{possible:?}");
         let refused = open_suffix(
             &mut host,
             &mut possible,
@@ -5357,6 +5358,7 @@ fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refus
             open_bounds(),
         );
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
         assert_eq!(record_state(&store, other), before, "{write:?}");
         assert_eq!(
             log_state(&attached),
