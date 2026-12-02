@@ -575,11 +575,27 @@ fn fill_key_with(
     true
 }
 
+/// Whether the kept fill has submitted every unit. A refused receive
+/// leaves part of the payload untaken or a segment staged, and no later
+/// step offers a kept fill an input, so the write of such a fill never
+/// completes. A step that keeps a fill for a step that waits on
+/// `fill_written` ends the run unsuccessful when this does not hold.
+fn fill_submitted(world: &Mixed<'_, '_, '_>) -> bool {
+    world.history.fill.as_ref().is_some_and(|fill| {
+        let progress = world.scene.owner.fill_progress(fill);
+        progress.submitted_units == progress.len_units
+    })
+}
+
+/// Fills version 0 of key 1 with `object` in one step, which repeats while
+/// the storage refuses the fill. The step marks once the fill has submitted
+/// every unit, and otherwise ends the run unsuccessful.
 fn fill_with(world: &mut Mixed<'_, '_, '_>, object: &[u8], label: Label) -> u64 {
     if !fill_key_with(world, 1, CacheVersion(0), object, label) {
         return STAY;
     }
-    mark(world, "replacement filled")
+    let submitted = fill_submitted(world);
+    premised(world, submitted, "replacement filled")
 }
 
 fn fill_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -3405,13 +3421,15 @@ fn maintained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     premised(world, held && ran, MAINTENANCE_RAN)
 }
 
+const OTHER_PUBLISHED: &str = "another key's fill written and published";
+
 /// Other keys' fills the history published so far.
 fn others_published(world: &Mixed<'_, '_, '_>) -> usize {
     world
         .history
         .marks
         .iter()
-        .filter(|&&mark| mark == "another key's fill written and published")
+        .filter(|&&mark| mark == OTHER_PUBLISHED)
         .count()
 }
 
@@ -3438,7 +3456,9 @@ fn fill_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// published. Each object is as long as the old version, so any space the
 /// invalidation freed fits one. Under some roots' index keys a publication
 /// displaces an earlier one and the store never refuses, so the fills also
-/// end at their bound.
+/// end at their bound. A fill that has not submitted every unit is never
+/// written, so the step then ends the run unsuccessful under
+/// `OTHER_PUBLISHED`.
 fn fill_others(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     if let Some(written) = world.history.fill.take() {
         let published = world.scene.owner.publish_fill(
@@ -3450,7 +3470,7 @@ fn fill_others(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         let formed = published.is_ok();
         world.history.lease = published.ok();
         world.owner_due = now;
-        if premised(world, formed, "another key's fill written and published") == 0 {
+        if premised(world, formed, OTHER_PUBLISHED) == 0 {
             return 0;
         }
     }
@@ -3483,6 +3503,10 @@ fn fill_others(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         }
     }
     world.history.fill = Some(next);
+    if !fill_submitted(world) {
+        world.first.record(Failure::Unsuccessful(OTHER_PUBLISHED));
+        return 0;
+    }
     STAY
 }
 
@@ -3538,7 +3562,7 @@ const H1_GET_CROWDED_WITNESSES: &[&str] = &[
     "old read held",
     "invalidation acknowledged",
     MAINTENANCE_RAN,
-    "another key's fill written and published",
+    OTHER_PUBLISHED,
     "the store's free space went to other keys",
     "old read released",
     "old right returned its version",
@@ -3587,7 +3611,7 @@ const H1_GET_CROWDED_PREMISE: &[&str] = &[
     "old read held",
     "invalidation acknowledged",
     MAINTENANCE_RAN,
-    "another key's fill written and published",
+    OTHER_PUBLISHED,
     "the store's free space went to other keys",
 ];
 
@@ -6616,6 +6640,7 @@ fn scenario_of(history: &'static History, root: u64) -> super::bundle::Scenario 
 mod tests {
     use crate::sim::manifest::Manifest;
     use crate::sim::trace::{Outcome, Terminal, load};
+    use crate::storage::device::{RefusalReason, SubmitRefusal};
 
     use super::super::bundle::{Refusal, admit, held_by, traced};
     use super::super::replay::{Replayed, replay};
@@ -6727,6 +6752,72 @@ mod tests {
             ran.boundaries,
         );
         (terminal, first)
+    }
+
+    /// Under three pinned roots the run of `history` ends complete with
+    /// the outcome it declares and records the first failure it
+    /// declares. A run a limit stops ends `Inconclusive`.
+    pub(super) fn ends_as_it_declares(history: &'static super::History) {
+        let declared = match history.expect {
+            Expect::Pass => Outcome::Pass,
+            Expect::Unsuccessful(_) => Outcome::Unsuccessful,
+            Expect::Violation(..) => Outcome::Violation,
+        };
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            let (terminal, first) = ended(history, root);
+            assert!(
+                matches!(terminal, Terminal::Complete { outcome, .. } if outcome == declared),
+                "{} at {root}: {terminal:?}",
+                history.name
+            );
+            assert_eq!(
+                first,
+                history.expect.failure(),
+                "{} at {root}",
+                history.name
+            );
+        }
+    }
+
+    /// The device refuses its next submit for a full queue, which a
+    /// receive reports as `TableFull`.
+    pub(super) fn refuse_next(world: &super::Mixed<'_, '_, '_>) {
+        let reason = RefusalReason::QueueFull;
+        world
+            .scene
+            .control
+            .refuse_next(SubmitRefusal { reason, code: None });
+    }
+
+    /// Refuses the device's next submit and runs `fill_others`, whose
+    /// receive takes the next key's whole object and leaves its one
+    /// segment staged. The run's ending judges what the step made of the
+    /// kept fill.
+    fn fill_others_refused(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        refuse_next(world);
+        super::fill_others(world, now)
+    }
+
+    /// `fill_others` ends the run unsuccessful under the premise of the
+    /// other keys' publications when a refused submit left the segment of
+    /// the fill it keeps staged: the step runs again only once that fill is
+    /// written, and nothing offers the fill an input, so the run would wait
+    /// to a limit.
+    #[test]
+    fn a_fill_of_another_key_that_left_a_segment_staged_ends_the_run_unsuccessful() {
+        const REFUSED: [super::Step; 10] = super::replaced(
+            super::H1_GET_CROWDED,
+            "fill-others",
+            super::step("fill-others", super::fill_settled, fill_others_refused),
+        );
+        static CROWDED_OVER_A_STAGED_SEGMENT: super::History = super::history(
+            "h1-get-other-fill-a-submit-refused",
+            &REFUSED,
+            super::H1_GET_CROWDED_WITNESSES,
+            super::H1_OLD_RIGHT,
+            Expect::Unsuccessful(super::OTHER_PUBLISHED),
+        );
+        ends_as_it_declares(&CROWDED_OVER_A_STAGED_SEGMENT);
     }
 
     fn invalidate_key_2_then_publish_fill(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
