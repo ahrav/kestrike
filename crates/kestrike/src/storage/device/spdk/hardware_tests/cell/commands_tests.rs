@@ -10,12 +10,11 @@ use serde_json::Value;
 use super::binding::{OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, check_command, checked,
-    commanded, custody_exit, custody_held, end_published, entered, fill_command, filled, lifecycle,
-    mark_cleared, opened_by, outside_state, owner_command, patterned, peer, prelaunch, prepared_by,
-    refused_cleared, released_by, remote, ruled, ruled_by, settle_of, settle_step, settled_by,
-    start_as, start_command, stated, stop_as, stop_command, stop_run, stopped, taken, unit_env,
-    within_state, yielded,
+    LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, commanded,
+    custody_exit, custody_held, end_published, entered, filled, lifecycle, mark_cleared, opened_by,
+    outside_state, patterned, peer, prelaunch, prepared_by, refused_cleared, released_by, remote,
+    ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stated, stop_as, stop_run,
+    stopped, taken, unit_env, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -602,17 +601,29 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
     let var = |name: &str| vars.get(name).cloned();
     let before = tree(scratch.path());
     assert_eq!(stated(&var).map(drop), Err(ROOTED_WHY.to_owned()));
-    for (name, command) in [
-        (
-            "start",
-            start_command as fn(&dyn Fn(&str) -> Option<String>) -> i32,
-        ),
-        ("owner", owner_command),
-        ("fill", fill_command),
-        ("check", check_command),
-        ("stop", stop_command),
-    ] {
-        assert_eq!(command(&var), 2, "{name}");
+    let _quiet = super::binding::spawn_quiet();
+    let executable = std::env::current_exe().unwrap();
+    for name in ["start", "owner", "fill", "check", "stop"] {
+        let case = format!("storage::device::spdk::hardware_tests::cell::commands::{name}");
+        let ran = std::process::Command::new(&executable)
+            .args([
+                "--exact",
+                &case,
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .envs(&vars)
+            .env("KESTRIKE_CELL_ORDINAL", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(2), "{name}: {said}");
+        assert!(
+            said.contains(&format!("cell: {ROOTED_WHY}")),
+            "{name}: {said}"
+        );
     }
     assert_eq!(tree(scratch.path()), before, "nothing written");
 }

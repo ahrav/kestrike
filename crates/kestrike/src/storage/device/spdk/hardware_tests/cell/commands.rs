@@ -639,7 +639,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     yielded(dir, custody, stopped, lock, freed) && served
 }
 
-pub(crate) fn owner_command(var: Var<'_>) -> i32 {
+fn owner_command(var: Var<'_>) -> i32 {
     commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
         owned(var, &exercise)
     })
@@ -750,7 +750,7 @@ pub(crate) fn opened_by(
     false
 }
 
-pub(crate) fn start_command(var: Var<'_>) -> i32 {
+fn start_command(var: Var<'_>) -> i32 {
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -877,7 +877,7 @@ fn launched(
     1
 }
 
-pub(crate) fn stop_command(var: Var<'_>) -> i32 {
+fn stop_command(var: Var<'_>) -> i32 {
     let base = match Reader(var).base() {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
@@ -1034,7 +1034,7 @@ pub(crate) fn patterned(exercise: &Exercise) -> Result<(String, bool), String> {
     }
 }
 
-pub(crate) fn fill_command(var: Var<'_>) -> i32 {
+fn fill_command(var: Var<'_>) -> i32 {
     commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
         filled(&exercise, remote)
     })
@@ -1116,7 +1116,7 @@ pub(crate) struct Seen {
     pub(crate) host_time: bool,
 }
 
-pub(crate) fn check_command(var: Var<'_>) -> i32 {
+fn check_command(var: Var<'_>) -> i32 {
     commanded(var, (0, (own_euid(), &Host::system())), |exercise| {
         let seen = Seen {
             boot: boot_id(),
