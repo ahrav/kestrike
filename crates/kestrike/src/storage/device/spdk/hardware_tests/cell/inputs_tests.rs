@@ -9,9 +9,11 @@ use super::inputs::{Inputs, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, variables};
 use super::owner_tests::Scratch;
-use super::phases::Plan;
+use super::phases::{Plan, five_phases};
 use super::phases_tests::TAPE;
+use super::sim::Sim;
 use super::tape::Tape;
+use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
@@ -311,7 +313,11 @@ fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_
         "\"large_object_bytes\":4096",
         1,
     );
-    assert!(Workload::parse(unweighted.as_bytes()).is_ok());
+    let unselected = "rates.concurrency: 1024 fills in flight of 1048640 bytes stage 1073807360 bytes, above the owner's bound of 1073741824";
+    assert_eq!(
+        Workload::parse(unweighted.as_bytes()).unwrap_err(),
+        unselected
+    );
 
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
@@ -319,6 +325,18 @@ fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_
     let refused = refusal(&whole, &[]).unwrap();
     assert_eq!(refused, format!("KESTRIKE_CELL_WORKLOAD: {over}"));
     assert!(!scratch.path().join("state").exists());
+
+    let edge = Workload::parse(wide(1023).as_bytes()).unwrap();
+    let other = Plan {
+        population: 9,
+        ..edge.plan("made-run-1", 1 << 30, u64::MAX)
+    };
+    let small = super::phases_tests::plan().shape;
+    let arena = small.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, small.bytes);
+    let tape = Tape::parse(TAPE).unwrap();
+    let ran = five_phases(&mut rig, scratch.path(), &other, &tape, || Some(1));
+    assert_eq!(ran.cut.map(|cut| cut.what).as_deref(), Some("tape"));
 }
 
 #[test]

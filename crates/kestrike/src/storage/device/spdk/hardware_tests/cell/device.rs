@@ -11,6 +11,7 @@ use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
+use super::measure::marked;
 use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
@@ -62,18 +63,36 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
     Some(drawn.session().get())
 }
 
-pub(crate) fn bound(state: &Path, binding: &Recorded) -> Result<(OwnerLock, Environment), Refused> {
-    let (lock, nvme) = attachable(&Host::system(), state, binding)?;
+pub(crate) fn bound(
+    state: &Path,
+    binding: &Recorded,
+    boot: &str,
+) -> Result<(OwnerLock, Environment), Refused> {
+    unmarked(&Host::system(), (state, boot), binding, started)
+}
+
+pub(crate) fn unmarked<E>(
+    host: &Host,
+    (state, boot): (&Path, &str),
+    binding: &Recorded,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> Result<(OwnerLock, E), Refused> {
+    let (lock, nvme) = attachable(host, state, binding)?;
+    marked(state, boot).map_err(Refused::new)?;
+    let env = start(&nvme)?;
+    Ok((lock, env))
+}
+
+fn started(nvme: &Recorded) -> Result<Environment, Refused> {
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
     let allowed = [address(nvme.bdf())];
-    let env = Environment::initialize(&EnvConfig {
+    Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new(HUGEPAGES),
         allowed: &allowed,
     })
-    .map_err(|_| Refused::new("environment"))?;
-    Ok((lock, env))
+    .map_err(|_| Refused::new("environment"))
 }
 
 pub(crate) fn arena(

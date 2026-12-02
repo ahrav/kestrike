@@ -10,7 +10,7 @@ use super::exercise::{end_status, last_start, opening, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::rules::Opening;
-use super::tools::Clock;
+use super::tools::{Clock, Watched};
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
@@ -307,28 +307,6 @@ pub(crate) fn launched(ran: Result<(ExitStatus, String), Ran>) -> Result<(), Unl
         Ok((status, _)) => Err(Unlaunched::Refused(status)),
         Err(Ran::Unstarted(why)) => Err(Unlaunched::Unstarted(why)),
         Err(Ran::Unknown(why)) => Err(Unlaunched::Unknown(why)),
-    }
-}
-
-pub(crate) trait Watched {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
-
-    fn kill(&mut self) -> std::io::Result<()>;
-
-    fn wait(&mut self) -> std::io::Result<ExitStatus>;
-}
-
-impl Watched for std::process::Child {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        std::process::Child::try_wait(self)
-    }
-
-    fn kill(&mut self) -> std::io::Result<()> {
-        std::process::Child::kill(self)
-    }
-
-    fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        std::process::Child::wait(self)
     }
 }
 

@@ -1353,9 +1353,11 @@ impl Config {
     /// any of them takes a new tag. The report's lines the tag stands for are those a record holds and those of a run
     /// with no plant armed: a pinned digest, a cataloged scenario digest, a scheduled line, and every line of a report
     /// under `Profile::Legal` or `Profile::Arm`. The report of a run under a plant (`Profile::Hostile`) that no such
-    /// record holds says by its `planted` field whether the plant changed the run, and a change that moves lines of
-    /// those reports alone keeps the tag: a recording of such a run replays under the same identity to the moved
-    /// report.
+    /// record holds says by its `planted` field whether the plant changed the run. A slot-moved run is the exception:
+    /// its field reads true from the slot's move on, whether or not the plant was made ([`Report::planted`]). A change
+    /// that moves lines of those reports alone keeps the tag: a recording of such a run made ahead of the change
+    /// carries the same identity. It replays to the moved report where the run takes the recorded decisions, and stops
+    /// by [`Stopped::Choice`] where the run's decisions leave the tape.
     pub(crate) fn identity(&self) -> String {
         self.identity_tagged(IDENTITY_TAG)
     }
@@ -1459,7 +1461,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v88-cycles-credit-reads-census";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v89-earlier-format-credit-and-spare-id";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1604,10 +1606,12 @@ pub(crate) struct Report {
     pub(crate) crashes: u32,
     pub(crate) rounds: u64,
     pub(crate) reconciled: Reconciled,
-    /// Whether the profile's plant changed the run. A plant armed inside the deploy gate counts from the first verdict
-    /// of a gate rule that its branch changed. A plant under which the wave's sink withholds requests
-    /// (`RequestDropped`, and `UnrestartedHealthy` beside its gate branch) counts from the first request the sink
-    /// withheld.
+    /// Whether the profile's plant changed the run, or the simulated writer of `Scenario::SlotMoved` moved the slot.
+    /// A slot-moved run counts from the commit of that move under every profile, so under a hostile profile it reads
+    /// planted from the move on and its profile's plant shows by its own effect in the log. A plant armed inside the
+    /// deploy gate counts from the first verdict of a gate rule that its branch changed. A plant under which the wave's
+    /// sink withholds requests (`RequestDropped`, and `UnrestartedHealthy` beside its gate branch) counts from the
+    /// first request the sink withheld.
     pub(crate) planted: bool,
     pub(crate) decisions: u64,
     /// The decisions of `decisions` that record a host scenario's runnable actors, one a round from the hosts' start
@@ -3651,11 +3655,16 @@ impl<'c> Fleet<'c> {
         let capacity = NonZeroU32::new(shape.shards).expect("a checked shard count");
         let routes = ShardRoutes::new(capacity, &mut EngineBudget::new(1 << 20));
         let routes = Arc::new(routes.expect("the shard routes"));
+        // `DamagedRoot` counts as planted where it rewrites a seed that holds an earlier format.
+        let mut damaged = false;
         let cells: Vec<Cell> = (topology.placements.iter().enumerate())
             .map(|(at, placement)| {
                 let mut seed = config.scenario.seed(at);
-                if config.planted_at(Plant::DamagedRoot, at) {
-                    seed.earlier = seed.earlier.map(|(warm, _)| (warm, true));
+                if config.planted_at(Plant::DamagedRoot, at)
+                    && let Some((warm, _)) = seed.earlier
+                {
+                    seed.earlier = Some((warm, true));
+                    damaged = true;
                 }
                 let seed = (shape.objects, seed);
                 Cell::new(&store, &routes, &topology, *placement, seed)
@@ -3679,7 +3688,7 @@ impl<'c> Fleet<'c> {
             activations: Vec::new(),
             crashes: 0,
             reconciled: Reconciled::default(),
-            planted: false,
+            planted: damaged,
             volume_reads: std::cell::RefCell::new(Vec::new()),
             uncommitted: std::cell::Cell::new(false),
             seeded_volumes: 0,
@@ -5604,9 +5613,12 @@ impl<'c> Fleet<'c> {
             // `LostProbersCounted` counts as planted where a reconciler runs the zone loop that reads its control,
             // `AckOnUnknown` from the first unknown reply to a duty coverage write, an agent mutant from the first
             // agent decision its hook changed, `IgnoredShare` from the first charge the armed bypass admitted
-            // above its room, and `DroppedFence` where a coverage page's history holds one of its write-backs.
+            // above its room, and `DroppedFence` where a coverage page's history holds one of its write-backs. The
+            // slot move of `Scenario::SlotMoved` counts from its witness and leaves the fleet's flag to the profile's
+            // plants, whose one-shot gates read that flag.
             planted: self.planted
                 || self.uncommitted.get()
+                || self.recon.slot_moved.is_some()
                 || (self.config.planted(Plant::DroppedFence) && self.fence_dropped())
                 || (self.repairs() && self.config.planted(Plant::LostProbersCounted))
                 || (self.config.planted(Plant::AckOnUnknown)

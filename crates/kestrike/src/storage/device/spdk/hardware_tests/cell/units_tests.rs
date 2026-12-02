@@ -12,11 +12,12 @@ use super::measure_tests::clock;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
+use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched, Waited,
-    Watched, awaited, census, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms,
-    stop_words, system_tool, unit_name, waited,
+    awaited, census, ended, jobs_words, launched, list_words, live_units, named, none_above,
+    queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms, stop_words,
+    system_tool, unit_name, waited,
 };
 
 #[derive(Default)]

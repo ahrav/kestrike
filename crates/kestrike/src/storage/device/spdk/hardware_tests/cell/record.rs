@@ -14,6 +14,7 @@ const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays b
                               reboot the host before the next bind";
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
+pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
 
 const TEXT_LIMIT: usize = 256;
 
@@ -116,6 +117,7 @@ pub(crate) fn ended(
         ran.opens.iter().map(|open| open.json()).collect()
     });
     let judged = verdict.and_then(Result::err);
+    let limit_reached = provenance.limit_reached || judged.as_deref() == Some(JUDGE_LATE);
     let record = json!({
         "form": FORM,
         "run": inputs.run,
@@ -143,7 +145,7 @@ pub(crate) fn ended(
         "judge": judged.as_deref().map(clipped),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
-        "limit": if provenance.limit_reached { Some(LIMIT_NOTE) } else { None },
+        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
         "authority": "fixture",
         "coverage": "harness",
         "exit": exit,

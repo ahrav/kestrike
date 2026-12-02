@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request, STAGED_LIMIT};
+use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
 use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
@@ -21,6 +21,9 @@ cell-record and cell-samples of an earlier run ahead of the bind: save them befo
 Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
+A recovery helper pool of the test build waits, at each poll of the owner, up to 60 seconds for the terminal of
+a job it runs, where a shipped build's poll returns at once: the warm load of restart reaps the device's
+completions between those waits, and the restart's figures hold for this composition.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -47,7 +50,7 @@ Required variables:
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
-or where rates.concurrency times the largest record of a class with a weight is above 2^30 bytes,
+or where rates.concurrency times the largest record of a class, weighted or not, is above 2^30 bytes,
 the owner's bound on the bytes of the fills in flight.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
@@ -59,10 +62,12 @@ there is a killed owner: reboot the host before the next bind. A run whose RECOR
 driver's stop unproven and the device still bound: reboot the host before the next bind.
 RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
 starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
-with a row unstarted that was due a second or more before it; that cut's text names the phase, the cutoff and
-the count of such rows, and rows due inside the last second stay unissued with no cut. The plan's cuts, ahead
-of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>` and
-`class <index>: a body of 0 bytes`.
+with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a
+tenth of the phase's span. That cut's text names the phase, the cutoff, the count of such rows and the slack
+in microseconds, and rows due inside the slack before the cutoff stay unissued with no cut. The plan's cuts,
+ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
+`class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
+restart_span_s or refill_cap_s.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
 (the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
@@ -462,17 +467,18 @@ impl Workload {
                 "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
             ));
         }
-        let weighted = (records().zip(&self.weights)).filter(|&(_, &weight)| weight > 0);
-        let largest = weighted
-            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata))
-            .max()
-            .expect("the weights sum above zero, so one class has a weight");
-        let (slots, staged) = (self.concurrency, u128::from(self.concurrency) * largest);
-        match staged > STAGED_LIMIT as u128 {
-            true => Err(format!(
-                "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
-            )),
-            false => Ok(()),
+        let sized = |(&body, &metadata): (&u64, &u64)| {
+            usize::try_from(body + metadata).expect("each record is at most `MAX_RECORD`")
+        };
+        let slots = self.concurrency as usize;
+        match overstaged(slots, records().map(sized)) {
+            Some(largest) => {
+                let staged = slots as u128 * largest as u128;
+                Err(format!(
+                    "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
+                ))
+            }
+            None => Ok(()),
         }
     }
 
@@ -568,21 +574,20 @@ impl Workload {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
         let rows = self.open_rows();
-        let counts = [tape.load(), tape.open(), tape.saturation()].map(|rows| rows.len() as u64);
-        if counts != [population, rows, population] || tape.rate() != self.requests_per_second {
+        let counts = [tape.load(), tape.open()].map(|rows| rows.len() as u64);
+        if counts != [population, rows] || tape.rate() != self.requests_per_second {
             return Err(format!(
-                "the tape: sections of {counts:?} rows at rate {}, and the workload gives {:?} at rate {}",
+                "the tape: sections of {counts:?} load and open rows at rate {}, and the workload gives {:?} at rate {}",
                 tape.rate(),
-                [population, rows, population],
+                [population, rows],
                 self.requests_per_second
             ));
         }
         let weighted = |class: usize| {
             class < classes && self.weights.get(class).is_some_and(|&weight| weight > 0)
         };
-        let fills =
-            |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
-        if let Some(at) = tape.load().iter().enumerate().position(|row| !fills(row)) {
+        let unweighted = |row: &Row| !weighted(row.request.class);
+        if let Some(at) = tape.load().iter().position(unweighted) {
             return Err(format!(
                 "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));

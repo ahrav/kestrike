@@ -13,7 +13,7 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
     custody_held, entered, filled, lifecycle, mark_cleared, patterned, peer, prelaunch,
     prepared_by, refused_cleared, released_by, remote, ruled_by, settle_of, settle_step,
-    settled_by, stated, stop_run, stopped, took_record, unit_env, within_state,
+    settled_by, stated, stop_run, stopped, taken, unit_env, within_state,
 };
 use super::exercise::{Exercise, end_record, open_record, record_name, start_record};
 use super::exercise_tests::base;
@@ -691,10 +691,9 @@ fn marked_by_start(took: bool) -> Scratch {
     let scratch = Scratch::new();
     let dir = scratch.path();
     started(dir, 1);
-    super::measure::custody_begun(dir, BOOT, true).unwrap();
-    if took {
-        let name = super::exercise::record_name("took", 1);
-        state::publish(dir, &name, took_record(1, BOOT).as_bytes()).unwrap();
+    match took {
+        true => taken(dir, 1, BOOT, true).unwrap(),
+        false => super::measure::custody_begun(dir, BOOT, true).unwrap(),
     }
     scratch
 }
@@ -712,7 +711,8 @@ fn a_measures_mark_behind_a_failed_start_stays() {
     let dir = scratch.path();
     super::measure::mark(dir, BOOT).unwrap();
     started(dir, 1);
-    assert!(super::measure::custody_begun(dir, BOOT, true).is_err());
+    assert!(taken(dir, 1, BOOT, true).is_err());
+    assert!(!dir.join(super::exercise::record_name("took", 1)).exists());
     assert!(!refused_cleared(dir, 1, Some(BOOT.to_owned())));
     assert!(custody_held(dir, BOOT));
 }

@@ -23,7 +23,7 @@ use crate::storage::ReservationLimits;
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
-const HANDOFF: &str = "cell-release";
+pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
 #[derive(Debug)]
@@ -143,6 +143,11 @@ pub(crate) fn attach<'l>(
 ) -> Result<SpdkDisk<'l>, SpdkAttachError> {
     SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)
 }
+
+macro_rules! forward_single_reach {
+    () => {};
+}
+pub(crate) use forward_single_reach;
 
 fn standing(
     mappings: &Mappings,

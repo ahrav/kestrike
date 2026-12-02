@@ -414,14 +414,22 @@ pub(crate) fn entered(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(),
         .map_err(|_| Refused::new("entry"))
 }
 
+/// `taken` can return a took publication error after `custody_begun` succeeds.
+pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), String> {
+    custody_begun(dir, boot, early)?;
+    let took = took_record(ordinal, boot);
+    state::publish(dir, &record_name("took", ordinal), took.as_bytes())
+        .map_err(|error| format!("the took record: {:?}", error.kind()))
+}
+
 fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| {
         let line = open_record(base, ordinal, record);
         state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
     };
-    let handed = |lock: OwnerLock| {
-        if no_iommu_allowed() {
+    let handed = |lock: OwnerLock, marked: bool| {
+        if marked && no_iommu_allowed() {
             refused_cleared(dir, ordinal, boot_id());
         }
         drop(lock);
@@ -442,34 +450,44 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     let binding = (Host::system().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
         .and_then(|(instance, boot)| {
-            super::binding::admitted_volume(&lock, (&instance, &boot), serial, None)
+            let admitted = super::binding::admitted_volume(&lock, (&instance, &boot), serial, None);
+            admitted.map(|binding| (binding, boot))
         });
-    let binding = match binding {
+    let (binding, boot) = match binding {
         Ok(binding) => binding,
         Err(refused) => {
             noted(&refusal(&refused.code));
-            handed(lock);
+            handed(lock, false);
             return false;
         }
     };
     drop(lock);
-    let (mut lock, env) = match bound(dir, &binding) {
+    let (mut lock, env) = match bound(dir, &binding, &boot) {
         Ok(bound) => bound,
         Err(refused) => {
             noted(&refusal(&refused.code));
             if let (false, Ok(lock)) = (refused.code == "lock", OwnerLock::acquire(dir)) {
-                handed(lock);
+                handed(lock, false);
             }
             return false;
         }
     };
+    if let Err(why) = taken(dir, ordinal, &boot, no_iommu_allowed()) {
+        eprintln!("cell: {why}");
+        noted(&refusal("custody"));
+        match unbound(env) {
+            Ok(()) => handed(lock, false),
+            Err(unfinished) => eprintln!("cell: {unfinished}"),
+        }
+        return false;
+    }
     let authorities = authorities(&mut lock, 2);
     let arena = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => {
             noted(&refusal(&refused.code));
             match unbound(env) {
-                Ok(()) => handed(lock),
+                Ok(()) => handed(lock, true),
                 Err(unfinished) => eprintln!("cell: {unfinished}"),
             }
             return false;
@@ -686,12 +704,7 @@ fn start_command(var: Var<'_>) -> i32 {
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     let bound = bind(&device, &manifest, &binder(base), lock, clock, base);
-    let custody = || {
-        custody_begun(dir, &boot, no_iommu_allowed())?;
-        let took = took_record(ordinal, &boot);
-        state::publish(dir, &record_name("took", ordinal), took.as_bytes())
-            .map_err(|error| format!("the took record: {:?}", error.kind()))
-    };
+    let custody = || marked(dir, &boot);
     let handed = || {
         window(&mut clock_us, base.limit_s)
             .is_some_and(|limit| released(base, &device.serial, limit))

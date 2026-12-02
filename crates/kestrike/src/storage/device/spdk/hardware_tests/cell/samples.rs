@@ -21,6 +21,9 @@ pub(crate) const LINE_LIMIT: usize = 4096;
 const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "refused".len() + 13;
 const _: () = assert!(ROW_MAX <= LINE_LIMIT);
 
+const OPENING_MAX: usize =
+    "{\"phase\":\"saturation\",\"begin_us\":,\"command_us\":}\n".len() + 2 * 20;
+
 /// `Samples` bounds the output to `limit` bytes, including line feeds.
 pub(crate) struct Samples {
     text: String,
@@ -160,6 +163,10 @@ impl Samples {
         Ok(())
     }
 
+    pub(crate) fn text_capacity(&self) -> usize {
+        self.text.capacity()
+    }
+
     pub(crate) fn staged_bytes(&self) -> usize {
         self.staged.capacity() * std::mem::size_of::<Sample>()
     }
@@ -198,7 +205,7 @@ impl Samples {
         if let Err(cut) = self.fits(line.len() as u64 + 1) {
             return Err(unwritten(cut, self.rows()));
         }
-        self.rows_and(line.len() + 1)?;
+        self.rows_and(line.len() + 1 + OPENING_MAX)?;
         self.line(&line)?;
         self.open = None;
         Ok(())

@@ -972,6 +972,14 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
     assert!(what.contains("cell-unstopped: "), "{what}");
     let kept = custody_ended(dir, "b1", true, clean()).unwrap().1;
     assert!(matches!(kept, Stopped::Unfinished(_)), "{kept:?}");
+    let unfinished = Ok((7, Stopped::Unfinished("the environment stands".to_owned())));
+    let Stopped::Unfinished(both) = custody_ended(dir, "b1", true, unfinished).unwrap().1 else {
+        panic!("the teardown reads finished or its stop unproven")
+    };
+    assert!(
+        both.starts_with("the environment stands; cell-unstopped: "),
+        "{both}"
+    );
 }
 
 #[test]
@@ -1061,6 +1069,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     let state = scratch.path().join("state");
     std::fs::create_dir_all(state.join("soak-store.removed")).unwrap();
     std::fs::create_dir(state.join("soak-store")).unwrap();
+    std::fs::create_dir(state.join("cell-release")).unwrap();
     let link = scratch.path().join("link");
     symlink(&state, &link).unwrap();
     let whole = super::measure_tests::variables(&state);
@@ -1088,6 +1097,9 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         state.join("cell-unstopped.tmp"),
         state.join("soak-store/00000001"),
         state.join("soak-store.removed/00000001"),
+        state.join("cell-release/mappings"),
+        state.join("cell-release/workload.json"),
+        link.join("cell-release/bind.lock"),
     ];
     for spelling in &spelled {
         let placed = std::fs::canonicalize(spelling.parent().unwrap()).unwrap();
