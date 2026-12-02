@@ -1678,6 +1678,7 @@ enum Raced {
     Suffix,
     Tenure,
     Binding,
+    BindingAndCheckpoint,
     Pages,
     PageCap,
     LaterAttemptAndPages,
@@ -1735,6 +1736,15 @@ fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
                     instance: fresh_fixture::holder().instance,
                     execution: Execution::new(*b"another!"),
                 }),
+                ..held
+            },
+            Raced::BindingAndCheckpoint => ShardRecord {
+                binding: Some(TenureBinding {
+                    instance: fresh_fixture::holder().instance,
+                    execution: Execution::new(*b"another!"),
+                }),
+                checkpoint: Some(named_checkpoint()),
+                cut: 5,
                 ..held
             },
             Raced::Pages => ShardRecord {
@@ -1842,6 +1852,11 @@ fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_ten
             Raced::Binding,
             Some(SingleReachCheck::Superseded),
             Some(SingleReachCheck::Superseded),
+        ),
+        (
+            Raced::BindingAndCheckpoint,
+            Some(SingleReachCheck::Named),
+            Some(SingleReachCheck::Named),
         ),
         (
             Raced::LaterAttemptAndPages,

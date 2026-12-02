@@ -538,6 +538,9 @@ impl Fresh {
         if Target::of(&record) != own || record.active != self.holder.volume {
             return Err(SingleReachCheck::Superseded);
         }
+        if record.checkpoint.is_some() {
+            return Err(SingleReachCheck::Named);
+        }
         if record != *bumped.value() {
             match record.succeeds(bumped.value()) {
                 Ok(()) => {}
@@ -546,9 +549,6 @@ impl Fresh {
                     return Err(SingleReachCheck::Reread(StoreError::Successor(rule)));
                 }
             }
-        }
-        if record.checkpoint.is_some() {
-            return Err(SingleReachCheck::Named);
         }
         if !record.ancestry.as_slice().is_empty() {
             return Err(SingleReachCheck::SuffixOnly);
