@@ -1438,6 +1438,7 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
     bootstrap(&mut volume, &control);
     assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
     let mut dev = Device { volume, control };
+    let unspent = dev.volume.recovery_io_peak();
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     for _ in 0..16 {
         tick(&mut dev.volume, &dev.control);
@@ -1450,46 +1451,6 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
         delta_writes(&dev.control).is_empty(),
         "no block of the atomic encoding reaches the sealed area"
     );
-}
-
-#[test]
-fn a_suffix_log_opened_before_a_sealed_attach_keeps_its_block_untaken_and_closes_admission() {
-    use super::super::volume_fixture::Device;
-    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
-    use crate::failover::records::Suffix;
-    let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let storage = suffix_storage(1);
-    let buffers = arena_with(4, 9);
-    let own = Suffix {
-        session: predecessor_session().get(),
-        start: 0,
-        certified: 0,
-        end: 16,
-    };
-    let identity = (Crc32c::detect(), shard());
-    let opened = storage.with_suffix(|log| log.open(identity, (SUFFIX_LIMITS, &layout()), own, 0));
-    assert_eq!(
-        opened,
-        Ok(true),
-        "premise: the log opens with no verdict stored"
-    );
-    let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(predecessor_session());
-    let (mut volume, control) =
-        attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
-    bootstrap(&mut volume, &control);
-    assert_eq!(storage.block_write(), Some(BlockWrite::Sealed), "premise");
-    let mut dev = Device { volume, control };
-    let unspent = dev.volume.recovery_io_peak();
-    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
-    for _ in 0..16 {
-        tick(&mut dev.volume, &dev.control);
-    }
-    assert_eq!(
-        dev.volume.metadata_outcome(),
-        MetadataOutcome::MetadataFailed
-    );
-    assert!(delta_writes(&dev.control).is_empty(), "no block is written");
     assert_eq!(dev.volume.recovery_io_peak(), unspent, "no block is taken");
     assert_eq!(
         storage.with_suffix(|log| log.pending()),
