@@ -608,7 +608,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.enrolled |= records.enrolled().is_some();
             self.renew(records);
         }
-        let outcome = if self.paused() { Ok(()) } else { self.act() };
+        let outcome = if self.paused() {
+            self.pause();
+            Ok(())
+        } else {
+            self.act()
+        };
         self.poll_with(records);
         self.stepped += 1;
         if outcome.is_err() {
@@ -640,9 +645,20 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn pause(&mut self) {
+        let Some(filling) = self.filling.take() else {
+            return;
+        };
+        if filling.fill.terminal_failed(&self.volume) {
+            self.fail(SoakFailure::Fill { key: filling.key });
+        }
+        filling.fill.abort();
+        self.aborted_fill = true;
+        self.settled += 1;
+    }
+
     /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
-    /// workload actions. During the pause, the polls absorb a `Closed` read refusal, a `Quiesced` read terminal, and
-    /// a failed fill.
+    /// workload actions; polling continues.
     fn paused(&mut self) -> bool {
         self.volume.window_basis() == Some(crate::storage::Basis::Record)
             && self.volume.authority_withdrawal().is_none()
@@ -717,9 +733,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         let progress = filling.fill.progress(&self.volume);
         if progress.failed || filling.begun.elapsed() > self.config.patience {
-            if !(progress.failed && self.paused()) {
-                self.fail(SoakFailure::Fill { key: filling.key });
-            }
+            self.fail(SoakFailure::Fill { key: filling.key });
             filling.fill.abort();
             self.settled += 1;
             return;
@@ -739,9 +753,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Budget(_),
                     ) => {}
                     Err(_) => {
-                        if !self.paused() {
-                            self.fail(SoakFailure::Fill { key: filling.key });
-                        }
+                        self.fail(SoakFailure::Fill { key: filling.key });
                         filling.fill.abort();
                         self.settled += 1;
                         return;
@@ -774,7 +786,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
-            Err(_) if self.paused() => {}
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;

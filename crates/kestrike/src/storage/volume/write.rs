@@ -321,6 +321,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         })
     }
 
+    /// A live set reports its recorded `failed` flag. `write_progress` also counts authority refusal at the owner's
+    /// latest deadline sample.
+    pub(crate) fn write_terminal_failed(&self, set: WriteSet) -> Option<bool> {
+        self.writes
+            .get(set.slot, set.generation)
+            .map(|record| record.progress.failed)
+    }
+
     /// Write commands of a live set that await terminal outcomes.
     pub(crate) fn write_outstanding(&self, set: WriteSet) -> Option<u32> {
         self.writes

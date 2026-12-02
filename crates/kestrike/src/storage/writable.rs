@@ -813,6 +813,15 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             .unwrap_or(0)
     }
 
+    /// The query returns `false` before staging or when `volume` serves different storage.
+    pub(crate) fn terminal_failed<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        self.staging
+            .as_ref()
+            .filter(|_| volume.serves(self.storage))
+            .and_then(|staging| volume.write_terminal_failed(staging.set))
+            .unwrap_or(false)
+    }
+
     /// Whether the last [`receive`](Self::receive) or [`receive_verified`](Self::receive_verified) returned `Ok` after a submit it made was refused, for its budget or by the volume, so a segment waits staged for the next call, which retries it with or without new bytes.
     pub fn submit_refused(&self) -> bool {
         self.submit_refused

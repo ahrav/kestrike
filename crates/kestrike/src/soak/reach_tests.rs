@@ -932,3 +932,78 @@ fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_tha
     drop(other_lock);
     remove(&other_state);
 }
+
+fn staged_fill(scene: &mut Scene<'_, '_, '_, '_>) -> Option<crate::storage::device::CommandToken> {
+    let control = scene.soak.device.clone().unwrap();
+    for _ in 0..400 {
+        let before = write_tokens(&control).len();
+        scene.step();
+        if scene.soak.filling.is_some()
+            && let Some(&token) = write_tokens(&control).get(before)
+        {
+            return Some(token);
+        }
+    }
+    None
+}
+
+fn close_by_an_unavailable_read(scene: &mut Scene<'_, '_, '_, '_>, lock: &OwnerLock) {
+    shard_mode(lock, 0o644);
+    scene.now.set(PERIOD);
+    scene.step();
+    shard_mode(lock, 0o600);
+}
+
+#[test]
+fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
+    use crate::storage::device::sim::Fault;
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-pause-failed-fill");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.fault(token, Fault::Status(crate::storage::DeviceStatus::Kernel(-5)));
+        scene.step();
+        assert_eq!(scene.soak.failure(), None, "premise: the failure is unseen");
+        close_by_an_unavailable_read(scene, lock);
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-pause-open-fill");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        staged_fill(scene).expect("a staged fill's write");
+        close_by_an_unavailable_read(scene, lock);
+        assert!(scene.soak.filling.is_none(), "the pause aborted the fill");
+        assert!(scene.soak.aborted_fill);
+        assert_eq!(scene.soak.failure(), None);
+        scene.now.set(2 * PERIOD);
+        scene.step();
+        assert!(scene.soak.volume.record_window_open());
+        let admitted = scene.soak.next_id;
+        for _ in 0..200 {
+            scene.step();
+        }
+        assert!(scene.soak.next_id > admitted, "the workload goes on");
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
