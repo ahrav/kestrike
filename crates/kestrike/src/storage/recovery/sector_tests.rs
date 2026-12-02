@@ -516,6 +516,21 @@ fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_
         none,
         "sealed chunk"
     );
+    let header_flipped = |block: &[u8]| {
+        let mut block = block.to_vec();
+        block[12] ^= 1;
+        block
+    };
+    assert_eq!(
+        crossed(SEALED, &header_flipped(&plain)),
+        none,
+        "atomic header crc"
+    );
+    assert_eq!(
+        crossed(BlockWrite::Atomic, &header_flipped(&tagged)),
+        none,
+        "sealed header crc"
+    );
     let earlier = packed(8, &records)[0].to_vec();
     assert_eq!(crossed(SEALED, &earlier), none, "atomic lsn");
     let earlier_tagged = packed_sectored(8, &records)[0].to_vec();
@@ -988,6 +1003,17 @@ fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_read
     over[next..next + STRIDE].copy_from_slice(&row);
     over[HEADER..HEADER + 4].copy_from_slice(&(rows as u32 + 1).to_le_bytes());
     assert_eq!(resealed(over), damaged, "a count of 42");
+
+    for count in [rows as u32 + 1, u32::MAX] {
+        let mut counted = logical(1);
+        assert!(counted[next..].iter().all(|&byte| byte == 0));
+        counted[HEADER..HEADER + 4].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(
+            resealed(counted),
+            damaged,
+            "a count of {count} over a zero tail"
+        );
+    }
 }
 
 #[test]
