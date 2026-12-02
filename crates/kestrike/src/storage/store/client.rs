@@ -35,13 +35,13 @@ use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
-    taken_over, transferred,
+    superseded, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, Namespace, Record, SHARD_READS, SHARD_WRITES, ShardRecord,
-    SuccessorRule, TenureBinding, VolumeRecord,
+    SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -963,6 +963,26 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             shard: next.shard,
             generation: next.generation,
         })
+    }
+
+    /// A single-reach successor write advances the shard generation.
+    pub(crate) fn supersede(
+        &mut self,
+        read: &Read<ShardRecord>,
+        volume: VolumeId,
+        host: Host,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
+        let written = self.shard_write(read, &next);
+        #[cfg(test)]
+        if crate::failover::loss::tests::planted(crate::failover::loss::tests::Plant::Unconditional)
+            && written == Err(StoreError::Refused(Refusal::Condition))
+        {
+            let current = self.read::<ShardRecord>(read.key)?;
+            return self.shard_write(&current, &next);
+        }
+        written
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value

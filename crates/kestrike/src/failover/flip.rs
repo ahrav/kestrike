@@ -22,7 +22,7 @@
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding,
+    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding, VolumeId,
     VolumeRecord, VolumeState,
 };
 use super::retire::Target;
@@ -35,6 +35,10 @@ pub enum FlipRefusal {
     NoSpare,
     /// `g + 1` is `2^32 - 1` or above, a generation no session activates; the shard admits no further generation.
     GenerationExhausted,
+    /// A [`Reach::Shared`] shard changes generation by flipping to its spare.
+    Shared,
+    /// Each volume serves at most one shard generation (`RetiredVolumeNeverReturns`).
+    Active,
 }
 
 /// The record a flip of `read` writes: the next generation, the spare as the active volume, the spare host as the
@@ -60,6 +64,55 @@ pub fn flipped(read: &ShardRecord) -> Result<ShardRecord, FlipRefusal> {
         cut: 0,
         ancestry: Ancestry::default(),
         standby: None,
+        ..*read
+    })
+}
+
+/// A single-reach successor write advances the shard generation.
+///
+/// # Errors
+///
+/// [`FlipRefusal::Shared`], then [`FlipRefusal::Active`], then [`FlipRefusal::GenerationExhausted`].
+pub fn superseded(
+    read: &ShardRecord,
+    volume: VolumeId,
+    host: Host,
+) -> Result<ShardRecord, FlipRefusal> {
+    if read.reach == Reach::Shared {
+        return Err(FlipRefusal::Shared);
+    }
+    if volume == read.active {
+        return Err(FlipRefusal::Active);
+    }
+    let generation = ShardGeneration::new(read.generation.get() + 1)
+        .filter(|next| next.get() < u64::from(u32::MAX))
+        .ok_or(FlipRefusal::GenerationExhausted)?;
+    let (checkpoint, pages) = (None, read.pages);
+    #[cfg(test)]
+    let (checkpoint, pages) = {
+        use crate::failover::loss::tests::{Plant, planted};
+        match (
+            planted(Plant::KeepsCheckpoint),
+            planted(Plant::ChangesPages),
+        ) {
+            (true, _) => (read.checkpoint, pages),
+            (_, true) => (checkpoint, pages.saturating_add(1)),
+            _ => (checkpoint, pages),
+        }
+    };
+    Ok(ShardRecord {
+        generation,
+        active: volume,
+        owner: host,
+        attempts: 0,
+        spare: None,
+        checkpoint,
+        cut: 0,
+        pages,
+        ancestry: Ancestry::default(),
+        standby: None,
+        label: None,
+        binding: None,
         ..*read
     })
 }

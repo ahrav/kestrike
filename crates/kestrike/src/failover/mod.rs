@@ -156,6 +156,8 @@ mod detect_route_replay_tests;
 mod detect_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod flip_record_tests;
+#[cfg(test)]
+mod supersede_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod nominate_pure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

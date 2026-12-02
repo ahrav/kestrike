@@ -129,7 +129,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::flipped;
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
-    CreateError, Decision, Health, Phase, Provider, Receipt, Request, decide,
+    CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, decide,
+    single_reach,
 };
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
@@ -543,6 +544,32 @@ pub enum Flip {
     /// The shard record is past the tenure's generation; a flip of it committed earlier, by this reconciler or
     /// another.
     Past,
+}
+
+/// The successor tenure of a single-reach shard that [`Reconciler::supersede`] starts: its volume and owner, and the
+/// layout and era of that tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Successor {
+    pub volume: VolumeId,
+    pub host: Host,
+    pub layout: Layout,
+    pub era: u32,
+}
+
+impl Successor {
+    fn started(&self, record: &ShardRecord) -> bool {
+        record.reach != Reach::Shared
+            && (record.active, record.owner, record.attempts) == (self.volume, self.host, 0)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Supersession {
+    /// The rule retains the tenure the shard record names.
+    Retained,
+    /// The shard record names the successor tenure, and [`Reconciler::supersede`] has recorded its volume and
+    /// attach event.
+    Started(AttachRecorded),
 }
 
 /// The reconciler's record writes over one store client, whose principal the caller chooses: the shard-provisioning
@@ -1656,6 +1683,71 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         spare: (VolumeId, Host),
     ) -> Result<Flip, ReconcileError> {
         self.flip_of(shard, target, Some(spare))
+    }
+
+    /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
+    /// successor volume's record and attach event follow its acknowledgment. After a crash between the write and
+    /// volume creation, a rerun resumes creation if `single_reach` returns `Decision::Retain` and
+    /// `successor.started(read.value())` holds.
+    ///
+    /// # Errors
+    ///
+    /// [`ReconcileError::Conflict`] when `successor.host` differs from the host the evidence names. On
+    /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
+    /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
+    /// [`ReconcileError::Retry`] after `FLIP_ROUNDS` version-condition losses; otherwise the store client's errors and
+    /// those of [`Reconciler::provision`] and [`Reconciler::record_attach`].
+    pub fn supersede(
+        &mut self,
+        shard: Shard,
+        evidence: &Evidence,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        if evidence
+            .successor()
+            .is_some_and(|host| host != successor.host)
+        {
+            return Err(ReconcileError::Conflict);
+        }
+        for _ in 0..FLIP_ROUNDS {
+            let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+            match single_reach(read.value(), evidence) {
+                Decision::Provision(_) => {}
+                Decision::Hold(_) => return Err(ReconcileError::Exhausted),
+                Decision::Retain if successor.started(read.value()) => {
+                    return self.create_successor(successor);
+                }
+                Decision::Retain => return Ok(Supersession::Retained),
+            }
+            match self
+                .client
+                .read::<VolumeRecord>(Key::Volume(successor.volume))
+            {
+                Err(StoreError::Absent) => {}
+                Ok(_) => return Err(ReconcileError::Conflict),
+                Err(error) => return Err(error.into()),
+            }
+            match self
+                .client
+                .supersede(&read, successor.volume, successor.host)
+            {
+                Err(StoreError::Refused(Refusal::Condition)) => {}
+                written => {
+                    written?;
+                    return self.create_successor(successor);
+                }
+            }
+        }
+        Err(ReconcileError::Retry)
+    }
+
+    fn create_successor(&mut self, successor: Successor) -> Result<Supersession, ReconcileError> {
+        match self.provision(successor.volume, successor.layout) {
+            Ok(_) | Err(ReconcileError::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+        let attached = self.record_attach(successor.volume, successor.host, successor.era)?;
+        Ok(Supersession::Started(attached))
     }
 
     fn flip_of(
