@@ -1070,7 +1070,7 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
 #[test]
 fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let storage = plan().shape.storage(false).unwrap();
-    let io = io_shape(&storage, 2);
+    let io = io_shape(&storage, super::device::limits().unwrap().commands());
     let expected = serde_json::json!({
         "table_depth": 8,
         "queue_depth_requested": 10,

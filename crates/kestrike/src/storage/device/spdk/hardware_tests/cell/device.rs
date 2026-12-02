@@ -24,7 +24,7 @@ const DEPTH: u16 = 8;
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 
-fn limits() -> Result<ReservationLimits, Refused> {
+pub(super) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
 }
 
