@@ -48,7 +48,9 @@ pub enum Regression {
     Value(Key),
     /// At the adopted checkpoint's generation, `Checkpoint` flags an older checkpoint or a different checkpoint with
     /// the adopted checkpoint's `(session, capture)`. It flags an unnamed record at that generation if the cut is
-    /// nonzero, the record has a suffix, or its `E` is at or below the capturing session's `E`.
+    /// nonzero, the record has a suffix, or its `E` is at or below the capturing session's `E`. It also flags a record
+    /// at the shard's marked version and `(g, E)` whose checkpoint presence differs from the presence this client
+    /// last observed.
     Checkpoint(Shard),
 }
 
@@ -112,12 +114,14 @@ pub struct Watermark {
 #[derive(Debug, Default)]
 struct Presence(BTreeMap<Shard, bool>);
 
+/// A clone of `Presence` is empty, so a clone of the [`Watermark`] holds the marks alone.
 impl Clone for Presence {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
+/// Every two `Presence` values are equal, so [`Watermark`] equality compares the marks alone.
 impl PartialEq for Presence {
     fn eq(&self, _: &Self) -> bool {
         true
