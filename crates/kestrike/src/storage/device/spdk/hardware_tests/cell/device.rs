@@ -58,9 +58,10 @@ pub(crate) fn no_iommu_allowed() -> bool {
     allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU").ok().as_deref())
 }
 
-pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
-    let drawn = authorities(lock, 1).pop_front()?.ok()?;
-    Some(drawn.session().get())
+pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
+    let drawn = authorities(lock, 1).pop_front();
+    let drawn = drawn.unwrap_or_else(|| Err(Refused::new("store")))?;
+    Ok(drawn.session().get())
 }
 
 pub(crate) fn bound(

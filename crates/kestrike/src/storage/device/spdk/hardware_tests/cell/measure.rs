@@ -651,8 +651,8 @@ pub(crate) fn custody_ended<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    ended: Result<(T, Stopped), String>,
-) -> Result<(T, Stopped), String> {
+    ended: Result<(T, Stopped), Untenured>,
+) -> Result<(T, Stopped), Untenured> {
     let unwritten = |error: io::Error| format!("{UNSTOPPED}: {:?}", error.kind());
     let unproven = matches!(&ended, Ok((_, Stopped::Unproven(_))));
     let kept = match (unproven, early) {
@@ -669,7 +669,7 @@ pub(crate) fn custody_ended<T>(
             Ok((ran, Stopped::Unfinished(format!("{what}; {error}"))))
         }
         (Ok((ran, Stopped::Clean)), Err(error)) => Ok((ran, Stopped::Unfinished(error))),
-        (Err(refused), Err(error)) => Err(format!("{refused}; {error}")),
+        (Err(refused), Err(error)) => Err(refused.left(error)),
     }
 }
 
@@ -687,12 +687,6 @@ pub(crate) struct Untenured {
     why: String,
     marked: bool,
     teardown: Option<String>,
-}
-
-impl From<String> for Untenured {
-    fn from(why: String) -> Self {
-        Self::refused(why)
-    }
 }
 
 impl Untenured {
@@ -726,14 +720,26 @@ impl Untenured {
             ..self
         }
     }
+
+    fn left(self, what: String) -> Self {
+        let teardown = match &self.teardown {
+            Some(earlier) => format!("{earlier}; {what}"),
+            None => what,
+        };
+        Self {
+            teardown: Some(teardown),
+            ..self
+        }
+    }
 }
 
-/// `Late` means the time limit expired before the next draw. Earlier draws may have observed sessions at or below `last`.
+/// `Late` means the time limit expired before the next draw, and `Refused` means a draw returned `Err`. Under either variant, earlier draws may have observed sessions at or below `last`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Advance {
     Passed,
     Behind,
     Late,
+    Refused,
 }
 
 impl Advance {
@@ -742,13 +748,16 @@ impl Advance {
             Self::Passed => None,
             Self::Behind => Some("the soak store stayed behind the run's sessions"),
             Self::Late => Some("the limit passed ahead of the store's advance"),
+            Self::Refused => Some(
+                "a draw of the soak store was refused, and the store's place behind it is unread",
+            ),
         }
     }
 }
 
-/// `advanced` returns `Late` if `timely()` is false before a draw. A draw above `last` yields `Passed`; `None` yields `Behind`. If all `tries` draws yield sessions at or below `last`, the result is `Behind`.
-pub(crate) fn advanced(
-    mut draw: impl FnMut() -> Option<u64>,
+/// `advanced` returns `Late` if `timely()` is false before a draw. A session above `last` ends the loop with `Passed`; `Err` ends it with `Refused`. If all `tries` draws yield sessions at or below `last`, `advanced` returns `Behind`.
+pub(crate) fn advanced<R>(
+    mut draw: impl FnMut() -> Result<u64, R>,
     mut timely: impl FnMut() -> bool,
     last: u64,
     tries: usize,
@@ -758,9 +767,9 @@ pub(crate) fn advanced(
             return Advance::Late;
         }
         match draw() {
-            Some(session) if session > last => return Advance::Passed,
-            Some(_) => {}
-            None => return Advance::Behind,
+            Ok(session) if session > last => return Advance::Passed,
+            Ok(_) => {}
+            Err(_) => return Advance::Refused,
         }
     }
     Advance::Behind
@@ -790,24 +799,16 @@ pub(crate) fn tenures<T>(
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let (held, driven) = driven(of, io, (lock, env), custody, run, last);
-    let (driven, teardown) = match driven {
-        Ok(ran) => (Ok(ran), None),
-        Err(refused) => (Err(refused.why), refused.teardown),
-    };
-    let closed = closed(of.state, of.boot, early, (held, driven));
-    closed.map_err(|why| Untenured {
-        teardown,
-        ..Untenured::refused(why)
-    })
+    let driven = driven(of, io, (lock, env), custody, run, last);
+    closed(of.state, of.boot, early, driven)
 }
 
 pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), String>),
-) -> Result<(T, Stopped), String> {
+    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), Untenured>),
+) -> Result<(T, Stopped), Untenured> {
     let ended = custody_ended(state, boot, early, ended);
     drop(held);
     ended
@@ -860,25 +861,29 @@ fn driven<T>(
         let timely = || inside(clock_us(), of.limit_us);
         advanced(|| drawn(&mut lock), timely, last, tries)
     });
-    let stopped = match (finish(env, arena), advance.unfinished()) {
-        (Err(unfinished), _) => Stopped::Unfinished(unfinished),
-        (Ok(()), Some(behind)) => Stopped::Unfinished(behind.to_owned()),
-        (Ok(()), None) => Stopped::Clean,
-    };
+    let stopped = stopped(finish(env, arena), advance);
     (Some(lock), Ok((ran, stopped)))
 }
 
-pub(crate) fn staged<T, E: From<String>>(
+pub(crate) fn stopped(finished: Result<(), String>, advance: Advance) -> Stopped {
+    match (finished, advance.unfinished()) {
+        (Ok(()), None) => Stopped::Clean,
+        (Ok(()), Some(behind)) => Stopped::Unfinished(behind.to_owned()),
+        (Err(unfinished), None) => Stopped::Unfinished(unfinished),
+        (Err(unfinished), Some(behind)) => Stopped::Unfinished(format!("{unfinished}; {behind}")),
+    }
+}
+
+pub(crate) fn staged<T>(
     tape: Result<Tape, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
     limit_us: u64,
-    tenures: impl FnOnce(&Tape) -> Result<T, E>,
-) -> Result<T, E> {
-    let tape = tape?;
+    tenures: impl FnOnce(&Tape) -> Result<T, Untenured>,
+) -> Result<T, Untenured> {
+    let tape = tape.map_err(Untenured::refused)?;
     if !inside(clock(), limit_us) {
-        return Err("the limit passed ahead of the first tenure"
-            .to_owned()
-            .into());
+        let late = "the limit passed ahead of the first tenure".to_owned();
+        return Err(Untenured::refused(late));
     }
     tenures(&tape)
 }
@@ -1101,7 +1106,8 @@ pub(crate) fn guarded(
     limit_us: u64,
 ) -> Result<Vec<String>, Unjudged> {
     if !kept {
-        return Err("the samples file was not published".to_owned().into());
+        let why = "the samples file was not published".to_owned();
+        return Err(Unjudged { why, late: false });
     }
     let judged = judge();
     let late = !inside(clock(), limit_us);
@@ -1392,7 +1398,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             );
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
-                let plan = workload.sized(&plan, tape)?;
+                let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     binding: &binding,

@@ -17,7 +17,7 @@ use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
 use super::owner::Refused;
 use super::owner_tests::{Scratch, scripted};
-use super::record::{Binding, Provenance, ended};
+use super::record::{Binding, Provenance, Unjudged, ended};
 use super::tools::sha256_of;
 
 const SERIAL: &str = "vol0123456789abcdef0";
@@ -827,7 +827,7 @@ fn a_missing_manifest_ends_the_run_with_exit_1_its_name_and_no_measure_line() {
         wc_manifest_sha256: None,
         ..provenance()
     };
-    let unjudged = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let released = handed_back(Standing::None, |_| panic!("a release ran"));
     let end = ended(
         (&inputs, "ebs"),
@@ -1380,7 +1380,7 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     assert_eq!(by_stale, Err(refusal.to_owned()));
     assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
     assert_eq!((bound.record(), listing(&bound.state)), before);
-    let unjudged = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let inputs = inputs(&bound.state);
     let end = ended((&inputs, "ebs"), Err(why), by_stale, unjudged, provenance());
     assert_eq!((end.exit, end.measures.len()), (1, 0));

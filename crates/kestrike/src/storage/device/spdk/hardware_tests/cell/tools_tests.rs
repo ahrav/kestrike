@@ -14,7 +14,7 @@ use super::measure::published;
 use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
-use super::record::ended;
+use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
     Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
@@ -600,7 +600,7 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     );
     let named = format!("line 2: no memory for the {rows} rows of section load");
     assert_eq!(refused, Err(named.clone()));
-    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let end = ended(
         (&inputs, "made"),
         Err(named.clone()),
