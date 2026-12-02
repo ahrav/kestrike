@@ -8,6 +8,7 @@ use super::{bound_text, ticket};
 use crate::hit_gate::{Kind, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
+use crate::measurement_frame::edits_support::string as text_of;
 use crate::measurement_frame::measure_support::{noise, scored};
 use crate::measurement_frame::records_support::object;
 use crate::measurement_frame::report::comparison_support::{Comparison, IDLE, WARM, run_report};
@@ -22,12 +23,7 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 const UNPRINTABLE: &str = "a value of the receipt holds a character that is not printable, which \
                            could add a line to the ticket block";
 
-fn text_of(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("a text, not {other:?}"),
-    }
-}
+const CONTROL: &str = "a resolved target and a regression";
 
 fn rows(section: &str) -> &'static [Value] {
     items(at(&RECORDED, section))
@@ -89,7 +85,17 @@ fn each_recorded_receipt_and_head_gives_the_scripts_block_or_sentence() {
             other => panic!("{case} records a block or a refusal, not {other:?}"),
         }
     }
-    assert_eq!(counts, (9, 35));
+    assert_eq!(counts, (12, 46));
+}
+
+#[test]
+fn the_merge_line_reads_the_verdict_and_not_the_merges_member() {
+    let yes = "Merges as a performance change: yes";
+    let no = "Merges as a performance change: no";
+    let passing = renders("a pass with merges false");
+    assert!(passing.splitlines().contains(&Text::from(yes)), "{passing}");
+    let flagged = renders("merges set true under a regression");
+    assert!(flagged.splitlines().contains(&Text::from(no)), "{flagged}");
 }
 
 #[test]
@@ -126,7 +132,7 @@ fn a_receipt_without_a_revision_contrasts_bound_verdict_is_refused() {
     ] {
         refuses(
             case,
-            "a resolved target and a regression",
+            CONTROL,
             "the receipt holds no revision contrast's bound verdict",
         );
     }
@@ -142,7 +148,7 @@ fn a_head_that_is_no_40_hex_commit_is_refused() {
     ] {
         let head = text_of(at(row(case), "head"));
         let sentence = format!("gate head {} is no 40-hex commit", head.repr());
-        refuses(case, "a resolved target and a regression", &sentence);
+        refuses(case, CONTROL, &sentence);
     }
 }
 
@@ -156,7 +162,7 @@ fn a_comparison_without_a_measured_candidate_and_baseline_revision_is_refused() 
     ] {
         refuses(
             case,
-            "a resolved target and a regression",
+            CONTROL,
             "the receipt's comparison names no measured candidate and baseline revision",
         );
     }
@@ -171,7 +177,7 @@ fn a_head_other_than_the_unpatched_candidate_is_refused() {
         let sentence = format!(
             "gate head {head} is not the unpatched candidate {COMMIT} the campaign measured"
         );
-        refuses(case, "a resolved target and a regression", &sentence);
+        refuses(case, CONTROL, &sentence);
     }
 }
 
@@ -179,7 +185,13 @@ fn a_head_other_than_the_unpatched_candidate_is_refused() {
 /// paragraph separator in a value would end its line; a space in the same place renders.
 #[test]
 fn an_unprintable_character_in_a_reason_a_requalification_item_or_the_cell_is_refused() {
-    for place in ["the reason", "the requalification", "the cell"] {
+    for place in [
+        "the reason",
+        "the requalification",
+        "the cell",
+        "the frozen item",
+        "the member key",
+    ] {
         for kind in ["a line feed", "a carriage return", "U+2028"] {
             refuses(
                 &format!("{kind} in {place}"),
@@ -193,6 +205,9 @@ fn an_unprintable_character_in_a_reason_a_requalification_item_or_the_cell_is_re
         "a line separator",
         "a paragraph separator",
         "a lone surrogate",
+        "a format character",
+        "a no-break space",
+        "a private-use character",
     ] {
         refuses(
             &format!("{kind} in a reason"),
@@ -200,38 +215,42 @@ fn an_unprintable_character_in_a_reason_a_requalification_item_or_the_cell_is_re
             UNPRINTABLE,
         );
     }
-    refuses(
-        "an unprintable receipt digest",
-        "a resolved target and a regression",
-        UNPRINTABLE,
-    );
+    refuses("an unprintable receipt digest", CONTROL, UNPRINTABLE);
 }
 
 #[test]
 fn the_refusals_are_tried_in_the_scripts_order() {
+    let patched =
+        format!("gate head {COMMIT} is not the unpatched candidate {COMMIT} the campaign measured");
     for (case, sentence) in [
         (
             "a verdict refused ahead of the head",
             "the receipt holds no revision contrast's bound verdict",
         ),
         (
-            "a revision refused ahead of the head",
+            "a head refused ahead of a bad revision",
             "gate head 'HEAD' is no 40-hex commit",
         ),
         (
+            "a bad revision refused ahead of another candidate",
+            "the receipt's comparison names no measured candidate and baseline revision",
+        ),
+        (
             "an unprintable value refused behind a patched candidate",
-            &format!(
-                "gate head {COMMIT} is not the unpatched candidate {COMMIT} the campaign measured"
-            ),
+            &patched,
+        ),
+        (
+            "a patched candidate refused ahead of an integer bound",
+            &patched,
         ),
     ] {
-        refuses(case, "a resolved target and a regression", sentence);
+        refuses(case, CONTROL, sentence);
     }
 }
 
-/// The library's printable test reads the code points Unicode 13.0 marks as control, format,
-/// separator or surrogate, so it renders U+0378, which that release leaves unassigned and the
-/// script refuses.
+/// The library's printable test refuses each code point Unicode 13.0 assigns to a control,
+/// format, private-use, surrogate or separator category, the space excepted, so it renders U+0378,
+/// which that release leaves unassigned and the script refuses.
 #[test]
 fn a_code_point_unassigned_in_unicode_13_is_rendered() {
     let row = at(&RECORDED, "unassigned");
@@ -248,11 +267,85 @@ fn a_code_point_unassigned_in_unicode_13_is_rendered() {
 /// type is a fault, where the script prints the value or raises.
 #[test]
 fn a_receipt_outside_the_shape_the_report_writes_is_a_fault() {
-    renders("a resolved target and a regression");
-    for row in rows("shapes") {
-        let case = text_of(at(row, "case"));
-        let refusal = run(row).expect_err(&case.to_string());
-        assert_eq!(refusal.kind(), Kind::Fault, "{case}: {refusal:?}");
+    renders(CONTROL);
+    let rto = "'warm-takeover/idle/rto'";
+    let expected = [
+        (
+            "an integer bound",
+            format!("the bound value 1 of {rto} is no double"),
+        ),
+        (
+            "an integer tolerance",
+            format!("the bound value 1 of {rto} is no double"),
+        ),
+        (
+            "a member verdict that is no text",
+            "the member verdict 1 is no text".to_owned(),
+        ),
+        (
+            "a reason that is no text",
+            "the reason 1 is no text".to_owned(),
+        ),
+        (
+            "reasons that are null",
+            "the reasons None is no list".to_owned(),
+        ),
+        (
+            "reasons that are a text",
+            "the reasons 'ab' is no list".to_owned(),
+        ),
+        (
+            "a requalification item that is no text",
+            "the requalification item None is no text".to_owned(),
+        ),
+        (
+            "a target cell that is no text",
+            "the target's cell 1 is no text".to_owned(),
+        ),
+        (
+            "a ticket without members",
+            "the ticket holds no members".to_owned(),
+        ),
+        (
+            "a comparison without bounds",
+            "the comparison holds no bounds".to_owned(),
+        ),
+        (
+            "a bound of one side",
+            format!("the bound of {rto} holds no side 1"),
+        ),
+        (
+            "a bound that is a text",
+            format!("the bound 'ab' of {rto} is no list"),
+        ),
+        (
+            "a tolerance that is a text",
+            format!("the bound value 't' of {rto} is no double"),
+        ),
+        (
+            "a frozen item that is no text",
+            "the frozen item 1 is no text".to_owned(),
+        ),
+        (
+            "a target campaign digest that is no text",
+            "the target's campaign_sha256 None is no text".to_owned(),
+        ),
+    ];
+    let shapes = rows("shapes");
+    assert_eq!(shapes.len(), expected.len());
+    for (row, (case, sentence)) in shapes.iter().zip(expected) {
+        assert_eq!(text_of(at(row, "case")), &case);
+        let script = members(row);
+        assert!(
+            script.get("script_block").is_some() != script.get("script_error").is_some(),
+            "{case}: the script printed a block or raised"
+        );
+        let refusal = run(row).expect_err(case);
+        assert_eq!(
+            (refusal.kind(), refusal.sentence()),
+            (Kind::Fault, &Text::from(sentence)),
+            "{case}"
+        );
     }
 }
 

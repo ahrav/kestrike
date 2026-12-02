@@ -26,22 +26,24 @@ pub fn bound_text(value: Option<f64>, absent: &str) -> String {
 }
 
 /// `ticket` renders a block whose `Retained receipt SHA-256:` line holds `receipt_sha256` and
-/// whose `Gate head:` line holds `head`; the text ends with a line feed.
+/// whose `Gate head:` line holds `head`; the text ends with a line feed. The fault of [`index`],
+/// [`row`], [`printed`] or [`listed`] for a missing member or a value of another type returns as
+/// it is.
 pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Text, Refusal> {
+    let refused = |sentence: &str| Err(Refusal::refused(Text::from(sentence)));
     let section = match receipt {
-        Value::Object(members) => members.get("comparison"),
+        Value::Object(fields) => fields.get("comparison"),
         _ => None,
     };
-    let result = match section {
-        Some(Value::Object(members)) => members.get("ticket"),
-        _ => None,
+    let Some(section @ Value::Object(comparison)) = section else {
+        return refused(NO_VERDICT);
     };
-    let (Some(section), Some(result @ Value::Object(members))) = (section, result) else {
-        return Err(Refusal::refused(Text::from(NO_VERDICT)));
+    let Some(result @ Value::Object(fields)) = comparison.get("ticket") else {
+        return refused(NO_VERDICT);
     };
-    let verdict = match members.get("verdict") {
+    let verdict = match fields.get("verdict") {
         Some(Value::String(verdict)) if VERDICTS.iter().any(|name| verdict == name) => verdict,
-        _ => return Err(Refusal::refused(Text::from(NO_VERDICT))),
+        _ => return refused(NO_VERDICT),
     };
     if !COMMIT.fullmatch(head) {
         return Err(Refusal::refused(text!(
@@ -50,13 +52,12 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
             " is no 40-hex commit"
         )));
     }
-    let comparison = object(section, "comparison")?;
-    let candidate = comparison.get("revision").unwrap_or(&Value::Null);
-    let baseline = comparison.get("baseline").unwrap_or(&Value::Null);
-    if !(is_revision(candidate) && is_revision(baseline)) {
-        return Err(Refusal::refused(Text::from(NO_REVISION)));
-    }
-    let [commit, patch] = pair(candidate)?;
+    let (Some([commit, patch]), Some([base_commit, base_patch])) = (
+        revision(comparison.get("revision")),
+        revision(comparison.get("baseline")),
+    ) else {
+        return refused(NO_REVISION);
+    };
     if commit != head || *patch != NO_PATCH {
         return Err(Refusal::refused(text!(
             "gate head ",
@@ -71,50 +72,44 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
     let mut rows = Vec::new();
     for (key, member) in object(index(result, "ticket", "members")?, "ticket's members")?.iter() {
         rows.push(match table.get_text(key) {
-            None | Some(Value::Null) => text!(
-                "| ",
-                key.clone(),
-                if *key == H {
-                    " | hit gate"
-                } else {
-                    " | no judge"
-                },
-                " | | | ",
-                printed(member, "member verdict")?.clone(),
-                " |"
-            ),
-            Some(entry) => row(key, entry, printed(member, "member verdict")?)?,
+            None | Some(Value::Null) => {
+                let judge = if *key == H { "hit gate" } else { "no judge" };
+                let verdict = printed(member, "member verdict")?;
+                text!(
+                    "| ",
+                    key.clone(),
+                    " | ",
+                    judge,
+                    " | | | ",
+                    verdict.clone(),
+                    " |"
+                )
+            }
+            Some(entry) => row(key, entry, member)?,
         });
     }
     let cites = match target {
-        Value::Object(_) => text!(
-            "Target: cell ",
-            printed(index(target, "target", "cell")?, "target's cell")?.clone(),
-            " of campaign artifact ",
-            printed(
-                index(target, "target", "campaign_sha256")?,
-                "target's campaign_sha256"
-            )?
-            .clone(),
-            " (receipt ",
-            printed(
-                index(target, "target", "receipt_sha256")?,
-                "target's receipt_sha256"
-            )?
-            .clone(),
-            ")"
-        ),
+        Value::Object(_) => {
+            let named = |name: &str| {
+                printed(index(target, "target", name)?, &format!("target's {name}")).cloned()
+            };
+            text!(
+                "Target: cell ",
+                named("cell")?,
+                " of campaign artifact ",
+                named("campaign_sha256")?,
+                " (receipt ",
+                named("receipt_sha256")?,
+                ")"
+            )
+        }
         _ => Text::from("Target: no resolved campaign artifact and cell"),
     };
-    let [base_commit, base_patch] = pair(baseline)?;
+    let merges = if *verdict == PASS { "yes" } else { "no" };
     let mut lines = vec![
         cites,
         text!("Bound verdict: ", verdict.clone()),
-        Text::from(if *verdict == PASS {
-            "Merges as a performance change: yes"
-        } else {
-            "Merges as a performance change: no"
-        }),
+        text!("Merges as a performance change: ", merges),
         text!("Candidate: ", commit.clone(), " patch ", patch.clone()),
         text!(
             "Baseline: ",
@@ -127,21 +122,32 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
         Text::from("| --- | --- | --- | --- | --- |"),
     ];
     lines.extend(rows);
-    lines.extend([Text::new(), Text::from("Reasons:")]);
-    let reasons = listed(index(result, "ticket", "reasons")?, "ticket's reasons")?;
-    if reasons.is_empty() {
-        lines.push(Text::from("- none"));
-    }
-    lines.extend(
+    let reasons = listed(index(result, "ticket", "reasons")?, "reasons", "reason")?;
+    let none = [Text::from("none")];
+    let reasons = if reasons.is_empty() {
+        none.iter().collect()
+    } else {
         reasons
-            .into_iter()
-            .map(|reason| text!("- ", reason.clone())),
-    );
-    for (key, heading) in [
-        ("requalification", "Requalification:"),
-        ("frozen", "Frozen Step 8 rules kept:"),
+    };
+    for (heading, items) in [
+        ("Reasons:", reasons),
+        (
+            "Requalification:",
+            listed(
+                index(result, "ticket", "requalification")?,
+                "requalification",
+                "requalification item",
+            )?,
+        ),
+        (
+            "Frozen Step 8 rules kept:",
+            listed(
+                index(result, "ticket", "frozen")?,
+                "frozen rules",
+                "frozen item",
+            )?,
+        ),
     ] {
-        let items = listed(index(result, "ticket", key)?, key)?;
         lines.extend([Text::new(), Text::from(heading)]);
         lines.extend(items.into_iter().map(|item| text!("- ", item.clone())));
     }
@@ -155,45 +161,55 @@ pub fn ticket(receipt: &Value, receipt_sha256: &Text, head: &Text) -> Result<Tex
         .iter()
         .any(|line| !line.is_empty() && !line.is_printable())
     {
-        return Err(Refusal::refused(Text::from(UNPRINTABLE)));
+        return refused(UNPRINTABLE);
     }
     Ok(Text::join("\n", &lines))
 }
 
-fn pair(revision: &Value) -> Result<[&Text; 2], Refusal> {
-    Ok([
-        printed(index(revision, "revision", "commit")?, "commit")?,
-        printed(index(revision, "revision", "patch_sha256")?, "patch")?,
-    ])
+fn revision(value: Option<&Value>) -> Option<[&Text; 2]> {
+    let value = value.filter(|value| is_revision(value))?;
+    match (
+        index(value, "revision", "commit"),
+        index(value, "revision", "patch_sha256"),
+    ) {
+        (Ok(Value::String(commit)), Ok(Value::String(patch))) => Some([commit, patch]),
+        _ => None,
+    }
 }
 
-fn row(key: &Text, entry: &Value, verdict: &Text) -> Result<Text, Refusal> {
-    let sides = match index(entry, "bound entry", "bound")? {
-        Value::Array(sides) if sides.len() >= 2 => sides,
-        other => {
-            return Err(fault(text!(
-                "the bound ",
-                repr(other),
-                " of ",
-                key.clone(),
-                " is no list of a low and a high side"
-            )));
-        }
-    };
-    let tolerance = index(entry, "bound entry", "tolerance")?;
+fn row(key: &Text, entry: &Value, member: &Value) -> Result<Text, Refusal> {
+    let low = double(side(entry, key, 0)?, key)?;
+    let high = double(side(entry, key, 1)?, key)?;
+    let tolerance = double(index(entry, "bound entry", "tolerance")?, key)?;
+    let verdict = printed(member, "member verdict")?;
     Ok(text!(
         "| ",
         key.clone(),
         " | ",
-        bound_text(double(&sides[0], key)?, "unbounded"),
+        bound_text(low, "unbounded"),
         " | ",
-        bound_text(double(&sides[1], key)?, "unbounded"),
+        bound_text(high, "unbounded"),
         " | ",
-        bound_text(double(tolerance, key)?, "unscored"),
+        bound_text(tolerance, "unscored"),
         " | ",
         verdict.clone(),
         " |"
     ))
+}
+
+fn side<'a>(entry: &'a Value, key: &Text, at: usize) -> Result<&'a Value, Refusal> {
+    match index(entry, "bound entry", "bound")? {
+        Value::Array(sides) => sides
+            .get(at)
+            .ok_or_else(|| fault(text!("the bound of ", key.repr(), " holds no side ", at))),
+        other => Err(fault(text!(
+            "the bound ",
+            repr(other),
+            " of ",
+            key.repr(),
+            " is no list"
+        ))),
+    }
 }
 
 fn double(value: &Value, key: &Text) -> Result<Option<f64>, Refusal> {
@@ -204,7 +220,7 @@ fn double(value: &Value, key: &Text) -> Result<Option<f64>, Refusal> {
             "the bound value ",
             repr(other),
             " of ",
-            key.clone(),
+            key.repr(),
             " is no double"
         ))),
     }
@@ -217,11 +233,11 @@ fn printed<'a>(value: &'a Value, of: &str) -> Result<&'a Text, Refusal> {
     }
 }
 
-fn listed<'a>(value: &'a Value, of: &str) -> Result<Vec<&'a Text>, Refusal> {
+fn listed<'a>(value: &'a Value, of: &str, item: &str) -> Result<Vec<&'a Text>, Refusal> {
     let Value::Array(items) = value else {
         return Err(fault(text!("the ", of, " ", repr(value), " is no list")));
     };
-    items.iter().map(|item| printed(item, of)).collect()
+    items.iter().map(|value| printed(value, item)).collect()
 }
 
 #[cfg(test)]

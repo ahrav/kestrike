@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
@@ -86,7 +87,7 @@ fn section(receipt: &Value) -> &Value {
     at(receipt, "comparison")
 }
 
-fn ticket(receipt: &Value) -> &Value {
+fn ticket_of(receipt: &Value) -> &Value {
     at(section(receipt), "ticket")
 }
 
@@ -96,10 +97,6 @@ fn rto_of(section: &Value) -> &Value {
 
 fn scored_default(value: &Valued) -> (Comparison, Records, Value) {
     scored_campaign(value, None, &[&warm_idle()])
-}
-
-fn fresh(records: &Records) -> Comparison {
-    Comparison::new(records)
 }
 
 fn blocks_mut(campaign: &mut Comparison) -> &mut Vec<Value> {
@@ -132,7 +129,7 @@ fn reasons_of(value: &Value) -> Vec<String> {
     strings(at(value, "reasons"))
 }
 
-type OutcomeEdit = fn(&mut Object);
+type ObjectEdit = fn(&mut Object);
 
 fn undeclared_level(outcomes: &mut Object) {
     let retained = outcomes
@@ -151,7 +148,7 @@ fn a_warm_only_value_on_a_cold_arm_and_an_undeclared_level_are_campaign_reasons(
     let levels = items(at(at(at(frame, "fields"), RETAINED), "levels"));
     assert!(!levels.contains(&literal("75")), "{levels:?}");
     let retained_75 = format!("{RETAINED}/75");
-    let cases: [(&str, &str, &str, OutcomeEdit, &str); 3] = [
+    let cases: [(&str, &str, &str, ObjectEdit, &str); 3] = [
         (
             "an undeclared level",
             WARM,
@@ -195,8 +192,16 @@ fn a_warm_only_value_on_a_cold_arm_and_an_undeclared_level_are_campaign_reasons(
             ),
         );
         if contrast == "revision" {
-            assert_eq!(at(ticket(&clean), "verdict"), &word(REGRESSION), "{name}");
-            assert_eq!(at(ticket(&edited), "verdict"), &word(UNDECIDED), "{name}");
+            assert_eq!(
+                at(ticket_of(&clean), "verdict"),
+                &word(REGRESSION),
+                "{name}"
+            );
+            assert_eq!(
+                at(ticket_of(&edited), "verdict"),
+                &word(UNDECIDED),
+                "{name}"
+            );
         }
     }
 }
@@ -266,11 +271,9 @@ fn target_mut(campaign: &mut Comparison) -> &mut Object {
 }
 
 fn uncited(receipt: &Value) -> (Value, Value) {
-    let ticket = ticket(receipt);
+    let ticket = ticket_of(receipt);
     (at(ticket, "target").clone(), at(ticket, "verdict").clone())
 }
-
-type ReceiptEdit = fn(&mut Object);
 
 type ValueEdit = Box<dyn Fn(&mut Value)>;
 
@@ -279,7 +282,7 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
     let (mut campaign, records, log) = scored_default(&number(regressing));
     let cited = campaign.cite(None);
     let receipt = report(&mut campaign, &records, &log);
-    assert_eq!(at(ticket(&receipt), "verdict"), &word(REGRESSION));
+    assert_eq!(at(ticket_of(&receipt), "verdict"), &word(REGRESSION));
     let mut expected = Object::new();
     expected.insert("campaign_sha256", word(&"e".repeat(64)));
     expected.insert("receipt_sha256", word(&hexdigest(&cited)));
@@ -288,9 +291,9 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
     expected.insert("field", word("rto"));
     expected.insert("stratum", word("recovery"));
     assert!(
-        crate::python::equal(at(ticket(&receipt), "target"), &Value::Object(expected)),
+        crate::python::equal(at(ticket_of(&receipt), "target"), &Value::Object(expected)),
         "{:?}",
-        at(ticket(&receipt), "target")
+        at(ticket_of(&receipt), "target")
     );
     let mut cells = Object::new();
     cells.insert(TARGET.as_str(), Value::Object(Object::new()));
@@ -301,7 +304,7 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
     let no_receipt = "the target receipt is no measurement-frame receipt with a campaign SHA-256 and \
                       cells";
     let other_cell = format!("the target receipt holds no cell {}", *TARGET);
-    let cases: [(&str, ReceiptEdit, &str); 5] = [
+    let cases: [(&str, ObjectEdit, &str); 4] = [
         (
             "a hit-gate receipt",
             |r| drop(r.remove("envelope")),
@@ -322,25 +325,26 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
             |r| r.insert("cells", literal(r#"{"other": {}}"#)),
             &other_cell,
         ),
-        (
-            "a cell that is no identity",
-            |_| {},
-            "the target cell row is no cell identity",
-        ),
     ];
     for (name, edit, reason) in cases {
         let mut held = base.clone();
         edit(&mut held);
-        campaign.cite(Some(&Value::Object(held.clone())));
-        if name == "a cell that is no identity" {
-            held.insert("cells", literal(r#"{"row": {}}"#));
-            campaign.cite(Some(&Value::Object(held)));
-            target_mut(&mut campaign).insert("cell", word("row"));
-        }
+        campaign.cite(Some(&Value::Object(held)));
         let receipt = report(&mut campaign, &records, &log);
-        holds(&reasons_of(ticket(&receipt)), reason);
+        holds(&reasons_of(ticket_of(&receipt)), reason);
         assert_eq!(uncited(&receipt), (Value::Null, word(UNDECIDED)), "{name}");
     }
+    campaign.cite(Some(&Value::Object(base.clone())));
+    let mut held = base.clone();
+    held.insert("cells", literal(r#"{"row": {}}"#));
+    campaign.cite(Some(&Value::Object(held)));
+    target_mut(&mut campaign).insert("cell", word("row"));
+    let receipt = report(&mut campaign, &records, &log);
+    holds(
+        &reasons_of(ticket_of(&receipt)),
+        "the target cell row is no cell identity",
+    );
+    assert_eq!(uncited(&receipt), (Value::Null, word(UNDECIDED)));
     let unread = campaign.file("cited.json", b"not json");
     let mut target = Object::new();
     target.insert("receipt", unread);
@@ -353,7 +357,7 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
         .expect("the target names its receipt");
     object(reference).insert("sha256", word(&"0".repeat(64)));
     let receipt = report(&mut campaign, &records, &log);
-    let reasons = reasons_of(ticket(&receipt));
+    let reasons = reasons_of(ticket_of(&receipt));
     assert!(
         reasons
             .iter()
@@ -365,10 +369,10 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
         .expect("the campaign cites a target");
     let receipt = report(&mut campaign, &records, &log);
     holds(
-        &reasons_of(ticket(&receipt)),
+        &reasons_of(ticket_of(&receipt)),
         "the revision contrast cites no campaign artifact and cell",
     );
-    assert_eq!(at(ticket(&receipt), "verdict"), &word(UNDECIDED));
+    assert_eq!(at(ticket_of(&receipt), "verdict"), &word(UNDECIDED));
 }
 
 #[test]
@@ -411,11 +415,9 @@ fn the_baseline_takes_its_place_in_the_campaign_id() {
     );
 }
 
-/// `refusal_of` reports `value` under the committed records, log and manifest with the held read
-/// of the committed records and a binding that panics, and panics where the report returns a
-/// receipt.
-fn refusal_of(campaign: &mut Comparison, value: &Value) -> crate::hit_gate::Refusal {
-    let (records, log) = committed();
+/// `refusal_of` reports `value` under `records`, `log` and the committed manifest with the held
+/// read of `records` and a binding that panics, and panics where the report returns a receipt.
+fn refusal_of(campaign: &mut Comparison, records: &Records, log: &Value, value: &Value) -> Refusal {
     campaign
         .report_value(records, log, value, manifest(), uncalled(records))
         .expect_err("the report refuses the campaign")
@@ -427,8 +429,14 @@ fn uncalled(records: &Records) -> Seams<'static> {
         .binding(|_, _, _| panic!("the report refuses the campaign ahead of the hit gate"))
 }
 
-fn refused_with(campaign: &mut Comparison, value: &Value, message: &str) {
-    let refusal = refusal_of(campaign, value);
+fn refused_with(
+    campaign: &mut Comparison,
+    (records, log): (&Records, &Value),
+    value: &Value,
+    message: &str,
+) {
+    let refusal = refusal_of(campaign, records, log, value);
+    assert_eq!(refusal.kind(), Kind::Refused, "{message}");
     assert!(
         refusal.sentence().contains(&Text::from(message)),
         "{message:?} stands in {:?}",
@@ -453,7 +461,7 @@ fn block_of(set: &str, posture: &str, volumes: &str) -> Value {
 
 #[test]
 fn contrast_keys_are_refused_outside_their_contrast() {
-    let mut campaign = fresh(&committed().0);
+    let mut campaign = Comparison::new(&committed().0);
     let target = r#"{"receipt": {"path": "r", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}, "cell": "c"}"#;
     let types = "are off their types";
     let declares = "blocks, a calibration and a safety manifest belong to a campaign that declares a \
@@ -522,15 +530,20 @@ fn contrast_keys_are_refused_outside_their_contrast() {
         let mut value = campaign.value.clone();
         edit(&mut value);
         assert_ne!(value, campaign.value, "{name} edits the campaign");
-        refused_with(&mut campaign, &value, message);
+        let (records, log) = committed();
+        refused_with(&mut campaign, (records, log), &value, message);
     }
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = fresh(&records);
+    let mut campaign = Comparison::new(&records);
     campaign.blocks("held-out", 1, &number(noise), "cold-host-loss", IDLE);
     holds(
         &reasons_of(section(&report(&mut campaign, &records, &log))),
         "held-out block 0 of cold-host-loss/idle names no class",
     );
+}
+
+fn hardware_label(receipt: &Value) -> &Value {
+    at(at(at(receipt, "columns"), "hardware"), "label")
 }
 
 fn names(value: &Value) -> BTreeSet<String> {
@@ -555,7 +568,7 @@ fn recovery() -> (&'static str, Value) {
 #[test]
 fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
     let (records, log) = committed();
-    let mut campaign = fresh(records);
+    let mut campaign = Comparison::new(records);
     campaign.hit(None, &[]);
     campaign.cell("store_requests", "store", "h1", None, &[recovery()]);
     campaign.cell("cold_refill", "hardware", "h1", None, &[recovery()]);
@@ -613,6 +626,10 @@ fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
     );
     let simulation = members(at(at(at(columns, "simulation"), "rows"), WARM));
     assert_eq!(simulation.get("cold_refill/recovery"), None);
+    assert_eq!(
+        simulation.get("origin_excess/recovery"),
+        Some(&word("unrun"))
+    );
     let sizing = at(&receipt, "sizing");
     let [sized] = items(at(sizing, "cells")) else {
         panic!("the sizing holds one cell: {sizing:?}");
@@ -625,16 +642,13 @@ fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
         (word("#141"), Some(word("store_requests")))
     );
     let receipt = run_report(&mut campaign, records, log, None);
-    assert_eq!(
-        at(at(at(&receipt, "columns"), "hardware"), "label"),
-        &Value::Null
-    );
+    assert_eq!(hardware_label(&receipt), &Value::Null);
     let header = literal(r#"{"platform_row": "aarch64-r8gb-4xlarge-ebs"}"#);
     let data = samples_file(&[800; 4000], "hit", "request-weighted", 0, &[]);
     campaign.hit(Some(&data), &[("header", header)]);
     let receipt = run_report(&mut campaign, records, log, None);
     assert_eq!(
-        at(at(at(&receipt, "columns"), "hardware"), "label"),
+        hardware_label(&receipt),
         &word("Inconclusive: platform row unsupported")
     );
 }
@@ -655,7 +669,7 @@ fn repeats(receipt: &Value) -> Vec<String> {
 #[test]
 fn cells_differing_only_in_their_n_max_column_keep_distinct_identities() {
     let (records, log) = committed();
-    let mut campaign = fresh(records);
+    let mut campaign = Comparison::new(records);
     campaign.cell(
         "engine_charge",
         "hardware",
@@ -686,7 +700,7 @@ fn cells_differing_only_in_their_n_max_column_keep_distinct_identities() {
     found.sort_by_key(json::line);
     assert_eq!(found, [literal("1"), literal("2")]);
     assert_eq!(repeats(&receipt), Vec::<String>::new());
-    let mut repeated = fresh(records);
+    let mut repeated = Comparison::new(records);
     repeated.cell(
         "engine_charge",
         "hardware",
@@ -722,7 +736,7 @@ fn a_per_millisecond_policy_unit_counts_as_clocked() {
             demand.insert("normalization", normalization);
         };
         let (records, log) = scored(Some(&edit), &[&warm_idle()]);
-        let mut campaign = fresh(&records);
+        let mut campaign = Comparison::new(&records);
         let hosts = list_mut(at_mut(&mut campaign.value, "hosts"));
         object(&mut hosts[1]).insert("clock", word("untrusted"));
         campaign.full(&number(noise), WARM);
@@ -887,7 +901,7 @@ fn a_class_contrast_bounds_no_warm_only_member_against_the_cold_arm() {
             .get("rto")
             .is_some()
     );
-    let mut revision = fresh(&records);
+    let mut revision = Comparison::new(&records);
     revision.full(&number(regressing), WARM);
     let receipt = report(&mut revision, &records, &log);
     assert!(!warm_only_keys(section(&receipt)).is_empty());
@@ -918,17 +932,17 @@ fn a_null_or_pilot_block_missing_a_member_value_keeps_the_bound_from_deciding() 
         .expect("the null position names rto");
     let receipt = report(&mut campaign, &records, &log);
     holds(
-        &reasons_of(ticket(&receipt)),
+        &reasons_of(ticket_of(&receipt)),
         &format!(
             "control aa is unreached: the A/A bounds on {} are unbounded",
             listed(&[&key("rto")])
         ),
     );
     assert_eq!(
-        at(at(ticket(&receipt), "members"), &key("rto")),
+        at(at(ticket_of(&receipt), "members"), &key("rto")),
         &word(UNDECIDED)
     );
-    assert_eq!(at(ticket(&receipt), "verdict"), &word(UNDECIDED));
+    assert_eq!(at(ticket_of(&receipt), "verdict"), &word(UNDECIDED));
     holds(
         &reasons_of(rto_of(section(&receipt))),
         &format!(
@@ -946,7 +960,7 @@ fn a_null_or_pilot_block_missing_a_member_value_keeps_the_bound_from_deciding() 
         "2 of the 3 usable pilot blocks hold a usable value",
     );
     assert_eq!(
-        at(at(ticket(&receipt), "members"), &key("rto")),
+        at(at(ticket_of(&receipt), "members"), &key("rto")),
         &word(UNDECIDED)
     );
 }
@@ -1007,7 +1021,7 @@ fn cited_cell_reasons(
     log: &Value,
 ) -> (Vec<String>, (Value, Value)) {
     let receipt = report(campaign, records, log);
-    (reasons_of(ticket(&receipt)), uncited(&receipt))
+    (reasons_of(ticket_of(&receipt)), uncited(&receipt))
 }
 
 #[test]
@@ -1023,11 +1037,10 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
     let other = format!("measure-{}", "1".repeat(16));
     let (_, resolved) = cited_cell_reasons(&mut campaign, &records, &log);
     assert!(matches!(resolved.0, Value::Object(_)), "{resolved:?}");
-    let rows: [(&str, String, String, String); 4] = [
+    let rows = [
         (
             "an empty cell",
-            TARGET.to_string(),
-            "{}".to_owned(),
+            Cited::Entry(TARGET.to_string(), "{}"),
             format!(
                 "the target receipt holds no judged entry for cell {}",
                 *TARGET
@@ -1035,8 +1048,7 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
         ),
         (
             "another campaign",
-            TARGET.to_string(),
-            String::new(),
+            Cited::Campaign(other.clone()),
             format!(
                 "the target cell names campaign measure-{}, not the receipt's {other}",
                 "0".repeat(16)
@@ -1044,27 +1056,35 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
         ),
         (
             "a list class",
-            listed_key.clone(),
-            r#"{"verdict": "inconclusive"}"#.to_owned(),
+            Cited::Entry(listed_key.clone(), r#"{"verdict": "inconclusive"}"#),
             format!("the target cell {listed_key} is no cell identity"),
         ),
         (
             "a deeply nested key",
-            nested.clone(),
-            r#"{"verdict": "inconclusive"}"#.to_owned(),
+            Cited::Nested(nested.clone()),
             format!("the target cell {nested} is no cell identity"),
         ),
     ];
-    for (name, cell, entry_of, reason) in rows {
+    for (name, cited, reason) in rows {
         let mut receipt = cited_receipt();
-        if name == "another campaign" {
-            object(&mut receipt).insert("campaign", word(&other));
-        } else {
-            object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), literal(&entry_of));
-        }
+        let cell = match &cited {
+            Cited::Campaign(campaign) => {
+                object(&mut receipt).insert("campaign", word(campaign));
+                TARGET.to_string()
+            }
+            Cited::Entry(cell, entry) => {
+                object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), literal(entry));
+                cell.clone()
+            }
+            Cited::Nested(cell) => {
+                let judged = literal(r#"{"verdict": "inconclusive"}"#);
+                object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), judged);
+                cell.clone()
+            }
+        };
         campaign.cite(Some(&receipt));
         target_mut(&mut campaign).insert("cell", word(&cell));
-        let (reasons, cited) = if name == "a deeply nested key" {
+        let (reasons, uncited) = if let Cited::Nested(_) = cited {
             std::thread::scope(|scope| {
                 std::thread::Builder::new()
                     .stack_size(NESTED_STACK)
@@ -1077,8 +1097,14 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
             cited_cell_reasons(&mut campaign, &records, &log)
         };
         holds(&reasons, &reason);
-        assert_eq!(cited, (Value::Null, word(UNDECIDED)), "{name}");
+        assert_eq!(uncited, (Value::Null, word(UNDECIDED)), "{name}");
     }
+}
+
+enum Cited {
+    Campaign(String),
+    Entry(String, &'static str),
+    Nested(String),
 }
 
 fn cited_target(cls: &str, field: &str, stratum: &str) -> Value {
@@ -1182,7 +1208,7 @@ fn each_validity_source_alone_withholds_a_regression() {
          runs"
     );
     lacks(
-        &reasons_of(ticket(&report(&mut campaign, &records, &log))),
+        &reasons_of(ticket_of(&report(&mut campaign, &records, &log))),
         &registered,
     );
     let mut files: HashMap<Text, Vec<u8>> = held(&records);
@@ -1219,16 +1245,16 @@ fn the_hardware_column_label_stays_for_a_null_unknown_or_off_type_platform_row()
         r#"["x86_64-nitro-ebs"]"#,
         r#"{"row": 1}"#,
     ] {
-        let mut campaign = fresh(records);
+        let mut campaign = Comparison::new(records);
         object(at_mut(&mut campaign.value, "header")).insert("platform_row", literal(row));
         let receipt = report(&mut campaign, records, log);
         assert_eq!(
-            at(at(at(&receipt, "columns"), "hardware"), "label"),
+            hardware_label(&receipt),
             &word("Inconclusive: platform row unsupported"),
             "{row}"
         );
     }
-    let mut header = at(&fresh(records).value, "header").clone();
+    let mut header = at(&Comparison::new(records).value, "header").clone();
     object(&mut header).insert("platform_row", word("riscv-ebs"));
     let gaps = hardware_gaps(&header, at(&supported(), "platforms")).expect("the header reads");
     assert_eq!(
@@ -1242,7 +1268,7 @@ fn the_hardware_column_label_stays_for_a_null_unknown_or_off_type_platform_row()
 #[test]
 fn one_pilot_block_and_an_oversized_block_are_named() {
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = fresh(&records);
+    let mut campaign = Comparison::new(&records);
     campaign.blocks("null", HORIZON, &number(noise), WARM, IDLE);
     campaign.blocks("pilot", 1, &number(noise), WARM, IDLE);
     campaign.blocks("held-out", HORIZON, &number(regressing), WARM, IDLE);
@@ -1253,22 +1279,18 @@ fn one_pilot_block_and_an_oversized_block_are_named() {
         "fewer than two exact pilot contrasts size the floor",
     );
     assert_eq!(
-        at(at(ticket(&receipt), "members"), &key("rto")),
+        at(at(ticket_of(&receipt), "members"), &key("rto")),
         &word(UNDECIDED)
     );
     let mut oversized = campaign.value.clone();
     let first = &mut list_mut(at_mut(&mut oversized, "blocks"))[0];
     let positions = list_mut(at_mut(first, "positions"));
     positions.push(positions[0].clone());
-    let refusal = campaign
-        .report_value(&records, &log, &oversized, manifest(), uncalled(&records))
-        .expect_err("the report refuses an oversized block");
-    assert!(
-        refusal
-            .sentence()
-            .contains(&Text::from("are off their types")),
-        "{:?}",
-        refusal.sentence()
+    refused_with(
+        &mut campaign,
+        (&records, &log),
+        &oversized,
+        "are off their types",
     );
 }
 
@@ -1295,7 +1317,7 @@ const RETAINED_ABSENT: [&str; 8] = [
 fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let (records, log) = committed();
     let (relogged, relog) = build(None, None, Some(&next_version), true);
-    let mut campaign = fresh(records);
+    let mut campaign = Comparison::new(records);
     let value = campaign.value.clone();
     let seams = || Seams::default().holding(records).pair(passing_gate());
     let receipt = campaign
