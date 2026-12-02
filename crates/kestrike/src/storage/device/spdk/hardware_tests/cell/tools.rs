@@ -355,7 +355,7 @@ pub(crate) fn watched(
     seen
 }
 
-/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped by `watched`.
+/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped by `watched`.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],

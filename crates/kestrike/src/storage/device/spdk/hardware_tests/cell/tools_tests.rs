@@ -642,6 +642,32 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
     assert_eq!(held.sha256(), shell);
 }
 
+/// The recheck reads the file that the pin opened, through that descriptor. A file put at the pinned path behind the pin is not read, so the recheck passes over it; other bytes in the opened file, which has no name by then, are refused. The usage text says which file is read.
+#[test]
+fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since() {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let held = Tools::pinned(&file).unwrap();
+    let opened = OpenOptions::new().write(true).open(&file).unwrap();
+    let other = scratch.path().join("other");
+    std::fs::copy("/bin/false", &other).unwrap();
+    std::fs::rename(&other, &file).unwrap();
+    assert_eq!(digest_of(file.to_str().unwrap()), digest_of("/bin/false"));
+    assert_ne!(held.sha256(), digest_of("/bin/false"));
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
+    opened.write_all_at(b"\x00", 0).unwrap();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), changed);
+    for stated in [
+        "the file that was opened for the copy is read again through that descriptor, under the limit",
+        "a file put at KESTRIKE_CELL_TOOLS behind the copy is not read",
+    ] {
+        assert!(super::inputs::USAGE.contains(stated), "{stated}");
+    }
+}
+
 /// The read position of this process's one descriptor on `file`, from its `/proc/self/fdinfo` entry.
 fn position_on(file: &std::path::Path) -> u64 {
     let named = std::fs::canonicalize(file).unwrap();
