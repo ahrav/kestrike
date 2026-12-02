@@ -178,9 +178,9 @@ mod verification {
                     streak: kani::any(),
                     confirmed: kani::any(),
                 };
-                let run: u32 = kani::any();
-                kani::assume(judged.streak >= run);
-                let made = Evidence::volume(lost, &judged, run, 0);
+                let ticks: u32 = kani::any();
+                kani::assume(judged.streak >= ticks && judged.streak >= 2);
+                let made = Evidence::volume(lost, &judged, ticks, 0);
                 (Made::Volume(lost, judged.others), made.unwrap())
             }
         }

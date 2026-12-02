@@ -558,8 +558,13 @@ pub struct Successor {
 
 impl Successor {
     fn started(&self, record: &ShardRecord) -> bool {
-        record.reach != Reach::Shared
-            && (record.active, record.owner, record.attempts) == (self.volume, self.host, 0)
+        let named = (record.active, record.owner, record.attempts) == (self.volume, self.host, 0);
+        let cleared = record.label.is_none()
+            && record.binding.is_none()
+            && record.checkpoint.is_none()
+            && record.cut == 0
+            && record.ancestry.as_slice().is_empty();
+        record.reach != Reach::Shared && named && cleared
     }
 }
 
@@ -1695,55 +1700,67 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] when `successor.host` differs from the host the evidence names. On
     /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
     /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
-    /// [`ReconcileError::Retry`] after `FLIP_ROUNDS` version-condition losses; otherwise the store client's errors and
-    /// those of [`Reconciler::provision`] and [`Reconciler::record_attach`].
+    /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
     pub fn supersede(
         &mut self,
         shard: Shard,
         evidence: &Evidence,
         successor: Successor,
     ) -> Result<Supersession, ReconcileError> {
-        if evidence
-            .successor()
-            .is_some_and(|host| host != successor.host)
-        {
+        if evidence.owner().is_some_and(|host| host != successor.host) {
             return Err(ReconcileError::Conflict);
         }
-        for _ in 0..FLIP_ROUNDS {
-            let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-            match single_reach(read.value(), evidence) {
-                Decision::Provision(_) => {}
-                Decision::Hold(_) => return Err(ReconcileError::Exhausted),
-                Decision::Retain if successor.started(read.value()) => {
-                    return self.create_successor(successor);
-                }
-                Decision::Retain => return Ok(Supersession::Retained),
-            }
-            match self
-                .client
-                .read::<VolumeRecord>(Key::Volume(successor.volume))
-            {
-                Err(StoreError::Absent) => {}
-                Ok(_) => return Err(ReconcileError::Conflict),
-                Err(error) => return Err(error.into()),
-            }
-            match self
-                .client
-                .supersede(&read, successor.volume, successor.host)
-            {
-                Err(StoreError::Refused(Refusal::Condition)) => {}
-                written => {
-                    written?;
-                    return self.create_successor(successor);
-                }
-            }
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        match single_reach(read.value(), evidence) {
+            Decision::Provision(_) => {}
+            Decision::Hold(_) => return Err(ReconcileError::Exhausted),
+            Decision::Retain => return self.retained(&read, successor),
         }
-        Err(ReconcileError::Retry)
+        match self
+            .client
+            .read::<VolumeRecord>(Key::Volume(successor.volume))
+        {
+            Err(StoreError::Absent) => {}
+            Ok(_) => return Err(ReconcileError::Conflict),
+            Err(error) => return Err(error.into()),
+        }
+        match self
+            .client
+            .supersede(&read, successor.volume, successor.host)
+        {
+            Ok(_) => self.create_successor(successor),
+            Err(StoreError::Refused(Refusal::Condition)) => {
+                let moved = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+                match single_reach(moved.value(), evidence) {
+                    Decision::Retain => self.retained(&moved, successor),
+                    Decision::Provision(_) | Decision::Hold(_) => Err(ReconcileError::Retry),
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn retained(
+        &mut self,
+        read: &Read<ShardRecord>,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        match successor.started(read.value()) {
+            true => self.create_successor(successor),
+            false => Ok(Supersession::Retained),
+        }
     }
 
     fn create_successor(&mut self, successor: Successor) -> Result<Supersession, ReconcileError> {
         match self.provision(successor.volume, successor.layout) {
-            Ok(_) | Err(ReconcileError::Conflict) => {}
+            Ok(_) => {}
+            Err(ReconcileError::Conflict) => {
+                let key = Key::Volume(successor.volume);
+                let held = self.client.read::<VolumeRecord>(key)?;
+                if held.value().layout != successor.layout {
+                    return Err(ReconcileError::Conflict);
+                }
+            }
             Err(error) => return Err(error),
         }
         let attached = self.record_attach(successor.volume, successor.host, successor.era)?;

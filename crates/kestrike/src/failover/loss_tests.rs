@@ -462,20 +462,13 @@ fn a_single_reach_record_retains_for_every_evidence() {
     );
 }
 
-/// A planted break of the single-reach rule or of its successor write, for the checks that must catch it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
-    /// The rule reads `Stopping` as an ended instance.
     ProvisionsOnStopping,
-    /// The rule compares the binding's instance and leaves out its execution incarnation.
     ComparesInstanceAlone,
-    /// The successor write keeps the read's named checkpoint.
     KeepsCheckpoint,
-    /// The successor write raises the page count by one.
     ChangesPages,
-    /// The successor write keeps the read's label.
     KeepsLabel,
-    /// The successor write conditions on the record's current version in place of its decider's read.
     Unconditional,
 }
 
@@ -487,7 +480,6 @@ pub(crate) fn planted(plant: Plant) -> bool {
     PLANTED.with(std::cell::Cell::get) == Some(plant)
 }
 
-/// Runs `f` with `plant` set, and clears it on return and on unwind.
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     struct Clear;
     impl Drop for Clear {
@@ -500,12 +492,12 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-mod single_reach {
+pub(crate) mod single_reach {
     use super::*;
     use crate::failover::attachments::InstanceId;
     use crate::failover::records::{Execution, LabelState, Reach};
     use crate::failover::zone_loop::evidence::VolumeJudgement;
-    use crate::storage::FormatId;
+    use crate::storage::{FormatId, MetadataOutcome};
 
     pub(crate) fn binding() -> TenureBinding {
         TenureBinding {
@@ -521,7 +513,6 @@ mod single_reach {
         }
     }
 
-    /// A single-reach record at `E = 2` with a committed label and a binding.
     pub(crate) fn single(reach: Reach) -> ShardRecord {
         ShardRecord {
             reach,
@@ -557,11 +548,14 @@ mod single_reach {
         Evidence::instance(binding(), state)
     }
 
+    pub(crate) fn lost_alone(volume: VolumeId) -> Evidence {
+        Evidence::volume(volume, &judged(Health::Lost, 0, 2), 2, 0).unwrap()
+    }
+
     fn lost(record: &ShardRecord, others: usize) -> Evidence {
         Evidence::volume(record.active, &judged(Health::Lost, others, 2), 2, 0).unwrap()
     }
 
-    /// One row of the rule's table: its name, the record, the evidence and whether the rule provisions.
     type Row = (&'static str, ShardRecord, Evidence, bool);
 
     fn rows() -> Vec<Row> {
@@ -683,6 +677,40 @@ mod single_reach {
                 false,
             ),
             (
+                "another committed label retains",
+                instance,
+                Evidence::opened(
+                    MetadataOutcome::BlankDevice,
+                    Some(Label {
+                        id: FormatId([0x33; 16]),
+                        ..committed()
+                    }),
+                    Target::of(&instance),
+                )
+                .unwrap(),
+                false,
+            ),
+            (
+                "another owner retains",
+                instance,
+                Evidence::opened(
+                    MetadataOutcome::BlankDevice,
+                    instance.label,
+                    Target {
+                        owner: crate::failover::records::Host::new(99).unwrap(),
+                        ..Target::of(&instance)
+                    },
+                )
+                .unwrap(),
+                false,
+            ),
+            (
+                "another volume's loss retains",
+                attached,
+                lost_alone(VolumeId::new("vol-0f").unwrap()),
+                false,
+            ),
+            (
                 "lost volume on instance retains",
                 instance,
                 lost(&instance, 0),
@@ -706,7 +734,6 @@ mod single_reach {
         rows
     }
 
-    /// The name of the first row on which the rule answers otherwise than its table, or `Ok`.
     fn table() -> Result<(), &'static str> {
         for (name, record, evidence, provisions) in rows() {
             let expected = match provisions {
@@ -741,7 +768,6 @@ mod single_reach {
         );
     }
 
-    /// Each form holds with no replacement at the last generation a session activates.
     #[test]
     fn each_form_holds_at_the_last_generation() {
         let last = |record: ShardRecord| ShardRecord {
@@ -759,9 +785,6 @@ mod single_reach {
         }
     }
 
-    /// A lost-volume judgement gives evidence only for a complete run of the needed length with no shard unread:
-    /// an incomplete view, an unread shard, a run that a restarted loop began again and an impaired volume give
-    /// none.
     #[test]
     fn a_lost_volume_is_evidence_only_after_a_complete_loss_run_with_no_shard_unread() {
         let volume = record().active;
@@ -775,6 +798,10 @@ mod single_reach {
         assert!(Evidence::volume(volume, &complete, 3, 1).is_none());
         assert!(Evidence::volume(volume, &judged(Health::Lost, 0, 0), 3, 0).is_none());
         assert!(Evidence::volume(volume, &judged(Health::Impaired, 0, 3), 3, 0).is_none());
+        assert!(
+            Evidence::volume(volume, &judged(Health::Lost, 0, 1), 0, 0).is_none(),
+            "a run below the floor of two views is no evidence"
+        );
         for outcome in [MetadataOutcome::Open, MetadataOutcome::Unformatted] {
             let instance = single(Reach::Instance);
             let made = Evidence::opened(outcome, instance.label, Target::of(&instance));

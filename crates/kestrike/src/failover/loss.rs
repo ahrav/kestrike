@@ -63,7 +63,6 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::MetadataOutcome;
 
 /// The control plane's evidence about one volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +126,11 @@ fn next(record: &ShardRecord) -> Option<Request> {
 /// The external `compile_fail` doctests enforce the constructors' configuration boundary. `Evidence` is move-only
 /// and bound to its originating thread.
 ///
+/// ```
+/// # use kestrike::failover::loss::Evidence;
+/// let owner = Evidence::owner;
+/// ```
+///
 /// ```compile_fail,E0599
 /// # use kestrike::failover::loss::Evidence;
 /// let opened = Evidence::opened;
@@ -147,11 +151,10 @@ pub struct Evidence {
     unsent: PhantomData<*const ()>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 #[cfg_attr(not(any(test, kani)), expect(dead_code))]
 enum Form {
     Opened {
-        outcome: MetadataOutcome,
         label: Option<Label>,
         tenure: Target,
     },
@@ -180,18 +183,17 @@ impl Evidence {
     /// Public visibility makes `#[cfg(any(test, kani))]` the access boundary for the external `compile_fail`
     /// doctest on [`Evidence`]. Removing the attribute lets the constructor compile, which fails the doctest.
     #[cfg(any(test, kani))]
-    pub fn opened(outcome: MetadataOutcome, label: Option<Label>, tenure: Target) -> Option<Self> {
+    pub fn opened(
+        outcome: crate::storage::MetadataOutcome,
+        label: Option<Label>,
+        tenure: Target,
+    ) -> Option<Self> {
+        use crate::storage::MetadataOutcome;
         let foreign = matches!(
             outcome,
             MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
         );
-        foreign.then(|| {
-            Self::of(Form::Opened {
-                outcome,
-                label,
-                tenure,
-            })
-        })
+        foreign.then(|| Self::of(Form::Opened { label, tenure }))
     }
 
     /// `state` is the control plane's state of the instance and execution incarnation that `binding` names.
@@ -205,9 +207,10 @@ impl Evidence {
     pub fn volume(
         volume: VolumeId,
         judged: &crate::failover::zone_loop::evidence::VolumeJudgement,
-        run: u32,
+        loss_ticks: u32,
         unread: usize,
     ) -> Option<Self> {
+        let run = crate::failover::zone_loop::evidence::loss_run(loss_ticks);
         let complete = crate::failover::zone_loop::plan::complete_loss(judged, run);
         (complete && unread == 0).then(|| {
             Self::of(Form::Volume {
@@ -217,7 +220,7 @@ impl Evidence {
         })
     }
 
-    pub fn successor(&self) -> Option<Host> {
+    pub fn owner(&self) -> Option<Host> {
         match self.form {
             Form::Opened { tenure, .. } => Some(tenure.owner),
             Form::Instance { .. } | Form::Volume { .. } => None,
@@ -227,7 +230,7 @@ impl Evidence {
 
 pub fn single_reach(record: &ShardRecord, evidence: &Evidence) -> Decision {
     let lost = match (record.reach, evidence.form) {
-        (Reach::Instance | Reach::Attached, Form::Opened { label, tenure, .. }) => {
+        (Reach::Instance | Reach::Attached, Form::Opened { label, tenure }) => {
             let committed = label.is_some_and(|label| label.state == LabelState::Committed);
             committed && record.label == label && Target::of(record) == tenure
         }

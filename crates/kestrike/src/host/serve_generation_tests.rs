@@ -144,8 +144,6 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
-/// The state after generation `g` served and lost its device: the store, the device that carries the roots of
-/// `g`, the blank device its restart met, the label `g` committed, and the invalidation `g` acknowledged.
 struct Lost {
     store: Shared,
     old: Media,
@@ -285,8 +283,6 @@ fn a_stop_and_start_reads_blank_device_and_one_write_starts_a_generation_that_en
 
 const LATE: [u64; 5] = [3, 4, 5, 20, 21];
 
-/// The old owner's fencing at `g`, the successor record, and whether a successor fencing built by `fence` refuses
-/// the fills of every version the old owner acknowledged, one of them between the successor write and the fence.
 fn late_invalidation(
     lost: &Lost,
     arena: &crate::storage::BufferArena<TestPlatform>,
@@ -335,20 +331,22 @@ fn late_invalidation(
 #[test]
 fn an_invalidation_acknowledged_at_g_refuses_its_fill_at_g_plus_one() {
     use crate::storage::page_coverage::Withdraw;
-    let arena = arena_with(16, 9);
-    let lost = lost(Reach::Instance, &arena);
-    let (refused, fencing, mut old) = late_invalidation(&lost, &arena, false);
-    assert_eq!(refused, Ok(()));
-    let behind = old.cover_page(&mut client(&lost.store), &[entry(30, 30)]);
-    assert!(
-        matches!(behind, Err(Withdraw::NewerFence { .. })),
-        "a write behind the successor's fence is refused and never acknowledged: {behind:?}"
-    );
-    assert!(fencing.admits(&key_bytes(), CacheVersion(30)));
-    assert!(
-        !old.admits(&key_bytes(), CacheVersion(40)),
-        "the old tenure admits nothing"
-    );
+    for reach in [Reach::Instance, Reach::Attached] {
+        let arena = arena_with(16, 9);
+        let lost = lost(reach, &arena);
+        let (refused, fencing, mut old) = late_invalidation(&lost, &arena, false);
+        assert_eq!(refused, Ok(()), "{reach:?}");
+        let behind = old.cover_page(&mut client(&lost.store), &[entry(30, 30)]);
+        assert!(
+            matches!(behind, Err(Withdraw::NewerFence { .. })),
+            "a write behind the successor's fence is refused and never acknowledged: {behind:?}"
+        );
+        assert!(fencing.admits(&key_bytes(), CacheVersion(30)), "{reach:?}");
+        assert!(
+            !old.admits(&key_bytes(), CacheVersion(40)),
+            "the old tenure admits nothing"
+        );
+    }
 }
 
 #[test]
@@ -369,10 +367,15 @@ fn old_device_refused(reach: Reach) -> Result<(), &'static str> {
     let mut local = Locals::default();
     let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
     let run = live_from(owned, &control, &lost.store);
-    match run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
-        true => Ok(()),
-        false => Err("a device with roots of g is served at g + 1"),
+    if run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
+        return Ok(());
     }
+    assert_eq!(
+        (run.rising, run.outcome),
+        (crate::host::serve::Rising::Live, MetadataOutcome::Open),
+        "the open that did not refuse served"
+    );
+    Err("a device with roots of g is served at g + 1")
 }
 
 #[test]

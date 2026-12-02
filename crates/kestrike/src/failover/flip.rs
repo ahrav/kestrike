@@ -87,26 +87,16 @@ pub fn superseded(
     let generation = ShardGeneration::new(read.generation.get() + 1)
         .filter(|next| next.get() < u64::from(u32::MAX))
         .ok_or(FlipRefusal::GenerationExhausted)?;
-    let (checkpoint, pages) = (None, read.pages);
+    #[cfg(not(test))]
+    let (checkpoint, pages, label) = (None, read.pages, None);
     #[cfg(test)]
-    let (checkpoint, pages) = {
+    let (checkpoint, pages, label) = {
         use crate::failover::loss::tests::{Plant, planted};
-        match (
-            planted(Plant::KeepsCheckpoint),
-            planted(Plant::ChangesPages),
-        ) {
-            (true, _) => (read.checkpoint, pages),
-            (_, true) => (checkpoint, pages.saturating_add(1)),
-            _ => (checkpoint, pages),
-        }
-    };
-    let label = None;
-    #[cfg(test)]
-    let label = match crate::failover::loss::tests::planted(
-        crate::failover::loss::tests::Plant::KeepsLabel,
-    ) {
-        true => read.label,
-        false => label,
+        (
+            read.checkpoint.filter(|_| planted(Plant::KeepsCheckpoint)),
+            read.pages.saturating_add(u16::from(planted(Plant::ChangesPages))),
+            read.label.filter(|_| planted(Plant::KeepsLabel)),
+        )
     };
     Ok(ShardRecord {
         generation,
