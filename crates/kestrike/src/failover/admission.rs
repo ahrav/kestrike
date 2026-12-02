@@ -9,6 +9,7 @@
 use super::assignment::AuthenticatedAssignment;
 use super::identity::Key;
 use super::record::{Binding, LocalRecord, RecordError};
+use super::records::Reach;
 
 /// A typed first failure of production attachment admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,9 @@ impl<C> From<AdmissionError> for FreshError<C> {
 
 /// Checks instance, volume, deletion observation and AZ, and returns the binding the assignment names.
 ///
+/// For [`Reach::Shared`] and [`Reach::Attached`], admission requires `delete_on_termination` to equal `Some(false)`;
+/// [`Reach::Instance`] accepts any `delete_on_termination` value.
+///
 /// # Errors
 ///
 /// Refuses in instance, volume, deletion observation and AZ order.
@@ -58,7 +62,7 @@ pub fn admit(
     assignment: &AuthenticatedAssignment,
     instance: &str,
     az: impl FnOnce() -> Result<String, AdmissionError>,
-    volume: &str,
+    (volume, reach): (&str, Reach),
 ) -> Result<Binding, AdmissionError> {
     let a = assignment.fields();
     if a.instance != instance {
@@ -67,7 +71,7 @@ pub fn admit(
     if a.volume != volume {
         return Err(AdmissionError::Volume);
     }
-    if a.delete_on_termination != Some(false) {
+    if reach != Reach::Instance && a.delete_on_termination != Some(false) {
         return Err(AdmissionError::DeleteOnTermination);
     }
     if a.az != az()? {
