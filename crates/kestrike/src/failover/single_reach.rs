@@ -237,6 +237,7 @@ fn possible(record: &ShardRecord, layout: &Layout) -> bool {
     record.checkpoint.is_none_or(|named| {
         let epoch = u64::from(named.session as u32);
         named.slot < layout.slots
+            && named.capture != 0
             && (1..=layout.slot_units).contains(&named.units)
             && named.session >> 32 == record.generation.get()
             && epoch % 2 == 0
