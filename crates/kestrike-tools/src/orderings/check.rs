@@ -16,7 +16,7 @@
 //!
 //! A matched row without a binding names its enclosing item in `scope`; a bound row's enclosing item is
 //! its binding's production scope. Either must resolve to one body that holds the `find`, with the site,
-//! at its own place in the normalized production text, inside an occurrence of that body's text and
+//! at its offset in the normalized production text, within the resolved body's span and
 //! outside every `fn` or `impl` nested in it. A header that normalizes to empty text resolves to no
 //! body. A bound row whose binding's production scope is an empty
 //! list passes the enclosing-item check. Every accepted row, matched or not, holds exactly one
@@ -835,11 +835,7 @@ fn check_references(
                 ),
             );
         } else if let Some((call, forms)) = forms.filter(|_| headers) {
-            let held = normal_forms(row.find)
-                .iter()
-                .zip(forms)
-                .all(|(find, call)| find.contains(&call));
-            if !held {
+            if !holds(&normal_forms(row.find), &forms) {
                 refusals.refuse(
                     "reference",
                     text!(
@@ -917,6 +913,23 @@ fn check_references(
         }
     }
     Ok(())
+}
+
+/// Whether one offset of `find` holds `call` in both of their [`normal_forms`]. The two forms of a text
+/// differ only where it holds a lone surrogate, in the stand-in written there, so their offsets agree.
+/// A private use code point of `find` can match a stand-in in at most one form, so at an offset that
+/// holds `call` in both forms each lone surrogate of `call` stands in `find` as the same lone surrogate.
+fn holds(find: &[String; 2], call: &[String; 2]) -> bool {
+    let ([find, other], [call, twin]) = (find, call);
+    find.char_indices()
+        .map(|(at, _)| at)
+        .chain([find.len()])
+        .any(|at| {
+            find[at..].starts_with(call.as_str())
+                && other
+                    .get(at..)
+                    .is_some_and(|rest| rest.starts_with(twin.as_str()))
+        })
 }
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
@@ -1001,10 +1014,10 @@ fn place_of(normal: &str, production: &str, start: usize) -> usize {
 }
 
 /// Refuses `row` unless `scope`, its enclosing item's headers, resolves in `normal`, its file's
-/// [`normalized`] production text, to one body that holds its `find`, with its site, at `place` of
-/// `normal`, inside an occurrence of that body's text and outside every `fn` or `impl` nested in the
-/// body there. A header that normalizes to empty text resolves to no body. Two occurrences of one brace
-/// block cannot overlap, so at most one holds `place`.
+/// [`normalized`] production text, to one body whose text holds its `find`, with its site, at `place`
+/// of `normal`, within the resolved body's span and outside every `fn` or `impl` nested in it. A header
+/// that normalizes to empty text resolves to no body. A site in another item whose body has the same
+/// text stands outside the resolved body's span.
 fn check_enclosing(
     row: &Row<'_>,
     refusals: &mut Refusals,
@@ -1033,16 +1046,20 @@ fn check_enclosing(
     else {
         return Err(Malformed("a header of its binding's scope is no string"));
     };
-    let mut bodies = vec![normal.to_owned()];
+    let mut spans = vec![(0, normal.len())];
     for header in &headers {
-        if bodies.is_empty() {
+        if spans.is_empty() {
             break;
         }
         let [header, other] = normal_forms(header);
-        bodies = if header == other && !header.is_empty() {
-            bodies
+        spans = if header == other && !header.is_empty() {
+            spans
                 .iter()
-                .flat_map(|text| genmc::bodies(text, &header))
+                .flat_map(|&(start, end)| {
+                    genmc::body_spans(&normal[start..end], &header)
+                        .into_iter()
+                        .map(move |(open, close)| (start + open, start + close))
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1063,19 +1080,16 @@ fn check_enclosing(
             ),
         );
     };
-    let [body] = &bodies[..] else {
-        lacks(refusals, bodies.len());
+    let [(start, end)] = spans[..] else {
+        lacks(refusals, spans.len());
         return Ok(());
     };
-    let occurrence = normal
-        .match_indices(body.as_str())
-        .map(|(at, _)| at)
-        .find(|&at| at < place && place < at + body.len());
-    let Some(at) = occurrence.filter(|_| body.contains(&find)) else {
+    let body = &normal[start..end];
+    if !(start < place && place < end && body.contains(&find)) {
         lacks(refusals, 1);
         return Ok(());
-    };
-    if nested(body, place - at) {
+    }
+    if nested(body, place - start) {
         refusals.refuse(
             "enclosing item",
             text!(name, ": its site lies in an item nested in ", joined),
