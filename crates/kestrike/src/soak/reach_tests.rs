@@ -85,6 +85,28 @@ fn shard_now(lock: &OwnerLock) -> ShardRecord {
     super::store::tests::shard_record(lock.state_dir())
 }
 
+thread_local! {
+    /// `(n, at)`: the serving clock's `n`th reading from the arming sets the scene's time to `at` ahead of that
+    /// reading.
+    static STEP_AT: Cell<Option<(u32, u64)>> = const { Cell::new(None) };
+}
+
+struct Stepped(OwnerClock);
+
+impl crate::storage::ServingClock for Stepped {
+    fn now_us(&self) -> Option<u64> {
+        if let Some((n, at)) = STEP_AT.get() {
+            if n <= 1 {
+                self.0.now.set(at);
+                STEP_AT.set(None);
+            } else {
+                STEP_AT.set(Some((n - 1, at)));
+            }
+        }
+        self.0.now_us()
+    }
+}
+
 fn run_over(
     lock: &mut OwnerLock,
     device: &Media,
@@ -111,13 +133,13 @@ fn run_with(
     let (disk, control) = sim_attached(config_for(7), Rc::clone(device), facts(BUFFER));
     control.state_single_reach(own(), Reach::Instance);
     let now = Rc::new(Cell::new(0));
-    let clock = OwnerClock {
+    let clock = Stepped(OwnerClock {
         strategy: Strategy::Honest {
             offset_us: 0,
             error_us: 0,
         },
         now: Rc::clone(&now),
-    };
+    });
     let mut records = Renewal::new(&mut client);
     if let Some(foreign) = FOREIGN.take() {
         records.enroll(Some(foreign));
@@ -788,28 +810,23 @@ fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until
 }
 
 #[test]
-fn begin_replay_answers_which_sample_refused() {
+fn begin_replay_on_a_live_volume_answers_a_refusal_with_no_store_write() {
     use super::open::begin_replay;
     const WINDOW: u64 = 10_000;
     let (state, mut lock) = scratch("reach-replay-answer");
     let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         assert!(scene.soak.volume.record_window_open(), "premise: open");
+        let before = shard_now(lock);
         assert_eq!(
             begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
             Ok(Some(false)),
-            "a live volume refuses the transition behind an open window"
+            "a live volume answers a refusal behind an open window"
         );
-        let planted = Unrenewed::planted();
-        scene.now.set(WINDOW);
-        assert_eq!(
-            begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
-            Ok(None),
-            "a closed window answers ahead of the transition"
-        );
-        drop(planted);
+        assert_eq!(shard_now(lock).attempts, before.attempts);
+        assert_eq!(shard_now(lock).label, before.label);
     })
     .unwrap();
     drop(run);
@@ -1230,4 +1247,123 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     );
     drop(lock);
     remove(&state);
+}
+
+#[test]
+fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-end-paused");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        close_by_an_unavailable_read(scene, lock);
+        assert!(!scene.soak.volume.record_window_open(), "premise: paused");
+        assert_eq!(scene.soak.failure(), None, "premise: one closed read");
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            run.failure,
+            Some(SoakFailure::Unrenewed { reads, store: Some(_) }) if reads < super::CLOSED_READS
+        ),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn begin_replay_ahead_of_loaded_writes_no_label() {
+    use crate::storage::Readiness as State;
+    let (state, mut lock) = scratch("reach-replay-early");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        let pending = |lock: &OwnerLock| {
+            shard_now(lock).label.map(|label| label.state) == Some(LabelState::Pending)
+        };
+        let mut early = false;
+        for _ in 0..400 {
+            scene.step();
+            if pending(lock) && scene.soak.volume.readiness() == State::Loading {
+                early = true;
+                break;
+            }
+        }
+        assert!(early, "premise: the run formatted under a pending label");
+        let before = shard_now(lock);
+        assert_eq!(
+            super::open::begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
+            Ok(Some(false))
+        );
+        assert!(pending(lock), "the label stays pending ahead of Loaded");
+        assert_eq!(shard_now(lock).attempts, before.attempts);
+        assert_eq!(scene.soak.volume.readiness(), State::Loading);
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
+    const WINDOW: u64 = 10_000;
+    for n in 1..=16 {
+        let (state, mut lock) = scratch(&format!("reach-submit-closed-{n}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let published = |soak: &SimSoak<'_, '_>| {
+                soak.volume.readiness() == Readiness::Live
+                    && soak.published.iter().any(Option::is_some)
+            };
+            assert!(scene.until(2000, published), "premise: a published key");
+            let key = scene
+                .soak
+                .published
+                .iter()
+                .position(Option::is_some)
+                .unwrap() as u8;
+            let planted = Unrenewed::planted();
+            STEP_AT.set(Some((n, WINDOW)));
+            let _ = scene.soak.read(key);
+            STEP_AT.set(None);
+            assert_eq!(
+                scene.soak.failure(),
+                None,
+                "reading {n} past the window's end"
+            );
+            drop(planted);
+        });
+        let _ = run;
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
+fn a_deferred_draw_taken_behind_a_rewrite_of_the_mappings_refuses_before_the_store() {
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    let single = NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    };
+    mappings.nvme = Some(single.clone());
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let draw = super::draw(&mut setup.lock, own());
+    mappings.nvme = Some(NvmeBinding {
+        volume: "vol-0b".into(),
+        ..single
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let taken = draw.take(&setup.lock).map(drop);
+    assert!(taken.is_err(), "{taken:?}");
+    assert!(
+        !setup.state.join(super::STORE_DIR).exists(),
+        "the store stays absent"
+    );
 }

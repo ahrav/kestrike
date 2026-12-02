@@ -7,7 +7,9 @@ use crate::failover::report::StoreClass;
 use crate::failover::retire::Target;
 use crate::host::renewal::Renewal;
 use crate::storage::store::StoreError;
-use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Session, Volume};
+use crate::storage::{
+    Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, Session, Volume,
+};
 
 fn records(error: &StoreError) -> SoakFailure {
     SoakFailure::Records {
@@ -109,6 +111,9 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<Option<bool>, SoakFailure> {
+    if volume.readiness() != Readiness::Loaded {
+        return Ok(Some(false));
+    }
     if !window_open(volume) {
         return Ok(None);
     }

@@ -655,7 +655,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         }
         Some(Replayed::Refused(code)) => code,
         None if volume.readiness().initializing() => "Bootstrapping".to_owned(),
-        None => "Replay".to_owned(),
+        None => return Err(Refused::new("Replay").behind(shut(rig, volume))),
     };
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),

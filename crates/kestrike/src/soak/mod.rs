@@ -441,6 +441,9 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     live: bool,
     enrolled: bool,
     closed_reads: u32,
+    closed_store: Option<crate::failover::report::StoreClass>,
+    closures: u64,
+    was_paused: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -511,6 +514,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             live: false,
             enrolled: false,
             closed_reads: 0,
+            closed_store: None,
+            closures: 0,
+            was_paused: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -679,9 +685,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
     /// workload actions; polling continues.
     fn paused(&mut self) -> bool {
-        self.volume.window_basis() == Some(crate::storage::Basis::Record)
+        let paused = self.volume.window_basis() == Some(crate::storage::Basis::Record)
             && self.volume.authority_withdrawal().is_none()
-            && !self.volume.record_window_open()
+            && !self.volume.record_window_open();
+        self.closures += u64::from(paused && !self.was_paused);
+        self.was_paused = paused;
+        paused
     }
 
     pub(crate) fn fill(&mut self, n: u8) -> Result<(), Inconclusive> {
@@ -782,7 +791,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
                     ) => {}
-                    Err(_) if filling.paused || self.paused() => {
+                    Err(ReceiveError::Closed) if filling.paused || self.paused() => {
                         self.filling = Some(filling);
                         self.pause();
                         return;
@@ -821,7 +830,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
-            Err(_) if paused || self.paused() => self.aborted_fill = true,
+            Err(FillPublishError::Closed) if paused || self.paused() => self.aborted_fill = true,
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;
@@ -893,6 +902,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     generation,
                     len,
                     bytes: Vec::with_capacity(len),
+                    closures: self.closures,
                 });
             }
             Err(refused) => match refused.refusal {
@@ -905,7 +915,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         ..
                     }),
                 ) => {}
-                ReadRefusal::Closed if self.paused() => {}
+                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed) if self.paused() => {}
                 refusal => self.fail(SoakFailure::Refused { key: n, refusal }),
             },
         }
@@ -1032,9 +1042,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         match open::read_step(&mut self.volume, records) {
             Ok(open::Step::Idle) => {}
-            Ok(open::Step::Renewed) => self.closed_reads = 0,
+            Ok(open::Step::Renewed) => {
+                self.closed_reads = 0;
+                self.closed_store = None;
+            }
             Ok(open::Step::Closed { store }) => {
                 self.closed_reads = self.closed_reads.saturating_add(1);
+                self.closed_store = store;
                 if self.closed_reads >= CLOSED_READS {
                     self.fail(SoakFailure::Unrenewed {
                         reads: self.closed_reads,
@@ -1193,7 +1207,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             ReadStatus::Complete => self.fail(SoakFailure::Bytes { key, generation }),
             ReadStatus::Cancelled => {}
-            ReadStatus::Quiesced if self.paused() => {}
+            ReadStatus::Quiesced if self.paused() || read.closures != self.closures => {}
             status => self.fail(SoakFailure::Read { key, status }),
         }
         self.settled += 1;
@@ -1249,6 +1263,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// the final lifecycle line, which names the remaining logical records
     /// and physical commands.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
+        if self.witnesses.served && self.failure.is_none() && self.paused() {
+            self.fail(SoakFailure::Unrenewed {
+                reads: self.closed_reads,
+                store: self.closed_store,
+            });
+        }
         if self.stepped > 0 {
             self.checkpoint();
         }

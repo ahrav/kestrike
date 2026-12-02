@@ -3585,8 +3585,7 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
     drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
     clean_stop(&mut sim, tenure).unwrap();
     let steps = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-    let fallback_at = std::rc::Rc::new(std::cell::Cell::new(None));
-    let (counted, fell) = (std::rc::Rc::clone(&steps), std::rc::Rc::clone(&fallback_at));
+    let counted = std::rc::Rc::clone(&steps);
     let mut closed = false;
     sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
         counted.set(counted.get() + 1);
@@ -3594,8 +3593,6 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
             let now = volume.serving_now();
             volume.authority_event(crate::failover::serving::Event::Expire { now });
             closed = true;
-        } else if closed && volume.readiness().initializing() && fell.get().is_none() {
-            fell.set(Some(counted.get()));
         }
     }));
     let mut rig = Tight::<POLLS> {
@@ -3611,18 +3608,21 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
         &storages,
         &mut || Ok(()),
     );
-    assert!(
-        second.fallback,
-        "the warm open's replay ran out: {second:?}"
+    assert!(tenure.is_none(), "{second:?}");
+    assert_eq!(
+        (second.open, second.reason_code.as_str(), second.fallback),
+        (Opened::Refused, "Replay", false),
+        "the warm open's replay ran out with no cold fallback: {second:?}"
     );
-    let warm = fallback_at.get().expect("the fallback's cold open stepped") - 1;
     assert!(
-        (POLLS - 8..=POLLS).contains(&warm),
+        state::read(scratch.path(), state::OWNER).unwrap().is_some(),
+        "a verified warm load keeps its owner file"
+    );
+    let warm = steps.get();
+    assert!(
+        (POLLS - 8..=POLLS + 8).contains(&warm),
         "the warm open stepped {warm} times against one wait of {POLLS}"
     );
-    if let Some(tenure) = tenure {
-        let _ = clean_stop(&mut rig, tenure);
-    }
 }
 
 #[test]
@@ -3712,6 +3712,7 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
     let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
     assert_eq!(first.open, Opened::Cold, "{first:?}");
     plant_undecodable_shard(&state);
+    std::thread::sleep(std::time::Duration::from_millis(110));
     let started = std::time::Instant::now();
     let served = super::exercise::serve(
         &mut rig,

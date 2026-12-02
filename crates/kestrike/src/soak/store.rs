@@ -452,13 +452,14 @@ pub(crate) struct Tenancy {
 #[cfg(test)]
 const TENANCY_WINDOW_US: u64 = 10_000_000;
 #[cfg(test)]
-const TENANCY_PERIOD_US: u64 = 1_000_000;
+const TENANCY_PERIOD_US: u64 = 100_000;
 
 #[cfg(test)]
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
         state: PathBuf,
+        nvme: Box<NvmeBinding>,
         volume: VolumeId,
         reach: Reach,
         own: crate::failover::evidence::Pair,
@@ -472,6 +473,7 @@ impl Draw {
             Self::Drawn(tenancy) => return Ok(*tenancy),
             Self::Deferred {
                 state,
+                nvme,
                 volume,
                 reach,
                 own,
@@ -482,6 +484,12 @@ impl Draw {
                         state.display(),
                         lock.state_dir().display()
                     ));
+                }
+                let mapped = lock
+                    .mappings()
+                    .map_err(|error| format!("mappings: {error:?}"))?;
+                if mapped.nvme.as_ref() != Some(&*nvme) {
+                    return Err("soak store: the mappings changed since the draw".to_owned());
                 }
                 let (dir, owner) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach)?, own)
@@ -530,6 +538,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
     Draw::Deferred {
         state: lock.state_dir().to_owned(),
         volume: VolumeId::new(&nvme.volume).expect("the mappings' volume ID"),
+        nvme: Box::new(nvme),
         reach,
         own,
     }
