@@ -753,6 +753,8 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed
 /// role read on a withdrawn client ends the park with [`Rerun::Records`], so the next incarnation reads the role
 /// through a client opened from the durable watermark. The park issues only role reads.
+/// The park continues on a role read of [`Role::SingleReach`], whose recovery parks as
+/// `Exit::Refused(Refusal::SingleReach)`.
 pub fn wait<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     waiting: Role,

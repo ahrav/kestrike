@@ -678,15 +678,16 @@ impl<'a> Zone<'a> {
         era.is_none_or(|era| era >= MIN_ERA) && unlisted
     }
 
-    /// Whether the record names a standby that reads live and holds a live attach of the active volume with its pair
-    /// enrolled, so the shard has no need ([`need_of`]).
+    /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
+    /// needs a live named standby attached to the active volume.
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
-        record.standby.is_some_and(|standby| {
-            self.verdict(standby) == HostEvidence::Live
-                && !standbys::standby_ended(record, &records.active, standby)
-                && !unfinished(records, standby)
-        })
+        record.reach != Reach::Shared
+            || record.standby.is_some_and(|standby| {
+                self.verdict(standby) == HostEvidence::Live
+                    && !standbys::standby_ended(record, &records.active, standby)
+                    && !unfinished(records, standby)
+            })
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of

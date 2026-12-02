@@ -9,8 +9,8 @@ use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnaps
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
-use crate::bind::kind_guard_tests::{test_source, workspace};
 use crate::oracle::guard_tests::tokens;
+use crate::oracle::guard_tests::{test_source, workspace};
 
 const KINDS: [DeviceKind; 3] = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
 

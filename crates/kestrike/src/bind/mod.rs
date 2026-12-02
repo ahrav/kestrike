@@ -172,7 +172,7 @@ mod joined_threads;
 mod joined_threads_tests;
 mod kind;
 #[cfg(test)]
-pub(crate) mod kind_guard_tests;
+mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
 mod lock;

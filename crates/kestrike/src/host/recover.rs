@@ -237,6 +237,7 @@ pub struct Ended<'a, D: Disk> {
     /// takeover's whose next step reruns the incarnation. `None` for the exits no sequence refusal made: a retired
     /// role, an unwound sequence, a waiting role given a connected fencer, a failed role read, a changed role, a stop,
     /// and the hold of a success whose fencer still held a command.
+    /// The single-reach park, `Exit::Refused(Refusal::SingleReach)` from `Role::SingleReach`, also leaves `None`.
     pub refusal: Option<RecoveryRefusal>,
 }
 

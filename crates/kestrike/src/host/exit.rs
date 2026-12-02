@@ -106,6 +106,8 @@ pub enum Rerun {
     /// version.
     Takeover,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
+    /// A waiting standby exits with `Exit::Rerun(Rerun::RoleChanged)` when its role read returns
+    /// [`Role::SingleReach`](super::Role::SingleReach).
     RoleChanged,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
@@ -145,5 +147,6 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
+    /// The role read returned [`Role::SingleReach`](super::Role::SingleReach).
     SingleReach,
 }

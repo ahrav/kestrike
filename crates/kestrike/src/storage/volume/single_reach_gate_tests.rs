@@ -998,7 +998,7 @@ fn production_sources(root: &std::path::Path) -> Result<Vec<(String, String)>, S
                 .expect("the walk stays under its root"))
             .to_string_lossy()
             .into_owned();
-            if !name.ends_with(".rs") || crate::bind::kind_guard_tests::test_source(&name) {
+            if !name.ends_with(".rs") || crate::oracle::guard_tests::test_source(&name) {
                 continue;
             }
             let mut file = std::fs::OpenOptions::new()
