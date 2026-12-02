@@ -1,9 +1,21 @@
-//! The tool envelope's declared values. Runs of real tools against it
-//! spawn processes, so they live in the `kernel_tools` test process.
+//! Runs of real tools at the default `SIGCHLD` disposition live in the
+//! `kernel_tools` test process. Each case here that ignores `SIGCHLD` runs
+//! in a fresh process of its own, since a disposition holds for the whole
+//! process.
 
-use std::time::Duration;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use super::tool::{LIMITS, Limits};
+use super::tool::{self, Acts, Bound, LIMITS, Limits, Running, Stopped};
+use crate::exact_child;
+
+/// Bounds each case's fresh process from its spawn.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+const RELEASE: Duration = Duration::from_secs(10);
 
 /// The production envelope is 1 MiB of each stream, 30 seconds from spawn
 /// and 5 seconds of reaping.
@@ -18,4 +30,233 @@ fn the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap() 
             cleanup: Duration::from_secs(5),
         }
     );
+}
+
+/// Ignoring `SIGCHLD` makes the kernel release every child of this process
+/// at the child's exit.
+fn spawn_released_at_exit(script: &str) -> Child {
+    // SAFETY: `SIG_IGN` is a valid disposition for `SIGCHLD`, and the case's
+    // own process confines the change to that case.
+    let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    assert_ne!(
+        previous,
+        libc::SIG_ERR,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    spawn_sh(script)
+}
+
+fn spawn_sh(script: &str) -> Child {
+    Command::new("sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sh")
+}
+
+/// A missing `/proc/{pid}` entry shows the kernel released the process.
+/// `await_release` panics on a lookup error, or where it finds the entry
+/// once [`RELEASE`] has passed.
+fn await_release(pid: u32) {
+    let entry = format!("/proc/{pid}");
+    let started = Instant::now();
+    loop {
+        match Path::new(&entry).try_exists() {
+            Ok(false) => return,
+            Ok(true) => assert!(
+                started.elapsed() < RELEASE,
+                "{entry} still stands after {RELEASE:?}"
+            ),
+            Err(error) => panic!("read {entry}: {error}"),
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// When `SIGCHLD` is ignored, the kernel releases the tool once it reads its
+/// fed line and exits, so the run's wait for the exit fails with `ECHILD`.
+#[test]
+fn a_released_tool_fails_its_run_with_echild_and_its_drop_neither_signals_nor_waits() {
+    exact_child::run(
+        "bind::tool_tests::a_released_tool_fails_its_run_with_echild_and_its_drop_neither_signals_nor_waits",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_released_at_exit("read line");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_release(pid);
+            let error = running.run().expect_err("the run of a released tool");
+            assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+            let ran = tool::acts();
+            assert_eq!((ran.pid_signals, ran.descriptor_signals), (0, 0), "{ran:?}");
+            drop(running);
+            assert_eq!(tool::acts(), ran, "the drop acted on a released tool");
+        },
+    );
+}
+
+/// When `SIGCHLD` is ignored, the kernel releases a tool that exits at once,
+/// while a background child it started holds its output and, once fed,
+/// writes one byte past the standard-output bound.
+#[test]
+fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() {
+    exact_child::run(
+        "bind::tool_tests::a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_released_at_exit(
+                "exec 3<&0; { read line <&3; head -c 1048577 /dev/zero; } &",
+            );
+            let pid = child.id();
+            let mut running = Running::new(child);
+            await_release(pid);
+            running.feed("go\n");
+            let error = running.run().expect_err("the run past its bound");
+            assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
+            let stopped = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<Stopped>())
+                .copied();
+            assert_eq!(
+                stopped,
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: false,
+                }),
+                "{error}"
+            );
+            let ran = tool::acts();
+            assert_eq!(ran.pid_signals, 0, "{ran:?}");
+            drop(running);
+            assert_eq!(tool::acts(), ran, "the drop acted on a stopped tool");
+        },
+    );
+}
+
+/// With `pidfd_open` failing with `ENOSYS` while the tool runs, the stop and
+/// the drop each send their tool one kill by PID.
+#[test]
+fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_wait",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero");
+            let held = spawn_sh("read line");
+            let (past_pid, held_pid) = (past.id(), held.id());
+            refuse_pidfd_open();
+            let mut stopping = Running::new(past);
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            let stopped = tool::acts();
+            drop(stopping);
+            let after_stop = tool::acts();
+            drop(Running::new(held));
+            let after_drop = tool::acts();
+
+            assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
+            let record = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<Stopped>())
+                .copied()
+                .unwrap_or_else(|| panic!("no stop record in {error}"));
+            assert_eq!((record.pid, record.bound), (past_pid, Bound::Stdout));
+            assert_eq!(record.reaped, !is_child(past_pid), "{record:?}");
+            let one_kill = Acts {
+                pid_signals: 1,
+                descriptor_signals: 0,
+                waits: 3,
+            };
+            assert_eq!(stopped, one_kill);
+            assert_eq!(after_stop, stopped, "the drop acted on a stopped tool");
+            assert_eq!(
+                after_drop,
+                Acts {
+                    pid_signals: 2,
+                    descriptor_signals: 0,
+                    waits: 6,
+                }
+            );
+            assert!(!is_child(held_pid), "the drop left {held_pid} unreaped");
+        },
+    );
+}
+
+/// A seccomp filter on this thread, inherited by the threads and processes
+/// it starts, fails each `pidfd_open` with `ENOSYS`.
+fn refuse_pidfd_open() {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let number = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
+    let errno = u32::try_from(libc::ENOSYS).expect("an errno");
+    // The system call's number is the first word of `seccomp_data`.
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        libc::sock_filter {
+            jt: 0,
+            jf: 1,
+            ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, number)
+        },
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ERRNO | errno),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("four statements"),
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel
+    // copies the filter `program` points at during the call.
+    let (unprivileged, installed) = unsafe {
+        (
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const program,
+            ),
+        )
+    };
+    assert!(
+        unprivileged == 0 && installed == 0,
+        "install the filter: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// `is_child` returns true for a running child of this process and for an
+/// exited one that still awaits its reap.
+fn is_child(pid: u32) -> bool {
+    let id = libc::id_t::from(pid);
+    // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
+    // `waitid` writes only to `info`; `WNOWAIT` keeps the child's status for
+    // a later wait.
+    let waited = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            id,
+            &raw mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if waited == 0 {
+        return true;
+    }
+    let error = std::io::Error::last_os_error();
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::ECHILD),
+        "waitid {pid}: {error}"
+    );
+    false
 }
