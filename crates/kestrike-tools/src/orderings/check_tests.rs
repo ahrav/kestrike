@@ -5617,8 +5617,8 @@ fn an_unreadable_path_holder_drops_its_declarations() {
         "{}\n#[path = \"../storage/fill.rs\"]\nmod decoy;\n",
         committed(holder)
     );
-    let scratch = crate::paths::tests::Scratch::new("check-holder");
-    let tree = scratch.0.join("top");
+    let scratch = planted_package(&[], Some(""));
+    let tree = root_of(&scratch);
     let planted = "crates/kestrike/src/planted_holder.rs";
     let attribute = "#[path = \"storage/fill.rs\"]\nmod decoy;\n";
     fs::create_dir_all(tree.join("crates/kestrike/src")).expect("the directory is made");
@@ -5637,7 +5637,7 @@ fn an_unreadable_path_holder_drops_its_declarations() {
         (tree, planted, Plant::Refused, &undeclared),
     ] {
         let read = reader(vec![(STORAGE, text(moved.clone())), (holder, plant)]);
-        let (report, code) = check(&read, &top(), &tree, EXTERNAL, &package_sources);
+        let (report, code) = check(&read, &tree, &tree, EXTERNAL, &package_sources);
         assert_eq!(code, 1, "{report:?}");
         let messages = messages_of(&report, "scope file");
         assert_eq!(
@@ -6479,7 +6479,8 @@ const ROW: &str = "crates/kestrike/src/storage/row.rs";
 const DETACH: &str = "self.observers.fetch_sub(1, Ordering::Release)";
 
 /// `detach_plants` sets the `row-detach` binding's production `call` field, a JSON string. A supplied
-/// `scope` overrides the binding's scope. The function prefixes both `find` and `replace` with `lead`.
+/// `scope` overrides the binding's scope. The function prefixes both `find` and `replace` with `lead`,
+/// the inside of a JSON string.
 /// If `comment` is `Some`, the function inserts `/* {comment} */` immediately before `DETACH` in `ROW`.
 fn detach_plants(
     call: &str,
@@ -6499,7 +6500,7 @@ fn detach_plants(
     let mut plants = with_catalog(|catalog| {
         for key in ["find", "replace"] {
             let held = field(catalog, "row-detach", key);
-            row(catalog, "row-detach").insert(key, string(&format!("{lead}{held}")));
+            row(catalog, "row-detach").insert(key, value(&format!("\"{lead}{held}\"")));
         }
     });
     plants.push((super::GENMC, text(declared)));
@@ -6516,6 +6517,8 @@ fn detach_plants(
 /// one `reference` refusal and credits nothing. A find the file lacks draws the `find`, the `reference`
 /// and the `unrowed site` refusals in that order. A call of U+F0000 itself stands in a find that holds
 /// U+F0000, so the check accepts the call.
+/// A find that holds another lone surrogate lacks the call, and the committed find lacks a call that
+/// starts with the lone surrogate U+D873 in place of its first letter `s`, U+0073.
 #[test]
 fn a_call_of_a_lone_surrogate_stands_in_no_private_use_text_of_its_find() {
     let lacks = |call: &str| {
@@ -6564,6 +6567,21 @@ fn a_call_of_a_lone_surrogate_stands_in_no_private_use_text_of_its_find() {
         ],
         "a find the file lacks",
     );
+    refused(
+        detach_plants(lone, None, r"\ud801 ", None),
+        &[
+            ("find", absent.as_str()),
+            ("reference", lacking.as_str()),
+            ("unrowed site", unrowed.as_str()),
+        ],
+        "a find behind another lone surrogate",
+    );
+    let spelled = r"\ud873elf.observers.fetch_sub";
+    refused(
+        detach_plants(&format!("\"{spelled}\""), None, "", None),
+        &[("reference", lacks(spelled).as_str())],
+        "a lone surrogate whose low bits are the code of the find's first letter",
+    );
     let two = "\u{f0000}\u{f0001}\u{100000}\u{100001}";
     refused(
         detach_plants(
@@ -6590,6 +6608,8 @@ fn a_call_of_a_lone_surrogate_stands_in_no_private_use_text_of_its_find() {
 /// checker rejects a failure message absent from the source. A lone surrogate in the crate's first
 /// segment, in a file module's segment, or in place of the inline module's name causes a lookup
 /// failure. The checker reports that single refusal, awards zero credit, and exits with status 1.
+/// The lookup treats a single `:` as part of its segment: the checker accepts a test name that ends in
+/// one and rejects a file module's segment that holds one.
 #[test]
 fn a_lone_surrogate_below_an_inline_module_stays_out_of_the_lookup() {
     const READINESS: &str = "crates/kestrike/src/storage/readiness.rs";
@@ -6632,6 +6652,7 @@ fn a_lone_surrogate_below_an_inline_module_stays_out_of_the_lookup() {
         below,
         r"storage::readiness::authority_model::\ud800::\udfff::probe",
         r"storage::readiness::authority_model::\ud800",
+        "storage::readiness::authority_model::probe:",
     ] {
         accepted(planted(test, "planted unique diagnostic"));
     }
@@ -6649,6 +6670,7 @@ fn a_lone_surrogate_below_an_inline_module_stays_out_of_the_lookup() {
         r"\ud800::readiness::authority_model::probe",
         r"storage::\ud800::authority_model::probe",
         r"storage::readiness::\ud800::probe",
+        "storage:Xreadiness::authority_model::probe",
     ] {
         let (report, code) = checked(planted(test, "planted unique diagnostic"));
         assert_eq!(
@@ -6774,4 +6796,32 @@ fn a_site_in_another_item_with_the_same_body_text_is_refused() {
             pairs(&[("enclosing item", lacking.as_str())])
         );
     }
+}
+
+/// The checker reports the final `Ordering::Acquire` as an `unrowed site` even though the row's `find`
+/// includes it: the planted constant has no use, so the row draws the `step` refusal of an unread op.
+#[test]
+fn a_find_holds_a_site_that_ends_at_the_last_byte_of_its_file() {
+    let find = "const PLANTED: Ordering = Ordering::Acquire";
+    let held = committed(FILL);
+    let line = held.matches('\n').count() + 1;
+    let mut plants = with_catalog(|catalog| {
+        rows(catalog).push(planted_row(&[
+            ("op", string("load")),
+            ("find", string(find)),
+            ("replace", string(&find.replace("Acquire", "Relaxed"))),
+        ]));
+    });
+    assert!(held.ends_with('\n'));
+    plants.push((FILL, text(format!("{held}{find}"))));
+    let (report, code) = checked(plants);
+    assert_eq!(code, 1, "{report:?}");
+    let unrowed = format!("{FILL}:{line}: Ordering::Acquire lies in no row's find");
+    assert_eq!(
+        refusal_pairs(&report),
+        pairs(&[
+            ("step", "planted: the matcher reads no op for its site"),
+            ("unrowed site", unrowed.as_str()),
+        ])
+    );
 }
