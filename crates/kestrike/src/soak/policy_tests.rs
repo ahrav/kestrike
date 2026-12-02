@@ -69,7 +69,7 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_store_and_the_test
         assert_eq!(refused, Err(expected.to_string()), "{kind}");
         assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
         let opened = simulated(&mut setup, |setup| {
-            store_opened(&host, &mut setup.lock, Some(limits())).map(|(_, reach, opened)| {
+            store_opened(&host, &mut setup.lock, Some(limits())).map(|(_, reach, opened, _)| {
                 (
                     reach,
                     opened.read.value().reach,
@@ -99,7 +99,7 @@ fn an_ebs_mapping_opens_a_store_of_shared_reach_outside_the_test_entry() {
     let host = setup.host().clone();
     let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     assert_eq!(admitted(&nvme, Reach::Shared, Some(limits())), Ok(()));
-    let (_, reach, opened) = store_opened(&host, &mut setup.lock, Some(limits())).unwrap();
+    let (_, reach, opened, _) = store_opened(&host, &mut setup.lock, Some(limits())).unwrap();
     assert_eq!(
         (reach, opened.read.value().reach),
         (Reach::Shared, Reach::Shared)

@@ -2933,7 +2933,7 @@ fn a_mapped_attach_refuses_an_entry_rewritten_after_the_session_before_any_nativ
                 &crate::bind::authority_tests::Placement,
                 &mut registration,
                 CONFIG,
-                (Some(limits), mapped),
+                (Some(limits), mapped, None),
             ),
             None => SpdkDisk::<Scripted>::attach(
                 &host,
@@ -2986,4 +2986,47 @@ fn a_mapped_attach_refuses_an_entry_rewritten_after_the_session_before_any_nativ
             );
         }
     }
+}
+
+#[test]
+fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_any_native_call() {
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::device::DeviceClaim;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let other = NvmeBinding {
+        bdf: "0000:ab:1f.6".into(),
+        ..session.clone()
+    };
+    let claim = DeviceClaim::acquire(&host, &other).unwrap();
+    SCRIPT.take();
+    let refused = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, Some(claim)),
+    );
+    assert_eq!(
+        (refused.err(), calls(), attached().contains(bdf)),
+        (
+            Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+            vec![],
+            false
+        )
+    );
+    assert!(
+        DeviceClaim::acquire(&host, &session).is_ok(),
+        "the entry's own lock stays free"
+    );
 }

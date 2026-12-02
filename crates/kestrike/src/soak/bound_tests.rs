@@ -19,7 +19,7 @@ use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
 use crate::storage::device::{
-    ReservationLimits, scripted_attached, scripted_silent, scripted_silent_at,
+    ReservationLimits, SpdkAttachError, scripted_attached, scripted_silent, scripted_silent_at,
 };
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, storage_over,
@@ -1031,7 +1031,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let mut open = |setup: &mut Setup| {
         store_opened(&host, &mut setup.lock, Some(limits))
-            .map(|(_, _, opened)| opened.session.epoch().get())
+            .map(|(_, _, opened, _)| opened.session.epoch().get())
     };
     assert_eq!(store_files(&setup.state), None, "premise: no soak store");
     let mut wrong = Vec::new();
@@ -1064,4 +1064,40 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
     let second = open(&mut setup).unwrap();
     assert_eq!(wrong, Vec::<String>::new());
     assert_eq!((first, second), (2, 4));
+}
+
+#[test]
+fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_its_shard_bump() {
+    use super::policy::tests::{mapped, simulated};
+    use crate::bind::authority_tests::Setup;
+    use crate::storage::device::DeviceClaim;
+    let first = Setup::new();
+    let mut second = Setup::new();
+    let host = first.host().clone();
+    let nvme = mapped(&first, DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    assert_eq!(mapped(&second, DeviceKind::Nvme, (0x1d0f, 0xcd01)), nvme);
+    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let held = format!(
+        "attach: {}",
+        SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)
+    );
+    let mut open = |setup: &mut Setup| {
+        simulated(setup, |setup| {
+            store_opened(&host, &mut setup.lock, Some(limits))
+                .map(|(_, _, opened, claim)| (opened.read.value().attempts, claim))
+        })
+    };
+    let owner = DeviceClaim::acquire(&host, &nvme).unwrap();
+    let refused = open(&mut second).map(|(attempts, _)| attempts);
+    assert_eq!(refused, Err(held.clone()));
+    assert_eq!(store_files(&second.state), None, "no soak store");
+    drop(owner);
+    let (attempts, claim) = open(&mut second).unwrap();
+    assert_eq!(attempts, 1);
+    assert!(claim.is_some(), "the open holds the address's lock");
+    let before = store_files(&second.state);
+    let again = open(&mut second).map(|(attempts, _)| attempts);
+    assert_eq!(again, Err(held));
+    assert_eq!(store_files(&second.state), before, "the shard record's bytes");
+    drop(claim);
 }

@@ -442,7 +442,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             metadata,
             registration,
             config,
-            (Some(reservation_limits), None),
+            (Some(reservation_limits), None, None),
         )
     }
 
@@ -453,7 +453,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         metadata: &dyn crate::bind::Metadata,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (reservation_limits, mapped): (Option<ReservationLimits>, &NvmeBinding),
+        (reservation_limits, mapped, claim): (
+            Option<ReservationLimits>,
+            &NvmeBinding,
+            Option<DeviceClaim>,
+        ),
     ) -> Result<Self, SpdkAttachError> {
         Self::attach_admitted(
             host,
@@ -461,7 +465,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             metadata,
             registration,
             config,
-            (reservation_limits, Some(mapped)),
+            (reservation_limits, Some(mapped), claim),
         )
     }
 
@@ -471,7 +475,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         metadata: &dyn crate::bind::Metadata,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (reservation_limits, expected): (Option<ReservationLimits>, Option<&NvmeBinding>),
+        (reservation_limits, expected, claim): (
+            Option<ReservationLimits>,
+            Option<&NvmeBinding>,
+            Option<DeviceClaim>,
+        ),
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
@@ -491,7 +499,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (Some(authority.pair()), Checked::Mapped(&authority.mapped)),
-            reservation_limits,
+            (reservation_limits, claim),
         )?;
         disk.install_authority(authority);
         Ok(disk)
@@ -574,7 +582,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (Some(record.pair()), Checked::Mapped(&mapped)),
-            Some(reservation_limits),
+            (Some(reservation_limits), None),
         )?;
         disk.install_authority(AttachAuthority { record, mapped });
         Ok(disk)
@@ -598,8 +606,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             boot: provenance.boot,
             nvme,
         };
-        Self::connect_locked(host, lock, registration, config, (None, read), Some(limits))
-            .map(Inspected::new)
+        Self::connect_locked(
+            host,
+            lock,
+            registration,
+            config,
+            (None, read),
+            (Some(limits), None),
+        )
+        .map(Inspected::new)
     }
 
     #[cfg(test)]
@@ -612,7 +627,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         let held = (Some(own), Checked::Nothing);
-        Self::connect_locked(host, lock, registration, config, held, Some(limits))
+        Self::connect_locked(host, lock, registration, config, held, (Some(limits), None))
     }
 
     /// `connect_locked` connects the controller that the locked mappings file records under `own`. With
@@ -625,7 +640,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
         (own, checked): (Option<Pair>, Checked<'_>),
-        reservation_limits: Option<ReservationLimits>,
+        (reservation_limits, claim): (Option<ReservationLimits>, Option<DeviceClaim>),
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
@@ -657,8 +672,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
-        let device = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &binding.bdf)
-            .map_err(SpdkAttachError::of_device_lock)?;
+        let device = match claim {
+            None => DeviceClaim::acquire(host, binding)?.lock,
+            Some(claim) if claim.bdf == binding.bdf => claim.lock,
+            Some(_) => return Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        };
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
             .map_err(|_| SpdkAttachError::Connect)?;
         let mut trid = sys::spdk_nvme_transport_id::default();
@@ -703,6 +721,23 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             disk.hold(device);
         }
         Ok(disk)
+    }
+}
+
+/// Callers acquire a `DeviceClaim` before work that requires the PCI address's lock.
+pub struct DeviceClaim {
+    bdf: String,
+    lock: DeviceLock,
+}
+
+impl DeviceClaim {
+    pub fn acquire(host: &Host, nvme: &NvmeBinding) -> Result<Self, SpdkAttachError> {
+        DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &nvme.bdf)
+            .map(|lock| Self {
+                bdf: nvme.bdf.clone(),
+                lock,
+            })
+            .map_err(SpdkAttachError::of_device_lock)
     }
 }
 
