@@ -798,18 +798,41 @@ pub(crate) fn media(capacity: u64) -> Media {
 }
 
 /// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
-/// substitute from then on. `with` must have `media`'s length.
-pub(crate) fn substitute(media: &Media, with: &Media) {
+/// substitute from then on. `devices` names every simulated device attached over `media`. Each named device with a
+/// write cache marks the entire replacement range as overwritten.
+///
+/// # Panics
+///
+/// When `media` and `with` share an allocation, `substitute` returns before checking `devices`. Otherwise,
+/// `substitute` panics if the lengths differ, if any named device uses a different medium, or if
+/// `Rc::strong_count(media) != 1 + devices.len()`.
+pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     if Rc::ptr_eq(media, with) {
         return;
     }
-    let (mut held, with) = (media.borrow_mut(), with.borrow());
+    let len = with.borrow().len();
     assert_eq!(
-        held.len(),
-        with.len(),
+        media.borrow().len(),
+        len,
         "a substitute medium has the substituted medium's length"
     );
-    held.copy_from_slice(&with);
+    assert!(
+        devices
+            .iter()
+            .all(|device| Rc::ptr_eq(&device.0.borrow().store, media)),
+        "a named device is attached over the substituted medium"
+    );
+    assert_eq!(
+        Rc::strong_count(media),
+        1 + devices.len(),
+        "every device over the substituted medium is named"
+    );
+    media.borrow_mut().copy_from_slice(&with.borrow());
+    for device in devices {
+        if let Some(cache) = device.0.borrow_mut().cache.as_mut() {
+            cache.overwrite(0, len);
+        }
+    }
 }
 
 pub(crate) fn sim(config: SimConfig) -> (SimDisk, SimControl) {

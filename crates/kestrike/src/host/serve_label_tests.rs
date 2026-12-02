@@ -236,8 +236,8 @@ fn roots_of_another_id_than_the_pending_label_hold_the_bring_up_with_the_label_p
     let pending = run.label.expect("the pending label");
     assert_eq!(pending.state, LabelState::Pending, "no commit is written");
     assert_ne!(
-        run.format,
-        Some(pending.id),
+        run.format.expect("premise: the roots carry a format ID"),
+        pending.id,
         "premise: the roots carry another ID"
     );
 }
@@ -562,7 +562,7 @@ fn formatted() -> (Media, FormatId) {
 
 fn cut_with(own: &Media, substituted: Option<Media>) -> Media {
     let device = media(MEDIA);
-    substitute(&device, substituted.as_ref().unwrap_or(own));
+    substitute(&device, substituted.as_ref().unwrap_or(own), &[]);
     device
 }
 
@@ -610,10 +610,11 @@ fn every_cut_of_the_enrollment_ends_as_stated_with_the_own_a_blank_and_another_d
     let (both, own) = formatted();
     let half = cut_with(&both, None);
     half.borrow_mut()[4096..8192].fill(0);
-    assert!(
-        both.borrow()[4096..8192].iter().any(|&byte| byte != 0)
-            && half.borrow()[..4096] == both.borrow()[..4096],
-        "premise: the cut clears slot B's root and keeps slot A's"
+    let ids = |store: &Media| crate::storage::volume_fixture::root_formats(store, 4096);
+    assert_eq!(
+        (ids(&both), ids(&half)),
+        ([Some(own), Some(own)], [Some(own), None]),
+        "premise: both roots carry the enrolled ID, and the cut keeps slot A's and clears slot B's"
     );
     let pending = label(LabelState::Pending, own);
     each_device_at_the_cut(&half, pending, |run| {
