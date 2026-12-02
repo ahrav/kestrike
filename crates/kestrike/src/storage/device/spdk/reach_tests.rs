@@ -1211,6 +1211,7 @@ enum Rewrite {
     Nothing,
     Reach,
     Device,
+    Attached,
 }
 
 struct FreshRun {
@@ -1271,6 +1272,10 @@ fn fresh_over_native(
             Rewrite::Nothing => {}
             Rewrite::Reach => write(DeviceKind::Hdd, (0x1d0f, 0xcd02), bdfs[0]),
             Rewrite::Device => write(attached_reach.0, attached_reach.1, bdfs[1]),
+            Rewrite::Attached => {
+                write(attached_reach.0, attached_reach.1, bdfs[1]);
+                assert!(attached().insert(bdfs[1].to_owned()));
+            }
         }
         connect_single_fresh::<Scripted>(
             setup.host(),
@@ -1317,7 +1322,7 @@ fn a_mapping_rewritten_between_the_single_reach_fresh_admission_and_its_attach_r
  {
     use crate::failover::admission::AdmissionError;
     use crate::failover::single_reach::SingleReachCheck;
-    let premise = fresh_over_native(Rewrite::Nothing, CONFIG, ["0000:5d:1e.0", "0000:5d:1e.1"]);
+    let premise = fresh_over_native(Rewrite::Nothing, CONFIG, ["0000:5e:10.0", "0000:5e:10.1"]);
     assert_eq!(
         premise.check,
         Some(SingleReachCheck::Driver(
@@ -1327,8 +1332,9 @@ fn a_mapping_rewritten_between_the_single_reach_fresh_admission_and_its_attach_r
     );
     assert!(premise.connected);
     let rows = [
-        (Rewrite::Reach, ["0000:5d:1e.2", "0000:5d:1e.3"]),
-        (Rewrite::Device, ["0000:5d:1e.4", "0000:5d:1e.5"]),
+        (Rewrite::Reach, ["0000:5e:10.2", "0000:5e:10.3"]),
+        (Rewrite::Device, ["0000:5e:10.4", "0000:5e:10.5"]),
+        (Rewrite::Attached, ["0000:5e:10.6", "0000:5e:10.7"]),
     ];
     for (rewrite, bdfs) in rows {
         let run = fresh_over_native(rewrite, CONFIG, bdfs);
@@ -1351,6 +1357,9 @@ fn a_mapping_rewritten_between_the_single_reach_fresh_admission_and_its_attach_r
             "{rewrite:?}: no native call"
         );
         assert_eq!(run.relock, Ok(()), "{rewrite:?}: no device lock was taken");
+        if rewrite == Rewrite::Attached {
+            assert!(attached().remove(bdfs[1]));
+        }
     }
 }
 
@@ -1361,7 +1370,7 @@ fn an_invalid_configuration_refuses_the_single_reach_fresh_admission_before_the_
         queue_depth: 0,
         ..CONFIG
     };
-    let run = fresh_over_native(Rewrite::Nothing, invalid, ["0000:5d:1e.6", "0000:5d:1e.7"]);
+    let run = fresh_over_native(Rewrite::Nothing, invalid, ["0000:5e:11.0", "0000:5e:11.1"]);
     assert_eq!(
         run.check,
         Some(SingleReachCheck::Attach(SpdkAttachError::Config))
@@ -1389,7 +1398,7 @@ fn each_single_reach_entry_point_refuses_a_record_of_shared_reach_before_the_dev
         Reach::Shared
     );
 
-    let bdf = "0000:5d:1d.0";
+    let bdf = "0000:5e:11.2";
     let setup = recorded_attach(0, Live::Recorded, bdf);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -1414,7 +1423,7 @@ fn each_single_reach_entry_point_refuses_a_record_of_shared_reach_before_the_dev
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 
-    let bdf = "0000:5d:1d.1";
+    let bdf = "0000:5e:11.3";
     SCRIPT.take();
     let setup = owner_setup();
     let mut mappings = setup.lock.mappings().unwrap();

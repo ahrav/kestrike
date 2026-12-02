@@ -515,6 +515,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if reach == Reach::Shared || mapped != reach {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
+        let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+        if current.nvme.as_ref() != Some(admitted) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
