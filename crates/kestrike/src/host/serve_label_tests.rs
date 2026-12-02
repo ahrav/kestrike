@@ -534,6 +534,72 @@ fn live_from(
 }
 
 #[test]
+fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the_pending_write() {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::tests::turns;
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = fresh_store(single(
+            crate::failover::fresh::tests::shard_record(0),
+            reach,
+        ));
+        let device = media(MEDIA);
+        let arena = arena_with(16, 9);
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        let tenure = tenure(recovery);
+        let read = tenure.enrolled.clone().expect("the fresh sequence's read");
+        let (version, _) = shard_now(&store);
+        assert_eq!(
+            read.version(),
+            version,
+            "{reach:?}: premise: the read is the store's current version"
+        );
+        let commits = store.0.borrow().commit_count(&super::key());
+        let mut client = crate::storage::store_tests::client(&store);
+        let mut renewal = Renewal::new(&mut client);
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let owner = inline(|| {
+            crate::host::serve::bring_up(
+                &gate,
+                tenure,
+                attachment(&storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                Some(&mut renewal),
+                turns(&control),
+            )
+        })
+        .unwrap_or_else(|unbrought| panic!("{reach:?}: the bring-up ended {:?}", unbrought.exit));
+        assert_eq!(owner.readiness(), Readiness::Live, "{reach:?}");
+        let format = owner.volume_format_id().expect("the roots' ID");
+        drop(owner);
+        let (after, record) = shard_now(&store);
+        assert_eq!(
+            record.label,
+            label(LabelState::Committed, format),
+            "{reach:?}: the label commits the roots' ID"
+        );
+        assert_eq!(
+            store.0.borrow().commit_count(&super::key()) - commits,
+            2,
+            "{reach:?}: the pending write and the commit, each on the version before it"
+        );
+        assert_ne!(after, version, "{reach:?}");
+        let enrolled = renewal.enrolled().expect("the commit's read");
+        assert_eq!(
+            enrolled.version(),
+            after,
+            "{reach:?}: the enrollment follows each acknowledged write"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label() {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::tests::{fresh_store, single};
