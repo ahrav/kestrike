@@ -278,6 +278,7 @@ pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
     read: &[u8],
+    from: usize,
 ) -> Option<Result<FormatId, Undecodable>> {
     let unit = super::layout::UNIT_BYTES as usize;
     let own = (
@@ -291,6 +292,9 @@ pub(crate) fn elsewhere(
         .flat_map(|(len, sealed)| [Slot::A, Slot::B].map(|slot| (slot, len, sealed)))
         .find_map(|(slot, len, sealed)| {
             let at = slot.block() as usize * len;
+            if at + len <= from {
+                return None;
+            }
             let block = read.get(at..at + len)?;
             match block::verified(crc, block, sealed, slot.block()) {
                 Err(Undecodable::Invalid) => None,

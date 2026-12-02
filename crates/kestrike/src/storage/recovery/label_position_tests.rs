@@ -86,9 +86,9 @@ fn a_root_of_each_other_layout_is_found_at_its_own_slot_under_every_unit() {
                     let read = image(&root, slot);
                     let end = (slot.block() as usize + 1) * root.len();
                     let case = format!("unit {unit}, {layout} slot {slot:?}");
-                    assert_eq!(elsewhere(crc, &area, &read), Some(Ok(format)), "{case}");
+                    assert_eq!(elsewhere(crc, &area, &read, 0), Some(Ok(format)), "{case}");
                     assert_eq!(
-                        elsewhere(crc, &area, &read[..end - 1]),
+                        elsewhere(crc, &area, &read[..end - 1], 0),
                         None,
                         "{case}: short of its last byte"
                     );
@@ -107,12 +107,12 @@ fn an_area_s_own_roots_and_a_blank_root_area_hold_no_other_root() {
         let mut own = image(&atomic_root(unit, OWN, Slot::A), Slot::A);
         let b = unit as usize;
         own[b..2 * b].copy_from_slice(&atomic_root(unit, OWN, Slot::B));
-        assert_eq!(elsewhere(crc, &area, &own), None, "unit {unit}");
-        assert_eq!(elsewhere(crc, &area, &blank), None, "unit {unit}");
+        assert_eq!(elsewhere(crc, &area, &own, 0), None, "unit {unit}");
+        assert_eq!(elsewhere(crc, &area, &blank, 0), None, "unit {unit}");
     }
     let mut sealed = image(&sealed_root(OWN, Slot::A), Slot::A);
     sealed[4096..8192].copy_from_slice(&sealed_root(OWN, Slot::B));
-    assert_eq!(elsewhere(crc, &sealed_area(), &sealed), None);
+    assert_eq!(elsewhere(crc, &sealed_area(), &sealed, 0), None);
 }
 
 fn resealed(mut block: Vec<u8>, edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
@@ -142,7 +142,7 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     );
     let area = atomic_area(8192);
     assert_eq!(
-        elsewhere(crc, &area, &image(&foreign, Slot::B)),
+        elsewhere(crc, &area, &image(&foreign, Slot::B), 0),
         Some(Err(Undecodable::Foreign { version: 0x8003 }))
     );
     let flipped = |block: &[u8], at: usize| {
@@ -190,7 +190,7 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
         assert_eq!(read, Err(Undecodable::Invalid), "{case}");
     }
     assert_eq!(verified(crc, &sealed, true, 1), Ok(OTHER));
-    assert_eq!(elsewhere(crc, &area, &image(&torn, Slot::B)), None);
+    assert_eq!(elsewhere(crc, &area, &image(&torn, Slot::B), 0), None);
 }
 
 #[test]
@@ -207,6 +207,16 @@ fn a_12288_byte_area_finds_a_16384_byte_slot_b_only_behind_its_third_block() {
     let crc = Crc32c::detect();
     let area = atomic_area(12_288);
     let read = image(&atomic_root(16_384, OTHER, Slot::B), Slot::B);
-    assert_eq!(elsewhere(crc, &area, &read[..24_576]), None);
-    assert_eq!(elsewhere(crc, &area, &read), Some(Ok(OTHER)));
+    assert_eq!(elsewhere(crc, &area, &read[..24_576], 0), None);
+    assert_eq!(elsewhere(crc, &area, &read, 0), Some(Ok(OTHER)));
+}
+
+#[test]
+fn a_slot_that_ends_at_or_before_the_covered_end_is_not_verified_again() {
+    let crc = Crc32c::detect();
+    let area = atomic_area(12_288);
+    let read = image(&atomic_root(16_384, OTHER, Slot::B), Slot::B);
+    assert_eq!(elsewhere(crc, &area, &read, 32_768), None);
+    assert_eq!(elsewhere(crc, &area, &read, 32_767), Some(Ok(OTHER)));
+    assert_eq!(elsewhere(crc, &area, &read, 24_576), Some(Ok(OTHER)));
 }

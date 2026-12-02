@@ -862,11 +862,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let last = usize::try_from(after).unwrap_or(usize::MAX);
         let to = last.saturating_add(1).saturating_mul(unit).min(read.len());
+        let from = match after == Slot::B.block() {
+            true => 0,
+            false => last.saturating_mul(unit).min(to),
+        };
         let own = match self.authority.label {
             Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
             Labeled::Shared | Labeled::Unlabeled => None,
         };
-        match elsewhere(self.crc, &self.metadata.area, &read[..to])? {
+        match elsewhere(self.crc, &self.metadata.area, &read[..to], from)? {
             Ok(format) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
             Ok(_) => Some(MetadataOutcome::OtherDevice),
             Err(whole) => Some(beside(&pair.0, &pair.1, whole)),
