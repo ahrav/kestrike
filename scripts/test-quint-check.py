@@ -1668,9 +1668,14 @@ class TenureSlicerChecks(unittest.TestCase):
         hosts, four = check.tenure_checks.hosts(4)
         self.assertEqual(root.mutations, [])
         poll = CASES["tenure-mutant-reclaim-poll-never-retires"].mutations[0]
+        once = ("free' = Set(\"v3\", \"v4\"), nextId' = 1", "free' = Set(\"v3\", \"v5\"), nextId' = 1")
+        twice = ("free' = Set(\"v3\", \"v4\")", "free' = Set(\"v3\", \"v6\")")
+        model = (ROOT / "quint/tenure.qnt").read_text()
+        self.assertEqual((model.count(once[0]), model.count(twice[0])), (1, 2))
         for name, mutations, at in (("a change put back", [(hosts, four), (four, hosts)], 1),
                                     ("a change of the changed text", [(hosts, four), ('"h4")', '"h4", "h5")')], 1),
-                                    ("after an independent change", [poll, (hosts, four), (four, hosts)], 2)):
+                                    ("after an independent change", [poll, (hosts, four), (four, hosts)], 2),
+                                    ("a change that makes the next target unique", [once, twice], 1)):
             with self.subTest(name=name), \
                     self.assertRaisesRegex(ValueError, f"mutation {at} cannot be left out: a later mutation needs it"):
                 check.inputs(dataclasses.replace(root, mutations=mutations), ROOT / "quint")
