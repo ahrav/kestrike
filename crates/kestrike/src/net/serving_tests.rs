@@ -23,6 +23,10 @@ const SECOND: &str =
     "net::serving_tests::a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop";
 const REFUSING: &str =
     "net::serving_tests::a_start_returns_its_guard_installed_when_standard_error_refuses_its_line";
+const MASKED: &str = "net::serving_tests::a_guard_opens_an_inherited_sigterm_block_and_blocks_sigterm_again_at_its_end_leaving_other_bits_as_the_thread_set_them";
+const OPEN: &str =
+    "net::serving_tests::a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end";
+const PENDING: &str = "net::serving_tests::a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_return";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -55,6 +59,30 @@ fn reinstall_inherited(signal: libc::c_int) {
         let mut action: libc::sigaction = std::mem::zeroed();
         assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
         assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+    }
+}
+
+fn thread_blocks(signal: libc::c_int) -> bool {
+    let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: With a null new set, `pthread_sigmask` only queries the calling thread's mask. `mask` provides writable
+    // storage for one `sigset_t`, and `sigismember` reads it after the query succeeds.
+    unsafe {
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr()),
+            0
+        );
+        libc::sigismember(mask.as_ptr(), signal) == 1
+    }
+}
+
+fn mask_one(how: libc::c_int, signal: libc::c_int) {
+    // SAFETY: `set` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill before the call, and a null old
+    // mask is valid.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        assert_eq!(libc::pthread_sigmask(how, &set, std::ptr::null_mut()), 0);
     }
 }
 
@@ -446,5 +474,70 @@ fn a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop() {
         drop(guard);
         assert_eq!(action_of(libc::SIGUSR1), user);
         assert_eq!(sigterm_action(), term);
+    });
+}
+
+#[test]
+fn a_guard_opens_an_inherited_sigterm_block_and_blocks_sigterm_again_at_its_end_leaving_other_bits_as_the_thread_set_them()
+ {
+    crate::exact_child::run(MASKED, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
+        mask_one(libc::SIG_UNBLOCK, libc::SIGUSR2);
+        mask_one(libc::SIG_BLOCK, libc::SIGTERM);
+        assert!(thread_blocks(libc::SIGTERM), "the premise: SIGTERM blocked");
+        let guard = Serving::try_installed().unwrap();
+        assert!(
+            !thread_blocks(libc::SIGTERM),
+            "the live guard opened SIGTERM on its thread"
+        );
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR2);
+        drop(guard);
+        assert!(
+            thread_blocks(libc::SIGTERM),
+            "the guard's end blocked SIGTERM again"
+        );
+        assert!(
+            thread_blocks(libc::SIGUSR2),
+            "the guard's end left the thread's own block of SIGUSR2"
+        );
+        assert_eq!(sigterm_action(), inherited);
+    });
+}
+
+#[test]
+fn a_guard_on_a_thread_with_sigterm_open_leaves_it_open_behind_its_end() {
+    crate::exact_child::run(OPEN, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
+        mask_one(libc::SIG_UNBLOCK, libc::SIGTERM);
+        let guard = Serving::try_installed().unwrap();
+        assert!(
+            !thread_blocks(libc::SIGTERM),
+            "the live guard keeps SIGTERM open"
+        );
+        drop(guard);
+        assert!(
+            !thread_blocks(libc::SIGTERM),
+            "the guard's end leaves SIGTERM open"
+        );
+        assert_eq!(sigterm_action(), inherited);
+    });
+}
+
+#[test]
+fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_return() {
+    crate::exact_child::run(PENDING, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        mask_one(libc::SIG_BLOCK, libc::SIGTERM);
+        // SAFETY: `libc::raise` targets the calling thread, whose mask keeps SIGTERM pending.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        let guard = Serving::try_installed().unwrap();
+        assert!(
+            Serving::requested(),
+            "the pending SIGTERM set the request by the install's return"
+        );
+        drop(guard);
+        assert!(thread_blocks(libc::SIGTERM));
     });
 }

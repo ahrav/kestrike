@@ -1,9 +1,12 @@
 //! The SIGTERM handler sets `REQUESTED` through an async-signal-safe atomic
 //! store. `Serving::installed` saves the inherited `sigaction` with its handler, flags and
-//! mask, and `drop` restores it, so a process that inherited a non-default
-//! action keeps it once the loop ends.
+//! mask, and opens the signal on the installing thread, so a SIGTERM sent to a process that
+//! started with it blocked reaches the handler. `drop` runs on that thread. It blocks the
+//! signal if it was blocked before the install, then restores the saved action.
 
 use std::io::Write;
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(test)]
@@ -18,6 +21,9 @@ extern "C" fn request_close(_: libc::c_int) {
     REQUESTED.store(true, Ordering::Relaxed);
 }
 
+/// The guard of one serving loop's signal: while it lives, the signal's action is the close
+/// handler and the signal is open on the thread that installed it. The guard is neither `Send`
+/// nor `Sync`, so its `drop` runs on that thread and changes that thread's mask.
 pub(crate) struct Serving {
     #[cfg(test)]
     start: Instant,
@@ -26,7 +32,41 @@ pub(crate) struct Serving {
     #[cfg(test)]
     reported: bool,
     signal: libc::c_int,
-    previous: libc::sigaction,
+    /// The action the install replaced, as `sigaction` wrote it. The guard passes it back to
+    /// `sigaction` by pointer to restore the saved action.
+    previous: MaybeUninit<libc::sigaction>,
+    /// Whether the installing thread had `signal` blocked when the install opened it.
+    blocked: bool,
+    _thread: PhantomData<*const ()>,
+}
+
+/// If [`Serving`] implements `Send` or `Sync`, two implementations of one trait apply and the
+/// lookup becomes ambiguous.
+#[cfg(test)]
+const _: () = {
+    trait AmbiguousIfSend<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+    let _ = <Serving as AmbiguousIfSend<_>>::item;
+    trait AmbiguousIfSync<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+    let _ = <Serving as AmbiguousIfSync<_>>::item;
+};
+
+fn only(signal: libc::c_int) -> libc::sigset_t {
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
+    // extends by `signal`; an invalid `signal` leaves the set empty.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        set
+    }
 }
 
 impl Serving {
@@ -60,6 +100,18 @@ impl Serving {
         Self::installed_on(libc::SIGTERM)
     }
 
+    /// Takes the one-owner flag, installs the close handler for `signal` and unblocks `signal`
+    /// on the calling thread.
+    ///
+    /// # Errors
+    ///
+    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while
+    ///   another guard holds `ACTIVE`; `ACTIVE` stays with that guard.
+    /// - The error number of a refused `sigaction`; the mask and the action stay as they were,
+    ///   and `ACTIVE` is released.
+    /// - If `pthread_sigmask` returns an error, `installed_on` attempts to restore the old
+    ///   action, releases `ACTIVE`, and returns the `pthread_sigmask` error as a
+    ///   `std::io::Error`.
     pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
         if ACTIVE.swap(true, Ordering::Relaxed) {
             return Err(std::io::Error::other(
@@ -67,15 +119,16 @@ impl Serving {
             ));
         }
         REQUESTED.store(false, Ordering::Relaxed);
-        // SAFETY: the handler performs one atomic store, which is async-signal-safe; a zeroed
-        // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
-        let (installed, previous) = unsafe {
+        let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
+        // SAFETY: the handler performs one atomic store, which is async-signal-safe; `action` is a
+        // zeroed `sigaction` filled before the call, and `previous` is writable storage for one
+        // `sigaction` that receives the action replaced.
+        let installed = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = request_close as extern "C" fn(libc::c_int) as libc::sighandler_t;
             action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
-            let mut previous: libc::sigaction = std::mem::zeroed();
-            (libc::sigaction(signal, &action, &mut previous), previous)
+            libc::sigaction(signal, &action, previous.as_mut_ptr())
         };
         if installed != 0 {
             let refused = std::io::Error::last_os_error();
@@ -83,6 +136,20 @@ impl Serving {
             ACTIVE.store(false, Ordering::Relaxed);
             return Err(refused);
         }
+        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
+        // `sigset_t` that receives the thread's earlier mask.
+        let opened =
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
+        if opened != 0 {
+            // SAFETY: `previous` is the storage `sigaction` filled above, and a null old action
+            // is valid.
+            unsafe { libc::sigaction(signal, previous.as_ptr(), std::ptr::null_mut()) };
+            ACTIVE.store(false, Ordering::Relaxed);
+            return Err(std::io::Error::from_raw_os_error(opened));
+        }
+        // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
+        let blocked = unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1;
         Ok(Self {
             #[cfg(test)]
             start: Instant::now(),
@@ -92,6 +159,8 @@ impl Serving {
             reported: false,
             signal,
             previous,
+            blocked,
+            _thread: PhantomData,
         })
     }
 
@@ -127,9 +196,19 @@ impl Serving {
 }
 
 impl Drop for Serving {
+    /// Blocks the signal if it was blocked before the install, then restores the saved action,
+    /// then releases the flag. The thread's other mask bits keep the values the thread gave them
+    /// while the guard lived.
     fn drop(&mut self) {
-        // SAFETY: `drop` restores the handler, flags and mask saved by `Serving::installed`.
-        unsafe { libc::sigaction(self.signal, &self.previous, std::ptr::null_mut()) };
+        if self.blocked {
+            // SAFETY: `only` returns an initialized set, and a null old mask is valid.
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_BLOCK, &only(self.signal), std::ptr::null_mut())
+            };
+        }
+        // SAFETY: `previous` is the storage `sigaction` filled at the install with the handler,
+        // flags and mask it replaced, and a null old action is valid.
+        unsafe { libc::sigaction(self.signal, self.previous.as_ptr(), std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
     }
 }
