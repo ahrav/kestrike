@@ -64,7 +64,7 @@ fn set_mode(path: &Path, mode: u32) {
 
 /// A parent directory's default ACL filters the child directory's requested mode in place of the
 /// umask.
-fn clear_default_list(path: &Path) {
+pub(crate) fn clear_default_list(path: &Path) {
     use std::os::unix::ffi::OsStrExt;
 
     let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");

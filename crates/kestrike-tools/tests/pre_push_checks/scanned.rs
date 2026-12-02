@@ -134,10 +134,8 @@ fn a_lowered_budget_alone_fails_the_push_with_no_worktree_check() {
 // environment names stays unchanged.
 #[test]
 fn an_inherited_step_summary_is_left_alone() {
-    let summary_dir = super::push::fresh(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "pre-push-summary-",
-    );
+    let summary_dir =
+        super::push::fresh(crate::scratch_support::scratch_root(), "pre-push-summary-");
     let summary = summary_dir.join("summary.md");
     fs::write(&summary, "earlier step\n").expect("the summary is written");
     let fx = Fixture::with(&[("GITHUB_STEP_SUMMARY", &summary.to_string_lossy())]);

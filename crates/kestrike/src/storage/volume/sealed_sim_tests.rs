@@ -1315,6 +1315,49 @@ fn the_block_write_verdict_is_stored_by_the_attach_that_wins_and_by_no_query_or_
 }
 
 #[test]
+fn a_refused_second_attach_leaves_the_first_attachs_pair() {
+    use super::super::portable::scripted::ScriptedClock;
+    use super::super::volume_fixture::{DEPTH, TICK};
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let (arena, storage, store) = (root_arena(), plain(1), media(MEDIA));
+        let (winner, loser) = (session_at(3, 1), crate::storage::session_on(other, 4, 5));
+        let pair = Some((winner.shard(), winner.get()));
+        assert!(loser.shard() != winner.shard() && loser.get() != winner.get());
+        let authority = ServingAuthority::fixture_under(winner);
+        let won = attach_under(&storage, &arena, &store, authority).expect("the first attach wins");
+        assert_eq!(storage.attached_pair(), pair, "{area:?}");
+        let authority = ServingAuthority::fixture_under(loser);
+        let (disk, _control) = over(&store);
+        super::Volume::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*ScriptedClock::trusted(),
+            &authority,
+            DEPTH,
+            TICK,
+        )
+        .expect("the query passes the attach's checks");
+        assert_eq!(
+            storage.attached_pair(),
+            pair,
+            "{area:?}: a query leaves the pair"
+        );
+        let refused = attach_under(&storage, &arena, &store, authority);
+        assert!(matches!(refused, Err(AttachError::AlreadyAttached)));
+        assert_eq!(
+            storage.attached_pair(),
+            pair,
+            "{area:?}: the winner's pair stays"
+        );
+        assert_eq!(storage.block_write(), Some(area), "{area:?}");
+        drop(won);
+    }
+}
+
+#[test]
 fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
     use super::super::ledger::EngineBudget;
     use super::super::recovery::checkpoint_tests::{checkpoint as named, entries};
@@ -1401,6 +1444,7 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
     bootstrap(&mut volume, &control);
     assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
     let mut dev = Device { volume, control };
+    let unspent = dev.volume.recovery_io_peak();
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     for _ in 0..16 {
         tick(&mut dev.volume, &dev.control);
@@ -1413,6 +1457,175 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
         delta_writes(&dev.control).is_empty(),
         "no block of the atomic encoding reaches the sealed area"
     );
+    assert_eq!(dev.volume.recovery_io_peak(), unspent, "no block is taken");
+    assert_eq!(
+        storage.with_suffix(|log| log.pending()),
+        Ok(true),
+        "the block stays pending"
+    );
+    assert!(storage.is_closed(), "admission closes");
+}
+
+#[test]
+fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
+    use super::super::ledger::EngineBudget;
+    use super::super::recovery::checkpoint::Checkpoint;
+    use super::super::recovery::checkpoint_tests::entries;
+    use super::checkpoint::UnitRefused;
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let store = media(MEDIA);
+        let held = session_at(3, 1).get();
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+        let buffers = arena(16);
+        let authority = ServingAuthority::fixture_under(session_at(3, 1));
+        let (mut volume, control) =
+            attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+        bootstrap(&mut volume, &control);
+        let staged = |(shard, session), write| {
+            let mut possible = PossiblyNamed::new((shard, session), SLOTS, None);
+            let crc = (Crc32c::detect(), write);
+            let checkpoint = Checkpoint {
+                shard,
+                session,
+                capture: 6,
+            };
+            let budget = EngineBudget::unlimited();
+            let stage =
+                StagedCheckpoint::new(crc, &mut possible, (checkpoint, &entries(13)), &budget);
+            (possible, stage.expect("the entries stage"))
+        };
+        let before = submitted(&control, Operation::Write).len();
+        let generation = (shard(), session_at(2, 1).get());
+        for pair in [(shard(), session_at(3, 2).get()), (other, held), generation] {
+            let (mut possible, mut stage) = staged(pair, area);
+            assert_eq!(
+                volume.stage_unit_write(&possible, &mut stage, 0),
+                Err(UnitRefused::Tenure),
+                "{area:?} {pair:?}"
+            );
+            for unit in 1..=stage.units().len() as u32 {
+                assert_eq!(
+                    volume.stage_unit_write(&possible, &mut stage, unit),
+                    Err(UnitRefused::Tenure),
+                    "{area:?} {pair:?}: unit {unit}"
+                );
+            }
+            for _ in 0..8 {
+                tick(&mut volume, &control);
+            }
+            let writes = submitted(&control, Operation::Write).len();
+            assert_eq!(writes, before, "{area:?} {pair:?}: no write is submitted");
+            stage.abandon(&mut possible);
+            let quarantined = possible.quarantined();
+            assert!(
+                quarantined.is_empty(),
+                "{area:?} {pair:?}: the stage is unmarked"
+            );
+        }
+        let flipped = match area {
+            BlockWrite::Sealed => BlockWrite::Atomic,
+            BlockWrite::Atomic => BlockWrite::Sealed,
+        };
+        let foreign = (shard(), session_at(3, 2).get());
+        let (mut possible, mut stage) = staged(foreign, flipped);
+        assert_eq!(
+            volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(UnitRefused::Tenure),
+            "{area:?}: the tenure test precedes the encoding test"
+        );
+        let unreserved = PossiblyNamed::new(foreign, SLOTS, None);
+        assert_eq!(
+            volume.stage_unit_write(&unreserved, &mut stage, 0),
+            Err(UnitRefused::Unreserved),
+            "{area:?}: the reservation test precedes the tenure test"
+        );
+        stage.abandon(&mut possible);
+        let (mut possible, mut stage) = staged((shard(), held), area);
+        let slot = stage.slot();
+        assert_eq!(volume.stage_unit_write(&possible, &mut stage, 0), Ok(()));
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        let writes = submitted(&control, Operation::Write).len();
+        assert_eq!(writes, before + 1, "{area:?}: the control writes its unit");
+        stage.abandon(&mut possible);
+        assert_eq!(
+            possible.quarantined(),
+            [slot],
+            "{area:?}: the control is marked"
+        );
+    }
+}
+
+#[test]
+fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_block() {
+    use super::super::volume_fixture::Device;
+    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
+    use crate::failover::records::Suffix;
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let own = (shard(), predecessor_session().get());
+    let later = (shard(), session_at(3, 4).get());
+    let generation = (shard(), session_at(2, 3).get());
+    assert_eq!(
+        generation.1 as u32, own.1 as u32,
+        "premise: the epochs agree"
+    );
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        for (log_shard, log_session) in [later, (other, own.1), generation, own] {
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let storage = suffix_storage(1);
+            let buffers = arena_with(4, 9);
+            let store = media(MEDIA);
+            let authority = ServingAuthority::fixture_under(predecessor_session());
+            let (mut volume, control) =
+                attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+            bootstrap(&mut volume, &control);
+            let suffix = Suffix {
+                session: log_session,
+                start: 0,
+                certified: 0,
+                end: 16,
+            };
+            let identity = (Crc32c::detect(), log_shard);
+            let opened = storage
+                .with_suffix(|log| log.open(identity, (SUFFIX_LIMITS, &layout()), suffix, 0));
+            assert_eq!(opened, Ok(true), "premise: the log opens");
+            let mut dev = Device { volume, control };
+            let unspent = dev.volume.recovery_io_peak();
+            drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+            for _ in 0..16 {
+                tick(&mut dev.volume, &dev.control);
+            }
+            let pair = (log_shard, log_session);
+            let peak = dev.volume.recovery_io_peak();
+            if pair == own {
+                assert!(peak.0 > unspent.0, "{area:?}: the control takes its block");
+            } else {
+                assert_eq!(peak, unspent, "{area:?} {pair:?}: no block is taken");
+            }
+            let (outcome, blocks) = (dev.volume.metadata_outcome(), delta_writes(&dev.control));
+            if pair == own {
+                assert_ne!(outcome, MetadataOutcome::MetadataFailed, "{area:?}");
+                assert!(!blocks.is_empty(), "{area:?}: the control writes its block");
+            } else {
+                assert_eq!(
+                    outcome,
+                    MetadataOutcome::MetadataFailed,
+                    "{area:?} {pair:?}"
+                );
+                assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
+                let pending = storage.with_suffix(|log| log.pending());
+                assert_eq!(
+                    pending,
+                    Ok(true),
+                    "{area:?} {pair:?}: the block stays pending"
+                );
+                assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
+            }
+        }
+    }
 }
 
 /// A whole root of this version at a longer layout's slot B refuses `FormatMismatch` behind a slot A that lost its
