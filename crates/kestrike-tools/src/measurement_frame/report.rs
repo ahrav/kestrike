@@ -729,3 +729,11 @@ pub(super) fn report_by(
 #[cfg(test)]
 #[path = "report_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "report_blocks_tests.rs"]
+mod blocks_tests;
+
+#[cfg(test)]
+#[path = "report_comparison_support.rs"]
+pub(crate) mod comparison_support;

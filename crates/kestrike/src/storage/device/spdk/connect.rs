@@ -134,9 +134,9 @@ pub fn connect_fresh<'l, N: Native>(
     readied(disk, registration)
 }
 
-/// If `attach` fails after increasing the device count of `registration`, [`hold`] parks the thread and keeps
-/// `registration` alive for the attached controller. `attach` must lease a device on failure only for a controller
-/// it left attached.
+/// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
+/// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
+/// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
