@@ -562,8 +562,13 @@ impl<P: Platform> Storage<P> {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_block_write(&self, write: super::device::BlockWrite) {
-        self.pool().journal_words().set_block_write(write);
+    pub(crate) fn set_block_write(
+        &self,
+        write: super::device::BlockWrite,
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_block_write(write);
+        Ok(())
     }
 
     pub(crate) fn attached_pair(&self) -> Option<(crate::net::ownership::Shard, u64)> {
@@ -573,8 +578,13 @@ impl<P: Platform> Storage<P> {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_attached_pair(&self, pair: (crate::net::ownership::Shard, u64)) {
-        self.pool().journal_words().set_attached(pair);
+    pub(crate) fn set_attached_pair(
+        &self,
+        pair: (crate::net::ownership::Shard, u64),
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_attached(pair);
+        Ok(())
     }
 
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture

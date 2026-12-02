@@ -3746,8 +3746,8 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
     use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     let atomic = crate::storage::device::BlockWrite::Atomic;
-    s.set_attached_pair((shard(), (3 << 32) | 10));
-    s.set_block_write(atomic);
+    s.set_attached_pair((shard(), (3 << 32) | 10)).unwrap();
+    s.set_block_write(atomic).unwrap();
     let (bound, _) = observed_completed(&s, key(1));
     bound.publish(TRIES, &mut budget()).unwrap();
     let four: Vec<_> = [(2u64, 0u64), (4, 10), (6, 20), (8, 30)]
@@ -3809,8 +3809,8 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     use crate::storage::publish_tests::{index_config, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     let atomic = crate::storage::device::BlockWrite::Atomic;
-    s.set_attached_pair((shard(), SESSION));
-    s.set_block_write(atomic);
+    s.set_attached_pair((shard(), SESSION)).unwrap();
+    s.set_block_write(atomic).unwrap();
     let store = Shared::new();
     let cut = LSN_LIMIT - 1;
     client(&store)
@@ -5085,9 +5085,9 @@ fn attached_as(
     use crate::storage::publish_tests::{index_config, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     if let Some(pair) = pair {
-        s.set_attached_pair(pair);
+        s.set_attached_pair(pair).unwrap();
     }
-    s.set_block_write(write);
+    s.set_block_write(write).unwrap();
     s
 }
 
@@ -5143,13 +5143,24 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             &mut host,
             &mut possible,
             (retained.clone(), own()),
-            (&later, &[]),
+            (&later, &[(SESSION, 42)]),
             open_bounds(),
         );
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
-        later.set_attached_pair((shard(), SESSION));
+        let generation = (4 << 32) | (SESSION & u64::from(u32::MAX));
+        let elsewhere = attached_as(write, Some((shard(), generation)));
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), own()),
+            (&elsewhere, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        later.set_attached_pair((shard(), SESSION)).unwrap();
         let control = open_suffix(
             &mut host,
             &mut possible,
@@ -5243,6 +5254,34 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
 }
 
 #[test]
+fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refused_unplaced() {
+    let other = Shard::new(shard().get() + 1).unwrap();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(other);
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let foreign = host.read::<ShardRecord>(Key::Shard(other)).unwrap();
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let before = record_state(&store, other);
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (foreign, own()),
+            (&attached, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, other), before, "{write:?}");
+        assert_eq!(
+            log_state(&attached),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}: the log stays unplaced"
+        );
+    }
+}
+
+#[test]
 fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let store = opened_record(shard());
@@ -5263,7 +5302,7 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&bare), (false, suffix(0, 0, 0, 0)), "{write:?}");
-        bare.set_attached_pair((shard(), SESSION));
+        bare.set_attached_pair((shard(), SESSION)).unwrap();
         let control = open_suffix(
             &mut host,
             &mut possible,

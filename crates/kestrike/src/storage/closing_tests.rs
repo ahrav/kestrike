@@ -1058,6 +1058,41 @@ fn every_shared_accessor_refuses_while_finalizing() {
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
 }
 
+#[test]
+fn the_attached_pair_reads_and_sets_only_while_live() {
+    let shard = crate::net::ownership::Shard::new(7).unwrap();
+    let platform = TestPlatform::heap(PAGE);
+    let mut storage = storage_with(8, &index_config(&[8], (1, 1), 1), platform);
+    ticks(&storage, &[Some(1)]);
+    publish(&storage, key(0x41), DEADLINE, &body(0x41));
+    storage.set_attached_pair((shard, 9)).unwrap();
+    storage
+        .set_block_write(super::device::BlockWrite::Sealed)
+        .unwrap();
+    assert_eq!(storage.attached_pair(), Some((shard, 9)));
+    storage.close();
+    for _ in 0..6 {
+        service_all(&storage);
+    }
+    let inspection = storage.registrations().len() + 1 + 1 + 8;
+    assert!(matches!(
+        storage.finalize(&mut WorkBudget::new(inspection + 1)),
+        Ok(Finalization::Closing(Progress { released: 1, .. }))
+    ));
+    assert_eq!(storage.phase(), Phase::Finalizing);
+    assert_eq!(storage.attached_pair(), None);
+    assert_eq!(
+        storage.set_attached_pair((shard, 11)),
+        Err(super::CaptureError::Closed)
+    );
+    let atomic = super::device::BlockWrite::Atomic;
+    assert_eq!(
+        storage.set_block_write(atomic),
+        Err(super::CaptureError::Closed)
+    );
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+}
+
 /// A busy shard gate during the index stage: the position is not decided,
 /// the shard and position cursor stay for the next call, the stages after
 /// the index still run, and the next call decides the position once.

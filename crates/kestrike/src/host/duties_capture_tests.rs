@@ -2805,29 +2805,17 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
     staged_fresh(fresh_store(), |mut stage| {
         let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
         let armed = Rc::clone(&unanswered.armed);
-        let client = Client::open(unanswered, MemLog::default()).unwrap();
-        let mut duties = Duties::new(
-            (
-                &HostGate::qualified(),
-                crate::failover::reconcile::StandbyGate::qualified(),
-            ),
-            Lane::inline(client, stage.storage),
-            records(),
-            None,
-            bounds(),
-            periods(),
-        )
-        .capturing(policy(), EngineBudget::unlimited())
-        .unwrap();
+        let mut duties = capturing_on(&stage, unanswered, MemLog::default());
         let storage = stage.storage;
         let atomic = crate::storage::device::BlockWrite::Atomic;
         assert_eq!(storage.block_write(), Some(atomic), "premise");
         let (mut opens, mut origin, mut stopped) = (Vec::new(), Origin::Confirm, false);
-        let (mut timed_out, mut held) = (false, false);
+        let (mut timed_out, mut held, mut retry_from) = (false, false, None);
         let ended = Cell::new(false);
+        let inline = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
         let (served, _) = stage.serve_until(
             |_, turn, stop| {
-                if ended.get() || turn > 20_000 {
+                if ended.get() || turn > 10_000 {
                     stop.store(true, Ordering::Release);
                 }
             },
@@ -2851,21 +2839,29 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
                     (Open::Confirming, _) => origin = Origin::Confirm,
                     (Open::Opened, _) => origin = Origin::Publish,
                     (Open::Opening, false) if before == (Open::Opening, true) => {
-                        origin = Origin::Retry
+                        origin = Origin::Retry;
+                        if opens.len() == 3 {
+                            retry_from = Some(now);
+                        }
                     }
                     _ => {}
                 }
                 let capture = duties.capture.as_ref().unwrap();
                 if matches!(capture.pass, Pass::Publishing { .. }) && !timed_out {
-                    (timed_out, _) = (true, armed.replace(true));
+                    timed_out = true;
+                    armed.set(true);
                 }
                 stopped |= duties.open == Open::Stopped;
                 ended.set(stopped || (opens.len() == 4 && log_open(storage)));
                 exit
             },
         );
+        crate::storage::INLINE_RECOVERY.with(|cell| cell.set(inline));
         assert_eq!(served.exit, Exit::Stopped);
         assert!(!stopped, "no open is refused: {opens:?}");
+        let encoded_on = duties.capture.as_ref().unwrap().encoded_on.clone();
+        let here = std::thread::current().name().map(str::to_owned);
+        assert_eq!(encoded_on, here, "the encode runs on the test thread");
         let origins: Vec<_> = opens.iter().map(|(origin, _)| *origin).collect();
         let four = [
             Origin::Confirm,
@@ -2874,7 +2870,11 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
             Origin::Retry,
         ];
         assert_eq!(origins, four, "{opens:?}");
-        assert!(opens[3].1 >= opens[2].1 + VIEW_US, "{opens:?}");
+        let retry_from = retry_from.expect("the third open settles unopened");
+        assert!(
+            opens[3].1 >= retry_from + VIEW_US,
+            "{opens:?} from {retry_from}"
+        );
         assert!(log_open(storage), "the retry opens the log");
     });
 }

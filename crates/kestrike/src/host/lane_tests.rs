@@ -249,8 +249,10 @@ fn started_on<R>(
     body: impl FnOnce(&mut Lane<'_, Locked, SharedLog, TestPlatform>) -> R,
 ) -> R {
     let storage: Storage<TestPlatform> = storage(1);
-    storage.set_attached_pair((shard(), SESSION));
-    storage.set_block_write(crate::storage::device::BlockWrite::Atomic);
+    storage.set_attached_pair((shard(), SESSION)).unwrap();
+    storage
+        .set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
     std::thread::scope(|scope| {
         let mut lane = Lane::start(
             &HostGate::qualified(),

@@ -965,7 +965,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     if read.value().checkpoint.is_none() || storage.block_write().is_none() {
         return Ok((read, false));
     }
-    if storage.attached_pair() != Some(possible.tenure) {
+    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
         return Err(WriteRefused::Tenure);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;

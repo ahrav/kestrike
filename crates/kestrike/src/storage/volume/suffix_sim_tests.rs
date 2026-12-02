@@ -282,8 +282,10 @@ fn suffix_store(own: Suffix) -> Shared {
 
 fn atomic(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
     let verdict = super::super::super::device::BlockWrite::Atomic;
-    storage.set_attached_pair((shard(), predecessor_session().get()));
-    storage.set_block_write(verdict);
+    storage
+        .set_attached_pair((shard(), predecessor_session().get()))
+        .unwrap();
+    storage.set_block_write(verdict).unwrap();
     storage
 }
 
