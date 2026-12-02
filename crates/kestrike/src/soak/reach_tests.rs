@@ -1572,3 +1572,47 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_pending_label_waits_for_the_record_window_and_formats_behind_the_next_renewal() {
+    let mut waited = Vec::new();
+    for n in 1..=40 {
+        let (state, mut lock) = scratch(&format!("reach-format-window-{n}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            STEP_AT.set(Some((n, WINDOW)));
+            for _ in 0..400 {
+                if scene.soak.volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                    break;
+                }
+                scene.step();
+            }
+            STEP_AT.set(None);
+            if scene.soak.volume.metadata_outcome() != MetadataOutcome::Unformatted {
+                return;
+            }
+            waited.push(n);
+            assert_eq!(shard_now(lock).label, None, "reading {n}: no label write");
+            assert_eq!(scene.soak.failure(), None, "reading {n}");
+            assert!(!scene.soak.formatted, "reading {n}: no format began");
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live), "reading {n}: the next read renews");
+            assert_eq!(
+                shard_now(lock).label.map(|label| label.state),
+                Some(LabelState::Committed),
+                "reading {n}"
+            );
+            assert!(scene.soak.formatted, "reading {n}");
+        });
+        let run = run.unwrap();
+        if waited.last() == Some(&n) {
+            assert_eq!(run.failure, None, "reading {n}: {run:?}");
+        }
+        drop(lock);
+        remove(&state);
+    }
+    assert!(
+        !waited.is_empty(),
+        "premise: a reading closes the window ahead of the label write"
+    );
+}

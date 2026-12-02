@@ -37,6 +37,9 @@ pub(crate) fn format<P: Platform, D: Disk>(
     let Some(records) = labeled(volume, records)? else {
         return volume.format_from(os_entropy).map_err(metadata);
     };
+    if !window_open(volume) {
+        return Ok(());
+    }
     let id = match nonce_from(os_entropy) {
         Ok(id) => FormatId(id),
         Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),

@@ -1028,7 +1028,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     fn format(&mut self, records: Option<&mut Renewal<'_>>) {
         match open::format(&mut self.volume, records) {
-            Ok(()) => self.formatted = true,
+            Ok(()) => {
+                self.formatted |= self.volume.metadata_outcome() != MetadataOutcome::Unformatted
+            }
             Err(failure) => self.fail(failure),
         }
     }
