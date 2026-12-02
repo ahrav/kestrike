@@ -21,7 +21,8 @@ use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
-    MEASURES, TAPE, Tools, Unpinned, judged, limits_as_errors, sha256_of, sha256_through, taped,
+    MEASURES, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors, sha256_of,
+    sha256_through, taped,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1197,7 +1198,7 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
 }
 
 fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
-    if let Err(reason) = limits_as_errors() {
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
     let Checked {

@@ -54,6 +54,18 @@ pub(crate) fn limits_as_errors() -> Result<(), String> {
     }
 }
 
+/// `children_awaited` sets the disposition of `SIGCHLD` to its default. Under an inherited `SIG_IGN` the kernel reaps a child at its exit, so the child's number can pass to another process ahead of a kill by that number. Under the default a child of this process keeps its number from its exit until this process waits for it.
+pub(crate) fn children_awaited() -> Result<(), String> {
+    // SAFETY: `SIG_DFL` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGCHLD` alone. The standard library has no call that sets a disposition.
+    match unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) } {
+        libc::SIG_ERR => Err(format!(
+            "SIGCHLD stays as it was: {:?}",
+            io::Error::last_os_error().kind()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `memory_file` asks `create` for a memory file that admits seals and carries the execute right. A kernel that does not know `MFD_EXEC` refuses the flag with `EINVAL` and gives every memory file that right, so `create` is called once more without the flag; any other refusal is returned as it is.
 pub(crate) fn memory_file(
     mut create: impl FnMut(libc::c_uint) -> io::Result<File>,

@@ -17,8 +17,8 @@ use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
-    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, drained, imaged,
-    limits_as_errors, memory_file, parsed, piped, relayed, sha256_of, sha256_through,
+    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
+    imaged, limits_as_errors, memory_file, parsed, piped, relayed, sha256_of, sha256_through,
     sha256_within, taped, tool, turn, watched,
 };
 
@@ -137,6 +137,56 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
+
+// The case runs in a child of the test executable that a shell starts with `SIGCHLD` ignored, since a disposition is the process's and an ignored one passes through the shell's `exec`.
+#[test]
+fn a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits() {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    if is_child(AWAITED) {
+        report(&entered(AWAITED));
+        return a_child_keeps_its_number_until_the_wait_behind_the_default_disposition();
+    }
+    let ignoring = ["-c", "trap '' CHLD; exec \"$@\"", "sh"];
+    let child = ExactChild::spawn_under("/bin/sh", &ignoring, AWAITED, &[]).unwrap();
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    assert!(credited(AWAITED, &outcome), "{outcome:?}");
+}
+
+/// Whether `/proc/self/status` lists `signal` as ignored by this process.
+fn ignored(signal: libc::c_int) -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let mask = u64::from_str_radix(mask.unwrap().trim(), 16).unwrap();
+    mask & (1 << (signal - 1)) != 0
+}
+
+/// The process starts with `SIGCHLD` ignored: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
+fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
+    assert!(ignored(libc::SIGCHLD));
+    let state = |id: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
+        let (_, state) = stat.rsplit_once(") ")?;
+        state.chars().next()
+    };
+    let ended = |last: Option<char>| {
+        let exits = ["-c", "exit 3"];
+        let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        let child = child.as_mut().unwrap();
+        let began = Instant::now();
+        while state(child.id()) != last {
+            assert!(began.elapsed() < Duration::from_secs(20), "{last:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child.wait().map(|status| status.code())
+    };
+    let reaped = ended(None).map_err(|error| error.raw_os_error());
+    assert_eq!(reaped, Err(Some(libc::ECHILD)));
+    assert_eq!(children_awaited(), Ok(()));
+    assert!(!ignored(libc::SIGCHLD));
+    assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
 }
 
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
