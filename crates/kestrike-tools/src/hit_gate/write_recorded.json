@@ -1,0 +1,1314 @@
+{
+ "recorded": {
+  "commit": "398e427766533acc6fc259d75c2d720d3649f80f",
+  "python": "3.9.25",
+  "command": "python3 -I -B - <<'EOF'\nimport errno, importlib.util, json, os, stat, sys, tempfile\n\nspec = importlib.util.spec_from_file_location(\"gate\", \"scripts/hit-gate.py\")\ngate = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(gate)\nrows = {}\n\n\ndef build(top, steps):\n    for step in steps:\n        kind, name = step[0], os.path.join(top, step[1])\n        if kind == \"dir\":\n            os.mkdir(name, 0o700)\n            os.chmod(name, 0o700)\n        elif kind == \"file\":\n            descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n            os.write(descriptor, step[2].encode())\n            os.fchmod(descriptor, step[3] if len(step) > 3 else 0o600)\n            os.close(descriptor)\n        elif kind == \"link\":\n            os.symlink(step[2].replace(\"{dir}\", top), name)\n        elif kind == \"fifo\":\n            os.mkfifo(name, 0o600)\n            os.chmod(name, 0o600)\n\n\ndef tree(top):\n    found = []\n    for base, dirs, files in os.walk(top):\n        for entry in sorted(dirs + files):\n            path = os.path.join(base, entry)\n            mode = os.lstat(path).st_mode\n            if stat.S_ISLNK(mode):\n                detail = [\"link\", os.readlink(path).replace(top, \"{dir}\")]\n            elif stat.S_ISDIR(mode):\n                detail = [\"dir\", None]\n            elif stat.S_ISFIFO(mode):\n                detail = [\"fifo\", None]\n            else:\n                with open(path, \"rb\") as file:\n                    detail = [\"file\", os.fsdecode(file.read())]\n            found.append([os.path.relpath(path, top)] + detail)\n        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]\n    return sorted(found)\n\n\ndef row(name, steps, argument, text=\"written\\n\", cwd=None, mask=0o022):\n    with tempfile.TemporaryDirectory(prefix=\"write-\") as top:\n        top = os.path.realpath(top)\n        build(top, steps)\n        given = argument.replace(\"{dir}\", top)\n        here, old = os.getcwd(), os.umask(mask)\n        os.chdir(os.path.join(top, cwd) if cwd is not None else here)\n        outcome = {\"steps\": steps, \"cwd\": cwd, \"argument\": argument, \"text\": text, \"mask\": mask,\n                   \"sentence\": None, \"raised\": None, \"mode\": None}\n        try:\n            gate.write_receipt(given, text)\n            outcome[\"mode\"] = stat.S_IMODE(os.lstat(given).st_mode)\n        except gate.Refusal as refusal:\n            outcome[\"sentence\"] = str(refusal).replace(top, \"{dir}\")\n        except OSError as error:\n            outcome[\"raised\"] = [type(error).__name__, errno.errorcode[error.errno], error.strerror]\n        finally:\n            os.chdir(here)\n            os.umask(old)\n        outcome[\"after\"] = tree(top)\n        rows[name] = outcome\n\n\nT1151 = [[\"dir\", \"tree\"], [\"dir\", \"tree/actual\"], [\"dir\", \"tree/actual/reports\"], [\"dir\", \"tree/reports\"],\n         [\"dir\", \"tree/actual/child\"], [\"link\", \"tree/alias\", \"{dir}/tree/actual/child\"]]\nrow(\"parent_step_absolute_through_link\", T1151, \"{dir}/tree/alias/../reports/report.json\", \"refused\\n\")\nrow(\"parent_step_relative_through_link\", T1151, \"tree/alias/../reports/report.json\", \"refused\\n\", cwd=\".\")\nrow(\"parent_step_absolute\", T1151, \"{dir}/tree/actual/child/../reports/report.json\", \"refused\\n\")\nrow(\"parent_step_from_the_child\", T1151, \"../reports/report.json\", \"refused\\n\", cwd=\"tree/actual/child\")\nrow(\"parent_step_control\", T1151, \"{dir}/tree/actual/reports/report.json\", \"refused\\n\")\nrow(\"parent_step_no_utf_8\", [[\"dir\", \"out\"]], \"{dir}/out/\\udcff/../r.json\")\n\nOUT = [[\"dir\", \"out\"]]\nrow(\"parent_link\", OUT + [[\"link\", \"lnk\", \"out\"]], \"{dir}/lnk/report.json\")\nrow(\"parent_dangling_link\", [[\"link\", \"lnk\", \"missing\"]], \"{dir}/lnk/report.json\")\nrow(\"parent_link_control\", OUT, \"{dir}/out/report.json\")\nT1298 = [[\"dir\", \"outside\"], [\"dir\", \"outside/sub\"], [\"link\", \"link\", \"{dir}/outside\"]]\nrow(\"link_at_the_directory\", T1298, \"{dir}/link/report.json\", \"refused\\n\")\nrow(\"link_at_the_directory_parent_step\", T1298, \"{dir}/link/sub/../report.json\", \"refused\\n\")\nrow(\"link_above_the_directory\", T1298, \"{dir}/link/sub/report.json\")\n\nKEPT = [[\"file\", \"kept\", \"kept\\n\"]]\nrow(\"entry_link_to_a_file\", KEPT + [[\"link\", \"receipt.json\", \"kept\"]], \"{dir}/receipt.json\")\nrow(\"entry_dangling_link\", [[\"link\", \"receipt.json\", \"missing\"]], \"{dir}/receipt.json\")\nrow(\"entry_directory\", [[\"dir\", \"receipt.json\"]], \"{dir}/receipt.json\")\nrow(\"entry_fifo\", [[\"fifo\", \"receipt.json\"]], \"{dir}/receipt.json\")\nrow(\"entry_root\", [], \"/\")\nrow(\"entry_empty\", OUT, \"\", cwd=\"out\")\nrow(\"entry_link_with_a_trailing_slash\", KEPT + [[\"link\", \"lnk\", \"kept\"]], \"{dir}/lnk/\")\nrow(\"entry_regular_control\", KEPT + [[\"file\", \"receipt.json\", \"earlier\\n\"]], \"{dir}/receipt.json\")\n\nfor mask in (0o022, 0o002):\n    row(f\"created_under_{mask:03o}\", OUT, \"{dir}/out/report.json\", mask=mask)\n    row(f\"replaced_under_{mask:03o}\", [[\"file\", \"report.json\", \"earlier\\n\", 0o640]], \"{dir}/report.json\",\n        mask=mask)\n    row(f\"bare_name_under_{mask:03o}\", OUT, \"report.json\", cwd=\"out\", mask=mask)\nrow(\"parent_absent\", [], \"{dir}/no/report.json\")\nrow(\"parent_a_file\", [[\"file\", \"no\", \"file\\n\"]], \"{dir}/no/report.json\")\nrow(\"sibling_left_by_an_earlier_run\", [[\"file\", \".report.json.abcdefgh\", \"partial\"]], \"{dir}/report.json\")\nrow(\"empty_text\", [], \"{dir}/report.json\", text=\"\")\nrow(\"doubled_slash\", OUT, \"{dir}/out//report.json\")\nrow(\"dot_step\", OUT, \"{dir}/out/./report.json\")\nrow(\"no_utf_8\", OUT, \"{dir}/out/r\\udcff.json\")\n\nORDER = OUT + [[\"dir\", \"out/receipt.json\"], [\"link\", \"lnk\", \"out\"]]\nrow(\"order_first_of_three\", ORDER, \"{dir}/lnk/x/../receipt.json\")\nrow(\"order_second_beside_the_third\", ORDER, \"{dir}/lnk/receipt.json\")\nrow(\"order_third_alone\", ORDER, \"{dir}/out/receipt.json\")\n\nrow(\"judge_output_replaced\", [[\"file\", \"receipt.json\", \"an earlier receipt\\n\"]], \"{dir}/receipt.json\",\n    '{\"verdict\": \"handoff\"}\\n')\nrow(\"judge_output_link\", [[\"file\", \"target\", \"kept\\n\"], [\"link\", \"receipt.json\", \"{dir}/target\"]],\n    \"{dir}/receipt.json\", '{\"verdict\": \"handoff\"}\\n')\nrow(\"judge_output_absent_directory\", [], \"{dir}/no/r\", '{\"verdict\": \"handoff\"}\\n')\nrow(\"judge_output_parent_step\", [], \"{dir}/no/../receipt.json\", '{\"verdict\": \"handoff\"}\\n')\n\nprint(json.dumps({\"interpreter\": sys.version.split()[0], \"rows\": rows}, indent=1, ensure_ascii=True))\nEOF"
+ },
+ "rows": {
+  "parent_step_absolute_through_link": {
+   "steps": [
+    [
+     "dir",
+     "tree"
+    ],
+    [
+     "dir",
+     "tree/actual"
+    ],
+    [
+     "dir",
+     "tree/actual/reports"
+    ],
+    [
+     "dir",
+     "tree/reports"
+    ],
+    [
+     "dir",
+     "tree/actual/child"
+    ],
+    [
+     "link",
+     "tree/alias",
+     "{dir}/tree/actual/child"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/tree/alias/../reports/report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/tree/alias/../reports/report.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "tree",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/child",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/reports",
+     "dir",
+     null
+    ],
+    [
+     "tree/alias",
+     "link",
+     "{dir}/tree/actual/child"
+    ],
+    [
+     "tree/reports",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_step_relative_through_link": {
+   "steps": [
+    [
+     "dir",
+     "tree"
+    ],
+    [
+     "dir",
+     "tree/actual"
+    ],
+    [
+     "dir",
+     "tree/actual/reports"
+    ],
+    [
+     "dir",
+     "tree/reports"
+    ],
+    [
+     "dir",
+     "tree/actual/child"
+    ],
+    [
+     "link",
+     "tree/alias",
+     "{dir}/tree/actual/child"
+    ]
+   ],
+   "cwd": ".",
+   "argument": "tree/alias/../reports/report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": "--output 'tree/alias/../reports/report.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "tree",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/child",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/reports",
+     "dir",
+     null
+    ],
+    [
+     "tree/alias",
+     "link",
+     "{dir}/tree/actual/child"
+    ],
+    [
+     "tree/reports",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_step_absolute": {
+   "steps": [
+    [
+     "dir",
+     "tree"
+    ],
+    [
+     "dir",
+     "tree/actual"
+    ],
+    [
+     "dir",
+     "tree/actual/reports"
+    ],
+    [
+     "dir",
+     "tree/reports"
+    ],
+    [
+     "dir",
+     "tree/actual/child"
+    ],
+    [
+     "link",
+     "tree/alias",
+     "{dir}/tree/actual/child"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/tree/actual/child/../reports/report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/tree/actual/child/../reports/report.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "tree",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/child",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/reports",
+     "dir",
+     null
+    ],
+    [
+     "tree/alias",
+     "link",
+     "{dir}/tree/actual/child"
+    ],
+    [
+     "tree/reports",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_step_from_the_child": {
+   "steps": [
+    [
+     "dir",
+     "tree"
+    ],
+    [
+     "dir",
+     "tree/actual"
+    ],
+    [
+     "dir",
+     "tree/actual/reports"
+    ],
+    [
+     "dir",
+     "tree/reports"
+    ],
+    [
+     "dir",
+     "tree/actual/child"
+    ],
+    [
+     "link",
+     "tree/alias",
+     "{dir}/tree/actual/child"
+    ]
+   ],
+   "cwd": "tree/actual/child",
+   "argument": "../reports/report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": "--output '../reports/report.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "tree",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/child",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/reports",
+     "dir",
+     null
+    ],
+    [
+     "tree/alias",
+     "link",
+     "{dir}/tree/actual/child"
+    ],
+    [
+     "tree/reports",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_step_control": {
+   "steps": [
+    [
+     "dir",
+     "tree"
+    ],
+    [
+     "dir",
+     "tree/actual"
+    ],
+    [
+     "dir",
+     "tree/actual/reports"
+    ],
+    [
+     "dir",
+     "tree/reports"
+    ],
+    [
+     "dir",
+     "tree/actual/child"
+    ],
+    [
+     "link",
+     "tree/alias",
+     "{dir}/tree/actual/child"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/tree/actual/reports/report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "tree",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/child",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/reports",
+     "dir",
+     null
+    ],
+    [
+     "tree/actual/reports/report.json",
+     "file",
+     "refused\n"
+    ],
+    [
+     "tree/alias",
+     "link",
+     "{dir}/tree/actual/child"
+    ],
+    [
+     "tree/reports",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_step_no_utf_8": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/\udcff/../r.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/out/\\udcff/../r.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_link": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ],
+    [
+     "link",
+     "lnk",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/lnk/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/lnk/report.json' lies in '{dir}/lnk', a symbolic link",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "lnk",
+     "link",
+     "out"
+    ],
+    [
+     "out",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "parent_dangling_link": {
+   "steps": [
+    [
+     "link",
+     "lnk",
+     "missing"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/lnk/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/lnk/report.json' lies in '{dir}/lnk', a symbolic link",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "lnk",
+     "link",
+     "missing"
+    ]
+   ]
+  },
+  "parent_link_control": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "link_at_the_directory": {
+   "steps": [
+    [
+     "dir",
+     "outside"
+    ],
+    [
+     "dir",
+     "outside/sub"
+    ],
+    [
+     "link",
+     "link",
+     "{dir}/outside"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/link/report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/link/report.json' lies in '{dir}/link', a symbolic link",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "link",
+     "link",
+     "{dir}/outside"
+    ],
+    [
+     "outside",
+     "dir",
+     null
+    ],
+    [
+     "outside/sub",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "link_at_the_directory_parent_step": {
+   "steps": [
+    [
+     "dir",
+     "outside"
+    ],
+    [
+     "dir",
+     "outside/sub"
+    ],
+    [
+     "link",
+     "link",
+     "{dir}/outside"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/link/sub/../report.json",
+   "text": "refused\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/link/sub/../report.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "link",
+     "link",
+     "{dir}/outside"
+    ],
+    [
+     "outside",
+     "dir",
+     null
+    ],
+    [
+     "outside/sub",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "link_above_the_directory": {
+   "steps": [
+    [
+     "dir",
+     "outside"
+    ],
+    [
+     "dir",
+     "outside/sub"
+    ],
+    [
+     "link",
+     "link",
+     "{dir}/outside"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/link/sub/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "link",
+     "link",
+     "{dir}/outside"
+    ],
+    [
+     "outside",
+     "dir",
+     null
+    ],
+    [
+     "outside/sub",
+     "dir",
+     null
+    ],
+    [
+     "outside/sub/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "entry_link_to_a_file": {
+   "steps": [
+    [
+     "file",
+     "kept",
+     "kept\n"
+    ],
+    [
+     "link",
+     "receipt.json",
+     "kept"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/receipt.json' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "kept",
+     "file",
+     "kept\n"
+    ],
+    [
+     "receipt.json",
+     "link",
+     "kept"
+    ]
+   ]
+  },
+  "entry_dangling_link": {
+   "steps": [
+    [
+     "link",
+     "receipt.json",
+     "missing"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/receipt.json' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "receipt.json",
+     "link",
+     "missing"
+    ]
+   ]
+  },
+  "entry_directory": {
+   "steps": [
+    [
+     "dir",
+     "receipt.json"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/receipt.json' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "receipt.json",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "entry_fifo": {
+   "steps": [
+    [
+     "fifo",
+     "receipt.json"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/receipt.json' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "receipt.json",
+     "fifo",
+     null
+    ]
+   ]
+  },
+  "entry_root": {
+   "steps": [],
+   "cwd": null,
+   "argument": "/",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '/' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": []
+  },
+  "entry_empty": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": "out",
+   "argument": "",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "entry_link_with_a_trailing_slash": {
+   "steps": [
+    [
+     "file",
+     "kept",
+     "kept\n"
+    ],
+    [
+     "link",
+     "lnk",
+     "kept"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/lnk/",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/lnk/' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "kept",
+     "file",
+     "kept\n"
+    ],
+    [
+     "lnk",
+     "link",
+     "kept"
+    ]
+   ]
+  },
+  "entry_regular_control": {
+   "steps": [
+    [
+     "file",
+     "kept",
+     "kept\n"
+    ],
+    [
+     "file",
+     "receipt.json",
+     "earlier\n"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "kept",
+     "file",
+     "kept\n"
+    ],
+    [
+     "receipt.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "created_under_022": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "replaced_under_022": {
+   "steps": [
+    [
+     "file",
+     "report.json",
+     "earlier\n",
+     416
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "bare_name_under_022": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": "out",
+   "argument": "report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "created_under_002": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/report.json",
+   "text": "written\n",
+   "mask": 2,
+   "sentence": null,
+   "raised": null,
+   "mode": 436,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "replaced_under_002": {
+   "steps": [
+    [
+     "file",
+     "report.json",
+     "earlier\n",
+     416
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/report.json",
+   "text": "written\n",
+   "mask": 2,
+   "sentence": null,
+   "raised": null,
+   "mode": 436,
+   "after": [
+    [
+     "report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "bare_name_under_002": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": "out",
+   "argument": "report.json",
+   "text": "written\n",
+   "mask": 2,
+   "sentence": null,
+   "raised": null,
+   "mode": 436,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "parent_absent": {
+   "steps": [],
+   "cwd": null,
+   "argument": "{dir}/no/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": [
+    "FileNotFoundError",
+    "ENOENT",
+    "No such file or directory"
+   ],
+   "mode": null,
+   "after": []
+  },
+  "parent_a_file": {
+   "steps": [
+    [
+     "file",
+     "no",
+     "file\n"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/no/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": [
+    "NotADirectoryError",
+    "ENOTDIR",
+    "Not a directory"
+   ],
+   "mode": null,
+   "after": [
+    [
+     "no",
+     "file",
+     "file\n"
+    ]
+   ]
+  },
+  "sibling_left_by_an_earlier_run": {
+   "steps": [
+    [
+     "file",
+     ".report.json.abcdefgh",
+     "partial"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     ".report.json.abcdefgh",
+     "file",
+     "partial"
+    ],
+    [
+     "report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "empty_text": {
+   "steps": [],
+   "cwd": null,
+   "argument": "{dir}/report.json",
+   "text": "",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "report.json",
+     "file",
+     ""
+    ]
+   ]
+  },
+  "doubled_slash": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out//report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "dot_step": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/./report.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/report.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "no_utf_8": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/r\udcff.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/r\udcff.json",
+     "file",
+     "written\n"
+    ]
+   ]
+  },
+  "order_first_of_three": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ],
+    [
+     "dir",
+     "out/receipt.json"
+    ],
+    [
+     "link",
+     "lnk",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/lnk/x/../receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/lnk/x/../receipt.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "lnk",
+     "link",
+     "out"
+    ],
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/receipt.json",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "order_second_beside_the_third": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ],
+    [
+     "dir",
+     "out/receipt.json"
+    ],
+    [
+     "link",
+     "lnk",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/lnk/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/lnk/receipt.json' lies in '{dir}/lnk', a symbolic link",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "lnk",
+     "link",
+     "out"
+    ],
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/receipt.json",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "order_third_alone": {
+   "steps": [
+    [
+     "dir",
+     "out"
+    ],
+    [
+     "dir",
+     "out/receipt.json"
+    ],
+    [
+     "link",
+     "lnk",
+     "out"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/out/receipt.json",
+   "text": "written\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/out/receipt.json' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "lnk",
+     "link",
+     "out"
+    ],
+    [
+     "out",
+     "dir",
+     null
+    ],
+    [
+     "out/receipt.json",
+     "dir",
+     null
+    ]
+   ]
+  },
+  "judge_output_replaced": {
+   "steps": [
+    [
+     "file",
+     "receipt.json",
+     "an earlier receipt\n"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "{\"verdict\": \"handoff\"}\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": null,
+   "mode": 420,
+   "after": [
+    [
+     "receipt.json",
+     "file",
+     "{\"verdict\": \"handoff\"}\n"
+    ]
+   ]
+  },
+  "judge_output_link": {
+   "steps": [
+    [
+     "file",
+     "target",
+     "kept\n"
+    ],
+    [
+     "link",
+     "receipt.json",
+     "{dir}/target"
+    ]
+   ],
+   "cwd": null,
+   "argument": "{dir}/receipt.json",
+   "text": "{\"verdict\": \"handoff\"}\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/receipt.json' names an existing entry that is not a regular file",
+   "raised": null,
+   "mode": null,
+   "after": [
+    [
+     "receipt.json",
+     "link",
+     "{dir}/target"
+    ],
+    [
+     "target",
+     "file",
+     "kept\n"
+    ]
+   ]
+  },
+  "judge_output_absent_directory": {
+   "steps": [],
+   "cwd": null,
+   "argument": "{dir}/no/r",
+   "text": "{\"verdict\": \"handoff\"}\n",
+   "mask": 18,
+   "sentence": null,
+   "raised": [
+    "FileNotFoundError",
+    "ENOENT",
+    "No such file or directory"
+   ],
+   "mode": null,
+   "after": []
+  },
+  "judge_output_parent_step": {
+   "steps": [],
+   "cwd": null,
+   "argument": "{dir}/no/../receipt.json",
+   "text": "{\"verdict\": \"handoff\"}\n",
+   "mask": 18,
+   "sentence": "--output '{dir}/no/../receipt.json' holds a `..` step; name the path without one",
+   "raised": null,
+   "mode": null,
+   "after": []
+  }
+ }
+}

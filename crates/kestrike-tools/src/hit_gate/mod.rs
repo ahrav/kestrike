@@ -1,8 +1,8 @@
 //! The rules of the hit-latency gate and the inputs they read.
 //!
 //! A rule returns a value or a [`Refusal`], whose [`Kind`] says who words its sentence: the gate's rules
-//! ([`Kind::Refused`]), or the library where those rules word none ([`Kind::Fault`]). The module
-//! communicates outcomes through return values alone.
+//! ([`Kind::Refused`]), or the library where those rules word none ([`Kind::Fault`]). The rules return
+//! their outcomes, and [`write_receipt`] writes the file its path names.
 
 mod admission;
 pub(crate) mod binding;
@@ -24,6 +24,7 @@ pub(crate) mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tree;
+mod write;
 
 pub use admission::{Admitted, Lane, admit};
 pub use binding::{Bound, bound_samples};
@@ -48,3 +49,4 @@ pub use statistics::{
     quantile, routed, wait_us,
 };
 pub use tree::{TREE_DEPTH, TREE_ENTRIES, plain_tree};
+pub use write::write_receipt;
