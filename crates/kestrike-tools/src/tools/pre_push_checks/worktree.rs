@@ -153,6 +153,9 @@ const MAP_LINES: usize = 340;
 /// line feed.
 const MAP_LIMIT: u64 = 340 * 33;
 
+/// `admit` reads the base commit from the argument behind this option.
+const BASE_OPTION: &str = "--base";
+
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
 pub(super) mod tests;
@@ -178,6 +181,7 @@ enum Ended {
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
 /// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
+/// Where `base` is `Some`, `--base` and that commit follow the words of `Check::Admit`.
 ///
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
 /// `top.join(TOOLS_TARGET)` before creating the worktree directory. If `row_lock` succeeds,
@@ -199,6 +203,7 @@ pub(super) fn run_checks(
     top: &Path,
     tip: &Text,
     checks: &[Check],
+    base: Option<&Text>,
 ) -> Result<Vec<String>, Exit> {
     let refused = |error: Unusable| match cancel::check() {
         Ok(()) => error.exit(),
@@ -207,7 +212,7 @@ pub(super) fn run_checks(
     let linux = cfg!(target_os = "linux");
     if !checks.iter().any(|check| placed(*check, linux)) {
         let tree = make_tree(None).map_err(refused)?;
-        return checks_at(environ, top, &tree, tip, checks, None);
+        return checks_at(environ, top, &tree, tip, checks, base, None);
     }
     let parent = own(top).map_err(refused)?;
     let target = top.join(TOOLS_TARGET);
@@ -219,7 +224,7 @@ pub(super) fn run_checks(
     };
     let ran = make_tree(Some(&parent))
         .map_err(refused)
-        .and_then(|tree| checks_at(environ, top, &tree, tip, checks, Some(&mut unit)));
+        .and_then(|tree| checks_at(environ, top, &tree, tip, checks, base, Some(&mut unit)));
     let Unit {
         target, mut groups, ..
     } = unit;
@@ -273,9 +278,10 @@ fn checks_at(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
+    base: Option<&Text>,
     unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Exit> {
-    let ran = checks_in(environ, top, tree, tip, checks, unit);
+    let ran = checks_in(environ, top, tree, tip, checks, base, unit);
     let removed = remove(environ, tree);
     let cleared = match fs::remove_dir_all(tree) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -319,6 +325,7 @@ fn checks_in(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
+    base: Option<&Text>,
     mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
@@ -328,7 +335,14 @@ fn checks_in(
         cancel::check().map_err(Ended::Cancelled)?;
         let row = check.row();
         let argv = row.argv;
-        let command = argv.join(" ");
+        let based: Vec<OsString> = match base {
+            Some(base) if *check == Check::Admit => vec![BASE_OPTION.into(), argument(base)],
+            _ => Vec::new(),
+        };
+        let mut command = argv.join(" ");
+        for word in &based {
+            command = format!("{command} {}", word.to_string_lossy());
+        }
         let said = say(&format!("pre-push: {}: {command}", short(tip)));
         cancel::check().map_err(Ended::Cancelled)?;
         said.map_err(Ended::Stream)?;
@@ -349,7 +363,11 @@ fn checks_in(
         if row.image {
             started.arg(tree);
         }
-        started.args(args).current_dir(tree).process_group(0);
+        started
+            .args(args)
+            .args(&based)
+            .current_dir(tree)
+            .process_group(0);
         let unit = if row.tools_target {
             unit.as_deref_mut()
         } else {

@@ -109,8 +109,7 @@ impl Drop for Tree {
 
 impl Tree {
     pub fn new(judge: &str) -> Self {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(parent).expect("the scratch root is made");
+        let parent = crate::scratch_support::scratch_root();
         let top = make_temp_dir("chaos-receipt-replay-", parent).expect("the scratch is made");
         let (root, tmp, bin) = (top.join("tree"), top.join("tmp"), top.join("bin"));
         for dir in [&root, &tmp, &bin] {

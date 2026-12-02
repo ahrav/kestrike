@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::binding::object;
@@ -14,12 +14,14 @@ use super::{
     declared_cells, judge, obligation_ids, parse, read_document, read_file, render, revisions,
     schedule, write_receipt,
 };
-use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
+use crate::args::{
+    Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any, integer, integer_check,
+};
 use crate::hardware_lane::judge_profile;
 use crate::json::{self, Integer, Object, Value};
 use crate::judges;
 use crate::python;
-use crate::stream::emit;
+use crate::stream::Unbuffered;
 use crate::text::{Text, text};
 
 const TOOL: &str = "hit-gate";
@@ -85,7 +87,7 @@ const SCHEDULE: [Opt; 8] = [
         names: &["--permille"],
         kind: Kind::Value {
             required: false,
-            check: share_check,
+            check: integer_check,
         },
     },
 ];
@@ -124,32 +126,17 @@ fn usage(help: &str) -> &str {
 }
 
 /// `run` parses `args`, the arguments behind the program's name, and runs the command with the process's
-/// standard output and standard error, each written through [`emit`]. A path an argument names is opened
-/// as given; the manifest and the catalog that no argument names stand under `top`. `judge` writes its
-/// receipt to the file an `--output` names that is neither empty nor exactly `--`, and `run` returns the
-/// command's exit.
+/// standard output and standard error. `run` opens argument-supplied paths as given; the manifest and
+/// the catalog that no argument names stand under `top`. `judge` writes its receipt to the file an
+/// `--output` names that is neither empty nor exactly `--`, and `run` returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
         top,
         args,
-        &mut Standard(stdout.as_fd()),
-        &mut Standard(stderr.as_fd()),
+        &mut Unbuffered(stdout.as_fd()),
+        &mut Unbuffered(stderr.as_fd()),
     )
-}
-
-struct Standard<'fd>(BorrowedFd<'fd>);
-
-impl Write for Standard<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        emit(self.0, text).map(|()| bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// `command` parses `args` and, for `Parsed::Run`, hands the command's word and values to
@@ -233,7 +220,7 @@ fn scheduled(
     let (workload, phase) = (given("--workload"), given("--phase"));
     let share = match values.get("--permille") {
         Some(spelled) => {
-            share(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?
+            integer(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?
         }
         None => Integer::from(0_u64),
     };
@@ -343,20 +330,6 @@ fn count(key: &str, value: &Value) -> Result<u32, Refusal> {
             u32::MAX.to_string()
         ))
     })
-}
-
-/// `share` reads `text` as Python 3.9's `int` reads a text under its default limit of 4,300 digits,
-/// leading zeros counted, each non-ASCII decimal digit as its ASCII digit.
-fn share(text: &Text) -> Result<Integer, String> {
-    let digits = text.to_str().map_or_else(
-        || text.clone(),
-        |spelled| Text::from(python::ascii_digits(spelled)),
-    );
-    python::int(&Value::String(digits)).map_err(|_| format!("invalid int value: {}", text.repr()))
-}
-
-fn share_check(text: &Text) -> Result<(), String> {
-    share(text).map(drop)
 }
 
 /// `judged` reads and parses the campaign, judges it with [`lane`] and the hit gate's build-time digest,
