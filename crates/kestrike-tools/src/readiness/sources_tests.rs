@@ -6,13 +6,14 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Seek;
 use std::path::{Path, PathBuf};
 
 use super::{
     Decoding, Sections, Seen, Steps, action_with, anchored, anchored_source, bound_sources,
     check_action, check_sections, read_limited, sections_with, source_text,
 };
-use crate::environ::remove;
+use crate::environ::{Environ, remove, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Integer, Object, Value};
@@ -22,7 +23,7 @@ use crate::paths::tests::Scratch;
 use crate::readiness::README;
 use crate::readiness::documents_support;
 use crate::readiness::documents_support::text as text_value;
-use crate::text::Text;
+use crate::text::{Text, is_line_break};
 
 const RECORDED: &str = include_str!("sources_recorded.json");
 
@@ -71,8 +72,9 @@ pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleSta
         log.to_str().expect("a scratch path is UTF-8"),
     );
     assert!(
-        !format!("{shown}{logged}")
-            .contains(|c: char| matches!(c, '"' | '\\' | '\'') || c.is_control()),
+        !format!("{shown}{logged}").contains(|c: char| {
+            matches!(c, '"' | '\\' | '\'') || c.is_control() || is_line_break(u32::from(c))
+        }),
         "the stand-ins' paths need no escape"
     );
     script(
@@ -95,20 +97,20 @@ pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleSta
     }
 }
 
-/// `sourced` removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from the `Sources` environment,
-/// because the frame refuses to start Python where the host sets either of them.
-fn sourced(root: &Path, tools: &ModuleStandIns, python: OsString) -> Sources {
-    let mut environ = tracked_tree::environ();
+/// `cleaned` builds the `Sources` of `root` under `environ` with the stand-ins' Cargo and Python, and
+/// removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from `environ`, because the frame refuses to
+/// start Python where either is set.
+fn cleaned(root: &Path, tools: &ModuleStandIns, mut environ: Environ) -> Sources {
     for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
         remove(&mut environ, name);
     }
     Sources::new(root.to_path_buf(), root.to_path_buf(), environ)
         .with_cargo(tools.cargo.clone())
-        .with_python(python)
+        .with_python(tools.python.clone())
 }
 
-fn built(root: &Path, tools: &ModuleStandIns) -> Sources {
-    sourced(root, tools, tools.python.clone())
+pub(crate) fn built(root: &Path, tools: &ModuleStandIns) -> Sources {
+    cleaned(root, tools, tracked_tree::environ())
 }
 
 struct Row {
@@ -147,6 +149,154 @@ fn count(value: &Value) -> usize {
     }
 }
 
+const SEAM_KEYS: [&str; 4] = ["limit", "reads", "source", "looks"];
+
+/// `admitted_seam` panics if `seam` holds a key outside [`SEAM_KEYS`], if it holds `reads` without
+/// `source`, or if `used` is other than `anchored_source`, `check_action` or `check_sections`.
+fn admitted_seam(used: &str, seam: &Object) {
+    assert!(
+        ["anchored_source", "check_action", "check_sections"].contains(&used),
+        "a seam on a row of {used}"
+    );
+    for (key, _) in seam.iter() {
+        assert!(
+            SEAM_KEYS.iter().any(|name| key == name),
+            "the seam key {key:?}"
+        );
+    }
+    assert!(
+        seam.get("reads").is_none() || seam.get("source").is_some(),
+        "a seam's reads name their source"
+    );
+}
+
+const FRAME_REASON: &str = "a path to no file reads stale with the reason it does not resolve";
+const ESCAPED_RUST: &str = "a Rust source below a folder spelled by escapes of its bytes";
+const UNDECODED: &str = " does not decode as its language reads it";
+
+/// `anchor_paths` collects the first element of each array in `args["anchors"]` whose first element
+/// is text.
+fn anchor_paths(args: &Object) -> Vec<&str> {
+    let Some(Value::Array(anchors)) = args.get("anchors") else {
+        return Vec::new();
+    };
+    anchors
+        .iter()
+        .filter_map(|anchor| match anchor {
+            Value::Array(pair) => documents_support::text_of(pair.first()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// When `owner` and `kind` of `args` are text, `source_heads` returns the prefix `malformed runbook
+/// index: <owner> is STALE: its <kind> source <path>` for each path of [`anchor_paths`]. Otherwise it
+/// returns an empty vector.
+fn source_heads(args: &Object) -> Vec<String> {
+    let held = |key| documents_support::text_of(args.get(key));
+    let (Some(owner), Some(kind)) = (held("owner"), held("kind")) else {
+        return Vec::new();
+    };
+    anchor_paths(args)
+        .into_iter()
+        .map(|path| format!("malformed runbook index: {owner} is STALE: its {kind} source {path}"))
+        .collect()
+}
+
+/// `declares` matches `sentence` against `<head> declares the encoding <name>, which this check does
+/// not decode`. `<name>` must contain one or more ASCII letters, digits, hyphens, underscores or
+/// periods.
+fn declares(sentence: &str, head: &str) -> bool {
+    sentence
+        .strip_prefix(head)
+        .and_then(|rest| rest.strip_prefix(" declares the encoding "))
+        .and_then(|rest| rest.strip_suffix(", which this check does not decode"))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter))
+        })
+}
+
+/// `stated` returns true for these pairs of an override `differs` and a recorded `result`, each
+/// an object of one member, where `name`, `used` and `args` are the row's:
+///
+/// - under `source_text`, a `codec` text beside a recorded boolean `value` or a raised
+///   `UnicodeError`;
+/// - under the row [`FRAME_REASON`] of `anchored_source`, two refusals equal up to their first `does
+///   not resolve: `, where the recorded reason is `[Errno 2] <reason>: '<root>/<path>'`, `<reason>`
+///   being the override's reason and `<path>` a path of [`anchor_paths`];
+/// - under `anchored_source` in another row, a refusal that [`declares`] matches with a head of
+///   [`source_heads`], beside a recorded `value`, a raised `UnicodeError`, or the refusal of that
+///   head followed by [`UNDECODED`];
+/// - under the row [`ESCAPED_RUST`] of `anchored_source`, a `value` beside a recorded refusal.
+fn stated(name: &str, used: &str, args: &Object, differs: &Value, result: &Value) -> bool {
+    let one = |outcome: &Value| {
+        let Value::Object(outcome) = outcome else {
+            return None;
+        };
+        let mut members = outcome.iter();
+        match (members.next(), members.next()) {
+            (Some((key, value)), None) => Some((key.to_string(), value.clone())),
+            _ => None,
+        }
+    };
+    let (Some((key, value)), Some((recorded, was))) = (one(differs), one(result)) else {
+        return false;
+    };
+    let sentence = |value: &Value| match value {
+        Value::String(sentence) => Some(sentence.to_string()),
+        _ => None,
+    };
+    let raised = recorded == "raised" && sentence(&was).as_deref() == Some("UnicodeError");
+    match (key.as_str(), recorded.as_str()) {
+        ("codec", _) => {
+            used == "source_text"
+                && sentence(&value).is_some()
+                && (raised || (recorded == "value" && matches!(was, Value::Bool(_))))
+        }
+        ("refused", _) if name == FRAME_REASON => {
+            let parted = |value: &Value| {
+                sentence(value).and_then(|sentence| {
+                    sentence
+                        .split_once("does not resolve: ")
+                        .map(|(head, reason)| (head.to_owned(), reason.to_owned()))
+                })
+            };
+            let (Some((head, reason)), Some((was_head, was_reason))) =
+                (parted(&value), parted(&was))
+            else {
+                return false;
+            };
+            used == "anchored_source"
+                && recorded == "refused"
+                && head == was_head
+                && anchor_paths(args)
+                    .into_iter()
+                    .any(|path| was_reason == format!("[Errno 2] {reason}: '<root>/{path}'"))
+        }
+        ("refused", _) => {
+            used == "anchored_source"
+                && sentence(&value).is_some_and(|sentence| {
+                    source_heads(args).into_iter().any(|head| {
+                        declares(&sentence, &head)
+                            && match recorded.as_str() {
+                                "value" => true,
+                                "raised" => raised,
+                                "refused" => {
+                                    was == Value::String(format!("{head}{UNDECODED}").into())
+                                }
+                                _ => false,
+                            }
+                    })
+                })
+        }
+        ("value", "refused") => name == ESCAPED_RUST && used == "anchored_source",
+        _ => false,
+    }
+}
+
 fn rows() -> Vec<Row> {
     let Some(Value::Array(rows)) = VALUES.get("rows") else {
         panic!("the values file holds an array rows");
@@ -159,13 +309,18 @@ fn rows() -> Vec<Row> {
                 assert!(KEYS.iter().any(|name| key == name), "the key {key:?}");
             }
             let name = word(row.get("name"), "a row's name");
+            let used = word(row.get("use"), name);
+            let seam = row.get("seam").map(|seam| object(Some(seam), name));
+            if let Some(seam) = seam {
+                admitted_seam(used, seam);
+            }
             Row {
                 name,
-                used: word(row.get("use"), name),
+                used,
                 case: row.get("case").map(|case| word(Some(case), name)),
                 tree: word(row.get("tree"), name),
                 files: row.get("files").map(|files| object(Some(files), name)),
-                seam: row.get("seam").map(|seam| object(Some(seam), name)),
+                seam,
                 args: object(row.get("args"), name),
                 pair: row.get("pair").map(|pair| word(Some(pair), name)),
                 result: row
@@ -190,10 +345,33 @@ fn bytes_of(value: &Value) -> Vec<u8> {
         .collect()
 }
 
+/// `rooted` substitutes `root` for `<root>` in the string values of `value`. When `text.to_str()`
+/// succeeds, `rooted` rewrites the first `PosixPath('<root><below>')` as `PosixPath(<repr>)`, where
+/// `<repr>` is [`Text::repr`] of `root` followed by `<below>` as it stands.
 fn rooted(value: &Value, root: &Path) -> Value {
+    fn text_in(text: &Text, root: &Text) -> Text {
+        let plain = |text: &Text| text.replace(&Text::from("<root>"), root);
+        let parts = text.to_str().and_then(|text| {
+            let (head, rest) = text.split_once("PosixPath('<root>")?;
+            let (below, tail) = rest.split_once("')")?;
+            Some((head, below, tail))
+        });
+        let Some((head, below, tail)) = parts else {
+            return plain(text);
+        };
+        let mut path = root.clone();
+        path.push_str(below);
+        crate::text::text!(
+            plain(&Text::from(head)),
+            "PosixPath(",
+            path.repr(),
+            ")",
+            plain(&Text::from(tail))
+        )
+    }
     fn rooted_in(value: &Value, root: &Text) -> Value {
         match value {
-            Value::String(text) => Value::String(text.replace(&Text::from("<root>"), root)),
+            Value::String(text) => Value::String(text_in(text, root)),
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| rooted_in(item, root)).collect())
             }
@@ -364,6 +542,16 @@ impl Seam {
         }
     }
 
+    fn lend<R>(&self, call: impl FnOnce(&Steps<'_>) -> R) -> R {
+        let read = |file, at: &Path, what: &Text, limit| self.read(file, at, what, limit);
+        let locate = |root: &Path, path: &Text| self.locate(root, path);
+        call(&Steps {
+            limit: self.limit,
+            read: &read,
+            locate: &locate,
+        })
+    }
+
     fn read(&self, file: fs::File, at: &Path, what: &Text, limit: u64) -> Result<Vec<u8>, Refusal> {
         let data = read_limited(file, at, what, limit)?;
         if let (Some(other), Some(first)) = (self.looks, self.first.borrow().as_deref())
@@ -405,20 +593,11 @@ impl Seam {
 /// steps.
 fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Refusal>, usize) {
     let seam = Seam::new(row.seam, root);
-    let (read, locate) = (
-        |file, at: &Path, what: &Text, limit| seam.read(file, at, what, limit),
-        |root: &Path, path: &Text| seam.locate(root, path),
-    );
-    let steps = &Steps {
-        limit: seam.limit,
-        read: &read,
-        locate: &locate,
-    };
     let Value::Object(args) = rooted(&Value::Object(row.args.clone()), root) else {
         unreachable!("a rooted object is an object");
     };
     let mut seen = Seen::default();
-    let result = match row.used {
+    let result = seam.lend(|steps| match row.used {
         "anchored_source" => {
             let owner = Text::from(word(Some(member(row.args, "owner")), row.name));
             let kind = word(Some(member(row.args, "kind")), row.name);
@@ -486,7 +665,7 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
             )
         }
         other => panic!("no tree row uses {other}"),
-    };
+    });
     (result, seam.reads.get())
 }
 
@@ -617,11 +796,8 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     fs::create_dir(&other).expect("the other stand-in's directory is made");
     let other_log = other.join("starts.log");
     python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere = sourced(
-        &planted.root,
-        &planted.tools,
-        other.join("python").into_os_string(),
-    );
+    let mut elsewhere =
+        built(&planted.root, &planted.tools).with_python(other.join("python").into_os_string());
     let (path, symbol) = &python_anchor;
     anchored_source(
         &owner,
@@ -639,8 +815,17 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
-    assert_eq!(rows.len(), 224);
-    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
+    assert_eq!(rows.len(), 244);
+    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 28);
+    for row in &rows {
+        if let Some(differs) = row.differs {
+            assert!(
+                stated(row.name, row.used, row.args, differs, row.result),
+                "{}",
+                row.name
+            );
+        }
+    }
     checked(&rows.iter().collect::<Vec<_>>());
 }
 
@@ -689,7 +874,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 135);
+    assert_eq!(paired, 146);
 }
 
 const SITES: [(&str, &str); 16] = [
@@ -823,8 +1008,9 @@ fn an_action_source_over_the_input_limit_is_refused_before_its_read() {
     );
 }
 
-/// The public `anchored_source` reads a source of exactly `INPUT_LIMIT` bytes and refuses one of
-/// `INPUT_LIMIT + 1` bytes. Each call uses a fresh `Seen` to test the default limit independently.
+/// The public `anchored_source`, `check_action` and `check_sections` read a source of exactly
+/// `INPUT_LIMIT` bytes and refuse one of `INPUT_LIMIT + 1` bytes. Each call uses a fresh `Seen` to
+/// test the default limit independently.
 #[test]
 fn the_public_anchor_holds_a_source_to_the_input_limit() {
     let planted = base_planted();
@@ -836,30 +1022,68 @@ fn the_public_anchor_holds_a_source_to_the_input_limit() {
     let limit = usize::try_from(super::INPUT_LIMIT).expect("the limit fits a usize");
     let owner = Text::from("runbook demo");
     let file = planted.root.join("crates/x/src/store.rs");
+    let action = object_of(&[
+        ("path", path.clone()),
+        ("symbol", symbol.clone()),
+        ("sha256", Value::Null),
+    ]);
+    let listed = Value::Array(vec![Value::Object(object_of(&[
+        ("anchor", text_value("")),
+        (
+            "sources",
+            Value::Array(vec![Value::Object(object_of(&[
+                ("path", path.clone()),
+                ("symbol", symbol.clone()),
+            ]))]),
+        ),
+    ]))]);
+    let readme = "See `crates/x/src/store.rs`.\n";
+    let section = format!("{README} section ''");
     for size in [limit, limit + 1] {
         let mut data = head.to_vec();
         data.resize(size, b'\n');
         fs::write(&file, &data).expect("the source is written");
-        let got = anchored_source(
+        let sources = || built(&planted.root, &planted.tools);
+        let anchor = anchored_source(
             &owner,
             "action",
             &path,
             &symbol,
             &mut Seen::default(),
-            &mut built(&planted.root, &planted.tools),
+            &mut sources(),
         );
+        let checked = check_action(
+            &Text::from("demo"),
+            &action,
+            false,
+            &mut Seen::default(),
+            &mut sources(),
+        );
+        let found = check_sections(&listed, Some(readme), &mut Seen::default(), &mut sources());
         if size == limit {
-            assert_eq!(got.expect("a source at the limit is read").len(), limit);
-        } else {
-            let refusal = got.expect_err("a source over the limit is refused");
-            assert_eq!(refusal.kind(), Kind::Refused);
-            assert!(
-                refusal
-                    .sentence()
-                    .to_string()
-                    .ends_with(&format!("exceeds {limit} bytes")),
-                "{refusal:?}"
+            assert_eq!(anchor.expect("a source at the limit is read").len(), limit);
+            assert_eq!(checked.expect("the action reads the source"), None);
+            let found = found.expect("the section reads the source");
+            assert_eq!(
+                found[&Text::from("crates/x/src/store.rs")].0,
+                Text::from(crate::python::hexdigest(&data).as_str())
             );
+        } else {
+            for (got, what) in [
+                (anchor.map(|_| ()), "runbook demo action source"),
+                (checked.map(|_| ()), "runbook demo action source"),
+                (found.map(|_| ()), &format!("{section} source source")),
+            ] {
+                let refusal = got.expect_err("a source over the limit is refused");
+                assert_eq!(refusal.kind(), Kind::Refused);
+                assert_eq!(
+                    refusal.sentence().to_string(),
+                    format!(
+                        "{what} PosixPath({}) exceeds {limit} bytes",
+                        Text::from_os(file.as_os_str()).repr()
+                    )
+                );
+            }
         }
     }
 }
@@ -939,33 +1163,26 @@ fn an_anchor_held_twice_is_read_once_and_resolved_once() {
     let planted = planted(row);
     let mut sources = built(&planted.root, &planted.tools);
     let seam = Seam::new(row.seam, &planted.root);
-    let (read, locate) = (
-        |file, at: &Path, what: &Text, limit| seam.read(file, at, what, limit),
-        |root: &Path, path: &Text| seam.locate(root, path),
-    );
-    let steps = Steps {
-        limit: seam.limit,
-        read: &read,
-        locate: &locate,
-    };
     let (owner, path, symbol) = (
         Text::from("runbook demo"),
         text_value("scripts/tool.py"),
         text_value("def check"),
     );
-    for _ in 0..2 {
-        let mut seen = Seen::default();
-        anchored(
-            &owner,
-            "action",
-            &path,
-            &symbol,
-            &mut seen,
-            &mut sources,
-            &steps,
-        )
-        .expect("the anchor resolves");
-    }
+    seam.lend(|steps| {
+        for _ in 0..2 {
+            let mut seen = Seen::default();
+            anchored(
+                &owner,
+                "action",
+                &path,
+                &symbol,
+                &mut seen,
+                &mut sources,
+                steps,
+            )
+            .expect("the anchor resolves");
+        }
+    });
     assert_eq!(seam.reads.get(), 2);
     assert_eq!(starts(&planted.tools.log), ["python", "python"]);
 }
@@ -1189,4 +1406,287 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
             .to_string()
             .starts_with("malformed runbook index")
     );
+}
+
+fn object_of(members: &[(&str, Value)]) -> Object {
+    let mut object = Object::new();
+    for (key, value) in members {
+        object.insert(*key, value.clone());
+    }
+    object
+}
+
+#[test]
+fn a_seam_outside_its_form_fails_the_case() {
+    let source = text_value("scripts/tool.py");
+    let counted = object_of(&[("reads", Value::Array(Vec::new())), ("source", source)]);
+    admitted_seam("anchored_source", &counted);
+    admitted_seam("check_sections", &object_of(&[("limit", number(1))]));
+    for (used, seam) in [
+        ("anchored_source", object_of(&[("limti", number(1))])),
+        (
+            "check_action",
+            object_of(&[("reads", Value::Array(Vec::new()))]),
+        ),
+        ("bound_sources", counted.clone()),
+        ("source_text", object_of(&[("limit", number(1))])),
+    ] {
+        let failed = std::panic::catch_unwind(|| admitted_seam(used, &seam));
+        assert!(failed.is_err(), "{used} {seam:?}");
+    }
+}
+
+/// Each rejected case has an accepted case whose guard inputs match except for one.
+#[test]
+fn a_difference_outside_the_stated_ones_fails_the_guard() {
+    let outcome = |key: &str, value: Value| Value::Object(object_of(&[(key, value)]));
+    let refused = |sentence: String| outcome("refused", text_value(&sentence));
+    let args = object_of(&[
+        ("owner", text_value("runbook demo")),
+        ("kind", text_value("action")),
+        (
+            "anchors",
+            Value::Array(vec![Value::Array(vec![
+                text_value("scripts/x.py"),
+                text_value("def check"),
+            ])]),
+        ),
+    ]);
+    let head = "malformed runbook index: runbook demo is STALE: its action";
+    let digests = outcome("value", Value::Array(Vec::new()));
+    let decodes = outcome("value", Value::Bool(true));
+    let error = outcome("raised", text_value("UnicodeError"));
+    let other_error = outcome("raised", text_value("ValueError"));
+    let codec = outcome("codec", text_value("latin-1"));
+    let words = "declares the encoding latin-1, which this check does not decode";
+    let encoding = refused(format!("{head} source scripts/x.py {words}"));
+    let elsewhere = refused(format!("{head} source scripts/y.py {words}"));
+    let longer = refused(format!("{head} source scripts/x.py {words} here"));
+    let undecoded = refused(format!("{head} source scripts/x.py{UNDECODED}"));
+    let anchor = format!(
+        "{head} anchor scripts/x.py 'def check' does not resolve as production code: path \
+         scripts/x.py does not resolve: "
+    );
+    let system = "No such file or directory";
+    let missing = refused(format!("{anchor}[Errno 2] {system}: '<root>/scripts/x.py'"));
+    let unnumbered = refused(format!("{anchor}{system}: '<root>/scripts/x.py'"));
+    let reason = refused(format!("{anchor}{system}"));
+    let changed = refused(format!("{anchor}Permission denied"));
+    let other = refused(format!("{}{system}", anchor.replace("demo", "other")));
+    for (name, used, differs, recorded, held) in [
+        ("a row", "source_text", &codec, &decodes, true),
+        ("a row", "source_text", &codec, &error, true),
+        ("a row", "source_text", &codec, &other_error, false),
+        ("a row", "source_text", &codec, &digests, false),
+        ("a row", "source_text", &codec, &undecoded, false),
+        ("a row", "anchored_source", &codec, &decodes, false),
+        ("a row", "anchored_source", &encoding, &digests, true),
+        ("a row", "anchored_source", &encoding, &undecoded, true),
+        ("a row", "anchored_source", &encoding, &error, true),
+        ("a row", "anchored_source", &encoding, &other_error, false),
+        ("a row", "anchored_source", &encoding, &missing, false),
+        ("a row", "anchored_source", &elsewhere, &digests, false),
+        ("a row", "anchored_source", &elsewhere, &undecoded, false),
+        ("a row", "anchored_source", &longer, &digests, false),
+        ("a row", "check_sections", &encoding, &digests, false),
+        (FRAME_REASON, "anchored_source", &reason, &missing, true),
+        (FRAME_REASON, "anchored_source", &changed, &missing, false),
+        (FRAME_REASON, "anchored_source", &other, &missing, false),
+        (FRAME_REASON, "anchored_source", &reason, &unnumbered, false),
+        (FRAME_REASON, "anchored_source", &reason, &digests, false),
+        (FRAME_REASON, "check_action", &reason, &missing, false),
+        (FRAME_REASON, "anchored_source", &digests, &missing, false),
+        (ESCAPED_RUST, "anchored_source", &digests, &missing, true),
+        (ESCAPED_RUST, "anchored_source", &digests, &digests, false),
+        ("a row", "anchored_source", &digests, &missing, false),
+    ] {
+        assert_eq!(
+            stated(name, used, &args, differs, recorded),
+            held,
+            "{name} {used} {differs:?} {recorded:?}"
+        );
+    }
+}
+
+/// The read step renames another file over the opened leaf before it reads the descriptor it was
+/// given, so the anchor holds the opened file's bytes while the path names the other file's.
+#[test]
+fn the_anchor_holds_the_bytes_of_the_file_the_walk_opened() {
+    let planted = base_planted();
+    let (path, symbol) = (
+        text_value("crates/x/src/store.rs"),
+        text_value("pub fn text"),
+    );
+    let file = planted.root.join("crates/x/src/store.rs");
+    let original = fs::read(&file).expect("the source reads");
+    let mut later = original.clone();
+    later.extend_from_slice(b"// A later line.\n");
+    let replacement = planted.scratch.0.join("replacement.rs");
+    fs::write(&replacement, &later).expect("the replacement is written");
+    let swapped = |opened: fs::File, at: &Path, what: &Text, limit| {
+        fs::rename(&replacement, at).expect("the replacement takes the leaf's name");
+        read_limited(opened, at, what, limit)
+    };
+    let steps = Steps {
+        limit: super::INPUT_LIMIT,
+        read: &swapped,
+        locate: &repository_path,
+    };
+    let data = anchored(
+        &Text::from("runbook demo"),
+        "action",
+        &path,
+        &symbol,
+        &mut Seen::default(),
+        &mut built(&planted.root, &planted.tools),
+        &steps,
+    )
+    .expect("the anchor resolves in the opened file's bytes");
+    assert_eq!(&*data, original.as_slice());
+    assert_eq!(fs::read(&file).expect("the path reads"), later);
+}
+
+#[test]
+fn one_seen_holds_a_source_across_actions_and_sections() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a list that anchors each cited source under its section",
+    );
+    let planted = planted(row);
+    let readme = readme_of(row.args.get("readme")).expect("the case's README is a text");
+    let sections = member(row.args, "sections");
+    let path = "crates/kestrike/src/storage/store/dynamo.rs";
+    let file = planted.root.join(path);
+    let first = fs::read(&file).expect("the source reads");
+    let digest = crate::python::hexdigest(&first);
+    let action = object_of(&[
+        ("path", text_value(path)),
+        ("symbol", text_value("pub fn text")),
+        ("sha256", text_value(&digest)),
+    ]);
+    let name = Text::from("demo");
+    let mut sources = built(&planted.root, &planted.tools);
+    let mut seen = Seen::default();
+    let clean = check_action(&name, &action, true, &mut seen, &mut sources);
+    assert_eq!(clean.expect("the action is checked"), None);
+    let mut later = first.clone();
+    later.extend_from_slice(b"// A later line.\n");
+    fs::write(&file, &later).expect("the source changes");
+    let held = check_action(&name, &action, true, &mut seen, &mut sources);
+    assert_eq!(held.expect("the action is checked again"), None);
+    let found = check_sections(sections, Some(readme), &mut seen, &mut sources)
+        .expect("the sections are checked");
+    assert_eq!(found[&Text::from(path)].0, Text::from(digest.as_str()));
+    let stale = check_action(&name, &action, true, &mut Seen::default(), &mut sources);
+    assert_eq!(
+        stale.expect("a fresh check reads the changed source"),
+        Some(Text::from(format!(
+            "runbook demo is STALE: its action source {path} changed after its sha256 was recorded"
+        )))
+    );
+    let fresh = check_sections(sections, Some(readme), &mut Seen::default(), &mut sources)
+        .expect("the sections are checked afresh");
+    assert_eq!(
+        fresh[&Text::from(path)].0,
+        Text::from(crate::python::hexdigest(&later).as_str())
+    );
+}
+
+/// The duplicate `twin` shares `opened`'s offset, so `twin.stream_position()` reports how many bytes
+/// `read_limited` read from the descriptor. The read step receives each file the walk opens for an
+/// anchor, so `handed` counts those files.
+#[test]
+fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
+    let planted = base_planted();
+    let (path, symbol) = (
+        text_value("crates/x/src/store.rs"),
+        text_value("pub fn text"),
+    );
+    let owner = Text::from("runbook demo");
+    let file = planted.root.join("crates/x/src/store.rs");
+    let size = fs::metadata(&file).expect("the source has a status").len();
+    let handed = Cell::new(0_usize);
+    let offset = Cell::new(None);
+    let observed = |opened: fs::File, at: &Path, what: &Text, limit| {
+        handed.set(handed.get() + 1);
+        let mut twin = opened.try_clone().expect("the descriptor is duplicated");
+        let got = read_limited(opened, at, what, limit);
+        offset.set(Some(twin.stream_position().expect("the offset reads")));
+        got
+    };
+    let check = |limit, locate: super::Locate<'_>| {
+        handed.set(0);
+        offset.set(None);
+        anchored(
+            &owner,
+            "action",
+            &path,
+            &symbol,
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+            &Steps {
+                limit,
+                read: &observed,
+                locate,
+            },
+        )
+        .map(|_| ())
+        .map_err(|refusal| refusal.sentence().to_string())
+    };
+    for (limit, read) in [(size, true), (size - 1, false)] {
+        let got = check(limit, &repository_path);
+        let refused = format!(
+            "runbook demo action source PosixPath({}) exceeds {limit} bytes",
+            Text::from_os(file.as_os_str()).repr()
+        );
+        assert_eq!(got, if read { Ok(()) } else { Err(refused) });
+        assert_eq!(offset.get(), Some(if read { size } else { 0 }));
+    }
+    let missed =
+        |_: &Path, named: &Text| Err(crate::text::text!("path ", named, " does not resolve"));
+    for (locate, opened) in [(&missed as super::Locate<'_>, 0), (&repository_path, 1)] {
+        let got = check(super::INPUT_LIMIT, locate);
+        assert_eq!(got.is_ok(), opened == 1, "{got:?}");
+        assert_eq!(handed.get(), opened);
+    }
+}
+
+/// The control arm keeps the launcher variable that [`cleaned`] removes, so the frame faults before
+/// the Python stand-in starts.
+#[test]
+fn the_cleaned_sources_start_python_under_a_set_launcher_variable() {
+    let planted = base_planted();
+    let (path, symbol) = (text_value("scripts/tool.py"), text_value("def check"));
+    let owner = Text::from("runbook demo");
+    let log = &planted.tools.log;
+    for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
+        let mut environ = tracked_tree::environ();
+        set(&mut environ, name, OsString::from("/usr/bin/false"));
+        let before = starts(log).len();
+        let mut kept = Sources::new(planted.root.clone(), planted.root.clone(), environ.clone())
+            .with_cargo(planted.tools.cargo.clone())
+            .with_python(planted.tools.python.clone());
+        let refusal = anchored_source(
+            &owner,
+            "action",
+            &path,
+            &symbol,
+            &mut Seen::default(),
+            &mut kept,
+        )
+        .expect_err("the frame refuses a set launcher variable");
+        assert_eq!(refusal.kind(), Kind::Fault, "{refusal:?}");
+        assert_eq!(starts(log).len(), before, "{name}");
+        anchored_source(
+            &owner,
+            "action",
+            &path,
+            &symbol,
+            &mut Seen::default(),
+            &mut cleaned(&planted.root, &planted.tools, environ),
+        )
+        .expect("the cleaned sources resolve the anchor");
+        assert_eq!(starts(log)[before..], ["python"], "{name}");
+    }
 }
