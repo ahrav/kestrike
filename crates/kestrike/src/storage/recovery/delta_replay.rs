@@ -28,6 +28,7 @@ use crate::net::ownership::Shard;
 use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
+use super::super::portable::recovery::malformed;
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, admits};
 use super::capture::CaptureEntry;
@@ -117,7 +118,10 @@ fn ranged(
         let fits = entry.slot() < limits.slot_count
             && extents.iter().all(inside)
             && last_fits(&pricer, last, entry.tail);
-        fits.then_some(()).ok_or(LoadCause::Limit)
+        let pair = (entry.deadline_ns, entry.lifetime_ms);
+        let unrestorable = pair != (0, 0) && malformed(pair);
+        let class = [LoadCause::Limit, LoadCause::Saved][usize::from(unrestorable)];
+        fits.then_some(()).ok_or(class)
     })
 }
 
