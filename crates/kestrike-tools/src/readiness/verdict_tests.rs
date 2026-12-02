@@ -75,11 +75,15 @@ fn outcome(row: &Value) -> Object {
 }
 
 /// With `library` absent, `agrees` returns `Ok(())` when the values have identical JSON text or
-/// both sides report faults. With `library` present, `agrees` requires a script value and a library
-/// fault: the row records a value that the library's return type cannot carry.
+/// both sides report faults. With `library` present, `agrees` requires `library` to be the text
+/// `fault`, a script value and a library fault.
 fn agrees(row: &Value) -> Result<(), String> {
     let (found, expected) = (outcome(row), expected(row));
-    let differs = members(row).get("library").is_some();
+    let differs = match members(row).get("library") {
+        None => false,
+        Some(Value::String(marker)) if *marker == "fault" => true,
+        Some(other) => return Err(format!("{}: library is {other:?}", name(row))),
+    };
     let agreed = match (expected.get("value"), expected.get("fault")) {
         (Some(_), None) if differs => found.get("fault").is_some(),
         (Some(value), None) => found.get("value").map(json::text) == Some(json::text(value)),
@@ -258,13 +262,13 @@ fn the_rows_hold_each_function_s_recorded_count() {
         *counts.entry(function(row)).or_insert(0) += 1;
     }
     let recorded = [
-        ("class_cells", 147),
+        ("class_cells", 161),
         ("date_of", 9),
         ("day_number", 71),
-        ("lift_contradictions", 119),
-        ("register", 134),
-        ("valid_until", 144),
-        ("verdict", 113),
+        ("lift_contradictions", 121),
+        ("register", 140),
+        ("valid_until", 164),
+        ("verdict", 120),
     ];
     assert_eq!(counts.into_iter().collect::<Vec<_>>(), recorded);
     assert_eq!(judgments().len(), 78);
@@ -435,34 +439,37 @@ fn each_reason_of_verdict_fires_alone_beside_its_control() {
 
 #[test]
 fn each_sentence_of_lift_contradictions_fires_alone_beside_its_control() {
-    for (label, gate) in [
+    for (label, gate, sentence) in [
         (
             "the gamedays gate lifted over an unresolved game-day item",
             "gamedays",
+            "gate gamedays is lifted while its items ['census-full-staging'] are unresolved",
         ),
         (
             "the monitors gate lifted over an unresolved observability item",
             "monitors",
+            "gate monitors is lifted while its items ['alarm-basis'] are unresolved",
         ),
         (
             "the runbooks gate lifted over operator-procedures unresolved",
             "runbooks",
+            "gate runbooks is lifted while its items ['operator-procedures'] are unresolved",
         ),
         (
             "the real-path gate lifted over an unresolved hit-gate item",
             "real-path",
+            "gate real-path is lifted while its items ['hit-latency'] are unresolved",
         ),
         (
             "the acceptance gate lifted with no acceptance evidence",
             "acceptance",
+            "gate acceptance is lifted while no acceptance receipt bound to the revision is accepted",
         ),
     ] {
         let found = row_named(&format!("lift_contradictions: {label}"));
-        let gates: Vec<Text> = members(&value(found))
-            .iter()
-            .map(|(gate, _)| gate.clone())
-            .collect();
-        assert_eq!(gates, [Text::from(gate)], "{label}");
+        let mut expected = Object::new();
+        expected.insert(gate, Value::String(Text::from(sentence)));
+        assert_eq!(value(found), Value::Object(expected), "{label}");
         assert!(members(&value(control_of(found))).is_empty(), "{label}");
     }
 }
@@ -527,11 +534,25 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             text("FAILED"),
         ),
         (
-            "no acceptance evidence",
-            "host-loss",
+            "a row delegated to acceptance with no acceptance evidence",
+            "census-full",
             "acceptance_verdict",
             "reason",
             text("no acceptance inputs"),
+        ),
+        (
+            "a lone acceptance kind with no acceptance evidence",
+            "host-loss",
+            "model",
+            "grade",
+            text("MISSING"),
+        ),
+        (
+            "a citation's item marked unjudged beside a citation that grades nothing",
+            "census-full",
+            "staging",
+            "ungraded",
+            None,
         ),
         (
             "an acceptance class failing",
@@ -548,7 +569,7 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             text("UNVERIFIED"),
         ),
         (
-            "a delegated class whose acceptance class reads unrun alone",
+            "an acceptance class unrun",
             "host-loss",
             "acceptance_verdict",
             "grade",
@@ -566,22 +587,91 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             assert_eq!(held, expected, "{label}");
         }
         assert_ne!(held, control, "{label}");
-        if label != "no acceptance evidence" {
-            let (mut cells, mut others) = (value(found), value(control_of(found)));
-            for cells in [&mut cells, &mut others] {
-                let Value::Object(cells) = cells else {
-                    panic!("{label}: the cells are an object");
-                };
-                let Some(Value::Object(row)) = cells.get_mut(class) else {
-                    panic!("{label}: the cells hold {class}");
-                };
-                row.remove(kind);
-            }
-            assert_eq!(
-                cells, others,
-                "{label}: one cell differs from the control's"
-            );
+        let (mut cells, mut others) = (value(found), value(control_of(found)));
+        for cells in [&mut cells, &mut others] {
+            let Value::Object(cells) = cells else {
+                panic!("{label}: the cells are an object");
+            };
+            let Some(Value::Object(row)) = cells.get_mut(class) else {
+                panic!("{label}: the cells hold {class}");
+            };
+            row.remove(kind);
         }
+        assert_eq!(
+            cells, others,
+            "{label}: one cell differs from the control's"
+        );
+    }
+}
+
+#[test]
+fn a_cell_holds_ungraded_ahead_of_unjudged() {
+    let label = "a citation's item marked unjudged beside a citation that grades nothing";
+    let cells = value(row_named(&format!("class_cells: {label}")));
+    let cell = members(&cells)
+        .get("census-full")
+        .and_then(|row| members(row).get("staging"))
+        .expect("the cells hold the staging cell of census-full");
+    assert_eq!(
+        json::text(cell),
+        r#"{"grade":"MISSING","citations":["gameday:GD-9","gameday:GD-99"],"ungraded":["gameday:GD-99"],"unjudged":["census-full-staging"]}"#
+    );
+}
+
+#[test]
+fn the_rows_marked_library_are_the_stated_differences() {
+    let marked: Vec<String> = rows()
+        .iter()
+        .filter(|row| members(row).get("library").is_some())
+        .map(|row| name(row).to_string())
+        .collect();
+    let stated = [
+        "valid_until: a sole accepted expiry of a number",
+        "valid_until: accepted expiries of two numbers",
+        "class_cells: an acceptance column of a number over a list of columns",
+        "valid_until: a sole accepted expiry of a list",
+        "valid_until: a sole accepted expiry of an object",
+        "valid_until: a sole accepted expiry of true",
+        "valid_until: accepted expiries of two lists",
+    ];
+    assert_eq!(marked, stated);
+    let mut unmarked = Value::Object(members(row_named(stated[0])).clone());
+    for other in [Value::Null, Value::String(Text::from("value"))] {
+        let Value::Object(row) = &mut unmarked else {
+            panic!("a row is an object");
+        };
+        row.insert("library", other);
+        assert!(agrees(&unmarked).is_err());
+    }
+}
+
+fn fault_of(named: &str) -> Text {
+    let found = outcome(row_named(named));
+    string(found.get("fault").expect("the row gives a fault")).clone()
+}
+
+#[test]
+fn a_fault_names_the_holder_that_lacks_the_member() {
+    let faults = [
+        (
+            "class_cells: the fault of a record without classes",
+            "the record holds no member 'classes'",
+        ),
+        (
+            "class_cells: the fault of an acceptance record without classes",
+            "the acceptance record holds no member 'classes'",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt without classes",
+            "the acceptance receipt holds no member 'classes'",
+        ),
+        (
+            "lift_contradictions: the fault of an item of a number",
+            "an item is no object, so its member 'source' is unread",
+        ),
+    ];
+    for (named, sentence) in faults {
+        assert_eq!(fault_of(named), Text::from(sentence), "{named}");
     }
 }
 
@@ -698,24 +788,49 @@ fn the_rows_file_refuses_another_inputs_file_or_context() {
     assert!(admitted(ROWS, &other_inputs, CONTEXT).is_err());
     let other_context = format!("{CONTEXT} ");
     assert!(admitted(ROWS, INPUTS, &other_context).is_err());
-    for (member, other) in [
-        ("\"commit\": \"4", "\"commit\": \"5"),
-        ("\"script\": \"a", "\"script\": \"b"),
-        ("\"test\": \"7", "\"test\": \"8"),
-        ("\"inputs_commit\": \"4", "\"inputs_commit\": \"5"),
-        ("\"context_commit\": \"f", "\"context_commit\": \"e"),
-        ("\"python\": \"3.9.25\"", "\"python\": \"\""),
+    let digest = |text: &str| crate::python::hexdigest(text.as_bytes());
+    let rebound = ROWS.replacen(&digest(CONTEXT), &digest(&other_context), 1);
+    assert_ne!(rebound, ROWS);
+    let refused = admitted(&rebound, INPUTS, &other_context).expect_err("the inputs' context");
+    assert!(
+        refused.contains("the inputs file's rows are refused"),
+        "{refused}"
+    );
+    for (key, member, other) in [
+        ("commit", "\"commit\": \"4", "\"commit\": \"5"),
+        ("script", "\"script\": \"a", "\"script\": \"b"),
+        ("test", "\"test\": \"7", "\"test\": \"8"),
+        ("inputs", "\"inputs\": \"i", "\"inputs\": \"j"),
+        ("context", "\"context\": \"c", "\"context\": \"d"),
         (
+            "inputs_commit",
+            "\"inputs_commit\": \"4",
+            "\"inputs_commit\": \"5",
+        ),
+        (
+            "context_commit",
+            "\"context_commit\": \"f",
+            "\"context_commit\": \"e",
+        ),
+        ("python", "\"python\": \"3.9.25\"", "\"python\": \"\""),
+        ("python", "\"python\": \"3.9.25\"", "\"python\": \"3.9.24\""),
+        (
+            "command",
             "\"command\": \"python3",
             "\"command\": 5, \"was\": \"python3",
         ),
         (
+            "program",
             "\"program\": \"import",
             "\"program\": \"\", \"was\": \"import",
         ),
     ] {
         let rows = ROWS.replacen(member, other, 1);
         assert_ne!(rows, ROWS, "{member}");
-        assert!(admitted(&rows, INPUTS, CONTEXT).is_err(), "{member}");
+        let refused = admitted(&rows, INPUTS, CONTEXT).expect_err(member);
+        assert!(
+            refused.ends_with(key) || refused.contains(&format!(" {key}:")),
+            "{refused}"
+        );
     }
 }
