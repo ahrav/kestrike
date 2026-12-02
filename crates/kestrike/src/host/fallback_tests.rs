@@ -176,24 +176,30 @@ fn negative_control_each_planted_decision_fails_the_table_on_its_row() {
 #[test]
 fn the_identity_stands_on_a_shared_record_and_under_a_committed_label_the_roots_carry() {
     let id = FormatId([7; 16]);
-    let shared = crate::storage::store_tests::record();
-    let labeled = |state| ShardRecord {
-        reach: Reach::Instance,
-        label: Some(Label { state, id }),
-        ..shared
-    };
-    let unlabeled = ShardRecord {
-        reach: Reach::Attached,
-        label: None,
-        ..shared
-    };
-    assert!(identity(&shared, None));
-    assert!(identity(&labeled(LabelState::Committed), Some(id)));
-    assert!(!identity(&labeled(LabelState::Committed), None));
     let other = Some(FormatId([8; 16]));
-    assert!(!identity(&labeled(LabelState::Committed), other));
-    assert!(!identity(&labeled(LabelState::Pending), Some(id)));
-    assert!(!identity(&unlabeled, Some(id)));
+    let shared = crate::storage::store_tests::record();
+    assert!(identity(&shared, None));
+    for reach in [Reach::Instance, Reach::Attached] {
+        let labeled = |state| ShardRecord {
+            reach,
+            label: Some(Label { state, id }),
+            ..shared
+        };
+        let unlabeled = ShardRecord {
+            reach,
+            label: None,
+            ..shared
+        };
+        let committed = labeled(LabelState::Committed);
+        assert!(identity(&committed, Some(id)), "{reach:?}");
+        assert!(!identity(&committed, None), "{reach:?}");
+        assert!(!identity(&committed, other), "{reach:?}");
+        assert!(
+            !identity(&labeled(LabelState::Pending), Some(id)),
+            "{reach:?}"
+        );
+        assert!(!identity(&unlabeled, Some(id)), "{reach:?}");
+    }
 }
 
 type Volume = fn() -> (Shared, Media);
