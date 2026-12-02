@@ -766,7 +766,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Before writing a RESET or returning `Unformatted`, a sealed cold bootstrap probes slot B candidates for a whole root. The scan advances on `Invalid`. A verified root triggers the refusal from `beside`; a root that decodes under this layout triggers `FormatMismatch`.
+    /// Before writing a RESET or returning `Unformatted`, a sealed cold bootstrap probes slot B candidates for a whole root. The scan advances on `Invalid`. A verified root triggers the refusal from `beside`; a root that decodes under this layout triggers `FormatMismatch`; an unread candidate triggers `SlotUnreadable` at slot B.
     fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block } = std::mem::replace(&mut self.metadata.phase, Phase::Ended)
         else {

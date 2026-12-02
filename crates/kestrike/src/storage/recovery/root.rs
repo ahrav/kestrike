@@ -170,7 +170,7 @@ pub(crate) struct Wide {
 }
 
 impl Wide {
-    /// The read of the longer layouts' slot B candidate that starts at area block `block`: a root there records the unit `block * layout.unit`, the byte its layout puts slot B at.
+    /// A longer layout places slot B at a byte offset equal to its unit, so a slot B root at area block `block` must record `block * area.layout().unit` as its unit. A byte offset above `u32::MAX` matches no recorded unit, and the candidate's first block then reads `Invalid`.
     pub(crate) fn candidate(area: &Area, block: u64) -> Self {
         Self {
             fold: None,

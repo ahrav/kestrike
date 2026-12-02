@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
-| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
-| Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable`. |
+| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
+| Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable`. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
 | Decision authority | `{oncall}` |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_owner}` |
-| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` on a host report, which no row reads (an observation with no alarm). |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` on a host report, which no row reads (an observation with no alarm). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -86,7 +86,7 @@ with that alarm record.
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 
-No row reads this label, `foreign-format` or `slot-unreadable`. `load-refused` reads `entries.load_refusal`, which
+No row reads this label, `foreign-format`, `format-mismatch` or `slot-unreadable`. `load-refused` reads `entries.load_refusal`, which
 an owner's entry carries only beside `entries.metadata` `unloadable` (`Owner::report_entry_at` in `net/owner.rs`).
 An entry that reads
 `unsupported` refused its volume's root blocks: a root's version differs from this build's and its crc does not
@@ -116,6 +116,15 @@ reads it as invalid. Its bring-up parks with a retirement request while its serv
 bring-up whose authority withdrew with no flip request, or closed, holds with no request, and the tenure that next
 attaches the volume raises it. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
 apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md).
+
+An entry that reads `entries.metadata` `format-mismatch` holds a volume a cold attach refused for its recorded
+layout: a root slot records another block length or prefix than the attach derived, or the two slots hold roots of
+two format IDs; on a sealed area the label also reads for a root of this version under a longer unit, in slot A
+or at a longer layout's slot B position, whose crc matched. A warm attach's root gate does not refuse on it and
+goes on to its load. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
+counts in `shard-blocked` while the entry reads `entries.phase` held. Open RB-blocker at step 1 for the shard the
+same way: its step 3 sends the entry to step M1, which says what the label shows on each area and ends at an
+escalation.
 
 An entry that reads `entries.metadata` `slot-unreadable` holds a volume whose root slot could not be read: the
 slot's probe read failed, which shows nothing about what the slot holds. A cold attach ends so at the first slot
