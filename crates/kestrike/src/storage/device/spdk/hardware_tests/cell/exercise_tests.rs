@@ -2089,6 +2089,102 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
 }
 
 #[test]
+fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused() {
+    let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
+    let unknown = Some("the checkpoint's deadline is unknown");
+    for (seen, later, limit_s, what) in [
+        (Some(0), Some(end - 1), 60, None),
+        (Some(7), Some(end + 6), 60, None),
+        (
+            Some(0),
+            Some(end),
+            60,
+            Some("the checkpoint's deadline passed"),
+        ),
+        (
+            Some(0),
+            None,
+            60,
+            Some("the clock is unreadable at the checkpoint"),
+        ),
+        (None, Some(0), 60, unknown),
+        (Some(u64::MAX - end + 1), Some(0), 60, unknown),
+        (Some(u64::MAX - end), Some(u64::MAX - 1), 60, None),
+        (Some(0), Some(0), u64::MAX, unknown),
+    ] {
+        let (scratch, arena) = (Scratch::new(), arena());
+        let mut rig = rig(&arena);
+        let (dir, shape) = (scratch.path(), shape());
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let mut readings = 0u32;
+        let clock = move || {
+            readings += 1;
+            if readings == 1 { seen } else { later }
+        };
+        let served = super::exercise::serve(
+            &mut rig,
+            dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            || true,
+            (clock, || true, limit_s),
+        );
+        let cut = served.as_ref().err().map(|cut| cut.what.as_str());
+        assert_eq!(cut, what, "{seen:?} then {later:?} under {limit_s} s");
+        let checkpointed = state::read(dir, state::OWNER).unwrap().is_some();
+        assert_eq!(checkpointed, what.is_none(), "{seen:?} then {later:?}");
+    }
+}
+
+#[test]
+fn a_drain_whose_last_turn_ends_past_its_deadline_is_held_to_the_checkpoint_s_deadline() {
+    let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
+    let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
+    for (late, what) in [
+        (end - 1, None),
+        (end, Some("the checkpoint's deadline passed")),
+    ] {
+        let (scratch, arena) = (Scratch::new(), arena());
+        let mut rig = rig(&arena);
+        let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let (asked, socket) = (Rc::new(Cell::new(false)), dir.join(super::channel::SOCKET));
+        let stopping = Rc::clone(&asked);
+        let mut client = one_fill(dir, key);
+        let mut readings = 0u32;
+        let clock = move || {
+            readings += u32::from(stopping.get());
+            Some(match (readings, socket.exists()) {
+                (0 | 1, _) => 0,
+                (_, true) => quarter - 1,
+                (_, false) => late,
+            })
+        };
+        let requested = move || {
+            let stop = client();
+            asked.set(stop);
+            stop
+        };
+        let served = super::exercise::serve(
+            &mut rig,
+            dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            requested,
+            (clock, || true, 60),
+        );
+        let cut = served.as_ref().err().map(|cut| cut.what.as_str());
+        assert_eq!(cut, what, "the checkpoint at {late}");
+        let checkpointed = state::read(dir, state::OWNER).unwrap().is_some();
+        assert_eq!(checkpointed, what.is_none(), "the checkpoint at {late}");
+    }
+}
+
+#[test]
 fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_its_stop() {
     let (scratch, arena) = (Scratch::new(), arena());
     let mut rig = rig(&arena);

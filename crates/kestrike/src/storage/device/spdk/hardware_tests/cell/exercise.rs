@@ -434,9 +434,10 @@ fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
 /// The drain budget is one quarter of the command limit.
 pub(crate) const DRAIN_US_PER_LIMIT_S: u64 = 250_000;
 
-/// When `requested()` returns true, `serve` stops accepting requests and drains operations already in flight within
-/// the drain budget measured by `clock`. A drain that ends with nothing in flight makes the clean stop; every other
-/// exit cuts the tenure behind `stop`'s outcome.
+/// The checkpoint budget spans three eighths of the command limit and starts at the same clock reading as the drain budget.
+pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
+
+/// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. An empty drain enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline.
 pub(crate) fn serve<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -458,7 +459,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(cut.behind(stop(rig, tenure)));
         }
     };
-    let drained = match Local::new(rig, &mut tenure, seed, &shape.classes) {
+    let (drained, checkpoint) = match Local::new(rig, &mut tenure, seed, &shape.classes) {
         None => {
             drop(server);
             return Err(Cut::new("reader").behind(stop(rig, tenure)));
@@ -485,11 +486,13 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
-            let window = limit_s.checked_mul(DRAIN_US_PER_LIMIT_S);
-            let deadline = window
-                .zip(clock())
-                .and_then(|(window, now)| now.checked_add(window));
-            loop {
+            let seen = clock();
+            let end = |us_per_limit_s: u64| {
+                let window = limit_s.checked_mul(us_per_limit_s);
+                (window.zip(seen)).and_then(|(window, seen)| seen.checked_add(window))
+            };
+            let deadline = end(DRAIN_US_PER_LIMIT_S);
+            let drained = loop {
                 if ops.in_flight() == 0 {
                     break true;
                 }
@@ -500,7 +503,8 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                     break false;
                 }
                 turn(&mut ops, &mut server, &mut clock);
-            }
+            };
+            (drained, end(CHECKPOINT_US_PER_LIMIT_S))
         }
     };
     drop(server);
@@ -508,7 +512,12 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         let cut = Cut::new("an operation stayed in flight");
         return Err(cut.behind(stop(rig, tenure)));
     }
-    clean_stop(rig, tenure, &mut || Ok(()))
+    clean_stop(rig, tenure, &mut || match (checkpoint, clock()) {
+        (None, _) => Err(Cut::new("the checkpoint's deadline is unknown")),
+        (Some(_), None) => Err(Cut::new("the clock is unreadable at the checkpoint")),
+        (Some(deadline), Some(now)) if now < deadline => Ok(()),
+        (Some(_), Some(_)) => Err(Cut::new("the checkpoint's deadline passed")),
+    })
 }
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
     Request {
