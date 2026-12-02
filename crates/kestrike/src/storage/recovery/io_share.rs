@@ -26,8 +26,9 @@
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
-//! A sealed cold bootstrap reads the root area past its two slot probes: the later pieces of a longer root and the
-//! slot B candidates. The share charges each of those reads its 4096 bytes at submission, as it charges a slot read.
+//! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
+//! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
+//! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only

@@ -1,4 +1,4 @@
-//! For above-cap units of 32,768 or [`WIDER_READ`] bytes, a sealed cold attach checks the crc32c over the full recorded length, including padding. If the only root is in slot A and its crc32c verifies, the cold attach refuses with zero writes. After a one-byte change, the cold attach treats the root as torn and checks the remaining candidates.
+//! For above-cap units of 32,768 or [`ADMITTED`] bytes, a sealed cold attach checks the crc32c over the full recorded length, including padding. If the only root is in slot A and its crc32c verifies, the cold attach refuses with zero writes. After a one-byte change, the cold attach treats the root as torn and checks the remaining candidates.
 
 use super::super::device::BlockWrite;
 use super::super::device::sim::{Media, media};
