@@ -510,7 +510,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
-        let entry = &admitted.mapped;
+        let entry = admitted.mapped();
         single_entry(entry, reach)?;
         let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
         if current.nvme.as_ref() != Some(entry) {
@@ -522,7 +522,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let reread = lock
             .prepare_authority(host, metadata)
             .map_err(SpdkAttachError::Authority)?;
-        if reread.mapped != admitted.mapped || reread.record != admitted.record {
+        if !reread.matches(&admitted) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         Self::connect_admitted(
@@ -552,9 +552,16 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
-        let authority = restart_authority(host, lock, record)?;
+        let authority = lock
+            .restart_authority(host, record)
+            .map_err(|_| SpdkAttachError::Mappings)?
+            .map_err(SpdkAttachError::Authority)?;
         if let Some(reach) = reach {
-            single_entry(&authority.mapped, reach)?;
+            single_entry(authority.mapped(), reach)?;
+        }
+        #[cfg(test)]
+        if let Some(step) = BETWEEN_RESTART_READS.take() {
+            step();
         }
         Self::connect_admitted(
             host,
@@ -566,7 +573,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         )
     }
 
-    pub(super) fn connect_admitted(
+    fn connect_admitted(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
@@ -582,7 +589,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             Checked::Mapped(&authority),
             reservation_limits,
         )?;
-        disk.install_authority(authority.record);
+        disk.install_authority(authority.into_record());
         Ok(disk)
     }
 
@@ -620,7 +627,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// `connect_locked` connects the controller that the locked mappings file records under `own`. With
+    /// `connect_locked` connects the controller that the locked mappings file records. With
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
     /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
     /// before taking the device lock or connecting, so the check and the connect use one device entry.
@@ -654,7 +661,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
         if let Checked::Mapped(admitted) = checked
-            && admitted.mapped != *binding
+            && admitted.mapped() != binding
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
@@ -720,13 +727,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
-/// `restart_authority` pairs `record` with the device entry of the locked mappings file when the file is current for
-/// the running instance and boot and `record` names that instance and the entry's volume.
-///
-/// # Errors
-///
-/// `Authority(Instance)` when the host reports no instance or boot, `Mappings` for an unreadable file, and
-/// `Authority(Binding)` for a stale file, a file with no device entry or a record of another instance or volume.
 pub(super) fn single_entry(
     mapped: &NvmeBinding,
     reach: crate::failover::records::Reach,
@@ -743,27 +743,12 @@ pub(super) fn single_entry(
     Ok(())
 }
 
-pub(super) fn restart_authority(
-    host: &Host,
-    lock: &OwnerLock,
-    record: crate::failover::record::LocalRecord,
-) -> Result<AttachAuthority, SpdkAttachError> {
-    let (instance, boot) = host
-        .instance_and_boot()
-        .ok_or(SpdkAttachError::Authority(AdmissionError::Instance))?;
-    let mut mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
-    let binding = record.binding();
-    if mappings.check_current(&instance, &boot).is_err() || binding.instance != instance {
-        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-    }
-    let Some(mapped) = mappings
-        .nvme
-        .take()
-        .filter(|nvme| nvme.volume == binding.volume)
-    else {
-        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-    };
-    Ok(AttachAuthority { record, mapped })
+#[cfg(test)]
+thread_local! {
+    /// `attach_restart` runs the test step once after `restart_authority` reads the mappings and before
+    /// `connect_locked` rereads them.
+    pub(super) static BETWEEN_RESTART_READS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
@@ -811,9 +796,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 
     /// Configures the connected controller and returns the running driver
-    /// holding a lease from `registration`. A refusal detaches the controller
-    /// and frees its address; when the detach fails, the address stays
-    /// marked attached and `registration` keeps a lease that never returns.
+    /// holding a lease from `registration`. On refusal, `configured` attempts
+    /// to detach the controller; a detach that returns zero removes its
+    /// address from the attached set.
+    ///
+    /// `registration` counts the controller from entry to `configured`,
+    /// before `configure` runs. On success the lease moves into the driver,
+    /// and the count ends when the registration accepts the driver's stop
+    /// proof. On refusal, a rollback detach that returns zero removes the
+    /// address and returns the entry's lease, which restores the previous
+    /// count. If the rollback's detach returns a nonzero value, the address
+    /// stays marked attached and the lease stays counted permanently. An
+    /// unwind out of `configure` or out of the rollback's detach leaves the
+    /// lease counted, so the registration refuses to undo while the
+    /// controller may still be attached.
     ///
     /// # Safety
     ///
@@ -838,6 +834,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Option<Pair>,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
+        let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
         // SAFETY: the caller's contract, and `request` stays allocated until the detach below or until `configure`
         // returns with its command completed.
@@ -858,20 +855,24 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 // is the Get Features completion into `request`, which stays allocated through the detach.
                 if unsafe { N::detach(ctrlr.as_ptr()) } == 0 {
                     attached().remove(&expected.address);
+                    if let Err(error) = registration.device_stopped(lease.stopped()) {
+                        unreachable!(
+                            "the entry's lease names the registration it was taken from: {error:?}"
+                        );
+                    }
                     // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
                     drop(unsafe { Box::from_raw(request.as_ptr()) });
                 } else {
-                    // The controller stays attached in the environment's memory with no driver to stop it. Its
-                    // lease is dropped unreturned, so the registration never undoes and the environment, which
-                    // finalizes only once no DPDK memory user is live, never finishes.
-                    let _kept = registration.device_attached();
+                    // The controller may still be attached. Only an accepted stop proof ends the count, and the
+                    // lease drops here, so `registration` keeps the entry's lease counted permanently and refuses
+                    // undo.
+                    drop(lease);
                 }
                 return Err(error);
             }
         };
         // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
-        let lease = registration.device_attached();
         let ready = registration.readiness();
         Ok(Self {
             authority: None,
@@ -1287,7 +1288,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {
-        self.install_authority(authority.record);
+        self.install_authority(authority.into_record());
     }
 
     #[cfg(test)]

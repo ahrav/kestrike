@@ -6,7 +6,7 @@ pub const CATALOG: &str = "verification/readiness/gamedays.json";
 /// The fault-injection profiles, relative to the tree's top.
 pub const PROFILES: &str = "scripts/fis-profiles.json";
 /// The package the judge and its controller run.
-pub(super) const PACKAGE: &str = "GD-2";
+pub(crate) const PACKAGE: &str = "GD-2";
 /// The largest file the judge reads, in bytes.
 pub const FILE_LIMIT: u64 = 64 << 20;
 /// The length of the buffer a read past the page cache fills, a whole number of pages at each page size

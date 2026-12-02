@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
 use super::connect::{ConnectError, Unready, connect_fresh, connect_restart, stop, stop_table};
-use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, restart_authority};
+use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
 use crate::bind::{Mappings, Metadata, NvmeBinding};
@@ -232,11 +232,22 @@ fn bound(bdf: &str) -> Setup {
 }
 
 fn bound_observing(bdf: &str, delete_on_termination: Option<bool>) -> Setup {
+    bound_as(bdf, delete_on_termination, None)
+}
+
+fn bound_as(
+    bdf: &str,
+    delete_on_termination: Option<bool>,
+    identity: Option<(crate::bind::DeviceKind, (u16, u16))>,
+) -> Setup {
     SCRIPT.take();
     let setup = owner_setup_observing(delete_on_termination);
     let mut mappings = setup.lock.mappings().unwrap();
     let nvme = mappings.nvme.as_mut().unwrap();
     (nvme.bdf, nvme.sector_size, nvme.capacity) = (bdf.into(), 512, 1 << 30);
+    if let Some(identity) = identity {
+        (nvme.kind, nvme.pci) = identity;
+    }
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
     script_controller(SERIAL, 9);
@@ -870,6 +881,14 @@ const VOLUME: Rewrite = ("volume with its serial", |nvme| {
     nvme.serial = "vol0fedcba9876543210".into();
 });
 
+const VOLUME_ALONE: Rewrite = ("volume", |nvme| {
+    nvme.volume = "vol-0fedcba9876543210".into();
+});
+
+const INSTANCE_PAIR: Rewrite = ("hdd on 1d0f:cd02", |nvme| {
+    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Hdd, (0x1d0f, 0xcd02));
+});
+
 const FIELDS: [Rewrite; 7] = [
     ("address", |nvme| nvme.bdf = "0000:ab:10.2".into()),
     ("nsid", |nvme| nvme.nsid += 1),
@@ -933,17 +952,22 @@ fn restart_over(
     registration: &mut ArenaRegistration<'_>,
 ) -> Result<(), SpdkAttachError> {
     let record = setup.lock.local().unwrap();
-    let authority = restart_authority(setup.host(), &setup.lock, record).unwrap();
-    other.write(&setup.state.join("mappings")).unwrap();
-    SpdkDisk::<Scripted>::connect_admitted(
+    let path = setup.state.join("mappings");
+    BETWEEN_RESTART_READS.set(Some(Box::new(move || other.write(&path).unwrap())));
+    let refused = SpdkDisk::<Scripted>::attach_restart(
         setup.host(),
         &setup.lock,
         registration,
         CONFIG,
-        authority,
+        record,
         limits(),
     )
-    .map(drop)
+    .map(drop);
+    assert!(
+        BETWEEN_RESTART_READS.with_borrow(Option::is_none),
+        "the restart ran the rewrite between its two reads"
+    );
+    refused
 }
 
 fn rewritten_refuses_binding(
@@ -1020,12 +1044,8 @@ fn rewritten_refuses_binding(
 }
 
 fn instance_bound(bdf: &str) -> Setup {
-    let setup = bound_observing(bdf, None);
-    let mut instance = setup.lock.mappings().unwrap();
-    let nvme = instance.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
-    instance.write(&setup.state.join("mappings")).unwrap();
-    setup
+    let nvme = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    bound_as(bdf, None, Some(nvme))
 }
 
 /// If the mapped volume changes after admission, `connect_fresh` returns `Binding` before taking the device lock or
@@ -1075,7 +1095,7 @@ fn a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_
     in_child(
         "a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect",
         || {
-            for rewrite in FIELDS {
+            for rewrite in [VOLUME_ALONE, INSTANCE_PAIR].into_iter().chain(FIELDS) {
                 for locks in [Locks::Held, Locks::Free] {
                     let setup = instance_bound("0000:ab:10.1");
                     rewritten_refuses_binding(&setup, locks, rewrite, fresh_over);
@@ -1103,6 +1123,65 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
                     let setup = bound("0000:ab:10.3");
                     rewritten_refuses_binding(&setup, locks, rewrite, restart_over);
                 }
+            }
+            for rewrite in [VOLUME_ALONE, INSTANCE_PAIR] {
+                for locks in [Locks::Held, Locks::Free] {
+                    let setup = instance_bound("0000:ab:10.4");
+                    rewritten_refuses_binding(&setup, locks, rewrite, restart_over);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_before_the_connect() {
+    in_child(
+        "a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_before_the_connect",
+        || {
+            type Aged = (&'static str, fn(&mut Mappings));
+            let stale: [Aged; 2] = [
+                ("instance", |mappings| {
+                    mappings.instance = "i-0fedcba9876543210".into();
+                }),
+                ("boot", |mappings| {
+                    mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+                }),
+            ];
+            for (name, age) in stale {
+                let bdf = "0000:ab:10.5";
+                let setup = bound(bdf);
+                let record = setup.lock.local().unwrap();
+                let mut written = setup.lock.mappings().unwrap();
+                let current = written.clone();
+                age(&mut written);
+                assert_ne!(written, current, "{name}");
+                written.write(&setup.state.join("mappings")).unwrap();
+                let _held = held_device_lock(&setup, bdf);
+                let (env, arena) = (
+                    Environment::detached(),
+                    crate::storage::gate_fixture::arena(),
+                );
+                let mut registration = registration_tests::registered(&env, &arena);
+                let refused = SpdkDisk::<Scripted>::attach_restart(
+                    setup.host(),
+                    &setup.lock,
+                    &mut registration,
+                    CONFIG,
+                    record,
+                    limits(),
+                )
+                .map(drop);
+                assert_eq!(
+                    refused,
+                    Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+                    "{name}: the restart's own read refuses a stale mappings file"
+                );
+                assert!(
+                    SCRIPT.with_borrow(|script| script.connected.is_none()),
+                    "{name}: the refusal precedes the native connect"
+                );
+                assert!(!super::disk::attached().contains(bdf), "{name}");
             }
         },
     );

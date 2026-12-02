@@ -17,7 +17,17 @@ requested, enrolled, ended, its key preempted, its pair dropped, detached and ma
 `-reached` companion; each mutant violates its named property at its recipe's last action.
 """
 
+import importlib.util
 import re
+from pathlib import Path
+
+# The standbys cases' `items` splits this model's text too: both models lay their module-level items out alike.
+_spec = importlib.util.spec_from_file_location("standbys_checks", Path(__file__).resolve().parent / "standbys_check.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load standbys_check.py")
+standbys_checks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(standbys_checks)
+items = standbys_checks.items
 
 CONSTANTS = {"BOUND": "9"}
 INVARIANTS = ("OneActiveVolumePerShard", "NoEpochReuse", "NoBumpAfterFlip", "OneFlipPerGeneration",
@@ -2042,8 +2052,6 @@ def cases(Case):
     yield from handoff_cases(Case)
 
 
-# A module-level line of the model opens an item with one of these keywords, after two spaces of indentation.
-ITEM = re.compile(r"  (pure val|pure def|action|def|val|type|var|const) (\w+)")
 # The items a case's instance drops when nothing the case checks names them. Constants, types and variables stay.
 PRUNABLE = ("action", "def", "val", "pure def")
 WORD = re.compile(r"[A-Za-z_]\w*")
@@ -2059,40 +2067,6 @@ def entries(case):
     if not case.recipe and not case.step:
         names.add("step")
     return names
-
-
-def items(text, case_name):
-    """The model's text as its lines before the module's first item, its module-level items in order, each a
-    `(kind, name, lines)` triple that starts at its first doc-comment line and ends before the next item, and the
-    line that closes the module. Inside the module each nonblank line is a doc comment or an item's opening line at
-    two spaces of indentation, or, after an item's opening line, a line of that item's body: one indented past two
-    spaces or one that starts with `  }`, which closes the body, so no body line follows it. Any other nonblank line
-    raises ValueError, as does a doc comment that no item follows."""
-    lines = text.split("\n")
-    last = max(at for at, line in enumerate(lines) if line == "}")
-    first = next(at for at, line in enumerate(lines) if line.startswith("module ")) + 1
-    found, block, opened, closed = [], [], None, False
-    for line in lines[first:last]:
-        level = line.startswith("  ") and not line.startswith("   ")
-        doc = level and line.startswith("  ///")
-        opening = ITEM.match(line) if level and not doc else None
-        body = line.startswith(("   ", "  }"))
-        if level and not doc and not opening and not body:
-            raise ValueError(f"{case_name}: the model holds a module-level line that opens no item: {line!r}")
-        if line.strip() and not doc and not opening and not (opened and body and not closed):
-            raise ValueError(f"{case_name}: the model holds a line outside every item's body: {line!r}")
-        if (doc or opening) and opened:
-            found.append((*opened, block))
-            block, opened = [], None
-        block.append(line)
-        if opening:
-            opened, closed = (opening[1], opening[2]), False
-        elif line.startswith("  }"):
-            closed = True
-    if not opened:
-        raise ValueError(f"{case_name}: the model ends in a doc comment that no item follows")
-    found.append((*opened, block))
-    return lines[:first], found, lines[last:]
 
 
 def code(block):

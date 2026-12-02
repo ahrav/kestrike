@@ -1156,40 +1156,46 @@ fn unwound_restart(bomb: Option<Dropped>) {
 
 /// The fresh arm's own unwind boundary: a fresh path whose clock unwinds after it submitted Register, with the
 /// Register outstanding, ends `Rerun(Unwound)` after its acknowledged bump with no refusal, and returns the fencer's
-/// table, which still owns the Register, for the proven stop.
+/// table, which still owns the Register, for the proven stop. The same holds when dropping the unwind's payload
+/// panics.
 #[test]
 fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
-    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-    let registry = shared_table(Vec::new());
-    registry.borrow_mut().budget = Some(0);
-    let (disk, control) = fresh_driver(&registry);
-    let arena = arena_with(16, 9);
-    let clock = UnwindsAfterSubmit::over(&registry, None);
-    let log = fresh_tests::Log::default();
-    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
-    let (recovery, _) = traced_recovery(
-        Role::Fresh,
-        &store,
-        fencer,
-        (
-            &mut fresh_tests::records(&log),
-            &[],
-            &mut Refusals::default(),
-        ),
-    );
-    let (exit, device, next) = ended_with_class(recovery);
-    assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
-    assert_eq!(next, None, "an unwound sequence made no refusal");
-    assert_eq!(commands(&registry), ["register"]);
-    let Release::Outstanding(table) = device else {
-        panic!("the pending Register keeps its table");
-    };
-    drop(stop(table, &control));
-    assert_eq!(
-        fresh_tests::shard_now(&store).attempts,
-        1,
-        "the bump committed"
-    );
+    for bomb in [None, Some(Dropped::default())] {
+        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        registry.borrow_mut().budget = Some(0);
+        let (disk, control) = fresh_driver(&registry);
+        let arena = arena_with(16, 9);
+        let clock = UnwindsAfterSubmit::over(&registry, bomb.clone());
+        let log = fresh_tests::Log::default();
+        let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
+        let (recovery, _) = traced_recovery(
+            Role::Fresh,
+            &store,
+            fencer,
+            (
+                &mut fresh_tests::records(&log),
+                &[],
+                &mut Refusals::default(),
+            ),
+        );
+        let (exit, device, next) = ended_with_class(recovery);
+        assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+        assert_eq!(next, None, "an unwound sequence made no refusal");
+        assert_eq!(commands(&registry), ["register"]);
+        let Release::Outstanding(table) = device else {
+            panic!("the pending Register keeps its table");
+        };
+        drop(stop(table, &control));
+        assert_eq!(
+            fresh_tests::shard_now(&store).attempts,
+            1,
+            "the bump committed"
+        );
+        if let Some(dropped) = bomb {
+            assert_eq!(*dropped.lock().unwrap(), ["bomb"]);
+        }
+    }
 }
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a

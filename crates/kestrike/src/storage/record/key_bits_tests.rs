@@ -1,8 +1,8 @@
 //! A reader accepts a record for an index entry only when the header's key equals the entry's key in all 32
 //! bytes. One valid record is encoded, and then one bit of its key is changed at a time, every bit of every key
 //! byte, in three ways: in the header, resealed with its header crc alone; in the record, encoded again under
-//! the changed key; and in the identity handed to `admits`. The reader of the original identity refuses each as
-//! [`HeaderMismatch::Key`].
+//! the changed key; and in the identity handed to `admits`. The reader of the original identity refuses the
+//! first two as [`HeaderMismatch::Key`], and `admits` returns `false` for the third.
 
 use super::super::layout::IO_UNIT;
 use super::header::{HEADER_CRC, KEY, header_crc};

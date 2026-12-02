@@ -3,14 +3,14 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2) and of the enable-I/O act (step V4): `TBD - BLOCKS EXECUTION`. |
-| Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer waits on an owner ruling: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
+| Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
 | Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner's entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the shard's row also still reads the blocker `DeviceFailureHold`, and the holding host's entry, where one holds, reads as step D1 recorded it. |
@@ -214,11 +214,26 @@ that lists no record of the own pair and counts `N_reg` registrants refuses the 
 blocker `DeviceFailureHold`. The check reads the Report #1 sample and reserves no slot. Nothing in the host ends
 that hold by itself, since the pair drop and the reclaim need a serving owner past its fencing boundary: it ends
 when the standby takes over. The one removal of a registration under an ended key the code has is the owner's, as
-the sole holder of the reservation (`EndedPreempt::resolve` in `storage/device/reservation.rs`). On the two
-`Lineage::Full` paths of this section another host's pair holds while the restarting host's pair is not
-registered. On the `unobserved` path the restarting host's own pair holds, and that host refused before its bump,
-short of its fencing boundary. On no path does a serving owner past its fencing boundary hold the reservation, so
-that removal has no issuer here, and step F2 waits on an owner ruling that names one. The takeover's Register
+the sole holder of the reservation on a Report that counts at most `N_reg` (`EndedPreempt::resolve` in
+`storage/device/reservation.rs`). Its hold test takes a higher count as no observation of the holder, so above
+`N_reg` the removal has no issuer under any tenure. The count and the holder split the paths of this section. On
+the `Lineage::Full` path at `N_reg`, another host's pair holds while the restarting host's pair is not
+registered: no serving owner holds, and the removal waits for the tenure that the named standby's takeover
+starts, which serves at `N_reg`. On the `Lineage::Full` path at `N_reg + 1`, another host's pair holds the same
+way and every takeover refuses at its Report #1: no tenure issues the removal. On the `unobserved` path the
+restarting host's own pair holds at `N_reg + 1`, and that host refused before its bump, short of its fencing
+boundary: no tenure issues it there either. A fourth path comes in from
+[RB-retirement](RB-retirement.md#step-4-exit-a-remove-the-cause): a serving owner that withdrew with a retirement
+request on a registrant issues nothing, since it is withdrawn and its process parks. At or below `N_reg`, where
+its pair still holds, its host ID stands on no second row, and every other registrant is a recorded pair or a
+registration under an ended key and holds nothing, that owner's own next tenure is the issuer, and RB-retirement
+step 5 starts it on step F1's
+classification. Above `N_reg`, the request on `Excess`, that owner's restart joins the `unobserved` path where
+its checks admit every row, and asks for the retirement again on every other such table. So the removal has an
+issuer only where a serving owner past its fencing boundary holds alone at `N_reg` or below, and no ruling or
+operator act stands in for one. On this tree no production binary issues it on any path: the owner's poll
+submits it (`Volume::owner_reclaim` in `storage/volume/authority.rs`) only with a `StandbyGate`, whose
+constructor is test-only ([RB-activation](RB-activation.md)). The takeover's Register
 has no room check (`failover/takeover.rs`, step 6): a takeover at a full table registers, leaves `N_reg + 1` until
 its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
 row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,
@@ -269,12 +284,13 @@ request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip
   restart then requests the flip and this step does not apply; escalate to `{escalation_owner}`. A pair the volume
   record does not list that holds nothing and that test 4 reads `Registration::Ended` is none of these: the restart
   admits it and holds.
-- **Retry or reconcile:** what clears a hold at `N_reg + 1` is a registration leaving the table: removing the
-  registrations under a key that step F1 qualifies, under step F2's ruling, brings the count to `N_reg` or below.
-  At `N_reg` the named standby's takeover completes, and a count of `N_reg - 1` lets this host's rerun register
-  and take the lineage arm. Where this host's own pair holds, a count of `N_reg` lets its rerun take the self
-  preempt. The stopped host's key qualifies only once the attach entry its recorded pair pins reads `Ended`: while
-  that entry reads `Attach`, as the Expected invariant has it, `EndedPreempt::target` refuses the key as
+- **Retry or reconcile:** what clears a hold at `N_reg + 1` is a registration leaving the table. Removing the
+  registrations under a key that step F1 qualifies would bring the count to `N_reg` or below, but above the bound
+  that removal has no issuer under any tenure, and the hold stands at the escalation of step F2's first
+  Deviation. At `N_reg` the named standby's takeover completes, and a count of `N_reg - 1` lets this host's rerun
+  register and take the lineage arm. Where this host's own pair holds, a count of `N_reg` lets its rerun take the
+  self preempt. The stopped host's key qualifies only once the attach entry its recorded pair pins reads `Ended`:
+  while that entry reads `Attach`, as the Expected invariant has it, `EndedPreempt::target` refuses the key as
   `EndedRefusal::Live` (step F1's test 2). Go to [step F1](#step-f1-find-the-registration-under-an-ended-key).
 - **Rollback or roll-forward:** none.
 - **Evidence:** the registrant count, the record's `(g, E)` across reruns.
@@ -325,14 +341,16 @@ request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip
 
 - **Effect:** IRREVERSIBLE for every registration under the key, TWO-PERSON-REQUIRED
 - **Precondition:** step F1 named one key that qualifies and listed every registrant under it; `{approver}`
-  checked the same evidence, that list included;
-  and an owner ruling names who issues the removal while another host's pair holds the reservation:
-  `TBD - BLOCKS EXECUTION`. Without it this step ends at its first deviation.
+  checked the same evidence, that list included; and the removal has its issuer, a serving owner past its fencing
+  boundary that holds alone on a Report of at most `N_reg` registrants. No ruling and no operator act stands in
+  for that issuer. Without it this step ends at its first deviation: while another host's pair holds the
+  reservation, while the record-named owner holds short of `serving`, while that owner is withdrawn with a
+  retirement request, and above `N_reg` under every tenure.
 - **Target proof:** first the issuer, which `EndedPreempt` leaves to its caller: a shard record read right before
   the removal names the issuing host owner, and that host's entry reads `serving` at the record's `(g, E)`, so the
   issuer is the serving owner past its fencing boundary. Then a Report read right before the removal, and a volume
   record read after that Report, show what `EndedPreempt::resolve` requires (`storage/device/reservation.rs`):
-  the record-named owner's pair is the
+  the Report counts at most `N_reg` registrants; the record-named owner's pair is the
   sole holder of the type-2 reservation, with one record of its own; the key step F1 named is another key than the
   owner's; a registrant stands under that key and none of them holds; and the record ties the key to ended
   entries only (`EndedPreempt::target`: step F1's four tests on these reads, so no listed pair that pins another
@@ -341,8 +359,10 @@ request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip
   listed, this step ends and step F1 runs again: the approval covers that list.
 - **Action:** remove the registrations under the key: `TBD - BLOCKS EXECUTION`. One Preempt that names the key
   ends every registration under it, and no command removes one of them alone. The protocol's issuer of such a
-  removal is the record-named owner past its fencing boundary, as the sole holder; no production command reaches
-  a device's registrants. Then let the supervisor rerun the restart.
+  removal is the record-named owner past its fencing boundary, as the sole holder, on a poll whose verdict
+  continues (`Volume::owner_reclaim` in `storage/volume/authority.rs`). No production command reaches a device's
+  registrants, and no production binary runs that poll: it needs an owner process whose duties hold a
+  `StandbyGate` ([RB-activation](RB-activation.md)). Then let the supervisor rerun the restart.
 - **Expected invariant:** the restart's next Report #1 lists no registrant under the key, and its count is lower
   by the number step F1 listed; no live attach loses its registration. One removal gives room for the restarting
   host's pair only at the counts step F0 names: `N_reg - 1` where its pair is not listed, and `N_reg` where its
@@ -352,7 +372,16 @@ request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip
   section), or it holds while its entry reads held with check `unobserved` and not `serving`: the protocol names
   no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then stands until the standby
   takes over, which a table one above the bound refuses at the takeover's Report #1 (step F0), or the volume is
-  lost. The restart still refuses after a removal: return to step F1.
+  lost. The record-named owner's entry reads a retirement request, `entries.flip` on a withdrawn owner or
+  `entries.recovery.next` `flip` on a parked restart: that owner issues nothing, and the count decides. Where
+  the Report counts at most `N_reg`, the owner's pair holds, no other row carries the owner's host ID, and step
+  F1 reads every other registrant as a pair the record lists or as `Registration::Ended`, none of them holding,
+  the owner's own next tenure is the issuer:
+  go to [RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner-unit), whose restart serves, and
+  the polls of that tenure remove the registrations under each key that qualifies. Where the Report counts above
+  `N_reg`, the request on `excess`, no tenure issues the removal: stop, and the request stands at the escalation
+  of [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit). The restart still refuses after a removal:
+  return to step F1.
 - **Retry or reconcile:** before any second removal, read the shard record, the issuer's entry and the registrants
   again; a record that names another owner or a later tenure ends this step.
 - **Rollback or roll-forward:** none; every registration under the key is gone.

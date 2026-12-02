@@ -58,10 +58,7 @@ fn spdk_config() -> crate::storage::SpdkConfig {
 fn admission_of(
     entry: crate::bind::NvmeBinding,
 ) -> crate::storage::device::connect::FreshAdmission {
-    let authority = crate::bind::AttachAuthority {
-        record: fresh_tests::local_record(),
-        mapped: entry,
-    };
+    let authority = crate::bind::AttachAuthority::of(fresh_tests::local_record(), entry);
     crate::storage::device::connect::FreshAdmission::of(authority, spdk_config())
 }
 
