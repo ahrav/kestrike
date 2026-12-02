@@ -3569,43 +3569,56 @@ struct TestMount<'a>(Option<&'a std::path::Path>);
 
 #[cfg(target_os = "linux")]
 impl<'a> TestMount<'a> {
+    const TMPFS: &'static str = "tmpfs";
+    const BIND: &'static str = "a bind mount";
+    /// The test skips the arm when `mount` fails with one of these `errno` values.
+    const DENIALS: [i32; 3] = [libc::EPERM, libc::EACCES, libc::ENODEV];
+
     fn start(path: &'a std::path::Path) -> Option<Self> {
-        let mount = |name: &std::ffi::CStr| {
-            // SAFETY: the static strings and the NUL-terminated name live through mount.
-            let mounted = unsafe {
-                libc::mount(
-                    c"tmpfs".as_ptr(),
-                    name.as_ptr(),
-                    c"tmpfs".as_ptr(),
-                    0,
-                    c"mode=0700".as_ptr().cast(),
-                )
-            };
-            Self::answer(mounted)
+        use std::os::unix::ffi::OsStrExt;
+        let name =
+            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
+        // SAFETY: the static strings and the NUL-terminated name live through mount.
+        let mounted = unsafe {
+            libc::mount(
+                c"tmpfs".as_ptr(),
+                name.as_ptr(),
+                c"tmpfs".as_ptr(),
+                0,
+                c"mode=0700".as_ptr().cast(),
+            )
         };
-        Self::reported(Self::placed(path, "tmpfs", mount))
+        Self::granted(Self::TMPFS, Self::answer(mounted), |skip| {
+            eprintln!("{skip}")
+        })
+        .then(|| Self(Some(path)))
     }
 
     /// `bind` mounts the directory `path` over itself: the mount's root has the directory's
     /// device and inode and a mount id of its own.
     fn bind(path: &'a std::path::Path) -> Option<Self> {
-        let mount = |name: &std::ffi::CStr| {
-            // SAFETY: the NUL-terminated name lives through mount, which reads a bind mount's
-            // source and target alone.
-            let mounted = unsafe {
-                libc::mount(
-                    name.as_ptr(),
-                    name.as_ptr(),
-                    std::ptr::null(),
-                    libc::MS_BIND,
-                    std::ptr::null(),
-                )
-            };
-            Self::answer(mounted)
+        use std::os::unix::ffi::OsStrExt;
+        let name =
+            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
+        // SAFETY: the NUL-terminated name lives through mount, which reads a bind mount's source
+        // and target alone.
+        let mounted = unsafe {
+            libc::mount(
+                name.as_ptr(),
+                name.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
         };
-        Self::reported(Self::placed(path, "a bind mount", mount))
+        Self::granted(Self::BIND, Self::answer(mounted), |skip| {
+            eprintln!("{skip}")
+        })
+        .then(|| Self(Some(path)))
     }
 
+    /// `answer` reads `errno`, so it takes the result of the mount call that directly
+    /// precedes it.
     fn answer(mounted: libc::c_int) -> std::io::Result<()> {
         if mounted == 0 {
             Ok(())
@@ -3614,39 +3627,27 @@ impl<'a> TestMount<'a> {
         }
     }
 
-    /// `placed` hands `mount` the name of `path` and returns the mount that call made there.
-    /// Where the call answers `EPERM`, `EACCES` or `ENODEV`, `placed` returns the line of the
-    /// skip, which names `kind` and the error.
+    fn denied(kind: &str, error: &std::io::Error) -> String {
+        format!("skipped: {kind} is unavailable in the private namespace: {error}")
+    }
+
+    /// `granted` returns `true` on `Ok(())`. If the raw OS error code is in
+    /// [`Self::DENIALS`], `granted` calls `report` with a skip message naming `kind` and the
+    /// error, then returns `false`.
     ///
     /// # Panics
     ///
-    /// On every other error of `mount`.
-    fn placed(
-        path: &'a std::path::Path,
-        kind: &str,
-        mount: impl FnOnce(&std::ffi::CStr) -> std::io::Result<()>,
-    ) -> Result<Self, String> {
-        use std::os::unix::ffi::OsStrExt;
-        let name =
-            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
-        match mount(&name) {
-            Ok(()) => Ok(Self(Some(path))),
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::EPERM | libc::EACCES | libc::ENODEV)
-                ) =>
-            {
-                Err(format!(
-                    "skipped: {kind} is unavailable in the private namespace: {error}"
-                ))
-            }
-            Err(error) => panic!("{kind} failed: {error}"),
-        }
-    }
-
-    fn reported(placed: Result<Self, String>) -> Option<Self> {
-        placed.map_err(|skip| eprintln!("{skip}")).ok()
+    /// On every other error.
+    fn granted(kind: &str, answer: std::io::Result<()>, report: impl FnOnce(&str)) -> bool {
+        let Err(error) = answer else {
+            return true;
+        };
+        let denial = error
+            .raw_os_error()
+            .is_some_and(|errno| Self::DENIALS.contains(&errno));
+        assert!(denial, "{kind} failed: {error}");
+        report(&Self::denied(kind, &error));
+        false
     }
 
     fn detach(mut self) {
@@ -3679,31 +3680,233 @@ impl Drop for TestMount<'_> {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_denied_mount_gives_the_line_of_its_skip_and_another_error_panics() {
-    let path = std::path::Path::new("/mounted/by/no/call");
-    let answered = |errno: Option<i32>| {
-        TestMount::placed(path, "a bind mount", |name| {
-            assert_eq!(name.to_bytes(), path.as_os_str().as_encoded_bytes());
-            errno.map_or(Ok(()), |errno| {
-                Err(std::io::Error::from_raw_os_error(errno))
-            })
-        })
-        .map(|mut mount| mount.0.take())
+fn a_denied_mount_reports_the_line_of_its_skip_once_and_another_error_panics() {
+    let answered = |kind: &str, errno: Option<i32>| {
+        let mut lines = Vec::new();
+        let answer = errno.map_or(Ok(()), |errno| {
+            Err(std::io::Error::from_raw_os_error(errno))
+        });
+        let granted = TestMount::granted(kind, answer, |skip| lines.push(skip.to_owned()));
+        (granted, lines)
     };
-    for errno in [libc::EPERM, libc::EACCES, libc::ENODEV] {
-        let error = std::io::Error::from_raw_os_error(errno);
-        let skip =
-            format!("skipped: a bind mount is unavailable in the private namespace: {error}");
-        assert_eq!(answered(Some(errno)), Err(skip), "{errno}");
+    for (kind, errno, skip) in [
+        (
+            TestMount::BIND,
+            libc::EPERM,
+            "skipped: a bind mount is unavailable in the private namespace: Operation not \
+             permitted (os error 1)",
+        ),
+        (
+            TestMount::BIND,
+            libc::EACCES,
+            "skipped: a bind mount is unavailable in the private namespace: Permission denied \
+             (os error 13)",
+        ),
+        (
+            TestMount::BIND,
+            libc::ENODEV,
+            "skipped: a bind mount is unavailable in the private namespace: No such device \
+             (os error 19)",
+        ),
+        (
+            TestMount::TMPFS,
+            libc::EPERM,
+            "skipped: tmpfs is unavailable in the private namespace: Operation not permitted \
+             (os error 1)",
+        ),
+    ] {
+        assert_eq!(
+            answered(kind, Some(errno)),
+            (false, vec![skip.to_owned()]),
+            "{kind} {errno}"
+        );
     }
-    assert_eq!(answered(None), Ok(Some(path)));
-    let other = std::panic::catch_unwind(|| answered(Some(libc::EINVAL)))
+    for kind in [TestMount::BIND, TestMount::TMPFS] {
+        assert_eq!(answered(kind, None), (true, Vec::new()), "{kind}");
+    }
+    let other = std::panic::catch_unwind(|| answered(TestMount::BIND, Some(libc::EINVAL)))
         .expect_err("an error that is no denial panics");
     let line = other
         .downcast_ref::<String>()
         .expect("the panic has a line");
-    let error = std::io::Error::from_raw_os_error(libc::EINVAL);
-    assert_eq!(line, &format!("a bind mount failed: {error}"));
+    assert_eq!(line, "a bind mount failed: Invalid argument (os error 22)");
+}
+
+/// One arm of the isolated run of the held-mount case.
+#[cfg(target_os = "linux")]
+struct Arm {
+    /// The line the isolated run prints at the arm's end.
+    done: &'static str,
+    /// The parent run uses this name in skip messages.
+    name: &'static str,
+    /// The kind of mount whose denial skips the arm.
+    kind: &'static str,
+}
+
+#[cfg(target_os = "linux")]
+const HELD_ARMS: [Arm; 2] = [
+    Arm {
+        done: "held tmpfs checks completed",
+        name: "a tmpfs placed over the held entry",
+        kind: TestMount::TMPFS,
+    },
+    Arm {
+        done: "final bind checks completed",
+        name: "a bind mount placed at the final listing",
+        kind: TestMount::BIND,
+    },
+];
+
+/// The isolated run prints this line when it skips both arms.
+#[cfg(target_os = "linux")]
+const NO_MOUNT_IDS: &str = "skipped: the kernel does not report mount ids";
+
+/// `arms` reads the standard output and the standard error of the isolated run. For each arm
+/// of [`HELD_ARMS`], in order, it returns `Ok` with the arm's completion line or `Err` with
+/// the skip line and the arm's name. `arms` accepts one skip line from
+/// [`TestMount::denied`] for the arm's `kind` and an `errno` in [`TestMount::DENIALS`], or
+/// [`NO_MOUNT_IDS`], which skips both arms and must be the only skip line.
+///
+/// # Errors
+///
+/// `arms` returns an outer `Err` unless each arm has exactly one matching line (completion or
+/// skip). `arms` also returns an outer `Err` for any unrecognized stderr line containing
+/// `skipped:`.
+#[cfg(target_os = "linux")]
+fn arms(output: &str, errors: &str) -> Result<Vec<Result<&'static str, String>>, String> {
+    let skips: Vec<&str> = errors
+        .lines()
+        .filter(|line| line.contains("skipped:"))
+        .collect();
+    let no_ids = skips.iter().filter(|skip| **skip == NO_MOUNT_IDS).count();
+    let mut known = no_ids;
+    let mut verdicts = Vec::new();
+    for arm in &HELD_ARMS {
+        let denials = TestMount::DENIALS
+            .map(|errno| TestMount::denied(arm.kind, &std::io::Error::from_raw_os_error(errno)));
+        let denied: Vec<&str> = skips
+            .iter()
+            .copied()
+            .filter(|skip| denials.iter().any(|denial| denial == skip))
+            .collect();
+        known += denied.len();
+        let completions = output.lines().filter(|line| *line == arm.done).count();
+        let unrun = |skip: &str| Err(format!("{skip}; the arm of {} did not run", arm.name));
+        verdicts.push(match (completions, denied.as_slice(), no_ids) {
+            (1, [], 0) => Ok(arm.done),
+            (0, [skip], 0) => unrun(skip),
+            (0, [], 1) => unrun(NO_MOUNT_IDS),
+            _ => {
+                return Err(format!(
+                    "the isolated run must complete the arm of {} or explain its skip, and \
+                     either once",
+                    arm.name
+                ));
+            }
+        });
+    }
+    if known != skips.len() {
+        return Err("the isolated run printed a skip that is the skip of no arm".to_owned());
+    }
+    Ok(verdicts)
+}
+
+/// `notice` writes `line` to the standard error of the test process itself, which shows it in
+/// a run that passes.
+#[cfg(target_os = "linux")]
+fn notice(line: &str) {
+    std::io::Write::write_all(&mut std::io::stderr(), format!("{line}\n").as_bytes())
+        .expect("the notice writes");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_isolated_run_s_lines_give_each_arm_one_completion_or_one_skip() {
+    let (tmpfs_done, bind_done) = ("held tmpfs checks completed", "final bind checks completed");
+    let tmpfs_denied =
+        "skipped: tmpfs is unavailable in the private namespace: Permission denied (os error 13)";
+    let bind_denied = "skipped: a bind mount is unavailable in the private namespace: Operation \
+                       not permitted (os error 1)";
+    let no_ids = "skipped: the kernel does not report mount ids";
+    let tmpfs_arm = "the arm of a tmpfs placed over the held entry did not run";
+    let bind_arm = "the arm of a bind mount placed at the final listing did not run";
+    let read = |output: &[&str], errors: &[&str]| {
+        let output = format!(
+            "\nrunning 1 test\ntest case ... \n{}\nok\n\ntest result: ok. 1 passed\n",
+            output.join("\n")
+        );
+        arms(&output, &errors.join("\n"))
+    };
+    let skipped = |skip: &str, arm: &str| Err(format!("{skip}; {arm}"));
+    for (output, errors, expected) in [
+        (
+            vec![tmpfs_done, bind_done],
+            vec![],
+            [Ok(tmpfs_done), Ok(bind_done)],
+        ),
+        (
+            vec![tmpfs_done],
+            vec![bind_denied],
+            [Ok(tmpfs_done), skipped(bind_denied, bind_arm)],
+        ),
+        (
+            vec![bind_done],
+            vec![tmpfs_denied],
+            [skipped(tmpfs_denied, tmpfs_arm), Ok(bind_done)],
+        ),
+        (
+            vec![],
+            vec![tmpfs_denied, bind_denied],
+            [
+                skipped(tmpfs_denied, tmpfs_arm),
+                skipped(bind_denied, bind_arm),
+            ],
+        ),
+        (
+            vec![],
+            vec![no_ids],
+            [skipped(no_ids, tmpfs_arm), skipped(no_ids, bind_arm)],
+        ),
+    ] {
+        assert_eq!(
+            read(&output, &errors),
+            Ok(expected.to_vec()),
+            "{output:?} {errors:?}"
+        );
+    }
+    let unexplained = |arm: &str| {
+        Err(format!(
+            "the isolated run must complete the arm of {arm} or explain its skip, and either once"
+        ))
+    };
+    let tmpfs = || unexplained("a tmpfs placed over the held entry");
+    let bind = || unexplained("a bind mount placed at the final listing");
+    let stray = || Err("the isolated run printed a skip that is the skip of no arm".to_owned());
+    let other_error = "skipped: a bind mount is unavailable in the private namespace: Invalid \
+                       argument (os error 22)";
+    for (output, errors, expected) in [
+        (vec![tmpfs_done], vec![], bind()),
+        (vec![], vec![bind_denied], tmpfs()),
+        (vec![tmpfs_done, bind_done], vec![bind_denied], bind()),
+        (
+            vec![tmpfs_done],
+            vec!["skipped: a bind mount is unavailable"],
+            bind(),
+        ),
+        (vec![tmpfs_done], vec![other_error], bind()),
+        (vec![tmpfs_done], vec![no_ids], tmpfs()),
+        (vec![], vec![no_ids, bind_denied], bind()),
+        (vec![], vec![no_ids, no_ids], tmpfs()),
+        (vec![tmpfs_done, tmpfs_done, bind_done], vec![], tmpfs()),
+        (vec![tmpfs_done], vec![bind_denied, bind_denied], bind()),
+        (
+            vec![tmpfs_done, bind_done],
+            vec!["skipped: another reason"],
+            stray(),
+        ),
+    ] {
+        assert_eq!(read(&output, &errors), expected, "{output:?} {errors:?}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -3714,23 +3917,6 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
 
     const CASE: &str = "tools::pre_push_checks::worktree::tests::a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id";
     const PARENT_NS: &str = "KESTRIKE_TEST_HELD_MOUNT_PARENT_NS";
-    const TMPFS_DONE: &str = "held tmpfs checks completed";
-    const BIND_DONE: &str = "final bind checks completed";
-    const NO_IDS: &str = "skipped: the kernel does not report mount ids";
-    /// Each arm of the isolated run: the line it prints at its end, its name in the parent's
-    /// output, and the start of the line that a denied mount of its kind prints.
-    const ARMS: [(&str, &str, &str); 2] = [
-        (
-            TMPFS_DONE,
-            "a tmpfs placed over the held entry",
-            "skipped: tmpfs is unavailable",
-        ),
-        (
-            BIND_DONE,
-            "a bind mount placed at the final listing",
-            "skipped: a bind mount is unavailable",
-        ),
-    ];
     let here = std::fs::read_link("/proc/self/ns/mnt").expect("the mount namespace has a link");
     if let Some(parent) = std::env::var_os(PARENT_NS) {
         assert_ne!(
@@ -3749,10 +3935,10 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
                 Some(124),
                 "the namespace probe timed out"
             );
-            eprintln!(
+            notice(&format!(
                 "skipped: a private mount namespace is unavailable: {}",
                 String::from_utf8_lossy(&probe.stderr).trim()
-            );
+            ));
             return;
         }
         let run = Command::new("timeout")
@@ -3769,27 +3955,13 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             String::from_utf8_lossy(&run.stderr)
         );
         let errors = String::from_utf8_lossy(&run.stderr);
-        let mut skipped = 0;
-        for (done, arm, denied) in ARMS {
-            let skip = errors
-                .lines()
-                .find(|line| line.starts_with(denied) || *line == NO_IDS);
-            if output.lines().any(|line| line == done) {
-                assert_eq!(skip, None, "the arm of {arm} ran: {output}\n{errors}");
-                println!("{done}");
-            } else {
-                let skip = skip.unwrap_or_else(|| {
-                    panic!(
-                        "the isolated run must assert or explain its skip of {arm}: \
-                         {output}\n{errors}"
-                    )
-                });
-                eprintln!("{skip}; the arm of {arm} did not run");
-                skipped += 1;
+        let verdicts = arms(&output, &errors)
+            .unwrap_or_else(|refusal| panic!("{refusal}: {output}\n{errors}"));
+        for verdict in verdicts {
+            match verdict {
+                Ok(done) => println!("{done}"),
+                Err(skip) => notice(&skip),
             }
-        }
-        if skipped == 0 {
-            assert!(!errors.contains("skipped:"), "{errors}");
         }
         return;
     }
@@ -3812,7 +3984,7 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         .create(&parent)
         .expect("the mount point is made");
     let Some(original) = mount_of(&parent) else {
-        eprintln!("{NO_IDS}");
+        eprintln!("{NO_MOUNT_IDS}");
         return;
     };
     let ordinary = listing(&scratch.0);
@@ -3910,7 +4082,7 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             .take()
             .expect("the replacement mount was made")
             .detach();
-        println!("\n{TMPFS_DONE}");
+        println!("\n{}", HELD_ARMS[0].done);
     }
 
     let (leaf, shared) = (scratch.0.join("leaf"), scratch.0.join("shared"));
@@ -3951,7 +4123,10 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         })
     );
     let moved = confirmed(&leaf, &|| *bound.borrow_mut() = TestMount::bind(&leaf));
-    let Some(placed) = bound.take() else { return };
+    let Some(placed) = bound.take() else {
+        assert_eq!(moved, Ok(leaf.clone()));
+        return;
+    };
     assert_eq!(status_of(&leaf).identity(), identity);
     assert_ne!(mount_of(&leaf), walked_mount);
     assert_eq!(
@@ -3964,7 +4139,7 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
     placed.detach();
     assert_eq!(mount_of(&leaf), walked_mount);
     assert_eq!(confirmed(&leaf, &|| {}), Ok(leaf.clone()));
-    println!("\n{BIND_DONE}");
+    println!("\n{}", HELD_ARMS[1].done);
 }
 
 /// At the read of the listing the walk holds each entry it opened, and it opens none after the
@@ -4283,6 +4458,41 @@ fn a_mode_read_at_a_final_parent_step_reaches_the_judgment_of_the_directory() {
     );
 }
 
+/// `Asked` delegates to `entries`. `asked` counts `open` calls for `name`, failed ones
+/// included.
+struct Asked<'a, E> {
+    entries: &'a E,
+    name: &'a str,
+    asked: std::cell::Cell<usize>,
+}
+
+impl<E: Entries> Entries for Asked<'_, E> {
+    type Held = E::Held;
+
+    fn open(&self, above: Option<&E::Held>, name: &std::ffi::OsStr) -> std::io::Result<E::Held> {
+        if name == self.name {
+            self.asked.set(self.asked.get() + 1);
+        }
+        self.entries.open(above, name)
+    }
+
+    fn status(&self, held: &E::Held) -> std::io::Result<Status> {
+        self.entries.status(held)
+    }
+
+    fn mount(&self, held: &E::Held) -> std::io::Result<Option<u64>> {
+        self.entries.mount(held)
+    }
+
+    fn procfs(&self, entry: &E::Held) -> std::io::Result<bool> {
+        self.entries.procfs(entry)
+    }
+
+    fn target(&self, link: &E::Held) -> std::io::Result<std::path::PathBuf> {
+        self.entries.target(link)
+    }
+}
+
 #[test]
 fn a_directory_read_as_writable_at_a_parent_step_refuses_a_name_and_opens_a_parent_step() {
     use std::os::unix::fs::DirBuilderExt;
@@ -4296,43 +4506,54 @@ fn a_directory_read_as_writable_at_a_parent_step_refuses_a_name_and_opens_a_pare
         .expect("the directories are made");
     let me = crate::ownership::real_uid();
     let walk = |path: &str, parent_mode| {
-        let entries = Shifted {
+        let shifted = Shifted {
             device: 0,
             inode: 0,
             parent_mount: 7,
             parent_mode,
             link_owner: None,
         };
+        let entries = Asked {
+            entries: &shifted,
+            name: "absent",
+            asked: std::cell::Cell::new(0),
+        };
         let listing = || Some(mount_line(7, "rw").into_bytes());
-        walked(
+        let walk = walked(
             Some(&scratch.0),
             &private.join(path),
             me,
             Mapping::Whole,
             &entries,
             listing,
-        )
+        );
+        (walk, entries.asked.get())
     };
     let above = status_of(&scratch.0);
-    assert_eq!(above.mode & 0o7777, 0o700);
+    assert_eq!(above.mode & 0o1022, 0, "{:o}", above.mode);
     for mode in [None, Some(0o40700), Some(0o41777)] {
         assert_eq!(
             walk("inner/../inner", mode),
-            Ok(reached(&private.join("inner"))),
+            (Ok(reached(&private.join("inner"))), 0),
+            "{mode:?}"
+        );
+        assert_eq!(
+            walk("inner/../absent", mode),
+            (Ok(Walk::Missing(private.join("absent"), Gap::Absent)), 1),
             "{mode:?}"
         );
         assert_eq!(
             walk("inner/../..", mode),
-            Ok(reached(&scratch.0)),
+            (Ok(reached(&scratch.0)), 0),
             "{mode:?}"
         );
     }
+    let refused = || Ok(Walk::Foreign(private.clone(), Exposure::Writable));
+    for path in ["inner/../inner", "inner/../absent"] {
+        assert_eq!(walk(path, Some(0o40777)), (refused(), 0), "{path}");
+    }
     assert_eq!(
-        walk("inner/../inner", Some(0o40777)),
-        Ok(Walk::Foreign(private.clone(), Exposure::Writable))
-    );
-    assert_eq!(
-        walk("inner/../..", Some(0o40777)),
+        walk("inner/../..", Some(0o40777)).0,
         Ok(Walk::Reached {
             device: above.device,
             inode: above.inode,
