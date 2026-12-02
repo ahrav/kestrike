@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and pair a volume with a shard on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
@@ -162,8 +162,8 @@ and approvals.
   acquisition that parked at `E = 0` with a retirement request reads `entries.flip` false and class `fresh`, so
   neither `retirement-requested` nor `shard-blocked` fires on it ([RB-retirement](RB-retirement.md)). A fresh
   acquisition that refuses with no retirement request and reruns at `E = 0` reads class `fresh`, kind `fresh`,
-  outcome `refused` and `next` `stop` or `restart` on each attempt, so neither `shard-blocked` nor
-  `recovery-stuck` fires on it
+  outcome `refused` and `next` `stop` on each attempt (a fresh refusal reads `next` `restart` only beside a
+  record whose `E` is above 0), so neither `shard-blocked` nor `recovery-stuck` fires on it
   ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). An owner
   that stalls while its health bit reads true keeps `entries.served` flat on fresh reports, which no alarm row
   watches ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)); its monitor needs
@@ -193,15 +193,29 @@ and approvals.
   `min(registrant_max, MAX_REGISTRANTS)` is at least 3 (`ZoneConfig::validate`); no code checks room above that.
   A takeover's Register has no room check (`failover/takeover.rs`); the Report buffer holds one row above the
   bound, so a takeover that registered into a full table and stopped before its preempt completes on its own
-  restart, and a fresh host designated over that table holds with no flip until a registration leaves it
+  restart, and a fresh host designated over that table, or the predecessor designated over it while its own pair
+  still holds the reservation, holds with no flip until a registration leaves it
   ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)).
 - **Expected invariant:** a full registrant table cannot arise from registrations the fleet makes in normal
   operation.
 - **Timeout:** none.
-- **Deviation:** the bound leaves no room: the gate stays closed.
+- **Deviation:** the bound leaves no room: the gate stays closed. A table that counts above the bound all the
+  same has no exit in the code. The one removal of a registration under an ended key refuses a Report above the
+  bound under every tenure, so the hosts that the Action names as holding on such a table keep holding
+  ([RB-hold-device step F2](RB-hold-device.md#step-f2-remove-the-registration-and-let-the-restart-run-again)),
+  and a retirement request that a serving owner raised on it (`entries.registrants` `excess`) stands at its
+  escalation ([RB-retirement step 2](RB-retirement.md#step-2-read-the-cause)). Three questions about such a
+  table are open for `{escalation_owner}`, and no code or owner ruling answers one of them:
+  1. whether the code removes a registration from a table above the bound before activation, for example a
+     serving owner that preempts an ended key above the bound before it withdraws;
+  2. whether a retirement request raised on such a table may take exit B as a declared loss;
+  3. whether a raise of `owner.registrant_max` is an exit.
+
+  Record the answer to each, or that it stands open, with this step's evidence: step 11 decides with them in
+  the record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the bound and the count.
+- **Evidence:** the bound and the count; the answer to each question of the Deviation, or that it stands open.
 
 ### Step 7: A planned request in transit has a bound
 

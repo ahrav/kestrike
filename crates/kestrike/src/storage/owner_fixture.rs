@@ -698,7 +698,14 @@ pub(crate) fn narrow(
 /// A storage like [`storage`] over 768 units and four slots whose largest
 /// object has three extents, the shape [`publish_sequence`] plants into.
 pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
-    let units = 768;
+    sequence_storage_reading(3, 0)
+}
+
+/// [`sequence_storage`] over 256 units for each of the `extents` extents its
+/// largest object has, on a volume that reads `read_ahead` commands ahead
+/// and whose read share holds every command one read may hold.
+pub(crate) fn sequence_storage_reading(extents: usize, read_ahead: u8) -> Storage<TestPlatform> {
+    let units = 256 * extents;
     let slots = 4;
     let (fill_records, shards) = ([PUTS as usize], [slots]);
     let index = IndexConfig {
@@ -710,13 +717,14 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
     volume.alloc_search_words = super::extent::work_bound(units as u64, 4, 64);
     volume.block_roots = 1;
     volume.read_ops = 4;
-    volume.read_commands = 4u32.min(u32::from(DEPTH) - 3);
+    volume.read_ahead = read_ahead;
+    volume.read_commands = (4u32.min(u32::from(DEPTH) - 3)).max(u32::from(read_ahead) + 1);
     volume.record = super::record::RecordConfig {
         chunk_len: CHUNK_LEN,
     };
     let mut config = StorageConfig {
         engine_budget: 1 << 26,
-        body_cap: 2 * super::geometry::EXTENT_PAYLOAD as usize + SEQUENCE_LAST,
+        body_cap: (extents - 1) * super::geometry::EXTENT_PAYLOAD as usize + SEQUENCE_LAST,
         metadata_cap: Some(40),
         lease_limit: 8,
         object_rights: 8,
@@ -734,6 +742,21 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
     );
     storage.platform.ticks(&[Some(1)]);
     storage
+}
+
+/// A device of `capacity` bytes over `storage` whose command table holds
+/// `depth` commands and whose read commands each span `span` bytes.
+pub(crate) fn device_shaped<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    depth: u16,
+    span: u32,
+    capacity: u64,
+) -> Device<'s, 'a> {
+    let (volume, control) =
+        super::volume_fixture::attach_sized(storage, buffers, depth, span, capacity)
+            .expect("an attached volume");
+    Device { volume, control }
 }
 
 /// A storage like [`storage`] whose keys share one hash chain, so a forged fingerprint makes a lookup find another key's object.

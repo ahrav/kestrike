@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port};
+use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -18,11 +18,11 @@ use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, Outgoing, PacketLease, PacketPool, Payload, PeerId,
-    Received,
+    DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
+    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
 };
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolKind};
+use crate::storage::{Buffer, BufferArena, BufferPoolReport, Crc32c, EngineBudget, PoolKind};
 
 pub(super) const LOCAL: Station = Station {
     mac: [2, 0, 0, 0, 0, 1],
@@ -1597,7 +1597,7 @@ fn byte_refusals_leave_slots_past_the_count_as_they_were() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
-/// A datagram leaves from the source port its frame's request slot selects, modulo the host's ports, whatever its peer, all to the peer's base port; the report counts datagrams per source port.
+/// A datagram of a kind other than DATA leaves from the source port its frame's request slot selects, modulo the host's ports, whatever its peer, all to the peer's base port; the report counts datagrams per source port.
 #[test]
 fn source_ports_follow_the_request_slot() {
     static SPRAY_PEERS: [Station; 2] = [
@@ -1716,7 +1716,97 @@ fn a_packed_datagram_leaves_from_its_first_frames_source_port() {
     assert_eq!(f.burst.report().sources, [0, 0, 0, 1, 0, 0, 0, 0]);
 }
 
-/// A frame's source port depends on its request slot alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
+/// The high 16 bits of `request` select wire slot 6. For DATA frames, `body` must contain one full fragment.
+fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
+    const FRAGMENTS: u32 = 200;
+    let total = u64::from(FRAGMENTS) * u64::from(FRAGMENT_LEN);
+    let data = kind == Kind::Data;
+    let header = Header {
+        kind,
+        principal: 0,
+        key_epoch: 0,
+        owner_nonce: [1; 16],
+        client_nonce: [2; 16],
+        request: 6 << 48 | 9,
+        sequence: 0,
+        allocation: 7,
+        total,
+        metadata_len: 0,
+        body_len: total as u32,
+        index,
+        count: FRAGMENTS,
+        offset: if data {
+            u64::from(index) * u64::from(FRAGMENT_LEN)
+        } else {
+            0
+        },
+        datagram_len: if data { FRAGMENT_LEN } else { 0 },
+        grant: if data { 0 } else { FRAGMENTS },
+        status: 0,
+        remaining_ms: 0,
+        key: [3; 32],
+        epoch: 1,
+        tag: [0; 16],
+    };
+    let mut out = [0; HEADER_LEN];
+    let payload: &[u8] = if data { body } else { &[] };
+    encode(Crc32c::detect(), &header, [payload, &[]], &mut out).expect("the header encodes");
+    out
+}
+
+/// With eight ports, DATA uses source slot `(request_slot + index / STRIPE_FRAGMENTS) % 8`, so retransmissions use the same port. ACKs use `request_slot` regardless of fragment index.
+#[test]
+fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
+    let local = Station { ports: 8, ..LOCAL };
+    let mut f = fixture_over(
+        mock::arena(),
+        Wire::new(local, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        Box::new(iova),
+        Box::new(|| true),
+    );
+    let retained = source(f.arena, 0x5A);
+    let fragment = 0..FRAGMENT_LEN as usize;
+    let body = &retained.bytes()[fragment.clone()];
+    let mut left = Vec::new();
+    for (kind, index) in [
+        (Kind::Data, 0),
+        (Kind::Data, STRIPE_FRAGMENTS - 1),
+        (Kind::Data, STRIPE_FRAGMENTS),
+        (Kind::Data, 2 * STRIPE_FRAGMENTS - 1),
+        (Kind::Data, 2 * STRIPE_FRAGMENTS),
+        (Kind::Data, STRIPE_FRAGMENTS - 1),
+        (Kind::Ack, 2 * STRIPE_FRAGMENTS),
+    ] {
+        let header = encoded(kind, index, body);
+        let payload = if kind == Kind::Data {
+            Payload::Retained(retained.source(fragment.clone()).unwrap())
+        } else {
+            Payload::EMPTY
+        };
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &header,
+            payload: [payload, Payload::EMPTY],
+        };
+        assert_eq!(f.burst.send(&[datagram]), Ok(1), "{kind:?} {index}");
+        let frame = bytes(*f.burst.port_mut().held.first().unwrap());
+        assert_eq!(
+            &frame[FRAME_OVERHEAD..][..HEADER_LEN],
+            &header[..],
+            "{kind:?} {index}"
+        );
+        left.push(u16::from_be_bytes([frame[34], frame[35]]) - LOCAL.port);
+        f.burst.port_mut().complete();
+    }
+    assert_eq!(left, [6, 6, 7, 7, 0, 6, 6]);
+    assert_eq!(
+        f.burst.report().sources,
+        [1, 0, 0, 0, 0, 0, 4, 2],
+        "datagrams per source port"
+    );
+}
+
+/// A frame's source port depends on its own header alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
 #[test]
 fn source_ports_do_not_depend_on_what_leaves() {
     let local = Station { ports: 4, ..LOCAL };
@@ -2595,11 +2685,16 @@ const RECOVERY_STAGES: [RecoveryStage; 5] = [
 /// A stall at each recovery stage, the recheck's in the registration and every other in the port, holds the
 /// owner thread inside that stage's call until the watchdog expires on its own clock and asks to contain. The
 /// episode then records that stage as the expiry's and the request once, the port ran exactly the stages up to the
-/// stalled one, the link is lost, no restart error is recorded and every buffer the stall saw held stays held
-/// afterwards: an uncertain post's quarantined chain stays held with every chain the device had, and buffers the
-/// stalled call itself posted stay with the device. A stop that stalls and then proves itself still leaves the
-/// quarantine unreconciled; the mock device's proven stop returned the chains it held, so that row asserts its one
-/// stop in place of the census. `into_port` hands the port back after the expiry with its stop count unchanged.
+/// stalled one, the link is lost and no restart error is recorded. Every buffer held when the stall begins stays
+/// held, and the row's census is exact at the stall and after the episode. A stop that stalls and ends unproven
+/// keeps the uncertain post's quarantined header buffer at both. On each later row the mock device's proven first
+/// stop returned that buffer, so the stall finds every pool whole and so does the census after it, but for the
+/// restart: its stall runs ahead of the start's posting, and the 7 receive buffers the start then posts stay with
+/// the device. A stop that stalls and then proves itself still leaves the quarantine unreconciled; the mock
+/// device's proven stop returned the chains it held, so that row asserts its one stop in place of the census. On
+/// every row `into_port` hands the port back after the expiry with its stop count unchanged, whether an expired
+/// stop left the quarantine pending or a proven stop reconciled it before a later stage expired, and a census read
+/// once the handed-back port is dropped equals the one read before the hand-back.
 ///
 /// Each row runs under a supervisor that verifies its containment and under one that contains without verifying,
 /// and the episode records the verification under the first alone. Every row hands the port back, and the request
@@ -2667,6 +2762,7 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
         let (requests, rechecked) = counts();
         let handed_back = f.burst.into_port().stops;
         let dropped = counts();
+        let left = census(arena);
         assert_eq!(
             report.episode,
             RecoveryEpisode {
@@ -2707,6 +2803,14 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
             report.restart_error, None,
             "{case}: an episode that expired records no restart error"
         );
+        assert_eq!(
+            handed_back, stops,
+            "{case}: the hand-back leaves the port's stop count as the episode left it"
+        );
+        assert_eq!(
+            left, after,
+            "{case}: the hand-back takes no buffer and returns none"
+        );
         if stalled == RecoveryStage::Stop {
             assert!(
                 poisoned,
@@ -2716,10 +2820,6 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
                 (report.quarantine_returned, report.quarantine_released),
                 (0, 0),
                 "{case}"
-            );
-            assert_eq!(
-                handed_back, stops,
-                "{case}: the handed-back port is not stopped again to settle the quarantine"
             );
             if proven {
                 assert_eq!(
@@ -2731,9 +2831,16 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
             }
         }
         let seen = seen.lock().unwrap().expect("the stall ran");
-        assert!(
-            after.iter().zip(seen).all(|(after, seen)| *after >= seen),
-            "{case}: nothing the stall saw held was released: {seen:?} then {after:?}"
+        let held = if unproven { [1, 0, 0] } else { [0, 0, 0] };
+        let posted = if stalled == RecoveryStage::Restart {
+            [0, 7, 0]
+        } else {
+            held
+        };
+        assert_eq!(
+            (seen, after),
+            (held, posted),
+            "{case}: the buffers held at the stall and after the episode"
         );
     }
 }
@@ -3139,6 +3246,27 @@ fn frame_header(fill: u8, slot: u16) -> Vec<u8> {
     let mut header = vec![fill; crate::net::HEADER_LEN];
     header[56..58].copy_from_slice(&slot.to_be_bytes());
     header
+}
+
+fn data_header(fill: u8, slot: u16, index: u32) -> Vec<u8> {
+    let mut header = frame_header(fill, slot);
+    header[KIND_AT] = Kind::Data as u8;
+    header[INDEX_AT..INDEX_AT + 4].copy_from_slice(&index.to_be_bytes());
+    header
+}
+
+/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is a DATA frame's index divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
+fn spread_offset(header: &[u8]) -> u16 {
+    let slot = header
+        .get(56..58)
+        .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
+    let stripe = match header.get(INDEX_AT..INDEX_AT + 4) {
+        Some(index) if header[KIND_AT] == Kind::Data as u8 => {
+            u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
+        }
+        _ => 0,
+    };
+    ((u32::from(slot) + stripe) % u32::from(SPREAD_LOCAL.ports)) as u16
 }
 
 /// How a call's build loop ended: every datagram up to the limit built, or the first unbuilt one met validation, a missing IOVA, the header pool's free count or the descriptor stack.
@@ -3728,16 +3856,12 @@ impl Driver {
         }
         let head = FRAME_OVERHEAD + plan.header.len() + inline.len();
         let total = head + retained;
-        let slot = plan
-            .header
-            .get(56..58)
-            .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
         let peer = &SPREAD_PEERS[usize::from(plan.peer)];
         let mut headers = [0; FRAME_OVERHEAD];
         self.wire.encode(
             &mut headers,
             peer,
-            SPREAD_LOCAL.port + slot % SPREAD_LOCAL.ports,
+            SPREAD_LOCAL.port + spread_offset(&plan.header),
             peer.port,
             (total - FRAME_OVERHEAD) as u16,
         );
@@ -3929,11 +4053,7 @@ impl Driver {
         }
         let built = prefix.built;
         for plan in &plans[..built] {
-            let slot = plan
-                .header
-                .get(56..58)
-                .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
-            expected.sources[usize::from(slot % SPREAD_LOCAL.ports) % 8] += 1;
+            expected.sources[usize::from(spread_offset(&plan.header)) % 8] += 1;
         }
         let refused = u64::from(prefix.stop == Stop::Descriptors);
         let not_free = before.header.count - before.header.free;
@@ -4255,7 +4375,16 @@ impl Driver {
             vec![self.next() as u8; 40]
         } else {
             let fill = self.next() as u8;
-            frame_header(fill, self.next() as u16)
+            let draw = self.next();
+            if (draw >> 16).is_multiple_of(4) {
+                data_header(
+                    fill,
+                    draw as u16,
+                    (draw >> 32) as u32 % (9 * STRIPE_FRAGMENTS),
+                )
+            } else {
+                frame_header(fill, draw as u16)
+            }
         };
         let inline = |d: &mut Self| {
             let len = 1 + d.below(48);
@@ -5595,9 +5724,13 @@ fn a_watchdog_expired_by_the_return_of_a_failed_reset_or_reinitialization_record
 
 /// A reset that stalls until the watchdog expired and then fails, in a recovery an uncertain post's poison began,
 /// hands no outcome on. The episode records the reset as the last stage begun and as the expiry's, with the
-/// containment requested once and not verified. The port ran the stop and the reset and no settling stop after
-/// them, the registration was rechecked once, the link is lost, the restart error stays unset, and every buffer
-/// the stall saw held stays held. The request and recheck counts are read once the handed-back port is dropped.
+/// containment requested once and not verified. The handed-back port's stages are the stop and the reset alone and
+/// its one stop is the episode's first: the failed reset earns no second stop inside the episode, and the hand-back
+/// adds none. The registration was rechecked once, the link is lost and the restart error stays unset. The mock
+/// device's proven first stop returned the quarantined header buffer and the datagram's payload was inline, so the
+/// stall inside the reset finds every header and receive buffer in its pool and no source buffer held by a chain.
+/// A census read once the handed-back port is dropped finds the same: the expired reset and the hand-back took
+/// none. The request and recheck counts are read after that drop too.
 #[test]
 fn a_reset_that_fails_after_the_expiry_records_no_restart_error() {
     let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));
@@ -5622,10 +5755,10 @@ fn a_reset_that_fails_after_the_expiry_records_no_restart_error() {
     f.burst.reclaim();
     let report = f.burst.report();
     let link = f.burst.link();
-    let stages = f.burst.port_mut().stages.clone();
-    let stops = f.burst.port_mut().stops;
-    let after = census(f.arena);
-    drop(f.burst.into_port());
+    let handed_back = f.burst.into_port();
+    let (stages, stops) = (handed_back.stages.clone(), handed_back.stops);
+    drop(handed_back);
+    let after = census(arena);
     assert_eq!(
         report.episode,
         RecoveryEpisode {
@@ -5643,18 +5776,19 @@ fn a_reset_that_fails_after_the_expiry_records_no_restart_error() {
     assert_eq!(
         stages,
         [RecoveryStage::Stop, RecoveryStage::Reset],
-        "the port ran the stages up to the stall, and no later one"
+        "the handed-back port's stages are the ones up to the stall"
     );
     assert_eq!(*rechecks.lock().unwrap(), 1);
     assert_eq!(report.restart_error, None);
     let seen = seen.lock().unwrap().expect("the stall ran");
-    assert!(
-        after.iter().zip(seen).all(|(after, seen)| *after >= seen),
-        "nothing the stall saw held was released: {seen:?} then {after:?}"
+    assert_eq!(
+        (seen, after),
+        ([0, 0, 0], [0, 0, 0]),
+        "every buffer is in its pool at the stalled reset and after the hand-back"
     );
     assert_eq!(
         stops, 1,
-        "only the episode's first stop ran before the expiry"
+        "the handed-back port stopped once, in the episode's first stage"
     );
 }
 
