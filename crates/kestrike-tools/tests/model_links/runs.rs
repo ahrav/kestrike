@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::Value;
@@ -260,31 +261,37 @@ impl Sink {
                     .open("/dev/null")
                     .expect("the device opens"),
             ),
-            Self::Closed => Stdio::from(unread(label)),
+            Self::Closed => {
+                let pipe = io::pipe().expect("the pipe is made");
+                Stdio::from(unread(pipe, label, UNREAD_WITHIN))
+            }
         }
     }
 }
 
-/// The longest wait of [`unread`] for the last reader of its pipe to close.
+/// The bound that [`Sink::Closed`] gives [`unread`] for the last reader of its pipe to close.
 const UNREAD_WITHIN: Duration = Duration::from_secs(120);
 
-/// `unread` returns the writing end of a pipe that no open file reads, so a write to it fails with
-/// `EPIPE`.
+/// `unread` closes the reading end it is given and returns the writing end once no open file reads
+/// the pipe, so a write to it fails with `EPIPE`.
 ///
 /// Dropping the reading end closes this process's descriptor alone. A child that another test
 /// thread starts while both ends are open inherits a copy of the reading end and holds it until its
-/// `execve`, and a read of this process's descriptors under `/proc` holds the open file for the
-/// length of that read. A write to the pipe succeeds while either stands, so `unread` returns the
-/// writing end only after [`readerless`] confirms that the pipe has no readers.
+/// `execve`, and a read of this process's descriptors under `/proc` can keep the open file
+/// referenced after the drop. A write to the pipe succeeds while either stands, so `unread` returns
+/// the writing end only after [`readerless`] confirms that the pipe has no readers.
 ///
 /// # Panics
 ///
-/// `unread` panics if pipe creation fails, a reader remains open past [`UNREAD_WITHIN`], or `poll`
-/// fails with an error other than `EINTR`.
-fn unread(label: &str) -> io::PipeWriter {
-    let (reader, writer) = io::pipe().expect("the pipe is made");
+/// `unread` panics if no poll shows the pipe without a reader within `within`, or `poll` fails with
+/// an error other than `EINTR`.
+fn unread(
+    (reader, writer): (io::PipeReader, io::PipeWriter),
+    label: &str,
+    within: Duration,
+) -> io::PipeWriter {
     drop(reader);
-    readerless(&writer, label, UNREAD_WITHIN);
+    readerless(&writer, label, within);
     writer
 }
 
@@ -296,13 +303,13 @@ fn unread(label: &str) -> io::PipeWriter {
 ///
 /// # Panics
 ///
-/// `readerless` panics with `label` when a reader still stands after `within`, and when `poll`
-/// fails other than by an interrupting signal.
+/// `readerless` panics with `label` when no poll has reported that state after `within`, an
+/// interrupted poll reporting nothing, and when `poll` fails other than by an interrupting signal.
 fn readerless(writer: &io::PipeWriter, label: &str, within: Duration) {
     let begun = Instant::now();
     loop {
         let left = within.saturating_sub(begun.elapsed());
-        let timeout = libc::c_int::try_from(left.as_millis()).expect("the wait fits c_int");
+        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
         let mut state = libc::pollfd {
             fd: writer.as_raw_fd(),
             events: 0,
@@ -317,40 +324,48 @@ fn readerless(writer: &io::PipeWriter, label: &str, within: Duration) {
                 io::ErrorKind::Interrupted,
                 "{label} on Closed: the pipe is polled: {error}"
             );
-            continue;
-        }
-        if state.revents & libc::POLLERR != 0 {
+        } else if state.revents & libc::POLLERR != 0 {
             return;
         }
         assert!(
             !left.is_zero(),
-            "{label} on Closed: a reader of the pipe stays open past {within:?}"
+            "{label} on Closed: no poll shows the pipe without a reader within {within:?}"
         );
     }
 }
 
 /// A duplicate of the reading end stands in for the copy that a child of another test thread holds
 /// until its `execve`. The second wait takes [`UNREAD_WITHIN`]: such a child can hold a copy of
-/// either reading end of this case.
+/// either reading end of this case. The closing thread sets `closed` before it drops the last
+/// copy, so a wait that returns while the copy is open can read `closed` unset.
 #[test]
 fn a_pipe_with_a_copy_of_its_reading_end_left_is_not_unread() {
-    let (reader, mut writer) = io::pipe().expect("the pipe is made");
+    let (reader, writer) = io::pipe().expect("the pipe is made");
     let copy = reader.try_clone().expect("the reading end is duplicated");
-    drop(reader);
-    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        readerless(&writer, "tool-held", Duration::ZERO);
-    }));
+    let mut kept = writer.try_clone().expect("the writing end is duplicated");
+    let held =
+        std::panic::catch_unwind(move || unread((reader, writer), "tool-held", Duration::ZERO));
     let message = held.expect_err("a pipe with a reader is refused");
     assert_eq!(
         message.downcast_ref::<String>().map(String::as_str),
-        Some("tool-held on Closed: a reader of the pipe stays open past 0ns")
+        Some("tool-held on Closed: no poll shows the pipe without a reader within 0ns")
     );
-    writer
-        .write_all(b"x")
+    kept.write_all(b"x")
         .expect("a pipe with a reader takes a write");
-    drop(copy);
-    readerless(&writer, "tool-held", UNREAD_WITHIN);
-    let unwritten = writer.write_all(b"x").map_err(|error| error.kind());
+    let closed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let closed = &closed;
+        scope.spawn(move || {
+            closed.store(true, Ordering::SeqCst);
+            drop(copy);
+        });
+        readerless(&kept, "tool-held", UNREAD_WITHIN);
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "the wait returned ahead of the last copy's close"
+        );
+    });
+    let unwritten = kept.write_all(b"x").map_err(|error| error.kind());
     assert_eq!(unwritten, Err(io::ErrorKind::BrokenPipe));
 }
 

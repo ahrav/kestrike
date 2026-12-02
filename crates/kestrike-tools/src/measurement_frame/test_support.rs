@@ -68,11 +68,12 @@ impl Opens {
     }
 
     /// `opened` reads the queue until a read returns `WouldBlock` and returns, in queue order, the
-    /// names of the `IN_OPEN` events it reads. The same call can read events that arrive before a
-    /// read returns `WouldBlock`. `opened` skips an event whose mask contains `IN_ISDIR`: an open
-    /// of the watched directory itself, which carries no name, and an open of a directory inside
-    /// it. A walk of the watched directory makes both. A read that fails other than with
-    /// `WouldBlock` fails the case.
+    /// names of the `IN_OPEN` events it reads. Each call consumes the events it reads, and the same
+    /// call can read events that arrive before a read returns `WouldBlock`. `opened` skips an event
+    /// whose mask contains `IN_ISDIR`: an open of the watched directory itself, which carries no
+    /// name, and an open of a directory inside it. A walk of the watched directory makes both. A
+    /// read that fails other than with `WouldBlock` fails the case, and so does an event whose mask
+    /// contains `IN_Q_OVERFLOW`.
     pub(crate) fn opened(&mut self) -> Vec<String> {
         let mut names = Vec::new();
         let mut records = vec![0_u8; 1 << 16];
@@ -83,25 +84,41 @@ impl Opens {
                 Err(error) => panic!("the watch's queue reads: {error}"),
             };
             assert!(read > 0, "the watch's queue ended");
-            let head = std::mem::size_of::<libc::inotify_event>();
-            let mut at = 0;
-            while at < read {
-                let field = |offset: usize| {
-                    let bytes = &records[at + offset..at + offset + 4];
-                    u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
-                };
-                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
-                let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
-                    .expect("a name length fits in usize");
-                let name = &records[at + head..at + head + length];
-                if mask & libc::IN_OPEN != 0 && mask & libc::IN_ISDIR == 0 {
-                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
-                    names.push(String::from_utf8_lossy(&name[..end]).into_owned());
-                }
-                at += head + length;
-            }
+            names.extend(opened_in(&records[..read]));
         }
     }
+}
+
+/// `opened_in` returns, in order, the names of the `IN_OPEN` events of files in `records`, the
+/// bytes of one read of an inotify queue.
+///
+/// # Panics
+///
+/// An event's mask contains `IN_Q_OVERFLOW`: the kernel dropped events, so the names read are not
+/// every open.
+fn opened_in(records: &[u8]) -> Vec<String> {
+    let head = std::mem::size_of::<libc::inotify_event>();
+    let (mut names, mut at) = (Vec::new(), 0);
+    while at < records.len() {
+        let field = |offset: usize| {
+            let bytes = &records[at + offset..at + offset + 4];
+            u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
+        };
+        let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
+        let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
+            .expect("a name length fits in usize");
+        assert!(
+            mask & libc::IN_Q_OVERFLOW == 0,
+            "the watch's queue overflowed and dropped events"
+        );
+        let name = &records[at + head..at + head + length];
+        if mask & libc::IN_OPEN != 0 && mask & libc::IN_ISDIR == 0 {
+            let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
+            names.push(String::from_utf8_lossy(&name[..end]).into_owned());
+        }
+        at += head + length;
+    }
+    names
 }
 
 #[cfg(test)]
