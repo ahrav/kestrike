@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CString, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::Write;
@@ -100,8 +100,83 @@ fn mapped(value: &Value, change: &dyn Fn(&Text) -> Text) -> Value {
     }
 }
 
-fn shifted(value: &Value, from: &Text, to: &Text) -> Value {
-    mapped(value, &|text| text.replace(from, to))
+fn shifted(value: &Value, marks: &[(Text, Text)]) -> Value {
+    mapped(value, &|text| relocated(text, marks))
+}
+
+/// `relocated` replaces each recorded root of `marks` in `text` with the case's in one pass. Where a
+/// root opens a span the script wrote by `repr`, the span becomes the [`Text::repr`] of the whole path
+/// under the case's root, since the quotes and escapes the script chose depend on every character of
+/// that path.
+fn relocated(text: &Text, marks: &[(Text, Text)]) -> Text {
+    let codes: Vec<u32> = text.code_points().collect();
+    let marks: Vec<(Vec<u32>, &Text)> = marks
+        .iter()
+        .map(|(from, to)| (from.code_points().collect(), to))
+        .collect();
+    let opens = |at: usize| {
+        marks
+            .iter()
+            .find(|(from, _)| codes.get(at..at + from.len()) == Some(from.as_slice()))
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < codes.len() {
+        let code = codes[at];
+        let quoted = code == u32::from('\'') || code == u32::from('"');
+        if let Some((from, to)) = opens(at + 1).filter(|_| quoted) {
+            let (rest, end) = unquoted(&codes, at + 1 + from.len(), code);
+            let whole: Vec<u32> = to.code_points().chain(rest).collect();
+            let whole = Text::from_code_points(whole).expect("a relocated path is text");
+            out.extend(Text::from(whole.repr()).code_points());
+            at = end;
+        } else if let Some((from, to)) = opens(at) {
+            out.extend(to.code_points());
+            at += from.len();
+        } else {
+            out.push(code);
+            at += 1;
+        }
+    }
+    Text::from_code_points(out).expect("a relocated text is text")
+}
+
+/// `unquoted` decodes a `repr` span from `at` to its closing `quote` and returns its code points
+/// with the index past that quote.
+fn unquoted(codes: &[u32], mut at: usize, quote: u32) -> (Vec<u32>, usize) {
+    let digits = |from: usize, count: usize| {
+        let text: String = codes[from..from + count]
+            .iter()
+            .map(|&code| char::from_u32(code).expect("a hexadecimal digit"))
+            .collect();
+        u32::from_str_radix(&text, 16).expect("an escape's digits")
+    };
+    let mut decoded = Vec::new();
+    while codes[at] != quote {
+        if codes[at] != u32::from('\\') {
+            decoded.push(codes[at]);
+            at += 1;
+            continue;
+        }
+        let (code, width) = match char::from_u32(codes[at + 1]) {
+            Some('x') => (digits(at + 2, 2), 4),
+            Some('u') => (digits(at + 2, 4), 6),
+            Some('U') => (digits(at + 2, 8), 10),
+            Some('n') => (10, 2),
+            Some('r') => (13, 2),
+            Some('t') => (9, 2),
+            _ => (codes[at + 1], 2),
+        };
+        decoded.push(code);
+        at += width;
+    }
+    (decoded, at + 1)
+}
+
+/// `ordered` is the SHA-256 of `value` as `json.dumps` writes it, so two values agree only in the
+/// same members, order and number types.
+fn ordered(value: &Value) -> Value {
+    Value::String(Text::from(python::hexdigest(json::line(value).as_bytes())))
 }
 
 /// `swapped` replaces each text or key of `value` that is a key of `to` with its value there, so
@@ -165,8 +240,8 @@ fn edited(base: &Value, steps: &Value) -> Value {
     value
 }
 
-fn place(at: &Path, name: &str, kind: &str, data: &Value) -> Option<Text> {
-    let path = at.join(name);
+fn place(at: &Path, name: &Text, kind: &str, data: &Value) -> Option<Text> {
+    let path = at.join(name.to_os().expect("a recorded name has bytes"));
     let bytes = match kind {
         "dir" => {
             folder(&path);
@@ -224,24 +299,21 @@ fn set_pinned(context: &mut super::super::Context, key: &str, data: Option<Vec<u
 /// `committed` holds the recorded context with the fault-injection profiles edited by `fis` and
 /// the hardware manifest's bytes replaced as `manifest` gives them, beside the acceptance record
 /// and the acceptance context the acceptance cases were recorded over, so the record's check
-/// passes against that context.
+/// passes against that context. Its `document` is the recorded manifest's, whatever bytes
+/// `manifest` pins.
 fn committed(root: &Path, fis: Option<&Value>, manifest: Option<&Value>) -> Committed {
     let mut context = record_support::context(root.to_path_buf());
     if let Some(steps) = fis {
         apply(&mut context.fis, steps);
     }
     let recorded = pinned_bytes(&context, "hardware_profiles_sha256");
+    let document = recovery_packages::parse(&recorded, &Text::from("hardware manifest"))
+        .expect("the recorded manifest parses");
     let bytes = match manifest {
         None => recorded,
         Some(Value::String(_)) => hex(manifest.expect("a manifest stands")),
-        Some(steps) => {
-            let document = recovery_packages::parse(&recorded, &Text::from("hardware manifest"))
-                .expect("the recorded manifest parses");
-            json::line(&edited(&document, steps)).into_bytes()
-        }
+        Some(steps) => json::line(&edited(&document, steps)).into_bytes(),
     };
-    let document =
-        recovery_packages::parse(&bytes, &Text::from("hardware manifest")).unwrap_or(Value::Null);
     set_pinned(&mut context, "hardware_profiles_sha256", Some(bytes));
     context.acceptance = Value::Object(context_support::record());
     Committed {
@@ -315,45 +387,72 @@ impl acceptance::Judges for StandIn<'_> {
     }
 }
 
-fn sorted_texts(value: &Value) -> Value {
-    let mut texts = text_list(value);
-    texts.sort_by(|left, right| left.code_points().cmp(right.code_points()));
-    Value::Array(texts.into_iter().map(Value::String).collect())
+fn idle(asked: &RefCell<Vec<Value>>) -> Box<dyn acceptance::Judges + '_> {
+    Box::new(StandIn {
+        asked,
+        credit: None,
+        raises: None,
+    })
 }
 
-fn texts_of(paths: &std::collections::BTreeSet<OsString>) -> Value {
-    let mut texts: Vec<Text> = paths.iter().map(|path| Text::from_os(path)).collect();
-    texts.sort_by(|left, right| left.code_points().cmp(right.code_points()));
-    Value::Array(texts.into_iter().map(Value::String).collect())
+fn recorded_paths(value: &Value) -> BTreeSet<OsString> {
+    let mut paths = BTreeSet::new();
+    for path in items(value) {
+        let path = string(path).to_os().expect("a recorded path has bytes");
+        assert!(paths.insert(path), "a row lists each path once");
+    }
+    paths
 }
 
-/// `entries` lists, sorted by path, each entry below `at` that [`listed`] reaches, with its kind
-/// and a regular file's bytes, a link's target or a directory's mode. A case compares two such
-/// listings to show the adapters left the tree as they found it.
+/// `entries` lists, sorted by path, `at` and each entry below it that [`listed`] reaches, with its
+/// kind and mode and a regular file's bytes or a link's target, and a directory it cannot list. A
+/// case compares two such listings, the end states of the tree before and after its calls.
 fn entries(at: &Path) -> Vec<(PathBuf, String)> {
-    let mut found = Vec::new();
+    let mut found = vec![(at.to_path_buf(), shown(at).0)];
     listed(at, &mut found);
     found.sort();
     found
 }
 
+fn shown(path: &Path) -> (String, bool) {
+    match fs::symlink_metadata(path) {
+        Ok(status) => {
+            let mode = status.permissions().mode();
+            let kind = status.file_type();
+            if kind.is_symlink() {
+                (
+                    format!("link {mode:o} {:?}", fs::read_link(path).ok()),
+                    false,
+                )
+            } else if kind.is_file() {
+                (format!("file {mode:o} {:?}", fs::read(path).ok()), false)
+            } else if kind.is_dir() {
+                (format!("dir {mode:o}"), true)
+            } else {
+                (format!("special {mode:o} {kind:?}"), false)
+            }
+        }
+        Err(error) => (format!("unread {:?}", error.kind()), false),
+    }
+}
+
 fn listed(at: &Path, found: &mut Vec<(PathBuf, String)>) {
-    let Ok(listing) = fs::read_dir(at) else {
-        return;
+    let listing = match fs::read_dir(at) {
+        Ok(listing) => listing,
+        Err(error) => {
+            found.push((at.join(""), format!("unlisted {:?}", error.kind())));
+            return;
+        }
     };
-    for entry in listing.flatten() {
-        let path = entry.path();
-        let (shown, below) = match fs::symlink_metadata(&path) {
-            Ok(status) if status.is_symlink() => {
-                (format!("link {:?}", fs::read_link(&path).ok()), false)
+    for entry in listing {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => {
+                found.push((at.join(""), format!("unlisted entry {:?}", error.kind())));
+                continue;
             }
-            Ok(status) if status.is_file() => (format!("file {:?}", fs::read(&path).ok()), false),
-            Ok(status) if status.is_dir() => {
-                (format!("dir {:o}", status.permissions().mode()), true)
-            }
-            Ok(status) => (format!("special {:?}", status.file_type()), false),
-            Err(error) => (format!("unread {:?}", error.kind()), false),
         };
+        let (shown, below) = shown(&path);
         found.push((path.clone(), shown));
         if below {
             listed(&path, found);
@@ -392,6 +491,13 @@ fn judged(
                         .get("judge_sha256")
                         .expect("the row records the judge digest"),
                     "{name}: the receipt's judge digest"
+                );
+                assert_eq!(
+                    &ordered(receipt),
+                    expected
+                        .get("receipt_line_sha256")
+                        .expect("the row records the receipt's ordered digest"),
+                    "{name}: the receipt's members, order and number types"
                 );
                 let digest = Value::String(Text::from(canonical(receipt)));
                 result.insert("receipt", digest);
@@ -476,24 +582,14 @@ fn run(
 ) -> Vec<Result<Value, Refusal>> {
     let name = plain(field(row, "name")).to_owned();
     let cwd = std::env::current_dir().expect("the working directory resolves");
-    for (at, spelled) in [(root, "scratch root"), (cwd.as_path(), "working directory")] {
-        let at = Text::from_os(at.as_os_str());
-        assert_eq!(
-            Text::from(at.repr()),
-            text!("'", at, "'"),
-            "{name}: the rows write the {spelled} into quoted sentences as it stands"
-        );
-    }
-    let rooted = shifted(
-        &Value::Object(row.clone()),
-        string(head("root")),
-        &Text::from_os(root.as_os_str()),
-    );
-    let moved = shifted(
-        &rooted,
-        string(head("cwd")),
-        &Text::from_os(cwd.as_os_str()),
-    );
+    let marks = [
+        (
+            string(head("root")).clone(),
+            Text::from_os(root.as_os_str()),
+        ),
+        (string(head("cwd")).clone(), Text::from_os(cwd.as_os_str())),
+    ];
+    let moved = shifted(&Value::Object(row.clone()), &marks);
     let recorded_plant = items(field(row, "plant"));
     let row = members(&moved);
     let here = root.join(plain(field(row, "folder")));
@@ -502,9 +598,11 @@ fn run(
     let mut modes = Modes(Vec::new());
     for (entry, as_recorded) in items(field(row, "plant")).iter().zip(recorded_plant) {
         let entry = items(entry);
-        let (entry_name, kind) = (plain(&entry[0]), plain(&entry[1]));
+        let (entry_name, kind) = (string(&entry[0]), plain(&entry[1]));
         if kind == "mode" {
-            modes.0.push(here.join(entry_name));
+            modes
+                .0
+                .push(here.join(entry_name.to_os().expect("a recorded name has bytes")));
         }
         let own = place(&here, entry_name, kind, &entry[2]);
         if let (Some(own), Some(Value::String(recorded))) = (own, entry.get(3)) {
@@ -512,7 +610,7 @@ fn run(
             if names_root {
                 digests.insert(recorded.clone(), own);
             } else {
-                assert_eq!(&own, recorded, "{name}: the bytes of {entry_name}");
+                assert_eq!(&own, recorded, "{name}: the bytes of {entry_name:?}");
             }
         }
     }
@@ -537,8 +635,8 @@ fn run(
                 revision: &Text| {
         asked.borrow_mut().push(Value::Array(vec![
             Value::String(profile_name.clone()),
-            Value::String(Text::from(canonical(profile))),
-            Value::String(Text::from(canonical(platforms))),
+            ordered(profile),
+            ordered(platforms),
             Value::Array(receipts.to_vec()),
             Value::String(sha.clone()),
             Value::String(revision.clone()),
@@ -563,9 +661,7 @@ fn run(
         RefCell::new(items(row.get("registry").unwrap_or(&Value::Array(Vec::new()))).to_vec());
     let registry = |profiles: &Value| {
         registered.set(registered.get() + 1);
-        handed
-            .borrow_mut()
-            .push(Value::String(Text::from(canonical(profiles))));
+        handed.borrow_mut().push(ordered(profiles));
         let mut refusals = refusals.borrow_mut();
         match (!refusals.is_empty()).then(|| refusals.remove(0)) {
             Some(Value::String(refusal)) => Err(hardware_lane::Error::Refused(refusal)),
@@ -626,6 +722,13 @@ fn run(
                 )
             }
             "acceptance" => Judges::acceptance(&mut judges, string(&at[1])),
+            "manifest" => judges.manifest().map(|(platforms, profiles, sha256)| {
+                Value::Array(vec![
+                    ordered(platforms),
+                    ordered(&Value::Object(profiles.clone())),
+                    Value::String(sha256.clone()),
+                ])
+            }),
             other => panic!("a call of {other}"),
         };
         if checked {
@@ -655,9 +758,10 @@ fn run(
         "{name}: the adapters change no entry of the case's tree"
     );
     let asked = Value::Array(asked.take());
-    assert!(
-        python::same(&asked, field(row, "asked")),
-        "{name}: the lane function's calls: {asked:?}"
+    assert_eq!(
+        json::line(&asked),
+        json::line(field(row, "asked")),
+        "{name}: the lane function's calls"
     );
     assert!(
         answers.borrow().is_empty(),
@@ -683,13 +787,13 @@ fn run(
         "{name}: the profiles the registry's check is handed"
     );
     assert_eq!(
-        texts_of(judges.adapters().trees()),
-        sorted_texts(field(row, "trees")),
+        judges.adapters().trees(),
+        &recorded_paths(field(row, "trees")),
         "{name}: trees"
     );
     assert_eq!(
-        texts_of(judges.adapters().opened()),
-        sorted_texts(field(row, "opened")),
+        judges.adapters().opened(),
+        &recorded_paths(field(row, "opened")),
         "{name}: opened"
     );
     let here_text = Text::from_os(here.as_os_str());
@@ -701,26 +805,6 @@ fn run(
     }
     outcomes
 }
-
-const CASES: [&str; 17] = [
-    "a_fault_injection_episode_binds_to_its_lane_receipt",
-    "a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter",
-    "a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses",
-    "each_refusal_of_the_episode_and_its_lane_receipt_fires_alone",
-    "each_drift_sentence_fires_alone_and_all_five_in_order",
-    "each_fault_of_the_episode_reading_beside_its_control",
-    "the_episode_is_judged_under_the_pinned_manifest_bytes_the_hardware_lane_checks",
-    "a_lane_receipt_of_another_revision_is_hashed_and_not_credited",
-    "a_lane_receipt_of_the_revision_is_credited_by_the_acceptance_lane_runner_and_keeps_its_revision",
-    "a_lane_tree_with_a_link_or_a_receipt_naming_no_revision_is_refused",
-    "a_lane_path_that_loops_or_a_tree_that_cannot_be_listed_is_refused",
-    "each_refusal_of_the_lane_tree_fires_alone",
-    "the_real_acceptance_and_hit_gate_judges_grade_a_bare_input",
-    "a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built",
-    "an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused",
-    "an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused",
-    "acceptance_inputs_naming_files_off_their_type_reach_the_acceptance_judge",
-];
 
 fn judge_case(case: &str) {
     assert!(CASES.contains(&case), "{case} stands in CASES");
@@ -755,102 +839,44 @@ fn judge_case(case: &str) {
     }
 }
 
-#[test]
-fn a_fault_injection_episode_binds_to_its_lane_receipt() {
-    judge_case("a_fault_injection_episode_binds_to_its_lane_receipt");
+macro_rules! recorded_cases {
+    ($($name:ident $before:block),+ $(,)?) => {
+        const CASES: &[&str] = &[$(stringify!($name)),+];
+        $(
+            #[test]
+            fn $name() {
+                $before
+                judge_case(stringify!($name));
+            }
+        )+
+    };
 }
 
-#[test]
-fn a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter() {
-    judge_case("a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter");
-}
-
-#[test]
-fn a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses() {
-    judge_case("a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses");
-}
-
-#[test]
-fn each_refusal_of_the_episode_and_its_lane_receipt_fires_alone() {
-    judge_case("each_refusal_of_the_episode_and_its_lane_receipt_fires_alone");
-}
-
-#[test]
-fn each_drift_sentence_fires_alone_and_all_five_in_order() {
-    judge_case("each_drift_sentence_fires_alone_and_all_five_in_order");
-}
-
-#[test]
-fn each_fault_of_the_episode_reading_beside_its_control() {
-    judge_case("each_fault_of_the_episode_reading_beside_its_control");
-}
-
-#[test]
-fn the_episode_is_judged_under_the_pinned_manifest_bytes_the_hardware_lane_checks() {
-    judge_case("the_episode_is_judged_under_the_pinned_manifest_bytes_the_hardware_lane_checks");
-}
-
-#[test]
-fn a_lane_receipt_of_another_revision_is_hashed_and_not_credited() {
-    judge_case("a_lane_receipt_of_another_revision_is_hashed_and_not_credited");
-}
-
-#[test]
-fn a_lane_receipt_of_the_revision_is_credited_by_the_acceptance_lane_runner_and_keeps_its_revision()
-{
-    judge_case(
-        "a_lane_receipt_of_the_revision_is_credited_by_the_acceptance_lane_runner_and_keeps_its_revision",
-    );
-}
-
-#[test]
-fn a_lane_tree_with_a_link_or_a_receipt_naming_no_revision_is_refused() {
-    judge_case("a_lane_tree_with_a_link_or_a_receipt_naming_no_revision_is_refused");
-}
-
-#[test]
-fn a_lane_path_that_loops_or_a_tree_that_cannot_be_listed_is_refused() {
-    judge_case("a_lane_path_that_loops_or_a_tree_that_cannot_be_listed_is_refused");
-}
-
-#[test]
-fn each_refusal_of_the_lane_tree_fires_alone() {
-    judge_case("each_refusal_of_the_lane_tree_fires_alone");
-}
-
-#[test]
-fn the_real_acceptance_and_hit_gate_judges_grade_a_bare_input() {
-    judge_case("the_real_acceptance_and_hit_gate_judges_grade_a_bare_input");
-}
-
-#[test]
-fn a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built() {
-    judge_case(
-        "a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built",
-    );
-}
-
-#[test]
-fn an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused() {
-    judge_case("an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused");
-}
-
-#[test]
-fn an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused() {
-    assert_eq!(
-        acceptance::INPUT_KEYS,
-        ["comparisons", "lanes", "packages", "revision", "sizing"],
-        "a new key of the acceptance inputs can name evidence that OwningJudges::acceptance \
-         records for guard_output"
-    );
-    judge_case(
-        "an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused",
-    );
-}
-
-#[test]
-fn acceptance_inputs_naming_files_off_their_type_reach_the_acceptance_judge() {
-    judge_case("acceptance_inputs_naming_files_off_their_type_reach_the_acceptance_judge");
+recorded_cases! {
+    a_fault_injection_episode_binds_to_its_lane_receipt {},
+    a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter {},
+    a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses {},
+    each_refusal_of_the_episode_and_its_lane_receipt_fires_alone {},
+    each_drift_sentence_fires_alone_and_all_five_in_order {},
+    each_fault_of_the_episode_reading_beside_its_control {},
+    the_episode_is_judged_under_the_pinned_manifest_bytes_the_hardware_lane_checks {},
+    a_lane_receipt_of_another_revision_is_hashed_and_not_credited {},
+    a_lane_receipt_of_the_revision_is_credited_by_the_acceptance_lane_runner_and_keeps_its_revision {},
+    a_lane_tree_with_a_link_or_a_receipt_naming_no_revision_is_refused {},
+    a_lane_path_that_loops_or_a_tree_that_cannot_be_listed_is_refused {},
+    each_refusal_of_the_lane_tree_fires_alone {},
+    the_real_acceptance_and_hit_gate_judges_grade_a_bare_input {},
+    a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built {},
+    an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused {},
+    an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused {
+        assert_eq!(
+            acceptance::INPUT_KEYS,
+            ["comparisons", "lanes", "packages", "revision", "sizing"],
+            "a new key of the acceptance inputs can name evidence that OwningJudges::acceptance \
+             records for guard_output"
+        );
+    },
+    acceptance_inputs_naming_files_off_their_type_reach_the_acceptance_judge {},
 }
 
 fn value_of(outcome: &Result<Value, Refusal>) -> &Object {
@@ -947,12 +973,12 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
             if entry.ends_with("link") {
                 place(
                     &tree,
-                    entry,
+                    &Text::from(*entry),
                     "link",
                     &Value::String(Text::from_os(root.0.as_os_str())),
                 );
             } else {
-                place(&tree, entry, "fifo", &Value::Null);
+                place(&tree, &Text::from(*entry), "fifo", &Value::Null);
             }
         }
         let ctx = committed(&root.0, None, None);
@@ -962,18 +988,7 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
         let adapters = Adapters::new(
             &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
         );
-        let mut judges = OwningJudges::new(
-            adapters,
-            ACCEPTANCE,
-            |_, _| {
-                Box::new(StandIn {
-                    asked: &accepted,
-                    credit: None,
-                    raises: None,
-                })
-            },
-            &admits,
-        );
+        let mut judges = OwningJudges::new(adapters, ACCEPTANCE, |_, _| idle(&accepted), &admits);
         let evidence = Text::from_os(tree.as_os_str());
         let refused = judges
             .lane(
@@ -997,9 +1012,9 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
     }
 }
 
-/// Two values whose acceptance records differ in their pinned bytes alone each build their
-/// acceptance judges over their own acceptance context and log, and each receipt names its own
-/// record's digest.
+/// Two values whose acceptance records differ in their pinned bytes and whose acceptance contexts
+/// differ in their manifest digests each build their acceptance judges over their own acceptance
+/// context and log, and each receipt names its own record's digest and its own context's manifest.
 #[test]
 fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
     let root = Scratch::new("readiness-adapters");
@@ -1013,6 +1028,11 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
     let mut bytes = pinned_bytes(&second.context, "acceptance_sha256");
     bytes.push(b'\n');
     set_pinned(&mut second.context, "acceptance_sha256", Some(bytes));
+    second.acceptance_ctx.manifest_sha256 = "f".repeat(64);
+    assert_ne!(
+        first.acceptance_ctx.manifest_sha256,
+        second.acceptance_ctx.manifest_sha256
+    );
     let digests: Vec<Text> = [&first, &second]
         .iter()
         .map(|ctx| {
@@ -1038,11 +1058,7 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
                 handed
                     .borrow_mut()
                     .push((std::ptr::from_ref(context), std::ptr::from_ref(log)));
-                Box::new(StandIn {
-                    asked: &accepted,
-                    credit: None,
-                    raises: None,
-                })
+                idle(&accepted)
             },
             &admits,
         );
@@ -1066,6 +1082,11 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
         assert_ne!(
             receipt_member(receipt, "record_sha256"),
             &Value::String(digests[1 - at].clone())
+        );
+        assert_eq!(
+            receipt_member(receipt, "manifest_sha256"),
+            &Value::String(Text::from(ctx.acceptance_ctx.manifest_sha256.as_str())),
+            "value {at}: the receipt names its own context's manifest digest"
         );
         assert!(
             accepted.borrow().is_empty(),
@@ -1095,13 +1116,7 @@ fn the_other_calls_are_the_first_adapters() {
             &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
         ),
         ACCEPTANCE,
-        |_, _| {
-            Box::new(StandIn {
-                asked: &accepted,
-                credit: None,
-                raises: None,
-            })
-        },
+        |_, _| idle(&accepted),
         &admits,
     );
     let judges: &mut dyn Judges = &mut owning_judges;
@@ -1231,13 +1246,7 @@ fn the_manifest_is_kept_after_its_first_admission_and_checked_again_after_a_refu
             &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
         ),
         ACCEPTANCE,
-        |_, _| {
-            Box::new(StandIn {
-                asked: &accepted,
-                credit: None,
-                raises: None,
-            })
-        },
+        |_, _| idle(&accepted),
         &registry,
     );
     let refused = judges
@@ -1312,7 +1321,113 @@ fn a_pinned_key_held_twice_is_a_fault() {
             });
             for outcome in &outcomes {
                 assert_eq!(kind_of(outcome), Kind::Fault, "{row}: {key} held twice");
+                assert_eq!(
+                    outcome.as_ref().map(|_| ()).unwrap_err().sentence(),
+                    &text!("the pinned files hold the member ", key, " twice"),
+                    "{row}"
+                );
             }
+        }
+    }
+}
+
+/// A pinned key that no member holds is a fault, where a member that holds no bytes is the
+/// absent manifest's refusal.
+#[test]
+fn a_pinned_key_held_by_no_member_is_a_fault() {
+    let owning = owning();
+    let absent = Scratch::new("readiness-adapters");
+    let refused = run(
+        named("an absent manifest"),
+        &absent.0,
+        &owning,
+        true,
+        |_| {},
+    );
+    assert_eq!(kind_of(&refused[0]), Kind::Refused, "an empty pinned slot");
+    for (row, key) in [
+        ("a bare acceptance input", "acceptance_sha256"),
+        (
+            "a manifest the hardware lane admits, judged twice",
+            "hardware_profiles_sha256",
+        ),
+        (
+            "a manifest call under the pinned manifest",
+            "hardware_profiles_sha256",
+        ),
+        ("an episode read whole", "fis_profiles_sha256"),
+    ] {
+        let root = Scratch::new("readiness-adapters");
+        let outcomes = run(named(row), &root.0, &owning, false, |ctx| {
+            ctx.context.files.retain(|(name, _)| *name != key);
+        });
+        for outcome in &outcomes {
+            assert_eq!(kind_of(outcome), Kind::Fault, "{row}: no {key}");
+            assert_eq!(
+                outcome.as_ref().map(|_| ()).unwrap_err().sentence(),
+                &text!("the pinned files hold no member ", key),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_tree_listing_sees_a_mode_changed_in_place() {
+    let root = Scratch::new("readiness-adapters");
+    let file = root.0.join("receipt.json");
+    put(&file, b"{}");
+    let fifo = root.0.join("pipe");
+    place(&root.0, &Text::from("pipe"), "fifo", &Value::Null);
+    for path in [&file, &fifo, &root.0] {
+        let mode = if path == &root.0 { 0o700 } else { 0o644 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let before = entries(&root.0);
+        assert_eq!(before, entries(&root.0), "two listings of one tree agree");
+        fs::set_permissions(path, fs::Permissions::from_mode(mode ^ 0o040))
+            .expect("the mode changes");
+        assert_ne!(
+            before,
+            entries(&root.0),
+            "a listing holds the mode of {}",
+            path.display()
+        );
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is restored");
+    }
+}
+
+/// The rows replay under a scratch root whose parent directory's name contains an apostrophe, a
+/// backslash, a double quote or the `{cwd}` marker, each of which changes how the script quotes a
+/// path under it.
+#[test]
+fn the_rows_replay_under_a_scratch_root_that_needs_quoting() {
+    let outer = Scratch::new("readiness-adapters");
+    for (parent, quoted) in [
+        ("it's", true),
+        ("back\\slash", true),
+        ("double\"quote", false),
+        ("{cwd}", false),
+    ] {
+        let parent = outer.0.join(parent);
+        folder(&parent);
+        let root = Scratch::under(&parent, "readiness-adapters");
+        let spelled = Text::from_os(root.0.as_os_str());
+        assert_eq!(
+            Text::from(spelled.repr()) != text!("'", spelled, "'"),
+            quoted,
+            "{}: the root's quoting",
+            parent.display()
+        );
+        for row in [
+            "a lane path with an apostrophe that names a file",
+            "a lane tree with an apostrophe and no receipt",
+            "a lane receipt naming no revision in a tree with an apostrophe",
+            "a lane path that links to a tree with no receipt",
+            "acceptance inputs naming a package path with a NUL",
+            "acceptance inputs naming one file twice and a link",
+            "a bare acceptance input",
+        ] {
+            run(named(row), &root.0, &owning(), true, |_| {});
         }
     }
 }
