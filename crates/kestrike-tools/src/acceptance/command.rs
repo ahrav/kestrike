@@ -261,17 +261,21 @@ fn commanded(
     let what = Text::from("acceptance record");
     let data = hit_gate::read_file(&path("--record", RECORD), Form::Text, &what, None)?;
     let record = hit_gate::parse(&data, &what)?;
-    if word == "check" {
-        let (gates, unrun) = check(&record, &ctx)?;
-        let mut printed = Object::new();
-        printed.insert("gates", texts(gates));
-        printed.insert("unrun", texts(unrun));
-        for key in ["assumptions", "excluded"] {
-            printed.insert(key, member(&record, key)?);
+    match word {
+        "check" => {
+            let (gates, unrun) = check(&record, &ctx)?;
+            let mut printed = Object::new();
+            printed.insert("gates", texts(gates));
+            printed.insert("unrun", texts(unrun));
+            for key in ["assumptions", "excluded"] {
+                printed.insert(key, member(&record, key)?);
+            }
+            let mut text = json::indented_in_order_by(&Value::Object(printed), 1);
+            text.push('\n');
+            return Ok((Some(text), 0));
         }
-        let mut text = json::indented_in_order_by(&Value::Object(printed), 1);
-        text.push('\n');
-        return Ok((Some(text), 0));
+        "judge" => {}
+        other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
     let what = Text::from("inputs file");
     let given = values

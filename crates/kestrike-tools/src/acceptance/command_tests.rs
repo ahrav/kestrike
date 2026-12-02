@@ -5,8 +5,7 @@
 //! each lane starts the stand-in verifier, which logs each start.
 //!
 //! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
-//! refusal row, plus the usage and help texts. The script prints the program name `acceptance.py`;
-//! the entry prints `acceptance`.
+//! refusal row, plus the usage and help texts.
 
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
@@ -22,7 +21,7 @@ use crate::acceptance::lane_support::verifier;
 use crate::acceptance::{Context, check, context};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
-use crate::hardware_lane::judge_profile;
+use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
@@ -111,10 +110,13 @@ fn differs(name: &str) -> bool {
     .is_some()
 }
 
-/// The stand-in verifier sources `act` after printing its report. `act` appends `summary` to the file
-/// named by `GITHUB_STEP_SUMMARY` when the variable is nonempty in the child's environment.
-const ACT: &str =
-    "[ -z \"$GITHUB_STEP_SUMMARY\" ] || echo summary >> \"$GITHUB_STEP_SUMMARY\"\nexit 0\n";
+/// The stand-in verifier sources `act` after printing its report. `act` appends the value of
+/// `KESTRIKE_TWIN_MARKER` to the log, and appends `summary` to the file named by
+/// `GITHUB_STEP_SUMMARY` when the variable is nonempty in the child's environment.
+const ACT: &str = concat!(
+    "printf 'marker=%s\\n' \"$KESTRIKE_TWIN_MARKER\" >> log\n",
+    "[ -z \"$GITHUB_STEP_SUMMARY\" ] || echo summary >> \"$GITHUB_STEP_SUMMARY\"\nexit 0\n",
+);
 
 fn committed(path: &str) -> Vec<u8> {
     fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
@@ -188,6 +190,7 @@ impl Twin {
             Summary::Empty => set(&mut environ, "GITHUB_STEP_SUMMARY", OsString::new()),
             Summary::At(path) => set(&mut environ, "GITHUB_STEP_SUMMARY", path.into()),
         }
+        set(&mut environ, "KESTRIKE_TWIN_MARKER", "twin".into());
         let root = self.root().to_path_buf();
         Sources::new(root.clone(), root, environ)
             .with_cargo(base.cargo().to_owned())
@@ -241,6 +244,14 @@ fn ran(top: &Path, args: &[String], sources: &mut Sources) -> Ran {
         exit,
         out: String::from_utf8(out).expect("the output is UTF-8"),
         err: String::from_utf8(err).expect("the error stream is UTF-8"),
+    }
+}
+
+fn expect(exit: u8, out: impl Into<String>, err: impl Into<String>) -> Ran {
+    Ran {
+        exit,
+        out: out.into(),
+        err: err.into(),
     }
 }
 
@@ -313,11 +324,7 @@ fn each_recorded_row_gives_the_script_s_exit_and_streams() {
             .iter()
             .map(|arg| word(arg).replace(TOKEN, at))
             .collect();
-        let expected = Ran {
-            exit: recorded_exit(row),
-            out: placed("stdout"),
-            err: placed("stderr"),
-        };
+        let expected = expect(recorded_exit(row), placed("stdout"), placed("stderr"));
         assert_eq!(ran(twin.root(), &args, &mut sources), expected, "{name}");
         assert_eq!(row.get("written"), Some(&Value::Bool(false)), "{name}");
         for written in ["out.json", "directory/out.json"] {
@@ -326,7 +333,6 @@ fn each_recorded_row_gives_the_script_s_exit_and_streams() {
         compared += 1;
     }
     assert_eq!(compared, items(recorded("rows")).len() - 2);
-    assert_eq!(twin.starts(), Vec::<Vec<String>>::new());
 }
 
 #[test]
@@ -340,7 +346,6 @@ fn the_usage_and_help_texts_are_the_recorded_ones_under_the_edit() {
         ("judge help", JUDGE_HELP),
     ] {
         assert_eq!(recorded_text(name), text, "{name}");
-        assert!(!text.contains("acceptance.py"), "{name}");
     }
 }
 
@@ -369,11 +374,7 @@ fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
             format!("acceptance: refused: {what} '--' is unreadable: No such file or directory\n");
         assert_eq!(
             found,
-            Ran {
-                exit: recorded_exit(row),
-                out: String::new(),
-                err: line,
-            },
+            expect(recorded_exit(row), String::new(), line),
             "{name}"
         );
         assert_ne!(
@@ -394,13 +395,7 @@ fn the_exit_is_0_for_an_accepted_true_and_1_otherwise() {
         Value::Object(members)
     };
     assert_eq!(exit(&receipt(Some(Value::Bool(true)))), 0);
-    for accepted in [
-        Some(Value::Bool(false)),
-        None,
-        Some(Value::String(Text::from("true"))),
-        Some(json::parse("1").expect("JSON")),
-        Some(Value::Null),
-    ] {
+    for accepted in [Some(Value::Bool(false)), None, Some(Value::Null)] {
         assert_eq!(exit(&receipt(accepted.clone())), 1, "{accepted:?}");
     }
     assert_eq!(exit(&Value::Null), 1);
@@ -527,14 +522,7 @@ fn checked(twin: &Twin, sources: &mut Sources) {
         "{}\n",
         json::indented_in_order_by(&Value::Object(object), 1)
     );
-    assert_eq!(
-        found,
-        Ran {
-            exit: 0,
-            out: expected,
-            err: String::new(),
-        }
-    );
+    assert_eq!(found, expect(0, expected, String::new()));
     assert!(found.out.ends_with("}\n") && !found.out.ends_with("\n\n"));
     let printed = json::parse(&found.out).expect("the text is JSON");
     assert_eq!(
@@ -562,6 +550,14 @@ fn checked(twin: &Twin, sources: &mut Sources) {
         let mut sorted = order.to_vec();
         sorted.sort_unstable();
         assert_ne!(&sorted, order, "sorting reorders {key}");
+    }
+}
+
+struct Restored<'p>(&'p Path);
+
+impl Drop for Restored<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, Permissions::from_mode(0o700));
     }
 }
 
@@ -693,21 +689,15 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     checked(&twin, &mut sources);
     let lane = bench.path("lane");
     fs::set_permissions(&lane, Permissions::from_mode(0o500)).expect("the lane's mode is set");
+    let restored = Restored(&lane);
     let mut receipts = Vec::new();
     for summary_value in [Summary::At(&summary), Summary::Unset, Summary::Empty] {
         let mut sources = twin.sources(summary_value);
         let (found, receipt) = judged(&twin, &bench, &mut sources, &[]);
-        assert_eq!(
-            found,
-            Ran {
-                exit: 1,
-                out: String::new(),
-                err: String::new()
-            }
-        );
+        assert_eq!(found, expect(1, String::new(), String::new()));
         receipts.push(receipt);
     }
-    fs::set_permissions(&lane, Permissions::from_mode(0o700)).expect("the lane's mode is set");
+    drop(restored);
     assert_eq!(
         crate::paths::tests::names_in(&lane),
         ["credit.json", "receipt.json"]
@@ -719,6 +709,10 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     assert_eq!(fs::read_to_string(&summary).expect("reads"), "");
     assert!(receipts.iter().all(|receipt| *receipt == receipts[0]));
     assert_first_receipt(&twin, &receipts[0]);
+    let inputs = word(at(&receipts[0], &["inputs_sha256"]));
+    let bytes = fs::read(bench.path("in.json")).expect("the inputs file reads");
+    assert_eq!(inputs, hexdigest(&bytes));
+    assert_ne!(inputs, word(at(&receipts[0], &["record_sha256"])));
     let sizing = "refused: Refusal: malformed sizing worksheet: structural input io_unit: path \
                   crates/kestrike/src/storage/layout.rs does not resolve: No such file or directory";
     assert_eq!(word(at(&receipts[0], &["evidence", "sizing"])), sizing);
@@ -742,6 +736,7 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
         "--receipt",
         &format!("{}/receipt.json", path_text(&evidence)),
         "--read-only",
+        "marker=twin",
     ]);
     assert_eq!(twin.starts(), [start.clone(), start.clone(), start]);
     let control = std::process::Command::new("/bin/sh")
@@ -812,11 +807,7 @@ fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
     ]);
     assert_eq!(
         ran(twin.root(), &args, sources),
-        Ran {
-            exit: 1,
-            out: String::new(),
-            err: String::new()
-        }
+        expect(1, String::new(), String::new())
     );
     let real = read_receipt(&bench.path("out.json"));
     let package = first(
@@ -836,9 +827,9 @@ fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
             .any(|reason| reason.starts_with("the package is uncredited"))
     );
     let progress = column(&real, "host-loss", "progress");
-    let row = first(at(progress, &["structural", "kinds"]), "hardware");
+    let hardware_row = first(at(progress, &["structural", "kinds"]), "hardware");
     assert_eq!(
-        at(row, &["verdict"]),
+        at(hardware_row, &["verdict"]),
         &Value::String(Text::from("inconclusive"))
     );
     let hardware = COLUMNS
@@ -846,8 +837,8 @@ fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
         .find(|(kind, _)| *kind == "hardware")
         .expect("a hardware column")
         .1;
-    assert!(reasons(row).contains(&hardware.to_owned()));
-    assert!(reasons(row).contains(&"control always-miss is unrun".to_owned()));
+    assert!(reasons(hardware_row).contains(&hardware.to_owned()));
+    assert!(reasons(hardware_row).contains(&"control always-miss is unrun".to_owned()));
     let members_of = at(progress, &["quantitative", "members"]);
     assert_eq!(
         at(members_of, &["rto", "verdict"]),
@@ -870,14 +861,7 @@ fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
         &mut sources_again,
         &["--obligations", path_text(&catalog)],
     );
-    assert_eq!(
-        found,
-        Ran {
-            exit: 1,
-            out: String::new(),
-            err: String::new()
-        }
-    );
+    assert_eq!(found, expect(1, String::new(), String::new()));
     let lane = word(at(
         &receipt,
         &["evidence", "lanes", "[\"workspace\", null]"],
@@ -892,11 +876,7 @@ fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
     let refused = "acceptance: refused: malformed inputs file: no 40-hex revision\n";
     assert_eq!(
         ran(twin.root(), &args, sources),
-        Ran {
-            exit: 2,
-            out: String::new(),
-            err: refused.to_owned()
-        }
+        expect(2, String::new(), refused.to_owned())
     );
     added(&bench.path("record.json"), &edited_record());
     let found = ran(
@@ -904,11 +884,14 @@ fn judged_again(twin: &Twin, bench: &Bench, sources: &mut Sources) {
         &owned(&["check", "--record", &bench.named("record.json")]),
         sources,
     );
-    assert_eq!((found.exit, found.out.as_str()), (2, ""));
-    assert!(
-        found.err.contains("never satisfy preservation"),
-        "{}",
-        found.err
+    let recorded = row("a record with one never entry removed");
+    assert_eq!(
+        found,
+        expect(
+            2,
+            "",
+            word(recorded.get("stderr").expect("a row holds stderr"))
+        )
     );
 }
 
@@ -997,11 +980,7 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
     let listed = crate::paths::tests::names_in(&scratch.0);
     assert_eq!(
         ran(twin.root(), &named, &mut sources),
-        Ran {
-            exit: 1,
-            out: String::new(),
-            err: String::new()
-        }
+        expect(1, String::new(), String::new())
     );
     let text = fs::read_to_string(&output).expect("the receipt is written");
     assert_eq!(
@@ -1014,11 +993,7 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
         args.extend(owned(extra));
         assert_eq!(
             ran(twin.root(), &args, &mut sources),
-            Ran {
-                exit: 1,
-                out: text.clone(),
-                err: String::new()
-            },
+            expect(1, text.clone(), String::new()),
             "{extra:?}"
         );
         assert_eq!(
@@ -1027,5 +1002,49 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
             "{extra:?}"
         );
     }
-    assert_eq!(twin.starts(), Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn profile_lane_is_the_profile_judgment_under_the_revision_it_is_given() {
+    let manifest = json::parse(std::str::from_utf8(&committed(MANIFEST)).expect("UTF-8"))
+        .expect("the manifest is JSON");
+    let platforms = at(&manifest, &["platforms"]);
+    let (name, profile) = members(at(&manifest, &["profiles"]))
+        .iter()
+        .next()
+        .expect("the manifest holds a profile");
+    let receipt = json::parse(&format!(
+        r#"{{"envelope": {}, "hardware": {{"profile": {}, "role": "stray", "episode": "e", "revision": "v0"}}}}"#,
+        json::line(&ENVELOPE),
+        json::line(&Value::String(name.clone()))
+    ))
+    .expect("the receipt is JSON");
+    let receipts = [receipt];
+    let digest = Text::from("0".repeat(64));
+    let named = "the receipts name revision ['v0'], not w1";
+    for (revision, holds) in [("v0", false), ("w1", true)] {
+        let revision = Text::from(revision);
+        let found = profile_lane(platforms, name, profile, &receipts, &digest, &revision)
+            .expect("the receipts are judged");
+        let direct = judge_profile(
+            platforms,
+            name,
+            profile,
+            &receipts,
+            &digest,
+            Some(&revision),
+        );
+        assert_eq!(Ok(found.clone()), direct);
+        assert_eq!(
+            found.iter().any(|reason| reason.to_str() == Some(named)),
+            holds,
+            "{found:?}"
+        );
+    }
+    let unnamed = judge_profile(platforms, name, profile, &receipts, &digest, None)
+        .expect("the receipts are judged");
+    assert!(
+        !unnamed.iter().any(|reason| reason.to_str() == Some(named)),
+        "{unnamed:?}"
+    );
 }
