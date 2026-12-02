@@ -220,7 +220,7 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
 /// 7. `UNVERIFIED` for a verdict `HELD` with [`held_doubts`] joined by `; `;
 /// 8. otherwise the grade [`VERDICT_GRADES`] lists for `true` and the verdict, or `UNVERIFIED`.
 ///
-/// Rules 2 to 8 grade with `ev.identity`.
+/// Rules 2 to 8 grade with `ev.identity`. `ev` nests within [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
