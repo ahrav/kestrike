@@ -1704,14 +1704,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     pub fn supersede(
         &mut self,
         shard: Shard,
-        evidence: &Evidence,
+        evidence: Evidence,
         successor: Successor,
     ) -> Result<Supersession, ReconcileError> {
         if evidence.owner().is_some_and(|host| host != successor.host) {
             return Err(ReconcileError::Conflict);
         }
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        match single_reach(read.value(), evidence) {
+        match single_reach(read.value(), &evidence) {
             Decision::Provision(_) => {}
             Decision::Hold(_) => return Err(ReconcileError::Exhausted),
             Decision::Retain => return self.retained(&read, successor),
@@ -1731,7 +1731,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Ok(_) => self.create_successor(successor),
             Err(StoreError::Refused(Refusal::Condition)) => {
                 let moved = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-                match single_reach(moved.value(), evidence) {
+                match single_reach(moved.value(), &evidence) {
                     Decision::Retain => self.retained(&moved, successor),
                     Decision::Provision(_) | Decision::Hold(_) => Err(ReconcileError::Retry),
                 }

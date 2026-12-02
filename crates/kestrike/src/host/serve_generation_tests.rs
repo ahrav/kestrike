@@ -189,7 +189,7 @@ fn superseded_record(lost: &Lost) -> ShardRecord {
     let tenure = crate::failover::retire::Target::of(&held);
     let evidence = Evidence::opened(lost.outcome, held.label, tenure).unwrap();
     let before = commits(&lost.store);
-    let started = reconciler(&lost.store).supersede(shard(), &evidence, successor());
+    let started = reconciler(&lost.store).supersede(shard(), evidence, successor());
     assert!(
         matches!(started, Ok(Supersession::Started(_))),
         "{started:?}"
@@ -425,7 +425,7 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let superseded = crate::failover::retire::Target::of(&lost.held);
         let stale = Evidence::opened(lost.outcome, lost.held.label, superseded).unwrap();
         assert_eq!(
-            reconciler(&lost.store).supersede(shard(), &stale, successor()),
+            reconciler(&lost.store).supersede(shard(), stale, successor()),
             Ok(Supersession::Retained),
             "evidence about the superseded tenure retains the successor"
         );
