@@ -23,17 +23,22 @@ pub(super) struct Run {
     pub(super) writes: usize,
     pub(super) readiness: Readiness,
     pub(super) live_on_commit: bool,
+    pub(super) from_commit: Vec<(Rising, Readiness)>,
+    pub(super) commits_after: usize,
+    pub(super) unanswered_after: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Stepping {
     enroll: bool,
     write_latency: u64,
+    outage: u64,
 }
 
 const STEPPED: Stepping = Stepping {
     enroll: true,
     write_latency: 0,
+    outage: 0,
 };
 
 fn label(state: LabelState, id: FormatId) -> Option<Label> {
@@ -108,10 +113,14 @@ fn bring_up_stepped(
                 writes: control.accepted(Operation::Write),
                 readiness: owner.readiness(),
                 live_on_commit: false,
+                from_commit: Vec::new(),
+                commits_after: 0,
+                unanswered_after: 0,
             };
         }
     };
-    inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world))
+    let outage = stepping.outage;
+    inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, outage)))
 }
 
 fn rise_to_end(
@@ -119,18 +128,28 @@ fn rise_to_end(
     control: &SimControl,
     gate: &HostGate,
     renewal: &mut Renewal<'_>,
-    world: &World,
+    (world, outage): (&World, u64),
 ) -> Run {
     let committed = || {
         let label = shard_now(&world.store).1.label;
         label.is_some_and(|label| label.state == LabelState::Committed)
     };
+    let commits = || world.store.0.borrow().commit_count(&super::key());
     let mut sent_at_commit = None;
+    let mut from_commit = Vec::new();
+    let (mut commits_at, mut reads_at) = (None, 0);
     for _ in 0..4_000 {
-        let before = committed();
+        let (before, counted) = (committed(), commits());
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
         if !before && committed() {
             sent_at_commit = Some(renewal.sent_at());
+            commits_at = Some(counted);
+            reads_at = world.timed.reads.borrow().len();
+            let now = world.timed.clock.get();
+            world.timed.outage.set((now, now + outage));
+        }
+        if sent_at_commit.is_some() {
+            from_commit.push((rising.clone(), owner.readiness()));
         }
         let live_on_commit =
             rising == Rising::Live && sent_at_commit.is_some_and(|sent| renewal.sent_at() <= sent);
@@ -143,6 +162,11 @@ fn rise_to_end(
                 writes: control.accepted(Operation::Write),
                 readiness: owner.readiness(),
                 live_on_commit,
+                commits_after: commits_at.map_or(0, |at| commits() - at),
+                unanswered_after: (world.timed.reads.borrow()[reads_at..].iter())
+                    .filter(|(_, answered)| !answered)
+                    .count(),
+                from_commit,
             };
         }
     }
@@ -317,6 +341,33 @@ fn a_commit_that_outlasts_the_record_window_reaches_live_only_behind_a_later_nam
     assert!(
         !run.live_on_commit,
         "the turn whose commit outlasted the window stays short of Live: {run:?}"
+    );
+    let outaged = Stepping {
+        outage: 4 * super::DELTA,
+        ..stepping
+    };
+    let run = bring_up_stepped(&media(MEDIA), (None, 0), &[], outaged);
+    enrolled(&run);
+    let (last, held) = run.from_commit.split_last().expect("the commit turn");
+    assert_eq!(*last, (Rising::Live, run.readiness), "{run:?}");
+    assert!(
+        held.len() >= 2
+            && held
+                .iter()
+                .all(|turned| *turned == (Rising::Initializing, Readiness::Loaded)),
+        "the commit turn and each turn of the outage behind it end short of Live at Loaded: {run:?}"
+    );
+    assert!(
+        run.unanswered_after > 0,
+        "premise: a read behind the commit went unanswered: {run:?}"
+    );
+    assert!(
+        !run.live_on_commit,
+        "Live follows a naming read sent after the commit: {run:?}"
+    );
+    assert_eq!(
+        run.commits_after, 1,
+        "the commit is the one store write from the commit turn on: {run:?}"
     );
 }
 
@@ -523,7 +574,7 @@ fn a_loaded_volume_under_a_pending_label_with_no_enrolled_read_holds_short_of_li
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
     assert!(held_short(&run), "{run:?}");
     assert_eq!(
         run.readiness,
@@ -676,7 +727,7 @@ fn live_from(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world))
+    inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)))
 }
 
 #[test]
@@ -902,7 +953,7 @@ fn warm_run(label: Labeled) -> (Run, usize) {
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
     (run, crate::storage::owner_fixture::residents(&storage))
 }
 
@@ -971,7 +1022,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
         assert_eq!(run.rising, Rising::Live, "{run:?}");
         owner
     } else {
