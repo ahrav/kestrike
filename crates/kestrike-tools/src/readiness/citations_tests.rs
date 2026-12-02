@@ -1249,7 +1249,7 @@ fn each_recorded_tail_names_the_recorded_files() {
     let Value::Array(rows) = member("tails") else {
         panic!("the tails are an array");
     };
-    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.len(), 28);
     for row in rows {
         let Value::Array(parts) = row else {
             panic!("a row of tails is an array, not {row:?}");

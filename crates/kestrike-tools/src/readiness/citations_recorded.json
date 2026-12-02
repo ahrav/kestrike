@@ -693,5 +693,9 @@
 ["a tail with dots as long as the longest listed path names it", ["a/b/tool.py"], "x/a/.../tool.py", ["a/b/tool.py"]],
 ["a tail with dots one byte longer than the longest listed path names none", ["ab/tool.py"], "x/a/.../tool.py", []],
 ["a literal tail as long as the longest listed path names it", ["b/c/tool.py"], "a/b/c/tool.py", ["b/c/tool.py"]],
-["a literal tail longer than every listed path is passed over", ["c/tool.py"], "a/b/c/tool.py", ["c/tool.py"]]
+["a literal tail longer than every listed path is passed over", ["c/tool.py"], "a/b/c/tool.py", ["c/tool.py"]],
+["a listed path of three components that ends the name inside a component names none", ["b/c/tool.py"], "a/xb/c/tool.py", []],
+["a listed path of three components that ends the name at a component names its file", ["b/c/tool.py"], "a/x/b/c/tool.py", ["b/c/tool.py"]],
+["a shorter listed path at a component is named where a longer one ends the name inside a component", ["b/c/tool.py", "c/tool.py"], "a/xb/c/tool.py", ["c/tool.py"]],
+["behind dots a listed path of three components that ends the name inside a component names none", ["b/c/tool.py"], "a/.../y/xb/c/tool.py", []]
 ]}

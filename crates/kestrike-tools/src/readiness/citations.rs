@@ -652,32 +652,33 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
 /// `suffixed` returns the paths of `listed` equal to `rest[at..].join("/")` for the least `at` in `ats`
 /// where any path is, in the order of `listed`. `rest` holds the last components of `normal`, which ends
 /// in `rest.join("/")`. A path of `n` bytes can equal only the suffix of `normal` that starts `n` bytes
-/// before its end, so `suffixed` compares each listed path with at most one slice of `normal`.
+/// before its end, so `suffixed` compares each listed path with at most one slice of `normal`: the
+/// slice whose start lies from the first byte of `rest[ats.start]` through the first byte of
+/// `rest[ats.end - 1]` and follows a `/`, which is where a component in `ats` starts.
 fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> Vec<Text> {
     #[cfg(test)]
     counted(&PATHS_COMPARED, listed.len());
-    let mut offset = normal.len() + 1 - rest.iter().map(|part| part.len() + 1).sum::<usize>();
-    let mut starts = HashMap::new();
-    for (at, part) in rest.iter().enumerate() {
-        if ats.contains(&at) {
-            starts.insert(offset, at);
-        }
-        offset += part.len() + 1;
+    if ats.is_empty() {
+        return Vec::new();
     }
+    let offset =
+        |at: usize| normal.len() + 1 - rest[at..].iter().map(|part| part.len() + 1).sum::<usize>();
+    let (first, last) = (offset(ats.start), offset(ats.end - 1));
     let (mut least, mut kept) = (usize::MAX, Vec::new());
     for path in listed {
         let bytes = path.as_bytes();
         let Some(start) = normal.len().checked_sub(bytes.len()) else {
             continue;
         };
-        let Some(&at) = starts.get(&start) else {
-            continue;
-        };
-        if at > least || bytes != &normal.as_bytes()[start..] {
+        if start < first
+            || start > last.min(least)
+            || start > 0 && normal.as_bytes()[start - 1] != b'/'
+            || bytes != &normal.as_bytes()[start..]
+        {
             continue;
         }
-        if at < least {
-            least = at;
+        if start < least {
+            least = start;
             kept.clear();
         }
         kept.push(path.clone());
