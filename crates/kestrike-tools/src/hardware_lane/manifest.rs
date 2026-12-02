@@ -1,7 +1,8 @@
 //! The check of a hardware manifest and its reader.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
@@ -14,6 +15,7 @@ use super::shape::{
     self, Fault, Item, compare, contains, count, distinct, equals, get, index_by, is_integer,
     items, keys, limit, members, object,
 };
+use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::paths;
 use crate::python::{repr, str_of, truthy};
@@ -29,13 +31,26 @@ const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 ///
 /// # Errors
 ///
-/// [`Error::System`] with the read's error, and [`Error::Refused`] after `malformed hardware manifest: ` for
+/// [`Error::System`] with the open error if opening fails, the close error if closing fails, or the read error
+/// if reading fails and closing succeeds, and [`Error::Refused`] after `malformed hardware manifest: ` for
 /// invalid UTF-8 or malformed JSON, for a document the JSON reader refuses at its limits (nesting past
 /// [`json::MAX_DEPTH`] levels, an integer of more than [`json::MAX_INTEGER_DIGITS`] digits), and for a
 /// failed check.
 pub fn read_manifest(path: &Path) -> Result<Object, Error> {
+    read_manifest_closing(path, close)
+}
+
+/// [`read_manifest`] with `close` as the file's close, which takes the file once the read has ended.
+fn read_manifest_closing(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Object, Error> {
     let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
-    let bytes = fs::read(spelled).map_err(Error::System)?;
+    let mut file = File::open(spelled).map_err(Error::System)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file).map_err(Error::System)?;
+    read.map_err(Error::System)?;
     let document = decode(&bytes)?;
     check_manifest(&document)?;
     match document {
