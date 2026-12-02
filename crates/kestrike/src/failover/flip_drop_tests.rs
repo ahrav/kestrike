@@ -228,7 +228,11 @@ fn a_plain_replace_over_the_cleared_record_names_only_a_checkpoint_of_the_curren
     let reread = fresh.read::<ShardRecord>(key()).unwrap();
     let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
     let requests = store.0.borrow().requests(&key());
-    for named in [NAMED, later_capture] {
+    let older_capture = NamedCheckpoint {
+        capture: NAMED.capture - 1,
+        ..NAMED
+    };
+    for named in [NAMED, later_capture, older_capture] {
         for (writer, read) in [(&mut owner, &dropped), (&mut fresh, &reread)] {
             assert_eq!(writer.replace(read, naming(named)).map(drop), refused);
             let all = writer.replace_all([(read, naming(named))]);

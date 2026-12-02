@@ -561,14 +561,14 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
             .expect("the second shard's read");
         assert_eq!(*foreign.value(), twin);
         let at = (commits(&store), store.0.borrow().commit_count(&key));
-        unbrought.named = Some(foreign);
+        unbrought.name(foreign);
         let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert_eq!(fallen, Fallback::Kept);
         let after = (commits(&store), store.0.borrow().commit_count(&key));
         assert_eq!(after, at);
         let after = client(&store).read::<ShardRecord>(key).unwrap();
         assert_eq!(*after.value(), twin, "the other shard keeps its checkpoint");
-        unbrought.named = Some(read.clone());
+        unbrought.name(read.clone());
         let fallen = fall_back(&gate, unbrought, &mut client(&store));
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     });
@@ -1081,6 +1081,59 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
             ..before
         }
     );
+}
+
+fn sealed_damaged_volume(wide: bool) -> (Shared, Media) {
+    let (store, media, _) = warm_volume_with(true);
+    if wide {
+        let candidate = 2 * IO_UNIT;
+        let whole = crate::storage::wide_root(candidate as u32, false);
+        media.borrow_mut()[candidate..2 * candidate].copy_from_slice(&whole);
+    }
+    (store, media)
+}
+
+#[test]
+fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkpoint_named() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for wide in [true, false] {
+        let (store, media) = sealed_damaged_volume(wide);
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let fallen = incarnation(world, |brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("a longer root {wide}: the load reached Live");
+            };
+            let (_, owner) = held(unbrought);
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::StaleWrite cause=Saved",
+                "a longer root {wide}"
+            );
+            assert_eq!(owner.recovery_report().warm.cold_root, !wide);
+            fall_back(&gate, unbrought, &mut client(&store))
+        });
+        if wide {
+            assert_eq!(fallen, Fallback::Held(Held::Root));
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(shard_now(&store), bumped);
+            continue;
+        }
+        assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+        incarnation(world, |brought, _, _| {
+            let Ok(owner) = brought else {
+                panic!("the cold incarnation ended short of Live");
+            };
+            assert_eq!(owner.readiness(), Readiness::Live);
+        });
+    }
 }
 
 fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
