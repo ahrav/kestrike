@@ -649,15 +649,12 @@ fn a_child_that_cannot_start_and_a_target_that_is_a_file_leave_no_scratch_direct
 #[test]
 fn a_target_that_takes_no_entry_is_a_fault_that_names_the_scratch_directory() {
     let bench = Bench::new();
-    if fs::metadata(&bench.scratch.0)
-        .map(|status| status.uid())
-        .ok()
-        == Some(0)
-    {
-        return;
-    }
     folder(&bench.target);
     fs::set_permissions(&bench.target, fs::Permissions::from_mode(0o500)).expect("mode set");
+    if File::create_new(bench.target.join("probe")).is_ok() {
+        fs::set_permissions(&bench.target, fs::Permissions::from_mode(0o700)).expect("mode set");
+        return;
+    }
     let command = bench.launcher(&format!("{STARTING}exit 0\n"));
     let refused = bench
         .rerun(&command, &environ())
@@ -703,13 +700,13 @@ fn a_null_catalog_and_null_profiles_are_written_as_null_with_no_line_feed() {
     let bench = Bench::new();
     let body = "for arg do\n  case $arg in\n    --catalog=*) catalog=${arg#--catalog=} ;;\n    \
                 --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n\
-                /usr/bin/cat \"$catalog\" \"$profiles\" >&2\nexit 3\n";
+                /usr/bin/cat \"$catalog\" \"$profiles\" >&2\nprintf . >&2\nexit 3\n";
     let command = bench.launcher(body);
     let got = bench.rerun(&command, &environ()).expect("the rerun ends");
     let sentence = text!(
         "the game-day judge fails on the evidence directory ",
         text_of(&bench.evidence).repr(),
-        ": exit 3: nullnull"
+        ": exit 3: nullnull."
     );
     assert_eq!(got, with_image(sentence, Value::Null));
     bench.emptied();
@@ -718,10 +715,14 @@ fn a_null_catalog_and_null_profiles_are_written_as_null_with_no_line_feed() {
 #[test]
 fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
     let bench = Bench::new();
-    let body = "for arg do\n  case $arg in --record=*) d=${arg#--record=}; d=${d%/*} ;; esac\ndone\n\
-                /usr/bin/mv \"$d\" \"$0.moved\"\n/usr/bin/ln -s \"$0.moved\" \"$d\"\n\
-                printf '%s' \"$d\" > \"$0.made\"\nexit 0\n";
-    let command = bench.launcher(body);
+    let row = named("exit 0 with a held record and its image line");
+    let writing = stand_in(row);
+    let writing = writing.strip_suffix("exit 0\n").expect("the row exits 0");
+    let body = format!(
+        "{writing}d=${{record%/*}}\n/usr/bin/mv \"$d\" \"$0.moved\"\n\
+         /usr/bin/ln -s \"$0.moved\" \"$d\"\nprintf '%s' \"$d\" > \"$0.made\"\nexit 0\n"
+    );
+    let command = bench.launcher(&body);
     let refused = bench
         .rerun(&command, &environ())
         .expect_err("a link stands at the scratch directory's name");
@@ -736,14 +737,13 @@ fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
     assert_eq!(refused.sentence(), &sentence);
     let moved = bench.scratch.0.join("stand-in.sh.moved");
     assert_eq!(fs::read_link(&scratch).expect("the link stays"), moved);
-    assert_eq!(names_in(&moved), ["build", "catalog.json", "profiles.json"]);
+    assert_eq!(
+        names_in(&moved),
+        ["build", "catalog.json", "profiles.json", "record.json"]
+    );
     fs::remove_file(&scratch).expect("the link is removed");
     bench.emptied();
-    let control = Bench::new();
-    let command = control.launcher(&locking(false));
-    let ended = control.rerun(&command, &environ()).expect("the rerun ends");
-    assert_eq!(ended, exit_zero(&text_of(&control.evidence)));
-    control.emptied();
+    through_rerun(row);
 }
 
 #[test]
@@ -971,7 +971,7 @@ fn files_input(top: &Path) {
 }
 
 fn files_body() -> String {
-    "seen=${0%/*}/seen\nfor arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n\
+    "seen=${0%/*}/seen\ncase $2 in /*) ;; *) exit 9 ;; esac\nfor arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n\
      --catalog=*) catalog=${arg#--catalog=} ;;\n    --profiles=*) profiles=${arg#--profiles=} ;;\n\
      esac\ndone\n\
      { printf '%s\\n' \"$@\"; if test -d \"${record%/*}\"; then echo stands; fi; } > \"$seen/arguments\"\n\

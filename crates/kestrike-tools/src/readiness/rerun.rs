@@ -5,7 +5,7 @@
 //! exclusively and sets the scratch and `build` directories to mode 0700 after creating each. Once the
 //! scratch directory exists, [`rerun`] attempts to remove it before every return, and a failed removal
 //! replaces the result with a fault. A signal that ends this process during the wait on the child
-//! leaves the child and the scratch directory in place. The child's two output streams go to
+//! leaves the scratch directory in place. The child's two output streams go to
 //! anonymous files, so the
 //! scratch directory holds `build`, `catalog.json`, `profiles.json` and what the child writes there.
 //! [`ended`] reads the results of a child that has already ended.
