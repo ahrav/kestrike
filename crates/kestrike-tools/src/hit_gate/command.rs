@@ -360,8 +360,8 @@ fn share_check(text: &Text) -> Result<(), String> {
 
 /// `judged` reads and parses the campaign, judges it with [`lane`] and the hit gate's build-time digest,
 /// and returns `(text, exit)`, where [`verdict_exit`] supplies `exit`. `text` is empty after the
-/// receipt's write to a non-empty `--output`, and is the receipt's text where `--output` is absent or
-/// empty.
+/// receipt's write to the path `--output` names, and is the receipt's text where `--output` is absent,
+/// empty or exactly `--`.
 fn judged(
     values: &Values,
     document: &Value,
@@ -390,7 +390,10 @@ fn judged(
     drop(campaign);
     let text = render(&receipt);
     let exit = verdict_exit(&receipt);
-    match values.get("--output").filter(|output| !output.is_empty()) {
+    match values
+        .get("--output")
+        .filter(|output| !output.is_empty() && *output != "--")
+    {
         Some(output) => {
             write_receipt(Path::new(output), &text)?;
             Ok((String::new(), exit))

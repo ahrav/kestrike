@@ -1265,3 +1265,35 @@ fn bare_names_are_read_and_written_in_the_working_directory() {
         "the top stays empty"
     );
 }
+
+/// `--output=--` prints the receipt to standard output and leaves the working directory unchanged.
+/// The control `--output=receipt.json` writes the receipt in the working directory.
+#[test]
+fn an_output_of_the_end_marker_prints_the_receipt() {
+    for (name, file) in [
+        ("an output of the end marker", None),
+        ("an output of a plain name", Some("receipt.json")),
+    ] {
+        let row = row(name);
+        assert_eq!(*at(row, "cwd"), Value::Bool(true), "{name}");
+        let arranged = Arranged::of(row);
+        let (args, dir) = (arranged.args(row), arranged.dir().to_owned());
+        let cwd = arranged.scratch.0.clone();
+        let found = std::thread::spawn(move || {
+            alone(mask_of(name));
+            std::env::set_current_dir(&cwd).expect("the thread enters the scratch directory");
+            ran(&args, &dir)
+        })
+        .join()
+        .expect("the row's thread ends");
+        assert_eq!(found, recorded_ran(row), "{name}");
+        assert_eq!(arranged.after(), recorded_after(row), "{name}");
+        assert!(!arranged.scratch.0.join("--").exists(), "{name}");
+        assert_eq!(
+            file.is_some_and(|file| arranged.scratch.0.join(file).exists()),
+            file.is_some(),
+            "{name}"
+        );
+        assert_eq!(found.out.is_empty(), file.is_some(), "{name}");
+    }
+}
