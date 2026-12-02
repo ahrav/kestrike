@@ -859,9 +859,9 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     }
 }
 
-/// The mappings file's states give their four steps, and the identity line differs in each of run, cycle, byte count, serial and namespace.
+/// The identity line holds the form, the run, the cycle, the byte count, the serial and the namespace, and differs where any of the last five differs.
 #[test]
-fn the_mappings_file_and_the_identity_record_decide_the_bind() {
+fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespace() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let line = identity(&inputs, "vol0abc", "nvme1n1");
