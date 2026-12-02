@@ -107,7 +107,7 @@ pub(super) fn take_named<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
     #[cfg(test)]
-    pub(crate) fn name(&mut self, read: Read<ShardRecord>) {
+    pub(super) fn name(&mut self, read: Read<ShardRecord>) {
         if let Custody::Owner(owner) = &mut self.custody {
             *owner.warm_read(&Keeper(())) = Some(read);
         }

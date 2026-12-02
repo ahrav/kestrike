@@ -1770,7 +1770,7 @@ fn the_read_stays_inside_serve([serve, owner]: &[String; 2]) -> Result<(), &'sta
     if !behind || fills.count() != 1 || count("named,") != 1 {
         return Err("a read installed outside the end of start_up_with_nonce");
     }
-    let setter = "pub(crate) fn name(&mut self, read: Read<ShardRecord>) {";
+    let setter = "pub(super) fn name(&mut self, read: Read<ShardRecord>) {";
     let gated = (lines.windows(2)).any(|held| held == ["#[cfg(test)]", setter]);
     let assigned =
         (lines.iter()).filter(|line| line.starts_with("*owner.warm_read(&Keeper(())) = "));
@@ -1805,7 +1805,12 @@ fn the_owners_read_is_private_to_serve_and_only_start_up_fills_it() {
             "a read installed outside the end of start_up_with_nonce",
         ),
         (
-            "    #[cfg(test)]\n    pub(crate) fn name(",
+            "    #[cfg(test)]\n    pub(super) fn name(",
+            "    pub(super) fn name(",
+            "a setter outside the test build",
+        ),
+        (
+            "    pub(super) fn name(",
             "    pub(crate) fn name(",
             "a setter outside the test build",
         ),
