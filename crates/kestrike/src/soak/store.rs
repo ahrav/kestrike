@@ -273,13 +273,20 @@ fn store_dir(lock: &OwnerLock) -> Result<(PathBuf, u32), String> {
     Ok((dir, owner))
 }
 
-/// `session` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check runs
-/// before the store directory is created and before any store file is opened.
+/// `session` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
+/// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
+/// created and before any store file is opened.
 pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Session, String> {
     if !attaches_kind(nvme.kind, nvme.pci) {
         return Err(format!(
             "the mappings record kind {}, which the driver does not attach",
             nvme.kind
+        ));
+    }
+    if crate::storage::device::recorded_identity(nvme).is_err() {
+        return Err(format!(
+            "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
+            nvme.kind, nvme.serial, nvme.volume
         ));
     }
     if reach_of(nvme.kind, nvme.pci) != Reach::Shared {
