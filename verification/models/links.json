@@ -842,7 +842,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "8be999cc4c69f8e34dbc64531f83d0232bd4c7b91b6803db40d14e9cb76141ef"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "8741061a56a02c2f870c0330c6d12d9f5dfb01d8bb2dd6b652565e1f48fdeb32"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "978e6dd6c7dfac4855df292a37431e9367229c9d5811cfd718033b62c5b29473"}
       ],
       "note": "`Reconciler::supersede` reads the shard record and applies `single_reach` to it; a `Provision` is the model's read while a next generation exists, and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks."
@@ -850,7 +850,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "e4c0b7937a72448fad2e9890fca236fc359e6684f2cab7569277060eeda1b342"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "ff33b8c0571b655933f88717d8a289e018f6c988bdaffbcd9de79267b6155d93"},
         {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "e58cb83d6d25b78f96cba95fc474730240bc26c8670ea41bfaf7cbe479d4230f"}
       ],
       "note": "`superseded` computes the record of the next generation with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names."
@@ -858,7 +858,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Lose",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "8be999cc4c69f8e34dbc64531f83d0232bd4c7b91b6803db40d14e9cb76141ef"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "8741061a56a02c2f870c0330c6d12d9f5dfb01d8bb2dd6b652565e1f48fdeb32"}
       ],
       "note": "A successor write that fails its version condition returns `Refused(Condition)`, and `Reconciler::supersede` reads the record again and applies the rule to the new read: it returns `Retained` where the rule retains, as on a successor's record or a bumped tenure's new binding, and `Retry` with no write where the rule still provisions."
     },

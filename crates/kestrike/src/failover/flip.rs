@@ -94,7 +94,8 @@ pub fn superseded(
         use crate::failover::loss::tests::{Plant, planted};
         (
             read.checkpoint.filter(|_| planted(Plant::KeepsCheckpoint)),
-            read.pages.saturating_add(u16::from(planted(Plant::ChangesPages))),
+            read.pages
+                .saturating_add(u16::from(planted(Plant::ChangesPages))),
             read.label.filter(|_| planted(Plant::KeepsLabel)),
         )
     };
