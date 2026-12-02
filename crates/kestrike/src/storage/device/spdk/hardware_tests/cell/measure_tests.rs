@@ -819,15 +819,24 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert!(note.contains("a run the controller ends at its limit"));
     assert!(note.contains("rebooted before the next bind"));
 
-    let lines = || Ok(vec!["MEASURE".to_owned()]);
-    let late = || guarded(true, lines, &mut || Some(10), 10);
+    let now = std::cell::Cell::new(9);
+    let lines = || {
+        now.set(10);
+        Ok(vec!["MEASURE".to_owned()])
+    };
+    let late = || guarded(true, lines, &mut || Some(now.get()), 10);
     let end = ended((&inputs, "made"), Ok(&ran), released(), late, provenance());
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["judge"], "the judge ended past the limit");
     assert_eq!(end.record["limit"], note);
 
     let unfinished = || Err("cell-measures: unfinished at the limit".to_owned());
-    let cut = || guarded(true, unfinished, &mut || Some(10), 10);
+    now.set(9);
+    let slow_to_fail = || {
+        now.set(10);
+        unfinished()
+    };
+    let cut = || guarded(true, slow_to_fail, &mut || Some(now.get()), 10);
     let end = ended((&inputs, "made"), Ok(&ran), released(), cut, provenance());
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(
@@ -1112,6 +1121,28 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
         cut(exited, true)
     );
     assert_eq!(guarded(true, failed, &mut || None, 10), cut(exited, true));
+
+    let now = std::cell::Cell::new(9);
+    let mut shared = || Some(now.get());
+    let slow = || {
+        now.set(10);
+        Ok(vec!["MEASURE".to_owned()])
+    };
+    assert_eq!(guarded(true, slow, &mut shared, 10), late);
+    now.set(9);
+    let slow_to_fail = || {
+        now.set(10);
+        Err("measure-judge exited 1".to_owned())
+    };
+    let failed_late = guarded(true, slow_to_fail, &mut shared, 10);
+    assert_eq!(failed_late, cut(exited, true));
+    now.set(8);
+    let timely = || {
+        now.set(9);
+        Ok(vec!["MEASURE".to_owned()])
+    };
+    let inside = guarded(true, timely, &mut shared, 10);
+    assert_eq!(inside, Ok(vec!["MEASURE".to_owned()]));
 }
 
 #[test]
