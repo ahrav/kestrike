@@ -54,10 +54,10 @@ fn head_of(document: &Object) -> Result<&Object, String> {
 fn admitted(rows: &str, context: &str, inputs: &str) -> Result<Object, String> {
     let document = parsed(rows, "the rows file")?;
     let head = head_of(&document)?;
-    let inputs_head = parsed(inputs, "the inputs file's rows")?;
-    let inputs_head = head_of(&inputs_head)?;
-    let context_commit = parsed(context, "the context")?;
-    let context_commit = head_of(&context_commit)?.get("commit").cloned();
+    let inputs_document = parsed(inputs, "the inputs file's rows")?;
+    let inputs_head = head_of(&inputs_document)?;
+    let context_document = parsed(context, "the context")?;
+    let context_commit = head_of(&context_document)?.get("commit").cloned();
     let context_digest = python::hexdigest(context.as_bytes());
     let inputs_digest = python::hexdigest(inputs.as_bytes());
     for (key, expected) in [
@@ -161,6 +161,8 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
     }
 }
 
+/// `assert_row` holds the library to the row's recorded value, or to a fault where the script
+/// raised; for a `KeyError` that names a text key, the fault's sentence names that key.
 fn assert_row(row: &Value) {
     let found = outcome(row);
     let expected = members(field(row, "expected"));
@@ -172,7 +174,17 @@ fn assert_row(row: &Value) {
             "{named}: {found:?}"
         ),
         (None, Some(Value::String(class))) if !class.is_empty() => match &found {
-            Err(refusal) => assert_eq!(refusal.kind(), Kind::Fault, "{named}: {refusal}"),
+            Err(refusal) => {
+                assert_eq!(refusal.kind(), Kind::Fault, "{named}: {refusal}");
+                if let Some(key) = expected.get("key") {
+                    let held = Text::from(" holds no ");
+                    let sentence = refusal.sentence();
+                    assert!(
+                        sentence.ends_with(&text!(held, string(key))),
+                        "{named}: {sentence}"
+                    );
+                }
+            }
             Ok(value) => panic!("{named}: passed with {value:?}, not a fault"),
         },
         _ => panic!("{named} records a value or a fault by its class's name"),
@@ -189,12 +201,13 @@ fn of_case(case: &str) -> Vec<&'static Value> {
 }
 
 fn grade_of(row: &Value) -> &Text {
-    string(field(
-        members(field(row, "expected"))
-            .get("value")
-            .expect("a grade"),
-        "grade",
-    ))
+    string(field(value_of(row), "grade"))
+}
+
+fn value_of(row: &Value) -> &Value {
+    members(field(row, "expected"))
+        .get("value")
+        .unwrap_or_else(|| panic!("{} records a value", name(row)))
 }
 
 fn row_named(named: &str) -> &'static Value {
@@ -228,12 +241,57 @@ fn the_rows_name_their_recorded_inputs_and_interpreter() {
     assert!(refused.contains("another commit"), "{refused}");
 }
 
+/// When the test changes or removes a checked member of the rows' head, `admitted` returns an
+/// error naming that member.
+#[test]
+fn each_member_of_the_rows_head_is_checked() {
+    let keys = [
+        "context",
+        "context_sha256",
+        "inputs",
+        "inputs_sha256",
+        "inputs_commit",
+        "commit",
+        "script",
+        "test",
+        "context_commit",
+        "python",
+        "command",
+        "program",
+    ];
+    for key in keys {
+        let other = if matches!(key, "python" | "command" | "program") {
+            String::new()
+        } else {
+            "f".repeat(40)
+        };
+        for removed in [false, true] {
+            let mut document = DOCUMENT.clone();
+            let mut head = head().clone();
+            if removed {
+                head.remove(key);
+            } else {
+                head.insert(key, Value::String(Text::from(other.as_str())));
+            }
+            document.insert("recorded", Value::Object(head));
+            let rows = json::line(&Value::Object(document));
+            let refused = admitted(&rows, CONTEXT, inputs_support::ROWS)
+                .expect_err("a head with another member");
+            assert!(
+                refused.contains(&format!("another {key}:"))
+                    || refused.contains(&format!("no {key}")),
+                "{key} removed {removed}: {refused}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_rows_hold_each_function_s_recorded_count() {
     let counts = [
-        ("fis_grade", 195),
-        ("held_doubts", 74),
-        ("witnessed", 52),
+        ("fis_grade", 197),
+        ("held_doubts", 75),
+        ("witnessed", 55),
         ("lane_events", 24),
         ("failed_injection", 12),
     ];
@@ -296,11 +354,7 @@ fn the_passing_episode_verifies() {
     let row = row_named("the passing episode");
     assert_eq!(field(row, "ev"), &Value::Array(Vec::new()));
     assert_row(row);
-    let grade = members(
-        members(field(row, "expected"))
-            .get("value")
-            .expect("a grade"),
-    );
+    let grade = members(value_of(row));
     assert_eq!(
         grade.get("grade"),
         Some(&Value::String(Text::from("VERIFIED")))
@@ -393,6 +447,11 @@ fn a_failed_injection_grades_missing_with_and_without_a_lane() {
     let without = of_case("test_a_null_lane_passes_the_inputs_check_only_for_a_failed_injection");
     let ev = episode(field(without[0], "ev"));
     assert_eq!(field(&ev, "lane"), &Value::Bool(false));
+    let green = of_case("test_a_failed_injection_with_a_green_service_grades_missing");
+    assert!(python::truthy(field(
+        &episode(field(green[0], "ev")),
+        "lane"
+    )));
 }
 
 #[test]
@@ -400,11 +459,7 @@ fn a_disproven_episode_states_its_first_failure() {
     let found = of_case("test_each_grade_states_the_reason_its_evidence_gives");
     assert_eq!(found.len(), 1);
     assert_row(found[0]);
-    let grade = members(
-        members(field(found[0], "expected"))
-            .get("value")
-            .expect("a grade"),
-    );
+    let grade = members(value_of(found[0]));
     assert_eq!(
         grade.get("reason"),
         Some(&Value::String(Text::from(

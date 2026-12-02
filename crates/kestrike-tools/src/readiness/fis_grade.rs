@@ -1,12 +1,11 @@
 //! The grade of one item from a judged fault-injection episode. The evidence `ev` holds the
 //! receipt's section under `episode`, the lane flag under `lane` and the episode's `identity`;
 //! with a lane receipt it also holds `revision`, `reasons`, `drift`, `lane_manifest`,
-//! `profile_sha256`, `fis_profiles_sha256` and the lane's `observed` events. `subscript` returns a
-//! [`Refusal::fault`] for a missing key or a value that is no object, and `got` reads a missing
-//! key as null.
+//! `profile_sha256`, `fis_profiles_sha256` and the lane's `observed` events.
 
 use super::{FIS_DOUBTS, VERDICT_GRADES, bound, graded, unusable};
 use crate::fis_controller::ROLE;
+use crate::hit_gate::binding::got;
 use crate::hit_gate::{Refusal, integer};
 use crate::json::{Integer, Object, Value};
 use crate::python;
@@ -14,25 +13,25 @@ use crate::text::{Text, text};
 
 const ABSENT: &str = "no fault-injection episode";
 
-fn fault(sentence: Text) -> Refusal {
-    Refusal::fault(sentence)
-}
+const SECTION: &str = "the episode's section";
+
+const EVENT: &str = "an observed event";
+
+const EVIDENCE: &str = "the fault-injection evidence";
+
+const IDENTITY: &str = "the episode's identity";
 
 fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
-        _ => Err(fault(text!(what, " is no object"))),
+        _ => Err(Refusal::fault(text!(what, " is no object"))),
     }
 }
 
 fn subscript<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a Value, Refusal> {
     object(value, what)?
         .get(key)
-        .ok_or_else(|| fault(text!(what, " holds no ", key)))
-}
-
-fn got<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object.get(key).unwrap_or(&Value::Null)
+        .ok_or_else(|| Refusal::fault(text!(what, " holds no ", key)))
 }
 
 fn reads(value: &Value, text: &str) -> bool {
@@ -60,10 +59,6 @@ pub fn failed_injection(section: &Value) -> Result<bool, Refusal> {
     )
 }
 
-const SECTION: &str = "the episode's section";
-
-const EVENT: &str = "an observed event";
-
 /// `lane_events` returns, in order, each member of each case's `observed` that is an object whose
 /// `kind` is `observed`. Where `cases` is no array it gives none, and a case that is no object, or
 /// whose `observed` is no array, gives none.
@@ -78,10 +73,11 @@ pub fn lane_events(section: &Value) -> Result<Vec<Value>, Refusal> {
     Ok(cases
         .iter()
         .filter_map(|case| match case {
-            Value::Object(case) => match got(case, "observed") {
-                Value::Array(events) => Some(events),
-                _ => None,
-            },
+            Value::Object(case) => Some(got(case, "observed")),
+            _ => None,
+        })
+        .filter_map(|observed| match observed {
+            Value::Array(events) => Some(events),
             _ => None,
         })
         .flatten()
@@ -140,10 +136,6 @@ fn past<'a>(events: &[&'a Object], name: &str, mark: &Value) -> Vec<&'a Integer>
         .collect()
 }
 
-const EVIDENCE: &str = "the fault-injection evidence";
-
-const IDENTITY: &str = "the episode's identity";
-
 /// `held_doubts` returns, in this order, each doubt that withholds `VERIFIED` from a held episode:
 /// no `release_proof` that is `true`; a window the `observed` events of `ev` do not witness;
 /// `records <key>` for each key in [`FIS_DOUBTS`] whose value in `section` satisfies
@@ -166,7 +158,7 @@ pub fn held_doubts(section: &Value, ev: &Value) -> Result<Vec<Text>, Refusal> {
         doubts.push(Text::from("records no release proof"));
     }
     let observed = python::iterated(subscript(ev, "observed", EVIDENCE)?)
-        .ok_or_else(|| fault(Text::from("the evidence's observed events are no list")))?;
+        .ok_or_else(|| Refusal::fault(Text::from("the evidence's observed events are no list")))?;
     if !witnessed(section, &observed)? {
         doubts.push(Text::from(
             "names a fault window its lane receipt's observed events do not witness",
@@ -243,7 +235,7 @@ pub fn fis_grade(ev: Option<&Value>, revision: &Text) -> Result<Object, Refusal>
     let ev = match (unusable(ev, Text::from(ABSENT))?, ev) {
         (Some(stopped), _) => return Ok(stopped),
         (None, Some(ev)) => ev,
-        (None, None) => unreachable!("unusable grades absent evidence MISSING"),
+        (None, None) => return Err(Refusal::fault(Text::from(ABSENT))),
     };
     let section = subscript(ev, "episode", EVIDENCE)?;
     let identity = subscript(ev, "identity", EVIDENCE)?;
@@ -314,7 +306,7 @@ pub fn fis_grade(ev: Option<&Value>, revision: &Text) -> Result<Object, Refusal>
     }
     let found = match verdict {
         Value::Array(_) | Value::Object(_) => {
-            return Err(fault(Text::from(
+            return Err(Refusal::fault(Text::from(
                 "a verdict of an array or an object names no grade",
             )));
         }
@@ -334,12 +326,14 @@ pub fn fis_grade(ev: Option<&Value>, revision: &Text) -> Result<Object, Refusal>
 /// between each two.
 fn joined(value: &Value) -> Result<Text, Refusal> {
     let members = python::iterated(value)
-        .ok_or_else(|| fault(Text::from("the evidence's drift is no list")))?;
+        .ok_or_else(|| Refusal::fault(Text::from("the evidence's drift is no list")))?;
     let texts = members
         .iter()
         .map(|member| match member {
             Value::String(text) => Ok(text),
-            _ => Err(fault(Text::from("a drift of the evidence is no text"))),
+            _ => Err(Refusal::fault(Text::from(
+                "a drift of the evidence is no text",
+            ))),
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Text::join("; ", texts))
@@ -349,17 +343,12 @@ fn joined(value: &Value) -> Result<Text, Refusal> {
 /// first code point.
 fn first(reasons: &Value) -> Result<Value, Refusal> {
     match reasons {
-        Value::Array(items) if !items.is_empty() => Ok(items[0].clone()),
-        Value::String(text) => text
-            .code_points()
-            .next()
-            .and_then(|code| Text::from_code_points([code]))
-            .map(Value::String)
-            .ok_or_else(|| fault(Text::from("the evidence's reasons are empty"))),
-        _ => Err(fault(Text::from(
-            "the evidence's reasons hold no first member",
-        ))),
+        Value::Array(_) | Value::String(_) => {
+            python::iterated(reasons).and_then(|members| members.first().cloned())
+        }
+        _ => None,
     }
+    .ok_or_else(|| Refusal::fault(Text::from("the evidence's reasons hold no first member")))
 }
 
 #[cfg(test)]
