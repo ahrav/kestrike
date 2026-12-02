@@ -346,8 +346,9 @@ pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
     bind::prepare_state_dir(state, owner)
 }
 
-/// `format_3_serial` requires the seven volume keys, `FORMAT_3_KEYS[7..14]`, together.
-const FORMAT_3_KEYS: [&str; 30] = [
+/// The keys of a format 3 mappings record that binds a volume alone: the seven head keys, then the seven volume
+/// keys.
+const FORMAT_3_KEYS: [&str; 14] = [
     "format",
     "instance",
     "boot",
@@ -362,56 +363,60 @@ const FORMAT_3_KEYS: [&str; 30] = [
     "nvme.capacity",
     "nvme.original_driver",
     "nvme.original_override",
-    "eni.id",
-    "eni.mac",
-    "eni.ipv4",
-    "eni.subnet",
-    "eni.cidr",
-    "eni.device_number",
-    "eni.network_card",
-    "eni.netdev",
-    "eni.bdf",
-    "eni.original_driver",
-    "eni.original_override",
-    "eni.mtu",
-    "eni.up",
-    "eni.addresses",
-    "eni.routes",
-    "eni.next_hops",
 ];
 
 /// The byte bound of a mappings record of format 3: 34 bytes per peer's next hop and 1 MiB for the other lines.
 const FORMAT_3_BYTES: u64 = crate::net::MAX_PEERS as u64 * 34 + (1 << 20);
 
-/// Each format 3 line contains `=` and uses a unique key from `FORMAT_3_KEYS`; the `format` line reads 3 and every
-/// volume key must appear. `format_3_serial` returns the serial of `nvme.volume`.
+/// A canonical PCI address, `dddd:bb:dd.f` in lowercase hexadecimal with the device below 32 and the function below 8.
+fn canonical_bdf(bdf: &str) -> bool {
+    let bytes = bdf.as_bytes();
+    let hex = |range: std::ops::Range<usize>| {
+        (bytes[range].iter()).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    };
+    bytes.len() == 12
+        && (bytes[4], bytes[7], bytes[10]) == (b':', b':', b'.')
+        && hex(0..4)
+        && hex(5..7)
+        && (b'0'..=b'1').contains(&bytes[8])
+        && hex(8..10)
+        && (b'0'..=b'7').contains(&bytes[11])
+}
+
+fn driver_name(name: &str) -> bool {
+    !name.is_empty() && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. It returns
+/// the serial of `nvme.volume`.
 fn format_3_serial(text: &str) -> Result<String, String> {
     let refused = |why: String| format!("the mappings record of format 3: {why}");
-    let mut seen: Vec<&str> = Vec::with_capacity(FORMAT_3_KEYS.len());
-    let mut volume = None;
+    let mut values: [Option<&str>; 14] = [None; 14];
     for line in text.lines() {
         let (key, value) =
             (line.split_once('=')).ok_or_else(|| refused("a line with no key".to_owned()))?;
-        if !FORMAT_3_KEYS.contains(&key) {
-            return Err(refused(format!("the key {key}")));
-        }
-        if seen.contains(&key) {
-            return Err(refused(format!("a second {key}")));
-        }
-        seen.push(key);
-        match key {
-            "format" if value != "3" => return Err(refused(format!("format={value}"))),
-            "nvme.volume" => volume = Some(value),
-            _ => {}
+        let at = (FORMAT_3_KEYS.iter().position(|known| *known == key))
+            .ok_or_else(|| refused(format!("the key {key}")))?;
+        if value.contains('=') || values[at].replace(value).is_some() {
+            return Err(refused(format!("the line of {key}")));
         }
     }
-    if !seen.contains(&"format") {
-        return Err(refused("no format line".to_owned()));
-    }
-    if let Some(missing) = FORMAT_3_KEYS[7..14].iter().find(|key| !seen.contains(key)) {
-        return Err(refused(format!("no {missing}")));
-    }
-    (volume.and_then(serial_of)).ok_or_else(|| refused("the volume ID".to_owned()))
+    let value = |at: usize| values[at].ok_or_else(|| refused(format!("no {}", FORMAT_3_KEYS[at])));
+    let valid = |at: usize, holds: &dyn Fn(&str) -> bool| match value(at)? {
+        given if holds(given) => Ok(given),
+        given => Err(refused(format!("{}={given}", FORMAT_3_KEYS[at]))),
+    };
+    valid(0, &|format| format == "3")?;
+    valid(1, &|instance| !instance.is_empty())?;
+    valid(2, &|boot| !boot.is_empty())?;
+    (3..7).try_for_each(|at| value(at).map(drop))?;
+    valid(8, &canonical_bdf)?;
+    valid(9, &|nsid| nsid.parse::<u32>().is_ok())?;
+    valid(10, &|sector| sector.parse::<u32>().is_ok())?;
+    valid(11, &|capacity| capacity.parse::<u64>().is_ok())?;
+    valid(12, &driver_name)?;
+    value(13)?;
+    serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
 }
 
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
@@ -427,6 +432,9 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
+        Ok(mappings) if mappings.eni.is_some() => {
+            Err("the mappings record records an ENI".to_owned())
+        }
         Ok(mappings) => (mappings.nvme.map(|nvme| nvme.serial))
             .map(Some)
             .ok_or_else(|| "the mappings record records no volume".to_owned()),
