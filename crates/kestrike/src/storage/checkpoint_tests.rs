@@ -3847,8 +3847,8 @@ fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_re
     let session = SESSION + 2;
     for verdict in [None, Some(atomic)] {
         let s = storage(4, &index_config(&[4], (1, 1), 2));
+        s.set_attached_pair((shard(), session)).unwrap();
         if let Some(write) = verdict {
-            s.set_attached_pair((shard(), session)).unwrap();
             s.set_block_write(write).unwrap();
         }
         assert_eq!(s.block_write(), verdict);
