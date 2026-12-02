@@ -139,7 +139,8 @@ fn file(path: &Path, bytes: &[u8]) {
         .open(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     made.write_all(bytes).expect("the file is written");
-    fs::set_permissions(path, Permissions::from_mode(0o600)).expect("the file's mode is set");
+    made.set_permissions(Permissions::from_mode(0o600))
+        .expect("the file's mode is set");
 }
 
 fn fifo(path: &Path) {
