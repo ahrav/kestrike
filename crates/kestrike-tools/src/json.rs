@@ -460,13 +460,14 @@ pub fn parse_members(text: &str) -> Result<Value, Error> {
 }
 
 /// `member_spans` reads the object whose `{` is the byte at `at` and gives each of its members in document
-/// order as its decoded key and the byte span of its value's text, which starts and ends on a byte that is
-/// no white space. Each occurrence of a repeated key gives a pair of its own.
+/// order as its decoded key and the half-open byte range in `text` of its value's text, which starts and
+/// ends on a byte that is no white space. Each occurrence of a repeated key gives a pair of its own. The
+/// walk reads from `at` through the object's matching `}` alone.
 ///
 /// # Errors
 ///
-/// `member_spans` returns an error where the byte at `at` is no `{` and where the text from `at` is no object
-/// of the forms [`parse`] reads. A member's value counts its depth from itself, so the walk takes a value of
+/// `member_spans` returns an error where the byte at `at` is no `{` and where the text from `at` through
+/// the object's matching `}` is no object of the forms [`parse`] reads. A member's value counts its depth from itself, so the walk takes a value of
 /// [`MAX_DEPTH`] levels and refuses one of `MAX_DEPTH + 1`.
 pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, Error> {
     fn walk(reader: &mut Reader, spans: &mut Vec<(Text, Range<usize>)>) -> Result<(), StrictError> {

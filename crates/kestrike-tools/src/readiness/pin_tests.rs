@@ -14,13 +14,9 @@ const ROWS: &str = include_str!("pin_recorded.json");
 static DOCUMENT: LazyLock<Object> =
     LazyLock::new(|| admitted_rows(ROWS, CONTEXT).unwrap_or_else(|why| panic!("{why}")));
 
-fn document() -> &'static Object {
-    &DOCUMENT
-}
-
 fn committed() -> &'static str {
     text_of(
-        document()
+        DOCUMENT
             .get("record")
             .expect("the rows file holds the record"),
     )
@@ -31,11 +27,7 @@ fn text_of(value: &Value) -> &str {
 }
 
 fn rows() -> &'static [Value] {
-    items(
-        document()
-            .get("rows")
-            .expect("the rows file holds its rows"),
-    )
+    items(DOCUMENT.get("rows").expect("the rows file holds its rows"))
 }
 
 fn row(named: &str) -> &'static Value {
@@ -122,7 +114,7 @@ fn record_bytes(row: &Value) -> Vec<u8> {
 
 fn files(row: &Value) -> Vec<(&'static str, Option<Vec<u8>>)> {
     let stand_ins = members(
-        document()
+        DOCUMENT
             .get("files")
             .expect("the rows file holds the files"),
     );
@@ -246,7 +238,7 @@ fn through_spans(row: &Value, given: &Object) -> Result<Pinned, Refusal> {
         spans[at].1 = span;
     }
     let changed = changed_pins(pins, &digests)?;
-    rewritten(text, &spans, &changed, &record, &digests).map(|text| (text, changed))
+    rewritten(text, &spans, &changed, record.clone(), &digests).map(|text| (text, changed))
 }
 
 fn found(row: &Value) -> Outcome {
@@ -289,7 +281,7 @@ fn changed_keys(row: &Value) -> Vec<String> {
 
 #[test]
 fn each_row_gives_the_recorded_outcome_beside_its_control() {
-    assert_eq!(rows().len(), 58);
+    assert_eq!(rows().len(), 63);
     for each in rows() {
         assert_row(each);
         if let Some(control) = members(each).get("control") {
@@ -300,7 +292,6 @@ fn each_row_gives_the_recorded_outcome_beside_its_control() {
                 "{} differs from its control",
                 name(each)
             );
-            assert_row(control);
         }
     }
 }
@@ -308,7 +299,7 @@ fn each_row_gives_the_recorded_outcome_beside_its_control() {
 #[test]
 fn the_rows_file_names_the_recorded_context_and_holds_its_inputs() {
     let head = members(
-        document()
+        DOCUMENT
             .get("recorded")
             .expect("the rows file holds its head"),
     );
@@ -323,7 +314,7 @@ fn the_rows_file_names_the_recorded_context_and_holds_its_inputs() {
         );
     }
     let stand_ins = members(
-        document()
+        DOCUMENT
             .get("files")
             .expect("the rows file holds the files"),
     );
@@ -481,7 +472,7 @@ fn an_absent_file_is_refused_unless_its_pin_reads_null_and_the_record_stays_as_i
 #[test]
 fn pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was() {
     let rows = of_case("pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was");
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows.len(), 15);
     for each in rows {
         assert_row(each);
     }
@@ -490,6 +481,10 @@ fn pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was() {
         ("a pin more", "malformed readiness record: pins are not "),
         (
             "a byte outside ASCII",
+            "malformed readiness record: the record holds a byte outside ASCII",
+        ),
+        (
+            "a byte outside ASCII and every pin right",
             "malformed readiness record: the record holds a byte outside ASCII",
         ),
         (
@@ -547,16 +542,45 @@ fn check_and_pin_take_each_digest_from_one_function() {
             assert_eq!(given, Some(digest), "{}: {key}", name(each));
         }
     }
-    assert_eq!(pinned_rows, 38);
+    assert_eq!(pinned_rows, 42);
 }
 
 #[test]
 fn the_walk_reads_the_pins_as_the_reader_reads_the_record() {
     let rows = of_case("the_walk_reads_the_pins_as_the_reader_reads_the_record");
-    assert_eq!(rows.len(), 20);
+    assert_eq!(rows.len(), 24);
     for each in rows {
         assert_row(each);
     }
+    for (named, value) in [
+        ("a pin that is an object", "{\"sha256\": null}"),
+        ("a pin that is an array", "[1, {\"a\": \"}\"}]"),
+        ("a pin that is a number", "-1.5e3"),
+    ] {
+        let before = record_text(row(named));
+        assert_eq!(before.matches(value).count(), 1, "{named}");
+        let digest = python::hexdigest(
+            files(row(named))[3]
+                .1
+                .as_deref()
+                .expect("the game-day file stands"),
+        );
+        assert_eq!(
+            found(row(named)),
+            Outcome::Pinned(
+                before.replacen(
+                    value,
+                    &json::line(&Value::String(Text::from(digest.as_str()))),
+                    1
+                ),
+                vec![("gamedays_sha256".to_owned(), digest.clone())]
+            ),
+            "{named}"
+        );
+    }
+    assert!(
+        text_after(row("a lone surrogate written as an escape")).contains("\"lone\": \"\\ud800\"")
+    );
     assert_eq!(
         changed_keys(row("the pins in another order")),
         ["acceptance_sha256", "gamedays_sha256", "alarms_sha256"]
@@ -572,6 +596,22 @@ fn the_walk_reads_the_pins_as_the_reader_reads_the_record() {
 fn each_stated_difference_holds_its_row() {
     let rows = of_case("each_stated_difference_holds_its_row");
     assert_eq!(rows.len(), 5);
+    let differing: Vec<_> = self::rows()
+        .iter()
+        .filter(|each| members(each).get("library").is_some())
+        .map(name)
+        .collect();
+    assert_eq!(
+        differing,
+        [
+            "the text cut short",
+            "the record in UTF-16",
+            "the record in UTF-16 with its byte order mark",
+            "the record in UTF-32",
+            "a lone surrogate in a text",
+            "a record nested past the interpreter's recursion limit",
+        ]
+    );
     for each in rows.into_iter().chain([row("the text cut short")]) {
         assert!(
             members(each).get("library").is_some(),
@@ -588,18 +628,15 @@ fn each_stated_difference_holds_its_row() {
     }
 }
 
-fn pin_files() -> Vec<(&'static str, Option<Vec<u8>>)> {
-    files(row("the base record"))
-}
-
 #[test]
 fn a_files_table_without_a_pin_s_key_is_a_fault() {
     let data = record_bytes(row("pin gamedays_sha256 wrong"));
+    let every = files(row("the base record"));
     assert!(matches!(
-        outcome(pinned(&data, &pin_files())),
+        outcome(pinned(&data, &every)),
         Outcome::Pinned(..)
     ));
-    let short: Vec<_> = pin_files()
+    let short: Vec<_> = every
         .into_iter()
         .filter(|(key, _)| *key != "runbooks_sha256")
         .collect();
@@ -629,11 +666,63 @@ fn a_changed_pin_without_a_span_is_a_fault() {
     let text = "{\"pins\": {\"a\": 1}}";
     let spans = pin_spans(text).expect("the pins' spans");
     let record = recovery_packages::parse(text.as_bytes(), &Text::from(SUBJECT)).expect("JSON");
-    let changed = [("gamedays_sha256", "0".repeat(64))];
-    assert!(
-        rewritten(text, &spans, &[], &record, &[])
-            .is_err_and(|refusal| refusal.kind() == Kind::Refused)
+    let digest = "0".repeat(64);
+    let changed = [("a", digest.clone())];
+    let digests = [("a", Some(digest.clone()))];
+    assert_eq!(
+        rewritten(text, &spans, &changed, record.clone(), &digests),
+        Ok(format!("{{\"pins\": {{\"a\": \"{digest}\"}}}}"))
     );
-    let refusal = rewritten(text, &spans, &changed, &record, &[]).expect_err("no span");
+    let refusal = rewritten(text, &[], &changed, record, &digests).expect_err("no span");
     assert_eq!(refusal.kind(), Kind::Fault);
+}
+
+const SPLICED: &str = r#"{"pins": {"a": "x"}, "o": {"b": 1}}"#;
+
+fn spliced(spans: &[(Text, Range<usize>)]) -> Result<String, Refusal> {
+    let record = recovery_packages::parse(SPLICED.as_bytes(), &Text::from(SUBJECT)).expect("JSON");
+    let digest = "d".repeat(64);
+    rewritten(
+        SPLICED,
+        spans,
+        &[("a", digest.clone())],
+        record,
+        &[("a", Some(digest))],
+    )
+}
+
+fn refused(found: Result<String, Refusal>) -> String {
+    let refusal = found.expect_err("the rewrite is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    refusal.sentence().to_string()
+}
+
+#[test]
+fn rewritten_holds_the_whole_record_to_the_given_one_with_its_pins_at_their_digests() {
+    let a = |span: Range<usize>| (Text::from("a"), span);
+    assert_eq!(pin_spans(SPLICED), Ok(vec![a(15..18)]));
+    let right = SPLICED.replacen("\"x\"", &format!("\"{}\"", "d".repeat(64)), 1);
+    assert_eq!(spliced(&[a(15..18)]), Ok(right.clone()));
+    assert_eq!(
+        refused(spliced(&[a(15..33)])),
+        "malformed readiness record: `pin` would change the record outside its pins' values"
+    );
+    assert_eq!(spliced(&[a(26..34), a(15..18)]), Ok(right));
+    for span in [16..17, 100..200] {
+        let sentence = refused(spliced(&[a(span.clone())]));
+        assert!(
+            sentence.starts_with("readiness record is not JSON: "),
+            "{span:?}: {sentence}"
+        );
+    }
+    let digest = "d".repeat(64);
+    let fault = rewritten(
+        SPLICED,
+        &[a(15..18)],
+        &[("a", digest.clone())],
+        Value::Null,
+        &[("a", Some(digest))],
+    )
+    .expect_err("a record that is no object");
+    assert_eq!(fault.kind(), Kind::Fault);
 }

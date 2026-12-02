@@ -1241,6 +1241,15 @@ fn member_spans_gives_a_repeated_key_a_pair_for_each_member() {
         spans_of(r#"{"a": {"k": 1, "k": 2}}"#, 0),
         [("a".to_owned(), r#"{"k": 1, "k": 2}"#)]
     );
+    let text = "\u{e9}{\"k\": 1, \"k\": 1, \"n\": {}}";
+    assert_eq!(
+        member_spans(text, 2),
+        Ok(vec![
+            (Text::from("k"), 8..9),
+            (Text::from("k"), 16..17),
+            (Text::from("n"), 24..26),
+        ])
+    );
 }
 
 #[test]

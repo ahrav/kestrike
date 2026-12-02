@@ -12,18 +12,21 @@ type Pinned = (String, Vec<(&'static str, String)>);
 
 /// `pinned` gives the text of the readiness record `data` with each pin at the value [`pin_digests`]
 /// gives for it over `files`, and the pins that changed with their digests in the order of [`PINS`]. A
-/// null pin gives null and stays as it is.
+/// null pin gives null and stays as it is. Only the text of a changed pin's value is replaced, so every
+/// other byte of the record stands as it was; where no pin changes, the text is `data` and the list is
+/// empty.
 ///
 /// # Errors
 ///
 /// `pinned` passes on a refusal of [`recovery_packages::parse`] and of [`pin_digests`], and refuses a record
 /// that contains a non-ASCII byte or a result that parses differently from `data` with its pins set to
-/// their digests. A `files` without a key of [`PINS`] is a fault.
+/// their digests. A `files` without a key of [`PINS`], or with one twice, is a fault.
 pub fn pinned(data: &[u8], files: &[(&'static str, Option<Vec<u8>>)]) -> Result<Pinned, Refusal> {
     let subject = Text::from(SUBJECT);
     let record = recovery_packages::parse(data, &subject)?;
-    let pins = member(&record, "pins").cloned().unwrap_or(Value::Null);
-    let digests = pin_digests(&pins, files, &PINS).collect::<Result<Vec<_>, _>>()?;
+    let null = Value::Null;
+    let pins = member(&record, "pins").unwrap_or(&null);
+    let digests = pin_digests(pins, files, &PINS).collect::<Result<Vec<_>, _>>()?;
     need(
         data.is_ascii(),
         || {
@@ -36,8 +39,8 @@ pub fn pinned(data: &[u8], files: &[(&'static str, Option<Vec<u8>>)]) -> Result<
     let text = std::str::from_utf8(data)
         .map_err(|_| Refusal::fault(text!("an ASCII record reads as no UTF-8")))?;
     let spans = pin_spans(text)?;
-    let changed = changed_pins(&pins, &digests)?;
-    let text = rewritten(text, &spans, &changed, &record, &digests)?;
+    let changed = changed_pins(pins, &digests)?;
+    let text = rewritten(text, &spans, &changed, record, &digests)?;
     Ok((text, changed))
 }
 
@@ -91,7 +94,7 @@ fn rewritten(
     text: &str,
     spans: &[(Text, Range<usize>)],
     changed: &[(&'static str, String)],
-    record: &Value,
+    record: Value,
     digests: &[(&'static str, Option<String>)],
 ) -> Result<String, Refusal> {
     let mut order = Vec::with_capacity(changed.len());
@@ -117,7 +120,7 @@ fn rewritten(
     let text = String::from_utf8(bytes)
         .map_err(|_| Refusal::fault(text!("the rewritten record reads as no UTF-8")))?;
     let parsed = recovery_packages::parse(text.as_bytes(), &Text::from(SUBJECT))?;
-    let mut expected = record.clone();
+    let mut expected = record;
     let Value::Object(object) = &mut expected else {
         return Err(Refusal::fault(text!("the readiness record is no object")));
     };
