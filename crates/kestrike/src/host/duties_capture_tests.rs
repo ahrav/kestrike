@@ -2717,6 +2717,7 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
     use crate::storage::device::{BlockWrite, Operation};
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
+        duties.step_at = u64::MAX;
         let writes = Cell::new(0);
         let ended = Cell::new(None::<(usize, u32)>);
         let mut refused = None;
@@ -2750,6 +2751,7 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
                 else {
                     unreachable!("the pass writes unit 0")
                 };
+                assert!(!duties.stepping, "premise: no suffix step holds the set");
                 assert_eq!(staged.block_write(), BlockWrite::Atomic);
                 let named = staged.named();
                 let checkpoint = Checkpoint {
@@ -2799,6 +2801,7 @@ fn unit_write_of(foreign: bool) -> ((u8, Option<Unit>), u64, usize) {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
+        duties.step_at = u64::MAX;
         let writes = Cell::new(0);
         let ended = Cell::new(None::<(usize, u32)>);
         let mut staged_unit = None;
@@ -2832,6 +2835,7 @@ fn unit_write_of(foreign: bool) -> ((u8, Option<Unit>), u64, usize) {
                 else {
                     unreachable!("the pass writes unit 0")
                 };
+                assert!(!duties.stepping, "premise: no suffix step holds the set");
                 let named = staged.named();
                 assert_eq!(named.session, owner.tenure().get(), "premise");
                 if foreign {
