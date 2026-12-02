@@ -111,6 +111,8 @@ fn operator_reservations(
     Ok(limits)
 }
 
+/// `operator_inputs` calls `recorded` only when `operator_reservations` fails and either `commands_pass` or
+/// `deadline_passes` returns false.
 pub(super) fn operator_inputs(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
     recorded: impl FnOnce() -> Option<Exclusion>,
@@ -152,6 +154,8 @@ fn single_reach_inputs(read: Read<'_>) -> Result<(), OperatorInputError> {
     }
 }
 
+/// `recorded_exclusion` reads the exclusion from a regular file and returns `None` if the file is unreadable or the
+/// mapping lacks a kind.
 pub(super) fn recorded_exclusion(mappings: &Path) -> Option<Exclusion> {
     let nvme = crate::bind::Mappings::read_regular(mappings).ok()?.nvme?;
     exclusion(nvme.kind.name(), nvme.pci)
@@ -776,15 +780,6 @@ pub(super) fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> 
     }
 }
 
-/// Every failure after the controller attached, a mapping, verification or
-/// reservation-enable failure included, ends the run only after [`stop`] proved the
-/// controller disabled, because a read the volume issued and timed out may still write
-/// its buffer. The storage then drains to [`Finalization::Drained`], so an
-/// obligation the soak left behind fails the run. The run's outcome comes
-/// back inside `Ok` with the watchdog whenever the stop was proved, so the
-/// caller finishes the environment after a failed run too; `Err` is a stop,
-/// unregistration or detach that failed. The watchdog's deadline also covers
-/// the environment's finish.
 #[expect(
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
@@ -813,6 +808,15 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
     )
 }
 
+/// Every failure after the controller attached, a mapping, verification or
+/// reservation-enable failure included, ends the run only after [`stop`] proved the
+/// controller disabled, because a read the volume issued and timed out may still write
+/// its buffer. The storage then drains to [`Finalization::Drained`], so an
+/// obligation the soak left behind fails the run. The run's outcome comes
+/// back inside `Ok` with the watchdog whenever the stop was proved, so the
+/// caller finishes the environment after a failed run too; `Err` is a stop,
+/// unregistration or detach that failed. The watchdog's deadline also covers
+/// the environment's finish.
 #[expect(
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
