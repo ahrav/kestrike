@@ -36,21 +36,25 @@ pub struct Caller<'a> {
     pub judge_sha256: &'a Text,
     /// Each owning judge's name with its digest.
     pub owning: &'a Object,
-    /// [`judge`] calls `again` once, behind the packages and ahead of the receipt's members.
+    /// [`judge`] calls `again` at most once, behind the grades and the packages' projection and
+    /// ahead of the receipt's members; an error at an earlier step returns before that call.
+    /// `again` returns each owning judge's name with its digest as read at the call.
     pub again: &'a mut dyn FnMut() -> Result<Object, Refusal>,
     /// The root of `sources` is the root of the context [`judge`] takes.
     pub sources: &'a mut Sources,
     /// The deferred gates with their reasons, passed to [`check`].
     pub deferred: &'a [(&'a str, &'a str)],
-    /// Each game-day package with its owning judge, passed to [`check`].
+    /// Each game-day package with its owning judge, passed to [`check`]. [`judge`] takes each
+    /// judge's name as given; the caller holds it to a key of `owning` or [`gameday_judge::NAME`].
     pub owners: &'a [(&'a str, &'a str)],
     /// Each game-day package with its confirming function, passed to [`grade_item`]. [`judge`]
     /// faults where a package here is absent from `owners`.
     pub confirms: &'a [(&'a str, Confirm)],
 }
 
-/// When supplied, [`evidence_identity`] calls the projection on evidence that reads as true and
-/// for which `holds_missing` returns false.
+/// A projection that [`evidence_identity`] applies to evidence that reads as true and holds no
+/// `missing`: an object without the key `missing`, a list without the element `"missing"`, or a
+/// text without the substring `missing`. It returns what the receipt shows of that evidence.
 pub type Shown<'a> = dyn Fn(&Value) -> Result<Value, Refusal> + 'a;
 
 fn fault(sentence: Text) -> Refusal {
@@ -143,13 +147,33 @@ pub fn evidence_identity(v: &Value, shown: Option<&Shown<'_>>) -> Result<Value, 
     if !python::truthy(v) {
         return Ok(Value::Null);
     }
-    if holds_missing(v)? {
-        let v = object(v, "the evidence")?;
-        let mut refused = Object::new();
-        refused.insert("refused", member(v, "missing", "the evidence")?.clone());
-        let read = v.get("read").cloned();
-        refused.insert("read", read.unwrap_or_else(|| Value::Object(Object::new())));
-        return Ok(Value::Object(refused));
+    let missing = Text::from("missing");
+    match v {
+        Value::Object(fields) => {
+            if let Some(marker) = fields.get("missing") {
+                let mut refused = Object::new();
+                refused.insert("refused", marker.clone());
+                let read = fields.get("read").cloned();
+                refused.insert("read", read.unwrap_or_else(|| Value::Object(Object::new())));
+                return Ok(Value::Object(refused));
+            }
+        }
+        Value::Array(items) => {
+            let missing = Value::String(missing);
+            if items.iter().any(|item| python::same(item, &missing)) {
+                return Err(fault(Text::from(
+                    "the evidence is a list that holds missing",
+                )));
+            }
+        }
+        Value::String(v) => {
+            if v.contains(&missing) {
+                return Err(fault(Text::from(
+                    "the evidence is a text that holds missing",
+                )));
+            }
+        }
+        _ => return Err(fault(Text::from("the evidence is a number or a boolean"))),
     }
     match shown {
         Some(shown) => shown(v),
@@ -157,19 +181,6 @@ pub fn evidence_identity(v: &Value, shown: Option<&Shown<'_>>) -> Result<Value, 
             .get("identity")
             .cloned()
             .unwrap_or(Value::Null)),
-    }
-}
-
-fn holds_missing(v: &Value) -> Result<bool, Refusal> {
-    let missing = Text::from("missing");
-    match v {
-        Value::Object(v) => Ok(v.get("missing").is_some()),
-        Value::Array(items) => {
-            let missing = Value::String(missing);
-            Ok(items.iter().any(|item| python::equal(item, &missing)))
-        }
-        Value::String(v) => Ok(v.contains(&missing)),
-        _ => Err(no_object("the evidence")),
     }
 }
 
@@ -228,6 +239,15 @@ fn path_or_value(
     }
     let path = word(value, key)?;
     Ok(called(judges, |judges| call(judges, path)))
+}
+
+fn same_map(owning: &Object, again: &Object) -> bool {
+    owning.len() == again.len()
+        && owning.iter().all(|(name, digest)| {
+            again
+                .get_text(name)
+                .is_some_and(|read| python::same(digest, read))
+        })
 }
 
 fn changed_names(owning: &Object, again: &Object) -> Result<Vec<Text>, Refusal> {
@@ -335,9 +355,12 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// `exceptions`, `exception_register_sha256`, `recommended_verdict`, `reasons`, `ready`,
 /// `valid_until` and `authorization`.
 ///
-/// The graders recurse over `ev`, which places a lane's result three levels below its top, so
-/// `record`, `inputs` and the values of `ctx` nest within [`json::MAX_DEPTH`] levels and each
-/// judge's result within [`json::MAX_DEPTH`] less three.
+/// Precondition: `record`, `inputs` and the values of `ctx` nest within [`json::MAX_DEPTH`]
+/// levels, the acceptance record within [`json::MAX_DEPTH`] less one, and each judge's result
+/// within [`json::MAX_DEPTH`] less three, so a result that wraps a parsed file under one object
+/// holds that file within [`json::MAX_DEPTH`] less four. `ev` holds the acceptance record one
+/// level below its top and each judge's result up to three levels below, and the graders recurse
+/// over `ev`.
 ///
 /// # Errors
 ///
@@ -366,7 +389,7 @@ pub fn judge(
             )));
         }
     }
-    let report = check(record, ctx, caller.sources, caller.deferred, caller.owners)?;
+    let mut report = check(record, ctx, caller.sources, caller.deferred, caller.owners)?;
     let record = object(record, "the record")?;
     let entries = index_entries(ctx)?;
     check_inputs(inputs, record, &ctx.context, &index_ids(&entries)?)?;
@@ -385,7 +408,9 @@ pub fn judge(
         fis.insert(profile.clone(), value);
     }
     let gamedays = gamedays(inputs, judges)?;
-    let packages = member(&report, "gamedays", "the report")?.clone();
+    let packages = report
+        .remove("gamedays")
+        .ok_or_else(|| absent("gamedays", "the report"))?;
     let mut runbooks = Object::new();
     for (name, path) in mapped(inputs, "runbooks")? {
         let path = word(path, "a rehearsal record path")?;
@@ -394,6 +419,9 @@ pub fn judge(
             called(judges, |judges| judges.rehearsal(path)),
         );
     }
+    let runbook_status = report
+        .remove("runbooks")
+        .ok_or_else(|| absent("runbooks", "the report"))?;
     let open = object(member(&report, "open", "the report")?, "the report's open")?;
     let mut reviews = Object::new();
     for review in listed(inputs, "reviews")? {
@@ -409,10 +437,7 @@ pub fn judge(
     ev.insert("gamedays", Value::Object(gamedays));
     ev.insert("packages", packages);
     ev.insert("runbooks", Value::Object(runbooks));
-    ev.insert(
-        "runbook_status",
-        member(&report, "runbooks", "the report")?.clone(),
-    );
+    ev.insert("runbook_status", runbook_status);
     let runbook_open = open.get("runbooks").cloned();
     ev.insert(
         "runbook_open",
@@ -476,18 +501,19 @@ fn packages(record: &Object, ev: &Object) -> Result<Object, Refusal> {
     let mut packages = Object::new();
     for (id, v) in gamedays.iter() {
         let source = Value::String(text!(GAMEDAY, ":", id));
-        let mut graded_by = Vec::new();
+        let mut graded_by = std::collections::BTreeSet::new();
         for item in record_items {
-            if python::equal(subscript(item, "source", "a record item")?, &source) {
-                graded_by.push(subscript(item, "id", "a record item")?);
+            if python::equal(subscript(item, "source", "a record item")?, &source)
+                && let Value::String(id) = subscript(item, "id", "a record item")?
+            {
+                graded_by.insert(id);
             }
         }
         let mut package = Object::new();
         package.insert("identity", evidence_identity(v, None)?);
         let mut refused = Vec::new();
         for (objective, _) in objectives(v)?.into_iter().flat_map(Object::iter) {
-            let name = Value::String(objective.clone());
-            if !graded_by.iter().any(|id| python::equal(id, &name)) {
+            if !graded_by.contains(&objective) {
                 refused.push(Value::String(text!(
                     "objective ",
                     objective,
@@ -536,11 +562,11 @@ fn receipt(
     }
     let contradicted = lift_contradictions(record, &items, ev, revision)?;
     let packages = packages(record, ev)?;
-    // An owning judge's changed digest takes precedence over errors from `evidence`, `domains`,
-    // `class_cells` and `valid_until`.
+    // An owning judge's changed digest takes precedence over errors from `image`, `evidence`,
+    // `domains`, `class_cells` and `valid_until`.
     let owning = (caller.again)()?;
-    let names = changed_names(caller.owning, &owning)?;
-    if owning.len() != caller.owning.len() || !names.is_empty() {
+    if !same_map(caller.owning, &owning) {
+        let names = changed_names(caller.owning, &owning)?;
         let names = Value::Array(names.into_iter().map(Value::String).collect());
         return Err(Refusal::refused(text!(
             "owning judges ",
@@ -562,15 +588,16 @@ fn receipt(
     out.insert("evidence", Value::Object(evidence(ev, packages)?));
     let domains = domains(&items)?;
     let classes = class_cells(record, &items, ev, revision)?;
-    let digest = canonical(&Value::Array(exceptions.clone()));
     let until = valid_until(&items, &exceptions)?;
+    let exceptions = Value::Array(exceptions);
+    let digest = canonical(&exceptions);
     let ready = recommended == "READY" && gates.is_empty() && contradicted.is_empty();
     out.insert("items", Value::Object(items));
     out.insert("domains", Value::Object(domains));
     out.insert("classes", Value::Object(classes));
     out.insert("gates", Value::Object(gates));
     out.insert("contradicted", Value::Object(contradicted));
-    out.insert("exceptions", Value::Array(exceptions));
+    out.insert("exceptions", exceptions);
     out.insert(
         "exception_register_sha256",
         Value::String(Text::from(digest)),
@@ -641,7 +668,7 @@ fn domains(items: &Object) -> Result<Object, Refusal> {
         let mut open = Vec::new();
         for (id, item) in items.iter() {
             let same = python::equal(subscript(item, "domain", "an item")?, &name);
-            if same && !resolved(subscript(item, "grade", "an item")?) {
+            if same && !grade_resolved(subscript(item, "grade", "an item")?) {
                 open.push(Value::String(id.clone()));
             }
         }
@@ -650,7 +677,7 @@ fn domains(items: &Object) -> Result<Object, Refusal> {
     Ok(domains)
 }
 
-fn resolved(grade: &Value) -> bool {
+fn grade_resolved(grade: &Value) -> bool {
     RESOLVED
         .iter()
         .any(|name| python::equal(grade, &Value::String(Text::from(*name))))

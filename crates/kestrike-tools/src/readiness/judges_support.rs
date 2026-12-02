@@ -212,10 +212,17 @@ pub(crate) fn refusing(_: &Value, _: &Value) -> Result<(Option<Object>, Option<T
 /// `Rerunning` supplies this digest to [`ended`] as `sha256 {IMAGE}` and a line feed.
 pub(crate) const IMAGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
+/// `Rerunning::reran` returns [`rerun`]'s own sentence where the evidence is none or names no path.
+/// For a path that exists, it returns what [`ended`] reads of the `failing` exit and standard
+/// error where `failing` is set, and else of the game-day judge's command, run in the test's
+/// process over `catalog` and `profiles` written under `scratch`.
 pub(crate) struct Rerunning {
     pub(crate) catalog: Value,
     pub(crate) profiles: Value,
+    /// The parent of each rerun's own directory, apart from the evidence directory.
     pub(crate) scratch: std::path::PathBuf,
+    /// The exit code and the standard error that [`Rerunning::reran`] hands [`ended`] for a path
+    /// that exists.
     pub(crate) failing: Option<(i32, &'static str)>,
 }
 
