@@ -327,13 +327,12 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
 fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opened, String> {
-    VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
+    let volume = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
-    open_in(dir, owner, volume, reach)
+    open_in(dir, owner, &volume, reach)
 }
 
-fn open_in(dir: PathBuf, owner: u32, volume: &str, reach: Reach) -> Result<Opened, String> {
-    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
+fn open_in(dir: PathBuf, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     let store = LocalStore {
         dir: dir.clone(),
         owner,
@@ -373,7 +372,7 @@ fn open_in(dir: PathBuf, owner: u32, volume: &str, reach: Reach) -> Result<Opene
             .create_shard(ShardRecord {
                 shard,
                 generation: ShardGeneration::new(1).expect("generation 1"),
-                active: volume_id,
+                active: volume.clone(),
                 owner: host,
                 attempts: 0,
                 spare: None,
@@ -399,10 +398,11 @@ fn open_in(dir: PathBuf, owner: u32, volume: &str, reach: Reach) -> Result<Opene
                 error => failed(error),
             })?
     };
-    if read.value().active.as_str() != volume {
+    if read.value().active != *volume {
         return Err(format!(
-            "soak store: shard {SHARD} names {:?}, not {volume}; {RESTORE}",
-            read.value().active
+            "soak store: shard {SHARD} names {:?}, not {}; {RESTORE}",
+            read.value().active,
+            volume.as_str()
         ));
     }
     if read.value().owner != host {
@@ -459,7 +459,7 @@ pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
         state: PathBuf,
-        volume: String,
+        volume: VolumeId,
         reach: Reach,
         own: crate::failover::evidence::Pair,
     },
@@ -529,7 +529,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
     );
     Draw::Deferred {
         state: lock.state_dir().to_owned(),
-        volume: nvme.volume,
+        volume: VolumeId::new(&nvme.volume).expect("the mappings' volume ID"),
         reach,
         own,
     }
