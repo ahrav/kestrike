@@ -96,6 +96,7 @@ fn candidate(action: Action) -> Candidate {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT_UNRENEWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 const ACTOR: u16 = 1;
@@ -363,6 +364,8 @@ struct Filling<'s, 'a, P: Platform> {
     taken: usize,
     bytes: Vec<u8>,
     begun: Instant,
+    /// When `pause()` finds an open fill, `paused` preserves pause handling after renewal: a write-set failure returns to `pause()` if `terminal_failed` is false.
+    paused: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -651,11 +654,21 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// `pause()` keeps the fill open while commands remain outstanding and elapsed time since `filling.begun` is at most `self.config.patience`. Otherwise, `pause()` records `SoakFailure::Fill` if a terminal failed or commands remain outstanding, then aborts the fill regardless of failure.
     fn pause(&mut self) {
-        let Some(filling) = self.filling.take() else {
+        let Some(mut filling) = self.filling.take() else {
             return;
         };
-        if filling.fill.terminal_failed(&self.volume) {
+        filling.paused = true;
+        if filling.fill.outstanding_commands(&self.volume) > 0
+            && filling.begun.elapsed() <= self.config.patience
+        {
+            self.filling = Some(filling);
+            return;
+        }
+        if filling.fill.terminal_failed(&self.volume)
+            || filling.fill.outstanding_commands(&self.volume) > 0
+        {
             self.fail(SoakFailure::Fill { key: filling.key });
         }
         filling.fill.abort();
@@ -728,6 +741,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             taken: 0,
             bytes: content(n, generation, len),
             begun: Instant::now(),
+            paused: false,
         });
         Ok(())
     }
@@ -737,7 +751,17 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let Some(mut filling) = self.filling.take() else {
             return;
         };
+        #[cfg(test)]
+        AT_ADVANCE.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
         let progress = filling.fill.progress(&self.volume);
+        if progress.failed
+            && !filling.fill.terminal_failed(&self.volume)
+            && (filling.paused || self.paused())
+        {
+            self.filling = Some(filling);
+            self.pause();
+            return;
+        }
         if progress.failed || filling.begun.elapsed() > self.config.patience {
             self.fail(SoakFailure::Fill { key: filling.key });
             filling.fill.abort();
@@ -758,6 +782,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
                     ) => {}
+                    Err(_) if filling.paused || self.paused() => {
+                        self.filling = Some(filling);
+                        self.pause();
+                        return;
+                    }
                     Err(_) => {
                         self.fail(SoakFailure::Fill { key: filling.key });
                         filling.fill.abort();
@@ -769,7 +798,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.filling = Some(filling);
             return;
         }
-        let (n, len) = (filling.key, filling.bytes.len());
+        let (n, len, paused) = (filling.key, filling.bytes.len(), filling.paused);
         match filling
             .fill
             .publish(&mut self.volume, u64::MAX, TRIES, &mut budget())
@@ -792,6 +821,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
+            Err(_) if paused || self.paused() => self.aborted_fill = true,
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;
@@ -1080,6 +1110,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
+        // A write terminal that the closed window refused fails its set; the pause takes the fill in this turn, ahead of a renewal that reopens the window.
+        if self.filling.is_some() && self.paused() {
+            self.pause();
+        }
         self.check_metadata(records);
         self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
         // Terminals retire obligations before the same boundary sweeps deadlines.

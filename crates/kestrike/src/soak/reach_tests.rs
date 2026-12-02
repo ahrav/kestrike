@@ -1133,3 +1133,71 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failure() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-close-in-turn");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        staged_fill(scene).expect("a staged fill's write");
+        let planted = Unrenewed::planted();
+        let now = Rc::clone(&scene.now);
+        super::AT_ADVANCE.with_borrow_mut(|hook| *hook = Some(Box::new(move || now.set(WINDOW))));
+        scene.step();
+        assert!(
+            super::AT_ADVANCE.with_borrow(Option::is_none),
+            "premise: the clock moved inside the turn"
+        );
+        drop(planted);
+        scene.step();
+        assert!(
+            scene.soak.volume.record_window_open(),
+            "premise: the next turn's read renews"
+        );
+        assert_eq!(
+            scene.soak.failure(),
+            None,
+            "a closure inside a turn is no failure"
+        );
+        assert!(scene.soak.aborted_fill, "the pause aborted the fill");
+        for _ in 0..200 {
+            scene.step();
+        }
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
+    use crate::storage::device::sim::Fault;
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-pause-late-failure");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.fault(
+            token,
+            Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
+        );
+        close_by_an_unavailable_read(scene, lock);
+        for _ in 0..20 {
+            scene.step();
+        }
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
