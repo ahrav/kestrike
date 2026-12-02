@@ -2129,6 +2129,41 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
     assert_eq!(storage.with_suffix(|log| log.recorded().end), Ok(3));
 }
 
+fn open_below_the_cut(
+    write: super::super::super::device::BlockWrite,
+    mine: Suffix,
+) -> (Storage<TestPlatform>, Shared) {
+    let storage = storage(1);
+    storage.set_attached_pair((shard(), mine.session)).unwrap();
+    storage.set_block_write(write).unwrap();
+    let records = restart_tests::store(
+        ShardRecord {
+            checkpoint: Some(named()),
+            cut: 4,
+            ancestry: Ancestry::new(&[mine]).unwrap(),
+            ..restart_tests::shard_record(4)
+        },
+        restart_tests::volume_record(),
+    );
+    let opened = storage.with_suffix(|log| {
+        log.seals(write);
+        let opened = log.open(
+            (Crc32c::detect(), shard()),
+            (SUFFIX_LIMITS, &layout()),
+            mine,
+            0,
+        );
+        log.inherits(true);
+        opened
+    });
+    assert_eq!(
+        opened,
+        Ok(true),
+        "premise: the log opens at floor 0, inherited"
+    );
+    (storage, records)
+}
+
 #[test]
 fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_capacity() {
     use super::super::super::checkpoint::WriteRefused;
@@ -2143,18 +2178,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     };
     let slots = layout().entries as usize + 1;
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let storage = storage(1);
-        storage.set_attached_pair((shard(), session)).unwrap();
-        storage.set_block_write(write).unwrap();
-        let records = restart_tests::store(
-            ShardRecord {
-                checkpoint: Some(named()),
-                cut: 4,
-                ancestry: Ancestry::new(&[mine]).unwrap(),
-                ..restart_tests::shard_record(4)
-            },
-            restart_tests::volume_record(),
-        );
+        let (storage, records) = open_below_the_cut(write, mine);
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let shard_key = super::super::super::store::Key::Shard(shard());
@@ -2169,22 +2193,6 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             step: 2,
             margin: 1,
         };
-        let opened = storage.with_suffix(|log| {
-            log.seals(write);
-            let opened = log.open(
-                (Crc32c::detect(), shard()),
-                (SUFFIX_LIMITS, &layout()),
-                mine,
-                0,
-            );
-            log.inherits(true);
-            opened
-        });
-        assert_eq!(
-            opened,
-            Ok(true),
-            "premise: the log opens at floor 0, inherited"
-        );
         let state = || {
             storage
                 .with_suffix(|log| (log.past_entry_cap(0, slots), log.capacity(), log.recorded()))
@@ -2247,6 +2255,63 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             "{write:?}: the control raises the capacity to floor 4"
         );
         assert_ne!(requests(), sent, "{write:?}: the control certifies");
+
+        let region = before.1;
+        let full = Suffix {
+            end: region,
+            ..mine
+        };
+        let (storage, records) = open_below_the_cut(write, full);
+        let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(shard_key).unwrap();
+        let wide = SuffixBounds {
+            limits: SUFFIX_LIMITS,
+            step: region,
+            margin: region,
+        };
+        let state = || {
+            storage
+                .with_suffix(|log| (log.past_entry_cap(0, slots), log.capacity(), log.recorded()))
+                .unwrap()
+        };
+        let requests = || records.0.borrow().requests(&shard_key);
+        let (before, sent) = (state(), requests());
+        assert_eq!(
+            (before.1, before.2),
+            (region, full),
+            "{write:?}: premise: the reserved end stands at the capacity"
+        );
+        let (quiet, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), other),
+            &storage,
+            wide,
+        );
+        assert!(
+            quiet.is_ok() && due.is_some(),
+            "{write:?}: no write is due at the capacity that stays: {quiet:?}"
+        );
+        assert_eq!(state(), before, "{write:?}: the flag and the capacity stay");
+        assert_eq!(requests(), sent, "{write:?}: no store request");
+        let (stepped, _) = suffix_step(&mut host, &mut possible, (read, own), &storage, wide);
+        let stepped = stepped.expect("the held target reserves");
+        let raised = Suffix {
+            end: region + 4,
+            ..full
+        };
+        assert_eq!(
+            stepped.value().ancestry.as_slice(),
+            [raised],
+            "{write:?}: the held target's step records the extension to the raised capacity"
+        );
+        assert_eq!(
+            state(),
+            (false, region + 4, raised),
+            "{write:?}: the same step moves the log's reserved end"
+        );
+        assert_eq!(requests(), sent + 1, "{write:?}: one store request");
     }
 }
 
