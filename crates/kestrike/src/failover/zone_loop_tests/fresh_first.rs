@@ -885,6 +885,9 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
             {
                 result = Err(format!("{:?} {:?}", cell.breaks, cell.fixture.world.breaks));
             }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
+            }
             if let Err(why) = result {
                 failures.push(format!("effect {at} ({site:?}) under {arm:?}: {why}"));
             }

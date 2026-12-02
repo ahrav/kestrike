@@ -527,6 +527,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -939,6 +949,16 @@
      "path": "crates/kestrike/src/storage/volume/authority.rs",
      "symbol": "pub fn owner_reclaim",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/reach.rs",
+     "symbol": "pub(crate) fn reach_of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1142,6 +1162,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1343,6 +1373,16 @@
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
      "sha256": null
     }
    ],
@@ -2426,6 +2466,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2627,6 +2677,16 @@
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
      "sha256": null
     }
    ],
@@ -2830,6 +2890,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2904,6 +2974,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
      "sha256": null
     }
    ],
