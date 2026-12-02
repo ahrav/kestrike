@@ -2693,7 +2693,11 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         SCRIPT.take().unwrap();
         assert_eq!(held, Err(AdmissionError::DurableWrite), "{step:?}");
         let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
-        assert_eq!(local.held(&own), Ok(landed), "{step:?}");
+        assert_eq!(
+            fs::symlink_metadata(hold_path(&setup, &own)).is_ok(),
+            landed,
+            "{step:?}"
+        );
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
         assert_eq!(
             local.hold(&own),
@@ -2827,12 +2831,13 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         SCRIPT.take().unwrap();
         assert_eq!(released, Err(AdmissionError::DurableWrite), "{second:?}");
         assert_eq!(
-            local.held(&own),
-            Ok(stands),
+            fs::symlink_metadata(&path).is_ok(),
+            stands,
             "a write-back that fails at {second:?}"
         );
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
         assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
+        assert_eq!(local.held(&own), Ok(false), "{second:?}");
         local.hold(&own).unwrap();
         assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
         assert_eq!(

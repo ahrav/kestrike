@@ -1547,6 +1547,20 @@ fn refused_before_device(record: ShardRecord, volume: VolumeRecord) -> SingleRea
 }
 
 #[test]
+fn a_restart_over_a_local_record_of_another_binding_refuses_before_its_connect() {
+    let record = single(restart_fixture::shard_record(3), instance());
+    let store = restart_store(record);
+    let other = crate::failover::assignment_tests::other_record();
+    assert!(!restart_holder().binds(other.binding()));
+    let local = Locals::holding(other, true);
+    let (refused, calls) = restart_refuses(&store, &local);
+    assert_eq!(refused.check, SingleReachCheck::Local(Local::Binding));
+    assert!(calls.is_empty(), "no device call");
+    assert_eq!(shard_now(&store), record, "no bump");
+    assert!(local.held.get(), "the hold stands");
+}
+
+#[test]
 fn single_reach_check_records_reruns_on_an_unread_record() {
     let store = restart_store(single(restart_fixture::shard_record(3), instance()));
     store.schedule(Arm::Unavailable);

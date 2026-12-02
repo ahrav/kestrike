@@ -1255,8 +1255,9 @@ no further, so a checkpoint name that lands behind the acknowledged write is out
 removal completes, and it is the next restart's warm source. Where the process stops between the
 acknowledgment and the unlink, the file is left and the next restart refuses such a name. The file has no
 expiry. While it stands, a restart whose record names a checkpoint parks `named`
-(`SingleReachCheck::Unconfirmed`) before its connect: the name entered the record behind the fresh bump and no
-tenure of this attachment judged it. A file under the name holds whatever its bytes are. A build without the
+(`SingleReachCheck::Unconfirmed`) before its connect, behind the restart's own refusals of a record it cannot
+load (`Named`, `SuffixOnly`). The file does not show when a name landed or who published it: it shows that no
+sequence of this attachment has removed it. A file under the name holds whatever its bytes are. A build without the
 hold does not read the file and loads such a name warm, as before.
 
 The hold places a requirement on the owner's state directory, its file system, its mount and the storage stack
