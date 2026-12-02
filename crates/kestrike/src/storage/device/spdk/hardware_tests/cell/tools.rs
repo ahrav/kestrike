@@ -1,4 +1,4 @@
-//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
+//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. A separate thread reads each run's output, so the command's thread reads its clock and kills the tool while a read of the pipe stays blocked. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -372,7 +372,7 @@ impl Watched for Child {
     }
 }
 
-/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, with no wait between the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it. A capture that ends in an error with the child last read as running ends that child through `stopped`. A child whose last reading was its exit or a failed wait receives no kill and no further wait.
+/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, and adds no pause of its own among the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it. A capture that ends in an error with the child last read as running ends that child through `stopped`. A child whose last reading was its exit or a failed wait receives no kill and no further wait.
 pub(crate) fn watched(
     named: (&str, u64),
     child: &mut dyn Watched,
@@ -397,7 +397,7 @@ pub(crate) fn watched(
     }
 }
 
-/// `read_apart` runs `read` on a separate thread. The reading thread waits for the caller to receive each result before calling `read` again. A `POLL` timeout yields `Output::Quiet`, so the caller can check the deadline, kill `child`, and return while `read` remains blocked.
+/// `read_apart` runs `read` on a separate thread. The reading thread waits for the caller to receive each result before calling `read` again. A `POLL` timeout yields `Output::Quiet`, so the caller can check the deadline, kill `child`, and return while `read` remains blocked. The reading thread exits after a result of `Ended`, `Over` or an error, or when its send finds that the caller has returned.
 pub(crate) fn read_apart(
     named: (&str, u64),
     child: &mut dyn Watched,
@@ -449,7 +449,7 @@ fn stopped(error: String, child: &mut dyn Watched) -> String {
     format!("{error}; no kill reached it ({:?}): {left}", refused.kind())
 }
 
-/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped by `watched`.
+/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, at the limit or behind an output past `budget` bytes, it sends the child a kill. It waits for the child only behind a kill that the kernel accepted. `Err` names a refused kill or a failed wait, and a child whose kill was refused can outlive the call.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
