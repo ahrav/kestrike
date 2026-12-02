@@ -540,3 +540,109 @@ fn a_checkpoint_of_an_epoch_no_session_holds_is_neither_dropped_nor_cleared_for_
         }
     }
 }
+
+type Observed = (Result<(), StoreError>, Alarm);
+
+fn a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(
+    clears_first: bool,
+) -> Observed {
+    use crate::storage::store::sim::Arm;
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let standby = Host::new(78).unwrap();
+    let cleared = cleared_of(committed.value());
+    let designated = ShardRecord {
+        standby: Some(standby),
+        ..*committed.value()
+    };
+    store.schedule(Arm::LostWrite);
+    let (acknowledged, other) = match clears_first {
+        true => (owner.drop_checkpoint(&committed, target, NAMED), designated),
+        false => (owner.designate(&committed, target, standby), cleared),
+    };
+    let acknowledged = acknowledged.expect("the store acknowledges the write");
+    assert_eq!(
+        stored(&store),
+        *committed.value(),
+        "the store kept the predecessor"
+    );
+    assert_ne!(
+        acknowledged.value().checkpoint.is_some(),
+        other.checkpoint.is_some()
+    );
+    put(&store, other);
+    let item = store.0.borrow().current(&key()).cloned().unwrap();
+    assert_eq!(
+        (item.version, Target::of(&other)),
+        (acknowledged.version(), Target::of(acknowledged.value())),
+        "the other form holds the acknowledged version and (g, owner, E)"
+    );
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    (read, owner.alarm())
+}
+
+#[test]
+fn a_record_whose_checkpoint_presence_contradicts_the_one_observed_at_its_version_withdraws_the_client()
+ {
+    let refused = (
+        Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+        Alarm::Checkpoint,
+    );
+    for clears_first in [true, false] {
+        assert_eq!(
+            a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(clears_first),
+            refused,
+            "the clear acknowledged first: {clears_first}"
+        );
+    }
+}
+
+#[test]
+fn negative_control_a_client_that_compares_no_presence_admits_both_contradicting_records() {
+    let _planted = Planted::new(Break::IgnoresPresence);
+    for clears_first in [true, false] {
+        assert_eq!(
+            a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(clears_first),
+            (Ok(()), Alarm::Clear),
+            "the clear acknowledged first: {clears_first}"
+        );
+    }
+}
+
+#[test]
+fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presence_as_given() {
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store_tests::Counted;
+    let store = named_store();
+    let log = Counted::default();
+    let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let committed = owner.bump(&read).unwrap().committed().clone();
+    let target = Target::of(committed.value());
+    store.schedule(Arm::LostWrite);
+    let acknowledged = owner.drop_checkpoint(&committed, target, NAMED).unwrap();
+    let designated = ShardRecord {
+        standby: Some(Host::new(78).unwrap()),
+        ..*committed.value()
+    };
+    put(&store, designated);
+    let mut reopened = Client::open(store.clone(), log.clone()).unwrap();
+    let writes = log.writes.get();
+    let read = reopened.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(
+        (read.version(), *read.value()),
+        (acknowledged.version(), designated)
+    );
+    assert_eq!(reopened.alarm(), Alarm::Clear);
+    assert_eq!(
+        log.writes.get(),
+        writes,
+        "a read at the marked version and value writes no log record"
+    );
+    assert_eq!(
+        owner.read::<ShardRecord>(key()).map(drop),
+        Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+        "the client that holds the acknowledged clear refuses the same record"
+    );
+}

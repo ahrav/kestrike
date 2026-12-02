@@ -46,8 +46,9 @@ pub enum Regression {
     /// The record's version or value fell below or reused its mark, the record of a held mark is absent, or a
     /// create or exact-version write of the record committed at a version other than the one it names.
     Value(Key),
-    /// At the adopted checkpoint's generation, the shard record names no checkpoint, an older one, or another
-    /// checkpoint with the adopted one's `(session, capture)`.
+    /// At the adopted checkpoint's generation, `Checkpoint` flags an older checkpoint or a different checkpoint with
+    /// the adopted checkpoint's `(session, capture)`. It flags an unnamed record at that generation if the cut is
+    /// nonzero, the record has a suffix, or its `E` is at or below the capturing session's `E`.
     Checkpoint(Shard),
 }
 
@@ -104,7 +105,26 @@ struct Mark {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
+    named: Presence,
 }
+
+/// `Presence` tracks whether the last record observed for each shard named a checkpoint.
+#[derive(Debug, Default)]
+struct Presence(BTreeMap<Shard, bool>);
+
+impl Clone for Presence {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Presence {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Presence {}
 
 /// Host-local durable storage for the watermark. One client process writes a log.
 pub trait WatermarkLog {
@@ -214,6 +234,30 @@ impl Watermark {
             true => Err(Regression::Checkpoint(record.shard)),
             false => Ok(()),
         }
+    }
+
+    pub(super) fn check_presence(
+        &self,
+        record: &ShardRecord,
+        version: Version,
+    ) -> Result<(), Regression> {
+        #[cfg(test)]
+        if crate::failover::flip::plant::set(crate::failover::flip::plant::Break::IgnoresPresence) {
+            return Ok(());
+        }
+        let at = (version, (record.generation.get(), record.attempts));
+        let marked = (self.marks.get(&Entry::Shard(record.shard)))
+            .is_some_and(|held| (held.version, held.value) == at);
+        match self.named.0.get(&record.shard) {
+            Some(&named) if marked && named != record.checkpoint.is_some() => {
+                Err(Regression::Checkpoint(record.shard))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn note_presence(&mut self, record: &ShardRecord) {
+        (self.named.0).insert(record.shard, record.checkpoint.is_some());
     }
 
     /// Records the checkpoint `record` names as adopted at its generation.

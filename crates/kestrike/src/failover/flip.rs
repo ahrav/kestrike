@@ -344,6 +344,7 @@ pub(crate) mod plant {
         KeepsCheckpoint,
         AdmitsUnnamed,
         ErasesAdopted,
+        IgnoresPresence,
     }
 
     thread_local! {

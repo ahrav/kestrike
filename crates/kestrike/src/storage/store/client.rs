@@ -512,7 +512,10 @@ impl Tracked for ShardRecord {
         mark: &mut Watermark,
     ) -> Result<bool, Regression> {
         mark.check_checkpoint(self)?;
-        mark.observe(key, (version, (self.generation.get(), self.attempts)))
+        mark.check_presence(self, version)?;
+        let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
+        mark.note_presence(self);
+        Ok(raised)
     }
 
     fn adopt(&self, mark: &mut Watermark) {
