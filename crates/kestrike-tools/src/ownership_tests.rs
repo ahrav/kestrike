@@ -1,10 +1,37 @@
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Opened, open_regular_with, opened};
+use super::{Opened, execute_access, open_regular_with, opened};
 use crate::paths::tests::Scratch;
+
+/// The kernel grants no process, user 0 included, execution of a regular file with no execute bit.
+#[test]
+fn the_execute_probe_gives_the_kernel_s_answer_for_a_file_a_plain_file_and_no_file() {
+    let scratch = Scratch::new("execute-access");
+    let file = |name: &str, mode: u32| {
+        let path = scratch.0.join(name);
+        fs::write(&path, "#!/bin/sh\n").expect("the file is written");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        path
+    };
+    let code = |path: &std::path::Path| execute_access(path).map_err(|error| error.raw_os_error());
+    let granted = code(&file("runs", 0o755));
+    assert_eq!(
+        granted,
+        Ok(()),
+        "this case needs a host that answers the access probe for a file it may execute"
+    );
+    assert_eq!(code(&file("plain", 0o644)), Err(Some(libc::EACCES)));
+    assert_eq!(code(&scratch.0.join("absent")), Err(Some(libc::ENOENT)));
+    let held = execute_access(&scratch.0.join("a\0b")).expect_err("a NUL byte names no file");
+    assert_eq!(
+        (held.kind(), held.raw_os_error()),
+        (std::io::ErrorKind::InvalidInput, None)
+    );
+}
 
 #[test]
 fn the_descriptor_decides_what_an_open_entry_is() {

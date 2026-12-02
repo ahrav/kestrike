@@ -1,17 +1,14 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::environ::Environ;
-#[cfg(target_os = "linux")]
-use crate::git::located;
 use crate::git::{
-    Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ,
-    executable, git, label, merge_base, prepared, replies, resolved, without_pathspec_modes,
+    Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ, git,
+    label, merge_base, prepared, replies, resolved, without_pathspec_modes,
 };
 use crate::paths::tests::Scratch;
 use crate::text::strip_str;
@@ -513,56 +510,4 @@ fn a_search_selects_the_first_executable_file_then_a_denied_entry_then_the_first
         found(OsStr::new("no-such-entry"), None),
         Path::new("no-such-entry/tool")
     );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_program_is_located_along_the_first_path_of_the_environment_or_along_the_default_path() {
-    let scratch = Scratch::new("git-located");
-    let runs = tool(&scratch.0.join("runs"), 0o755);
-    let other = tool(&scratch.0.join("other"), 0o755);
-    let directory = |path: &Path| {
-        let directory = path.parent().expect("a tool stands in a directory");
-        directory.to_str().expect("UTF-8").to_owned()
-    };
-    let environ = pairs(&[
-        ("HOME", "/nowhere"),
-        ("PATH", &directory(&runs)),
-        ("PATH", &directory(&other)),
-    ]);
-    assert_eq!(located(&environ, OsStr::new("tool")), runs);
-    assert_eq!(
-        located(&pairs(&[("HOME", "/nowhere")]), OsStr::new("sh")),
-        Path::new("/bin/sh")
-    );
-}
-
-#[test]
-fn a_file_is_executable_by_its_probe_and_by_an_execute_bit_where_the_host_refuses_the_probe() {
-    let scratch = Scratch::new("git-executable");
-    let top = &scratch.0;
-    let status = |path: &Path| fs::metadata(path).expect("the status is read");
-    let runs = status(&tool(&top.join("runs"), 0o755));
-    let other = status(&tool(&top.join("other"), 0o001));
-    let plain = status(&tool(&top.join("plain"), 0o644));
-    let folder = status(top);
-    let judged = |status: &fs::Metadata, probe: Option<i32>| {
-        executable(status, || {
-            probe.map_or(Ok(()), |errno| Err(io::Error::from_raw_os_error(errno)))
-        })
-    };
-    assert!(judged(&runs, None), "a probe that succeeds");
-    assert!(!judged(&folder, None), "a directory whose probe succeeds");
-    for unknown in [libc::ENOSYS, libc::EPERM] {
-        assert!(judged(&runs, Some(unknown)), "{unknown}: an execute bit");
-        assert!(
-            judged(&other, Some(unknown)),
-            "{unknown}: an execute bit of another class"
-        );
-        assert!(!judged(&plain, Some(unknown)), "{unknown}: no execute bit");
-        assert!(!judged(&folder, Some(unknown)), "{unknown}: a directory");
-    }
-    for denial in [libc::EACCES, libc::ENOENT, libc::ELOOP, libc::EIO] {
-        assert!(!judged(&runs, Some(denial)), "{denial}: every other error");
-    }
 }

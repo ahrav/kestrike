@@ -324,6 +324,16 @@ fn a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text()
             );
         }
     }
+    for tree in case(name).iter().map(members) {
+        let planted = planted(tree);
+        for source in ["src/lib.rs", "tool.py"] {
+            let written = fs::read(planted.root.join(source)).expect("the planted source is read");
+            assert!(
+                String::from_utf8(written).is_err(),
+                "the planted {source} holds bytes that are no UTF-8"
+            );
+        }
+    }
     answers(name);
 }
 
@@ -491,15 +501,16 @@ fn a_row_whose_name_starts_with_a_digit_is_the_child_s_fault_in_resolve() {
         );
         python
     };
-    let mut named = sources.with_python(replying("digit", "declared\\ndef 9lives\\n").into());
+    let digit = replying("digit", "declared\\ndef 9lives\\n");
+    let mut named = sources.with_python(digit.clone().into());
     let fault = resolve(&mut named, &source, false, None, None).expect_err("the row faults");
     assert_eq!(fault.kind(), Kind::Fault);
-    assert!(
-        fault
-            .sentence()
-            .to_string()
-            .ends_with(" replied the row 'def 9lives', which names no def or class"),
-        "{fault:?}"
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!(
+            "`{}` replied the row 'def 9lives', which names no def or class",
+            digit.display()
+        )
     );
     let mut plain = named.with_python(replying("plain", "declared\\ndef real\\n").into());
     assert_eq!(
@@ -518,16 +529,13 @@ fn a_fault_of_the_python_child_passes_through_resolve() {
         &ended,
         "#!/bin/sh\n/usr/bin/cat > /dev/null\necho 'the child failed' >&2\nexit 3\n",
     );
-    let mut faulted = sources.with_python(ended.into());
+    let mut faulted = sources.with_python(ended.clone().into());
     let source = anchor("tool.py", "def real");
     let fault = resolve(&mut faulted, &source, false, None, None).expect_err("the child faults");
     assert_eq!(fault.kind(), Kind::Fault);
-    assert!(
-        fault
-            .sentence()
-            .to_string()
-            .ends_with(" exited 3: the child failed"),
-        "{fault:?}"
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!("`{}` exited 3: the child failed", ended.display())
     );
     let refusing = planted.scratch.0.join("refusing");
     crate::fixtures::tests::script(

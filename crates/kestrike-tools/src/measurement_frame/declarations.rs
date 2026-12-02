@@ -55,7 +55,7 @@ const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
 /// `python_declarations` returns the distinct declaration texts for functions, asynchronous functions
 /// and classes directly in the module's body of `content` or in the body of a class found that way:
 /// `def <name>` for a function of either kind and `class <name>` for a class. It starts the Python
-/// command of `sources` by the path `located` gives, in the build directory, with the environment and
+/// command of `sources` by the absolute path its lookup selects, in the build directory, with the environment and
 /// the time limit of `sources`. The limit counts from the spawn's return over the write of the input,
 /// the end of both output streams and the child's exit; the wait for the child after its kill at the
 /// limit has no bound.
@@ -75,8 +75,9 @@ const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
 /// `does not parse as Python: <message>`. `<message>` contains the text after the header's line,
 /// excluding the final line feed. The function returns [`Refusal::fault`] before any start where the
 /// environment of `sources` sets `PYTHONEXECUTABLE` or `__PYVENV_LAUNCHER__` to a value that is not
-/// empty, and where `located` gives no path: a command without a slash with no `PATH` in the
-/// environment or with no candidate the lookup takes, a path that cannot be made absolute, and a path
+/// empty, and where the lookup gives no path: a command without a slash with no `PATH` in the
+/// environment or with no candidate the lookup takes, a path that cannot be made absolute, a path
+/// that ends in `/` or `/.`, and a path
 /// with a `..` part that ends in `..` or whose directory does not resolve. The launch attempt reports
 /// any execution error. `python_declarations` returns a fault for a child that did not start, passed
 /// the limit or exited unsuccessfully; for SIGCHLD ignored or carrying `SA_NOCLDWAIT` at the start;
@@ -86,7 +87,7 @@ const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
 /// and a row behind `declared` other than `def <name>` or `class <name>`. A name holds one or more
 /// characters: an ASCII character of it is a letter, `_` or, past the first, a digit, and a
 /// character outside ASCII is neither white space nor a control. A fault of this function names the
-/// Python command as `sources` holds it, and a fault of the runner names the path `located` gives.
+/// Python command as `sources` holds it, and a fault of the runner names the path the lookup selected.
 pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<Text>, Refusal> {
     let named = Text::from_os(sources.python());
     let fault = |tail: Text| Refusal::fault(text!("`", named, "` ", tail));
@@ -146,9 +147,12 @@ pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<
 /// resolves a relative command containing a slash and each empty or relative `PATH` entry against
 /// the build directory, where the child starts. For a candidate without a `..` component, `placed`
 /// preserves symbolic links and uses the process's working directory only for relative paths. For
-/// a candidate ending in `..`, `placed` returns an error. For a candidate with an interior `..` and
-/// a final file name, `placed` resolves the parent directory and appends the file's own name, so
-/// Python uses the interpreter link's location to find its installation.
+/// a candidate ending in `/` or `/.`, or whose final component is `..`, `placed` returns an error.
+/// For a candidate with a `..` component ahead of a final file name, `placed` resolves the parent
+/// directory and appends the file's own name, so Python uses the interpreter link's location to
+/// find its installation. The kernel resolves a kept link again at the start, in the child: an
+/// entry such as `/proc/self/cwd` names the calling process's directory to the probe and the build
+/// directory to the start.
 fn located(sources: &Sources) -> Result<PathBuf, Text> {
     searched(sources, execute_access)
 }
@@ -180,6 +184,14 @@ fn runnable(status: io::Result<Metadata>, probe: impl FnOnce() -> io::Result<()>
 
 fn placed(path: &Path) -> Result<PathBuf, Text> {
     let shown = || Text::from_os(path.as_os_str()).repr();
+    let raw = path.as_os_str().as_bytes();
+    if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+        return Err(text!(
+            "the path ",
+            shown(),
+            " ends in `/` or `/.` and names a directory"
+        ));
+    }
     if !path.components().any(|part| part == Component::ParentDir) {
         return std::path::absolute(path).map_err(|error| {
             text!(

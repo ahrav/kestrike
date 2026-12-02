@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use super::*;
@@ -13,6 +14,7 @@ use crate::measurement_frame::tracked_tree::{
     commit, environ, git, isolated, refused, repository, repository_in, sources, started, starts,
 };
 use crate::paths::tests::Scratch;
+use crate::restart::{Start, started_again};
 
 fn committed_log() -> Vec<u8> {
     let path = top().join(RECORDS_PATH).join("revisions.json");
@@ -293,15 +295,7 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
         stored.ends_with("\n\nHold a second tree\n"),
         "the stored commit is read where no replace ref counts: {stored}"
     );
-    let listing = started(root, &environ())
-        .args(["--no-optional-locks", "ls-files", "-z"])
-        .output()
-        .expect("git starts");
-    assert!(
-        listing.status.success(),
-        "git ls-files: {}",
-        String::from_utf8_lossy(&listing.stderr)
-    );
+    let listing = git(root, &["--no-optional-locks", "ls-files", "-z"]);
     assert_eq!(listing.stdout, b"kept.rs\0other.rs\0");
     let listed = tracked(&mut sources(root)).expect("the checkout is listed");
     assert_eq!(
@@ -321,9 +315,9 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
     assert!(!shown.contains('\''), "{shown} is quoted whole");
     script(
         &hooks.join("post-index-change"),
-        &format!("#!/bin/sh\necho ran >> '{shown}'\n"),
+        &format!("#!/bin/sh\necho planted-hook >> '{shown}'\n"),
     );
-    let mut inherited: Environ = std::env::vars_os().collect();
+    let mut inherited = environ();
     for (name, value) in [
         ("GIT_CONFIG_COUNT", OsString::from("1")),
         ("GIT_CONFIG_KEY_0", OsString::from("core.hooksPath")),
@@ -340,16 +334,43 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
         Vec::<String>::new(),
         "the isolated environment names no hooks path"
     );
-    let mut kept = inherited;
-    for name in crate::git::REPOSITORY_VARIABLES {
-        crate::environ::remove(&mut kept, name);
-    }
-    crate::environ::set(&mut kept, "GIT_CONFIG_GLOBAL", "/dev/null".into());
-    crate::environ::set(&mut kept, "GIT_CONFIG_NOSYSTEM", "1".into());
-    let _control = repository_in("hooked-control", &files, &kept);
     assert!(
-        !starts(&log).is_empty(),
-        "the hook runs where the environment keeps the inherited configuration variables"
+        crate::environ::get(&inherited, "GIT_CONFIG_PARAMETERS").is_none(),
+        "the control holds the three planted variables and no other configuration variable"
+    );
+    let _control = repository_in("hooked-control", &files, &inherited);
+    let ran = starts(&log);
+    assert!(
+        !ran.is_empty() && ran.iter().all(|line| line == "planted-hook"),
+        "the planted hook runs where the environment keeps the three variables: {ran:?}"
+    );
+}
+
+#[test]
+fn the_isolated_environment_leaves_the_launcher_variables_out_and_gives_an_empty_template() {
+    let mut inherited: Environ = Vec::new();
+    for (name, value) in [
+        ("PATH", "/usr/bin:/bin"),
+        ("PYTHONEXECUTABLE", "/elsewhere/python3"),
+        ("__PYVENV_LAUNCHER__", "/elsewhere/python3"),
+        ("GIT_TEMPLATE_DIR", "/elsewhere/templates"),
+        ("GIT_DIR", "/elsewhere/.git"),
+        ("GITHUB_TOKEN", "kept"),
+    ] {
+        inherited.push((OsString::from(name), OsString::from(value)));
+    }
+    let isolated = isolated(inherited);
+    let value = |name: &str| crate::environ::get(&isolated, name).cloned();
+    for absent in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__", "GIT_DIR"] {
+        assert_eq!(value(absent), None, "{absent}");
+    }
+    assert_eq!(value("GIT_TEMPLATE_DIR"), Some(OsString::new()));
+    assert_eq!(value("GITHUB_TOKEN"), Some(OsString::from("kept")));
+    assert_eq!(value("PATH"), Some(OsString::from("/usr/bin:/bin")));
+    let planted = repository("templated", &[("kept.rs", b"one\n")]);
+    assert!(
+        !planted.0.join(".git/hooks").exists(),
+        "a repository of the fixture holds no template's hooks directory"
     );
 }
 
@@ -789,9 +810,99 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
     );
     assert!(took >= limit && took < Duration::from_secs(20), "{took:?}");
     let exiting = git_stand_in(&bin.0, &log, "");
-    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting).with_limit(limit);
-    let listed = tracked(&mut reader).expect("a Git that exits within the limit is listed");
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting);
+    let listed = tracked(&mut reader).expect("a Git that exits is listed");
     assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("file")]));
+}
+
+const ROLE: &str = "KESTRIKE_LISTING_ROLE";
+const STARTED: &str = "KESTRIKE_LISTING_STARTED";
+
+fn shown(listed: Result<Arc<Tracked>, Refusal>) -> String {
+    match listed {
+        Ok(listed) => names(&listed, "")
+            .iter()
+            .map(Text::to_string)
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(refusal) => format!("{:?}: {}", refusal.kind(), refusal.sentence()),
+    }
+}
+
+/// The role lists under its own process's environment, so the child's `PATH` is the process's, and
+/// then lists again from a working directory that denies search.
+#[test]
+fn role_of_the_listing_cases() {
+    if started_again(STARTED).is_none() {
+        return;
+    }
+    let top = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
+    let listing = || {
+        let own: Environ = std::env::vars_os().collect();
+        shown(tracked(&mut Sources::new(
+            top.join("root"),
+            top.join("root"),
+            own,
+        )))
+    };
+    fs::write(top.join("searched"), listing()).expect("the first result is written");
+    let closed = top.join("closed");
+    std::env::set_current_dir(&closed).expect("the role enters the directory");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let inherited = listing();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
+    fs::write(top.join("inherited"), inherited).expect("the second result is written");
+}
+
+/// The role's `PATH` holds an executable `git` whose interpreter line names no file ahead of a
+/// stand-in that writes one record. The standard library's search passes the first and starts the
+/// second, and the child inherits the role's working directory.
+#[test]
+fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_directory() {
+    let bench = Scratch::new("tracked-role");
+    let made = |name: &str| {
+        let made = bench.0.join(name);
+        fs::create_dir(&made).expect("a directory of the case is made");
+        made
+    };
+    let (broken, working) = (made("broken"), made("working"));
+    made("root");
+    made("closed");
+    let unmade = bench.0.join("unmade/interpreter");
+    script(&broken.join("git"), &format!("#!{}\n", unmade.display()));
+    script(
+        &working.join("git"),
+        "#!/bin/sh\nprintf 'from-the-second-entry.rs\\000'\n",
+    );
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    let entries = [broken, working]
+        .into_iter()
+        .chain(std::env::split_paths(&host));
+    let path = std::env::join_paths(entries).expect("the entries join");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args([
+            "--exact",
+            "measurement_frame::repository::tests::role_of_the_listing_cases",
+            "--test-threads=1",
+        ])
+        .env(ROLE, &bench.0)
+        .env("PATH", path);
+    let start = Start::of(&mut command, STARTED);
+    let output = command.output().expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    start.expect_taken();
+    for result in ["searched", "inherited"] {
+        assert_eq!(
+            fs::read_to_string(bench.0.join(result)).expect("the role wrote its result"),
+            "from-the-second-entry.rs",
+            "{result}"
+        );
+    }
 }
 
 #[test]

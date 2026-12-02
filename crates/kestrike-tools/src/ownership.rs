@@ -48,16 +48,23 @@ pub(crate) fn real_uid() -> u32 {
 /// `InvalidInput` without a system code for a `path` that holds a NUL byte.
 pub(crate) fn execute_access(path: &Path) -> io::Result<()> {
     let name = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and the call takes its
-    // other arguments by value.
+    #[cfg(target_os = "linux")]
+    type Word = libc::c_long;
+    // SAFETY: on Linux the number selects `faccessat2(dirfd, pathname, mode, flags)`, and on another
+    // system the call is the C library's `faccessat` with the same four parameters. Each reads the
+    // NUL-terminated `name`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. The Linux arguments are long words for musl's `syscall`; the zero fifth and sixth
+    // words are unused by the kernel's `faccessat2`.
     let answered = unsafe {
         #[cfg(target_os = "linux")]
         let answered = libc::syscall(
             libc::SYS_faccessat2,
-            libc::AT_FDCWD,
-            name.as_ptr(),
-            libc::X_OK,
-            libc::AT_EACCESS,
+            Word::from(libc::AT_FDCWD),
+            name.as_ptr() as usize as Word,
+            Word::from(libc::X_OK),
+            Word::from(libc::AT_EACCESS),
+            0 as Word,
+            0 as Word,
         );
         #[cfg(not(target_os = "linux"))]
         let answered = libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS);

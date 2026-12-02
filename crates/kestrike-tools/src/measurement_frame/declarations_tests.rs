@@ -441,6 +441,43 @@ fn a_command_with_a_slash_starts_by_an_absolute_path_without_a_parent_part() {
             shown(&scratch.0.join("absent/..")).repr()
         )
     );
+    let venv = scratch.0.join("venv");
+    symlink(real.join("bin"), &venv).expect("the directory's link is made");
+    let linked = venv.join("python3");
+    for python in [linked.clone(), PathBuf::from("venv/python3")] {
+        let sources = on(&scratch.0, &python);
+        let row = python.display();
+        assert_eq!(located(&sources), Ok(linked.clone()), "{row}");
+        assert_eq!(
+            python_declarations(&sources, "x = 1\n"),
+            Ok(BTreeSet::new()),
+            "{row}"
+        );
+        assert_eq!(started_by(&ran), shown(&linked), "{row}");
+    }
+    for (build, python) in [
+        (real.as_path(), "bin/python3/"),
+        (real.as_path(), "bin/python3/."),
+        (scratch.0.as_path(), "link/../bin/python3/"),
+    ] {
+        assert_eq!(
+            fault(python_declarations(
+                &on(build, Path::new(python)),
+                "x = 1\n"
+            )),
+            format!(
+                "`{python}` did not run: the path {} ends in `/` or `/.` and names a directory",
+                shown(&build.join(python)).repr()
+            )
+        );
+        assert!(!ran.exists(), "{python}: the stand-in did not start");
+    }
+    let here = std::env::current_dir().expect("the test process has a directory");
+    assert_eq!(
+        located(&on(Path::new("unmade"), Path::new("bin/python3"))),
+        Ok(here.join("unmade/bin/python3")),
+        "a relative command under a relative build directory is made absolute"
+    );
 }
 
 #[test]
@@ -633,26 +670,57 @@ fn the_child_receives_the_path_the_lookup_found_as_its_first_argument() {
     fs::create_dir(&bin).expect("the directory of the stand-in is made");
     let python = bin.join("python3");
     symlink(cat, &python).expect("the stand-in is a link to a program");
-    let mut given = environ();
-    set(&mut given, "PATH", listed(&[&bin]));
-    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
-    let sentence = fault(python_declarations(&sources, "x = 1\n"));
     let by_path = format!("'{} --help'", python.display());
-    assert!(
-        sentence.starts_with("`python3` exited 1: ") && sentence.contains(&by_path),
-        "{sentence}"
-    );
     let bare = Command::new(&python)
         .arg0("python3")
         .arg("-I")
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
         .expect("the stand-in starts");
     let bare = String::from_utf8_lossy(&bare.stderr).into_owned();
     assert!(
         bare.contains("'python3 --help'") && !bare.contains(&by_path),
-        "the stand-in names itself by the bare name it is given: {bare}"
+        "this case needs /usr/bin/cat to be GNU coreutils' cat, which names itself by its \
+         argv[0] where it refuses an option: {bare}"
     );
+    let mut given = environ();
+    set(&mut given, "PATH", listed(&[&bin]));
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    let sentence = fault(python_declarations(&sources, "x = 1\n"));
+    assert!(
+        sentence.starts_with("`python3` exited 1: ") && sentence.contains(&by_path),
+        "{sentence}"
+    );
+}
+
+/// The kernel denies its owner a file whose one execute bit is the other class's, and permits a
+/// process of user 0 any file with an execute bit.
+#[test]
+fn a_file_the_kernel_denies_is_passed_for_the_stand_in_behind_it() {
+    let scratch = Scratch::new("declarations");
+    let (denied, held) = (scratch.0.join("denied"), scratch.0.join("held"));
+    for directory in [&denied, &held] {
+        fs::create_dir(directory).expect("a directory of the case is made");
+    }
+    script(&denied.join("python3"), "#!/bin/sh\nexit 9\n");
+    fs::set_permissions(denied.join("python3"), fs::Permissions::from_mode(0o001))
+        .expect("the mode is set");
+    let ran = scratch.0.join("ran");
+    script(&held.join("python3"), &recording(&ran));
+    let mut given = environ();
+    set(&mut given, "PATH", listed(&[&denied, &held]));
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    if crate::ownership::real_uid() == 0 {
+        assert_eq!(located(&sources), Ok(denied.join("python3")));
+        return;
+    }
+    assert_eq!(located(&sources), Ok(held.join("python3")));
+    assert_eq!(
+        python_declarations(&sources, "x = 1\n"),
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(started_by(&ran), shown(&held.join("python3")));
 }
 
 #[test]

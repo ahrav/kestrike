@@ -65,8 +65,12 @@ fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
 }
 
 pub(crate) fn tracked_tree(root: &Path) {
-    git(root, &["init", "--quiet"]);
-    git(root, &["add", "--all"]);
+    planted(root, &environ());
+}
+
+fn planted(root: &Path, environ: &Environ) {
+    ran(root, environ, &["init", "--quiet"]);
+    ran(root, environ, &["add", "--all"]);
 }
 
 pub(crate) fn repository(label: &str, files: &[(&str, &[u8])]) -> Scratch {
@@ -83,8 +87,7 @@ pub(crate) fn repository_in(label: &str, files: &[(&str, &[u8])], environ: &Envi
         }
         fs::write(&path, bytes).expect("the file is written");
     }
-    ran(&scratch.0, environ, &["init", "--quiet"]);
-    ran(&scratch.0, environ, &["add", "--all"]);
+    planted(&scratch.0, environ);
     scratch
 }
 

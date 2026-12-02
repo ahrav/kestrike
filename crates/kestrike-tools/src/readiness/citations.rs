@@ -299,7 +299,9 @@ fn continued(
 }
 
 /// `source_files` maps the name of each tracked file that ends in `.rs` or `.py` to its sorted
-/// repository paths. [`tracked`] reads the listing once per `Sources` instance.
+/// repository paths. [`tracked`] keeps the first successful listing of a `Sources` instance and runs
+/// Git again after a failed listing. Each run uses the limit from `sources`.
+/// [`tracked`] refuses a listing when its runner stops at that limit.
 ///
 /// # Errors
 ///
@@ -693,7 +695,7 @@ fn built(
 ///
 /// # Errors
 ///
-/// `source_citations` propagates the refusal of [`source_files`], the fault of [`decoded`] and of
+/// `source_citations` propagates the refusal and the fault of [`source_files`], the fault of [`decoded`] and of
 /// [`linked_source`], and each fault of [`production`].
 pub fn source_citations(
     content: &str,

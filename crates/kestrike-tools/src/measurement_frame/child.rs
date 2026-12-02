@@ -85,7 +85,7 @@ fn within<S: AsRef<OsStr>>(
     environ: &Environ,
     input: Option<&[u8]>,
     limit: Duration,
-    mut now: impl FnMut() -> Instant,
+    now: impl FnMut() -> Instant,
 ) -> Result<Ended, Refusal> {
     if let Err(error) = environ::check(environ) {
         return Ok(Ended::Unstarted(error));
@@ -93,9 +93,30 @@ fn within<S: AsRef<OsStr>>(
     let mut command = Command::new(program);
     command.env_clear();
     environ::give(&mut command, environ);
+    command.args(args).current_dir(directory);
+    run(command, program, input, limit, now)
+}
+
+/// `command_within` passes `command` directly to `run`, which applies the stream and deadline
+/// handling of [`output_within`]. The child keeps the program, arguments, environment and working
+/// directory that `command` holds.
+pub(crate) fn command_within(
+    command: Command,
+    input: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Ended, Refusal> {
+    let program = command.get_program().to_owned();
+    run(command, &program, input, limit, Instant::now)
+}
+
+fn run(
+    mut command: Command,
+    program: &OsStr,
+    input: Option<&[u8]>,
+    limit: Duration,
+    mut now: impl FnMut() -> Instant,
+) -> Result<Ended, Refusal> {
     command
-        .args(args)
-        .current_dir(directory)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
