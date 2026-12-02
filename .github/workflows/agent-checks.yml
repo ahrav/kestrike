@@ -95,10 +95,13 @@ jobs:
           python3 scripts/test-readiness.py
           python3 scripts/readiness.py check
           python3 scripts/test-quint-check.py
-      - name: Obligation catalog admission
-        run: python3 scripts/verify-receipts.py admit
       # A pull request's checkout is its test merge. The merge's first parent is
       # the base commit GitHub merged into, which `pull_request.base.sha` can lag.
+      # The admission and the scan each compare the checkout with that commit.
+      - name: Obligation catalog admission
+        env:
+          ADMIT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
+        run: python3 scripts/verify-receipts.py admit --base "$ADMIT_BASE"
       - name: Weakened-test scan
         env:
           SCAN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}

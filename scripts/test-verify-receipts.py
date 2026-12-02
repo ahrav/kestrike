@@ -5825,6 +5825,27 @@ class Intake(unittest.TestCase):
         self.assertIn("python3 scripts/verify-receipts.py admit", step)
         self.assertEqual(self.UNBASED_STEP in section, "--base" not in step)
 
+    BASED_STEP = ("The `Obligation catalog admission` step of CI names the base the `Weakened-test scan` step names: on a "
+                  "pull request `HEAD^1`, the first parent of the test merge, so the step refuses what the pull request "
+                  "changes and nothing `main` changed; on a push the commit the push started from; on the schedule and "
+                  "a manual run `origin/main`")
+
+    def test_the_ci_step_names_the_first_parent_of_the_test_merge_as_its_base_and_the_guide_says_so(self):
+        guide = (verify.ROOT / "docs/agents/ci.md").read_text()
+        section = " ".join(guide.split("\n### Intake\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertEqual(WORKFLOW.count("scripts/verify-receipts.py admit"), 1, "one step runs admit")
+        self.assertIn("      - name: Obligation catalog admission\n"
+                      "        env:\n"
+                      "          ADMIT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' "
+                      "|| github.event.before || 'origin/main' }}\n"
+                      '        run: python3 scripts/verify-receipts.py admit --base "$ADMIT_BASE"\n', WORKFLOW)
+        self.assertIn(self.BASED_STEP, section)
+        # The admission's job holds the history the base names: a shallow checkout has no `HEAD^1`.
+        job = re.split(r"(?m)^  (?=\S)", WORKFLOW.split("\n  comment-policy:\n", 1)[1], maxsplit=1)[0]
+        self.assertIn("      - name: Obligation catalog admission\n", job)
+        checkout = job.split("      - uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("          fetch-depth: 0\n", checkout + "\n")
+
     def test_the_simulation_guide_counts_every_model_directory_admit_resolves_as_an_agreed_place(self):
         guide = " ".join((verify.ROOT / "docs/agents/simulation.md").read_text().split())
         roots = " or ".join(f"`{root}/`" for root in verify.MODEL_SUFFIXES)
@@ -6129,7 +6150,7 @@ class ContractChange(unittest.TestCase):
         self.assertNotIn("no --base", self.admit("--base", "HEAD")[2])
 
     def test_admit_without_a_base_ends_and_reports_as_it_did_before_the_comparison_and_reads_no_commit(self):
-        # The call of the `Obligation catalog admission` step of CI. `before` is `admit` with the comparison taken
+        # The call of `AGENTS.md`, and of the pre-push hook with no base. `before` is `admit` with the comparison taken
         # out: a call with no base ends with its code and prints its report with two null members more, and its
         # standard error holds one line more, over a changed invariant with no row and over a refused register.
         self.earlier()
@@ -6164,6 +6185,26 @@ class ContractChange(unittest.TestCase):
         self.git("merge", "-q", "--no-edit", "main")
         self.assertAdmittedBy(self.admit("--base", "main"), ahead, [])
         self.assertRefusedBy(self.admit("--base", fork), fork, self.CHANGED)
+
+    def test_on_a_test_merge_the_first_parent_is_the_base_so_admit_judges_the_pull_requests_side_alone(self):
+        # The CI step's call on a pull request: the checkout is the test merge and the base is `HEAD^1`.
+        fork = self.earlier()
+        self.git("checkout", "-q", "-b", "pull")
+        pull = self.commit(self.head())
+        self.git("checkout", "-q", "-b", "quiet", fork)
+        (self.repo / "kept").write_text("a change that touches no catalog\n")
+        self.git("commit", "-q", "-a", "-m", "no change of the catalog")
+        quiet = self.git("rev-parse", "HEAD")
+        # The pull request changes the invariant with no row, and its base moved without the catalog.
+        self.git("merge", "-q", "--no-ff", "-m", "test merge", pull)
+        self.assertEqual(self.git("rev-parse", "HEAD^1"), quiet)
+        self.assertRefusedBy(self.admit("--base", "HEAD^1"), quiet, self.CHANGED)
+        # The base changed the invariant with no row, and the pull request leaves the catalog alone.
+        self.git("checkout", "-q", "pull")
+        self.git("merge", "-q", "--no-ff", "-m", "test merge", quiet)
+        self.assertEqual(self.git("rev-parse", "HEAD^1"), pull)
+        self.assertAdmittedBy(self.admit("--base", "HEAD^1"), pull, [])
+        self.assertRefusedBy(self.admit("--base", "HEAD^2"), quiet, self.CHANGED)
 
     def test_a_base_without_a_catalog_holds_no_record_so_every_record_is_new(self):
         empty = self.commit(None)
