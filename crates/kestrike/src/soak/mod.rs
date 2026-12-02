@@ -622,7 +622,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     ) -> Result<(), Inconclusive> {
         if let Some(records) = records.as_deref_mut() {
             self.enrolled |= records.enrolled().is_some();
-            self.renew(records);
+            if self.renew(records) {
+                let _ = self.volume.close();
+                self.stepped += 1;
+                return Ok(());
+            }
         }
         let outcome = if self.paused() {
             self.pause();
@@ -1035,28 +1039,34 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    fn renew(&mut self, records: &mut Renewal<'_>) {
+    fn renew(&mut self, records: &mut Renewal<'_>) -> bool {
         #[cfg(test)]
         if PLANT_NO_READ.get() {
-            return;
+            return false;
         }
         match open::read_step(&mut self.volume, records) {
-            Ok(open::Step::Idle) => {}
+            Ok(open::Step::Idle) => false,
             Ok(open::Step::Renewed) => {
                 self.closed_reads = 0;
                 self.closed_store = None;
+                false
             }
             Ok(open::Step::Closed { store }) => {
                 self.closed_reads = self.closed_reads.saturating_add(1);
                 self.closed_store = store;
-                if self.closed_reads >= CLOSED_READS {
+                let ended = self.closed_reads >= CLOSED_READS;
+                if ended {
                     self.fail(SoakFailure::Unrenewed {
                         reads: self.closed_reads,
                         store,
                     });
                 }
+                ended
             }
-            Err(failure) => self.fail(failure),
+            Err(failure) => {
+                self.fail(failure);
+                true
+            }
         }
     }
 

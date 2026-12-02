@@ -1362,3 +1362,45 @@ fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first()
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_that_turn() {
+    let (other_state, mut other_lock) = scratch("reach-swap-source");
+    let foreign = (0..3)
+        .map(|_| open(&mut other_lock, &nvme()).unwrap().read)
+        .last()
+        .unwrap();
+    let (state, mut lock) = scratch("reach-swap");
+    let device = media(MEDIA);
+    let mut foreign = Some(foreign);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        for _ in 0..200 {
+            scene.step();
+        }
+        assert_eq!(scene.soak.failure(), None);
+        assert!(
+            scene.soak.volume.record_window_open(),
+            "premise: the window reads open"
+        );
+        let admitted = scene.soak.next_id;
+        scene.records.enroll(foreign.take());
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(
+            scene.soak.next_id, admitted,
+            "the failing turn admits nothing"
+        );
+        assert_ne!(
+            scene.soak.volume.readiness(),
+            Readiness::Live,
+            "the failing turn closes the volume"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
