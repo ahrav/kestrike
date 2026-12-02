@@ -612,7 +612,10 @@ other field, and writes no coverage page. A record any writer moved since that r
 included, refuses the write and nothing changes. A record whose named checkpoint carries a capturing epoch of zero
 or an odd number, an epoch that belongs to no session, refuses the write before any request: each incarnation of
 such a record bumps `E`, refuses its load and holds until the record is repaired, and single reach refuses it
-ahead of its bump. Over the cleared record a plain replacement names only a checkpoint of the record's current
+ahead of its bump. A named checkpoint whose capturing session is of the reserved generation `2^32 - 1`, which no
+session activates, or whose capturing epoch is above the largest activated epoch, refuses the write the same way;
+a restart of a record at that generation refuses ahead of its bump. Over the cleared record a plain replacement
+names only a checkpoint of the record's current
 session. The dropping incarnation ends held; the next one bumps `E`,
 fences every coverage page again and opens cold, so the record then reads the same `g`, `E` two higher than before
 the refused restart, and no checkpoint. After a crash or an unanswered write the next start reads either record:
@@ -622,6 +625,10 @@ in a build whose `Watermark::check_checkpoint` asks `cleared`; a client of an ea
 and [RB-rollback](RB-rollback.md) states the order of builds that follows. A record that names a checkpoint of
 an even epoch above the record's `2E` keeps it at that incarnation and is cleared by a later one whose `E` has
 passed the capture's.
+The cleared record a client admits is the one the drop writes: no checkpoint, cut 0 and no suffix, at the
+generation of the adopted checkpoint's capturing session, where that session is one a tenure activates (a
+generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. Every other
+record that names no checkpoint there is a `Checkpoint` regression.
 
 What an operator reads: the refusing incarnation's entry reads `unloadable` with its `entries.load_refusal`, and
 the next incarnation's entry reads no `unloadable` and serves an empty index, which refills from the origin. An
