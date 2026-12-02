@@ -2015,31 +2015,21 @@ fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_re
 #[test]
 fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged() {
     const MIB: u128 = 1 << 20;
-    let long = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 100")]);
-    let mut hundred = output_of(&long);
-    for (job, side, bound) in [
-        ("read", "read", 296),
-        ("read-large", "read", 296),
-        ("write", "write", 98),
-    ] {
-        hundred = whole(&hundred, job, "job_runtime", 100_000);
-        hundred = member(&hundred, job, side, "runtime", 100_001);
-        hundred = moved(&hundred, job, side, bound, bound * MIB);
-    }
-    let one = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 1")]);
-    let mut second = output_of(&one);
-    for (job, side, least) in [
-        ("read", "read", 2),
-        ("read-large", "read", 2),
-        ("write", "write", 2),
-    ] {
-        second = whole(&second, job, "job_runtime", 999);
-        second = member(&second, job, side, "runtime", 999);
-        second = moved(&second, job, side, least, least * MIB);
-    }
+    let section = |seconds: u128, (total, runtime): (u128, u128), counts: [u128; 3]| {
+        let steady = format!("\"steady_s\": {seconds}");
+        let workload = workload_with(&[("\"steady_s\": 2", &steady)]);
+        let rated = [("read", "read"), ("read-large", "read"), ("write", "write")];
+        let mut output = output_of(&workload);
+        for ((job, side), count) in rated.into_iter().zip(counts) {
+            output = whole(&output, job, "job_runtime", total);
+            output = member(&output, job, side, "runtime", runtime);
+            output = moved(&output, job, side, count, count * MIB);
+        }
+        (workload, output)
+    };
+    let one = section(1, (999, 999), [2; 3]);
     let short = (made(), OUTPUT.to_owned());
-    let long = (long, hundred);
-    let one = (one, second);
+    let long = section(100, (100_000, 100_001), [296, 296, 98]);
     let cases = [
         (&one, 1, "read", "read", "bytes", MIB, 2, 2_065_695),
         (&one, 1, "read-large", "read", "requests", 1, 2, 2),
@@ -2057,7 +2047,11 @@ fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged(
             "{job} in {seconds} s at {least}: {judged:?}"
         );
         assert!(least * each >= limit && (least - 1) * each < limit, "{job}");
-        let below = moved(output, job, side, least - 1, (least - 1) * MIB);
+        let mut below = moved(output, job, side, least - 1, (least - 1) * MIB);
+        if least - 1 == 1 {
+            let sample = below[figure(&below, job, side, "max")].parse();
+            below = level(&below, job, side, sample.expect("a longest sample"));
+        }
         let count = (least - 1) * each;
         let refusal = Refusal::UnderRate(job, count, seconds, limit, unit);
         let text = format!(
@@ -2070,24 +2064,44 @@ fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged(
 }
 
 #[test]
-fn the_percentiles_of_one_latency_sample_are_one_value_in_each_rate_job() {
-    for (job, side, p99) in [
-        ("read-rate", "read", 4_423_680u128),
-        ("write-rate", "write", 3_489_792),
+fn the_percentiles_of_one_latency_sample_are_one_value_in_each_job_that_can_hold_one() {
+    let slow = workload_with(&[("\"requests_per_second\": 3", "\"requests_per_second\": 1")]);
+    let mut paced = output_of(&slow);
+    for job in ["read", "read-large"] {
+        paced = moved(&paced, job, "read", 2, 2 << 20);
+    }
+    let judged = judge(&slow, paced.as_bytes());
+    assert!(
+        judged.is_ok(),
+        "two requests of each capped read: {judged:?}"
+    );
+    let golden = (made(), OUTPUT.to_owned());
+    let slow = (slow, paced);
+    for ((workload, output), job, side, p99) in [
+        (&golden, "write", "write", 3_883_008u128),
+        (&golden, "read-rate", "read", 4_423_680),
+        (&golden, "write-rate", "write", 3_489_792),
+        (&slow, "read", "read", 2_146_304),
+        (&slow, "read-large", "read", 1_974_272),
     ] {
-        let one = moved(OUTPUT, job, side, 1, 1 << 20);
-        let judged = judge(&made(), one.as_bytes());
+        let one = moved(output, job, side, 1, 1 << 20);
+        let judged = judge(workload, one.as_bytes());
         assert_eq!(
             judged,
             Err(Refusal::Order(job)),
             "{job}: one sample of three values"
         );
-        let mut level = one.clone();
-        for key in ["50.000000", "90.000000"] {
-            level = percentile(&level, job, side, key, &format!("\"{key}\" : {p99}"));
-        }
-        let judged = judge(&made(), level.as_bytes());
+        let level = level(&one, job, side, p99);
+        let judged = judge(workload, level.as_bytes());
         assert!(judged.is_ok(), "{job}: one sample of one value: {judged:?}");
+        let raised = format!("\"99.000000\" : {}", p99 + 1);
+        let raised = percentile(&level, job, side, "99.000000", &raised);
+        let judged = judge(workload, raised.as_bytes());
+        assert_eq!(
+            judged,
+            Err(Refusal::Order(job)),
+            "{job}: one sample whose p99 alone differs"
+        );
     }
 }
 
