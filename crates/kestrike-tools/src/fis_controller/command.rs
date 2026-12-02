@@ -4,11 +4,13 @@ use std::path::Path;
 
 use super::arguments::positive_seconds;
 use super::constants::{DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS};
-use crate::args::{Check, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
+use crate::args::{
+    Check, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, integer, integer_check,
+    unrecognized,
+};
 use crate::environ::{self, Environ};
 use crate::hardware_lane::{CUSTODY_DIR, Error, episode_name, finite_seconds, manifest_path};
-use crate::json::{Integer, Value};
-use crate::python;
+use crate::json::Integer;
 use crate::shell;
 use crate::text::Text;
 
@@ -101,7 +103,7 @@ const CAMPAIGN: [Opt; 15] = [
     value(&["--kill-grace-seconds"], false, seconds_check),
     value(&["--aws-seconds"], false, seconds_check),
     value(&["--profiles"], false, any),
-    value(&["--budget-seconds"], false, int_check),
+    value(&["--budget-seconds"], false, integer_check),
 ];
 
 const EPISODE_USAGE: &str = "usage: fis-controller episode [-h] --operator OPERATOR [--manifest MANIFEST] \
@@ -143,18 +145,6 @@ fn seconds_check(text: &Text) -> Result<(), String> {
     finite_seconds(text)
         .map(drop)
         .map_err(|error| refused(error, "finite_seconds", text))
-}
-
-fn budget(text: &Text) -> Result<Integer, String> {
-    let digits = text.to_str().map_or_else(
-        || text.clone(),
-        |spelled| Text::from(python::ascii_digits(spelled)),
-    );
-    python::int(&Value::String(digits)).map_err(|_| format!("invalid int value: {}", text.repr()))
-}
-
-fn int_check(text: &Text) -> Result<(), String> {
-    budget(text).map(drop)
 }
 
 pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command> {
@@ -256,7 +246,7 @@ fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Comman
             Word::Episode => Integer::from(u64::from(DEFAULT_BUDGET_SECONDS)),
             Word::Campaign => text("--budget-seconds").map_or_else(
                 || Integer::from(u64::from(DEFAULT_BUDGET_SECONDS)),
-                |given| budget(&given).expect("the reader admitted the budget"),
+                |given| integer(&given).expect("the reader admitted the budget"),
             ),
         },
     }
