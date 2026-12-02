@@ -508,10 +508,15 @@ fn control_a_tear_recorded_on_a_whole_unit_fails_safety_by_the_exposure_rule() {
         "{at}"
     );
     let named = (at["cycle 1: object ".len()..].split(' ').next()).and_then(|n| n.parse().ok());
+    let world = World::new(report.config.objects, false);
+    let siblings: Vec<u8> = (world.rows_on(torn.unit).map(|object| object.n))
+        .filter(|n| *n != torn.object)
+        .collect();
     assert!(
-        named.is_some_and(|n: u8| n != torn.object),
-        "the entry the rule names is a sibling of the recorded object {}: {at}",
-        torn.object
+        named.is_some_and(|n: u8| siblings.contains(&n)),
+        "the entry the rule names is a sibling of the recorded object {} on unit {}: {at}",
+        torn.object,
+        torn.unit
     );
     assert_eq!(torn.before, 1);
     assert!(torn.entries > 0, "{torn:?}");
