@@ -1,23 +1,22 @@
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{
-    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, SCHEDULE_HELP, SCHEDULE_USAGE, USAGE,
-    command, lane, verdict_exit,
-};
+use super::{CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, command, lane, usage, verdict_exit};
 use crate::hardware_lane::ENVELOPE;
-use crate::hit_gate::run_support::{Arranged as Campaign, EPISODE};
+use crate::hit_gate::run_support::{
+    Arranged as Campaign, EPISODE, as_object as members, counts, integer_value as integer, text,
+};
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, top};
 use crate::hit_gate::{
-    Counts, Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids,
+    Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, render,
     schedule,
 };
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -31,13 +30,6 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
         other => panic!("the recorded document is an object, not {other:?}"),
     }
 });
-
-fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(members) => members,
-        other => panic!("an object, not {other:?}"),
-    }
-}
 
 fn items(value: &Value) -> &[Value] {
     match value {
@@ -92,21 +84,26 @@ fn document_text(name: &str) -> String {
     let mut value = json::parse_unique(&input("manifest")).expect("the recorded manifest is JSON");
     for step in items(at(document, "steps")) {
         let step = items(step);
-        let path: Vec<Text> = items(&step[1])
-            .iter()
-            .map(|key| string(key).clone())
-            .collect();
+        let path: &[Value] = items(&step[1]);
         let (last, above) = path.split_last().expect("a step names a member");
+        let last = string(last);
         let mut place = &mut value;
         for key in above {
-            place = match place {
-                Value::Object(members) => members
+            place = match (place, key) {
+                (Value::Object(members), Value::String(key)) => members
                     .get_mut(
                         key.to_str()
                             .expect("a step's path above its member is UTF-8"),
                     )
                     .expect("the step's path stands"),
-                other => panic!("a step's path crosses {other:?}"),
+                (Value::Array(entries), Value::Integer(at)) => entries
+                    .get_mut(
+                        at.to_string()
+                            .parse::<usize>()
+                            .expect("an index fits a usize"),
+                    )
+                    .expect("the step's index stands"),
+                (other, key) => panic!("a step's path crosses {other:?} at {key:?}"),
             };
         }
         let Value::Object(place) = place else {
@@ -131,14 +128,6 @@ fn document_text(name: &str) -> String {
     text
 }
 
-fn directory(path: &Path) {
-    DirBuilder::new()
-        .mode(0o700)
-        .create(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    fs::set_permissions(path, Permissions::from_mode(0o700)).expect("the directory's mode is set");
-}
-
 fn file(path: &Path, bytes: &[u8]) {
     let mut made = OpenOptions::new()
         .write(true)
@@ -158,11 +147,11 @@ fn fifo(path: &Path) {
     fs::set_permissions(path, Permissions::from_mode(0o600)).expect("the FIFO's mode is set");
 }
 
-/// `Arranged` holds a row's scratch directory, built from the row's steps, and the names of the files
-/// that a `document`, `catalog` or `repeated` step wrote.
+/// `Arranged` holds a row's scratch directory, built from the row's steps, and the name and bytes of
+/// each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote.
 struct Arranged {
     scratch: Scratch,
-    written: Vec<String>,
+    written: Vec<(String, Vec<u8>)>,
 }
 
 impl Arranged {
@@ -177,37 +166,48 @@ impl Arranged {
         for step in items(at(row, "steps")) {
             let step = items(step);
             let name = utf8(&step[1]);
+            assert!(
+                matches!(
+                    Path::new(&name).components().collect::<Vec<_>>()[..],
+                    [Component::Normal(_)]
+                ),
+                "the step's name {name:?} is one entry of the scratch directory"
+            );
             let path = scratch.0.join(&name);
-            match utf8(&step[0]).as_str() {
-                "dir" => directory(&path),
-                "file" => file(&path, utf8(&step[2]).as_bytes()),
-                "document" => file(&path, document_text(&utf8(&step[2])).as_bytes()),
-                "catalog" => file(&path, input("catalog").as_bytes()),
+            let kind = utf8(&step[0]);
+            let bytes = match kind.as_str() {
+                "file" => Some(utf8(&step[2]).into_bytes()),
+                "document" => Some(document_text(&utf8(&step[2])).into_bytes()),
+                "catalog" => Some(input("catalog").into_bytes()),
                 "utf-16" => {
                     let mut bytes = vec![0xff, 0xfe];
                     for unit in utf8(&step[2]).encode_utf16() {
                         bytes.extend(unit.to_le_bytes());
                     }
-                    file(&path, &bytes);
+                    Some(bytes)
                 }
                 "repeated" => {
                     let Value::Integer(times) = &step[3] else {
                         panic!("a repeated step holds a count");
                     };
                     let times = times.to_string().parse().expect("a count fits a usize");
-                    file(&path, utf8(&step[2]).repeat(times).as_bytes());
+                    Some(utf8(&step[2]).repeat(times).into_bytes())
                 }
                 "link" => {
-                    symlink(utf8(&step[2]).replace("{dir}", dir), &path).expect("the link is made")
+                    symlink(utf8(&step[2]).replace("{dir}", dir), &path).expect("the link is made");
+                    None
                 }
-                "fifo" => fifo(&path),
+                "fifo" => {
+                    fifo(&path);
+                    None
+                }
                 other => panic!("a step of kind {other}"),
-            }
-            if matches!(
-                utf8(&step[0]).as_str(),
-                "document" | "catalog" | "repeated" | "utf-16"
-            ) {
-                written.push(name);
+            };
+            if let Some(bytes) = bytes {
+                file(&path, &bytes);
+                if kind != "file" {
+                    written.push((name, bytes));
+                }
             }
         }
         Self { scratch, written }
@@ -219,29 +219,21 @@ impl Arranged {
 
     /// `args` is the row's arguments with `{dir}` naming the scratch directory.
     fn args(&self, row: &Object) -> Vec<OsString> {
+        let (marker, dir) = (Text::from("{dir}"), Text::from(self.dir()));
         items(at(row, "args"))
             .iter()
             .map(|arg| {
-                let arg = string(arg).to_os().expect("an argument encodes");
-                let bytes = arg.as_bytes();
-                let mut placed = Vec::new();
-                let mut at = 0;
-                while at < bytes.len() {
-                    if bytes[at..].starts_with(b"{dir}") {
-                        placed.extend_from_slice(self.dir().as_bytes());
-                        at += 5;
-                    } else {
-                        placed.push(bytes[at]);
-                        at += 1;
-                    }
-                }
-                OsString::from_vec(placed)
+                string(arg)
+                    .replace(&marker, &dir)
+                    .to_os()
+                    .expect("an argument encodes")
             })
             .collect()
     }
 
     /// `after` lists the scratch tree in the recorder's form: each entry's path, kind and detail, and for
-    /// a file outside `written` its text in place of the detail's null, then its mode.
+    /// a file outside `written` its text in place of the detail's null, then its mode. A file of
+    /// `written` stands as `[name, "file", null]` once it holds the bytes and the mode 0600 its step gave.
     fn after(&self) -> Value {
         let mut found = Vec::new();
         let mut pending = vec![PathBuf::new()];
@@ -252,6 +244,7 @@ impl Arranged {
                 let shown = name.to_str().expect("a name is UTF-8").to_owned();
                 let status = fs::symlink_metadata(&path).expect("the entry's status reads");
                 let kind = status.file_type();
+                let mode = status.permissions().mode() & 0o7777;
                 let mut entry = vec![Value::String(Text::from(shown.as_str()))];
                 if kind.is_symlink() {
                     let target = fs::read_link(&path).expect("the link reads");
@@ -265,17 +258,19 @@ impl Arranged {
                     entry.extend([text("dir"), Value::Null]);
                 } else if kind.is_fifo() {
                     entry.extend([text("fifo"), Value::Null]);
-                } else if self.written.contains(&shown) {
+                } else if let Some((_, bytes)) =
+                    self.written.iter().find(|(name, _)| *name == shown)
+                {
+                    assert_eq!(fs::read(&path).expect("the file reads"), *bytes, "{shown}");
+                    assert_eq!(mode, 0o600, "{shown}");
                     entry.extend([text("file"), Value::Null]);
                 } else {
                     let bytes = fs::read(&path).expect("the file reads");
                     let read = Text::from_os(OsStr::from_bytes(&bytes)).to_string();
                     entry.extend([
                         text("file"),
-                        text(&placed(&read, self.dir())),
-                        Value::Integer(Integer::from(u64::from(
-                            status.permissions().mode() & 0o7777,
-                        ))),
+                        text(&read.replace(self.dir(), "{dir}")),
+                        integer(u64::from(mode)),
                     ]);
                 }
                 found.push(entry);
@@ -286,20 +281,14 @@ impl Arranged {
     }
 }
 
-fn text(value: &str) -> Value {
-    Value::String(Text::from(value))
-}
-
 fn judge_sha256() -> &'static str {
     judges::digest("hit_gate").expect("the build holds the hit gate's digest")
 }
 
-/// `placed` writes `{dir}` for the scratch path and `{judge_sha256}` for the hit gate's digest, as the
-/// recorder writes them.
-fn placed(found: &str, dir: &str) -> String {
-    found
-        .replace(dir, "{dir}")
-        .replace(judge_sha256(), "{judge_sha256}")
+/// `expected` writes the hit gate's build-time digest in place of each `{judge_sha256}` of a recorded
+/// text.
+fn expected(recorded: &str) -> String {
+    recorded.replace("{judge_sha256}", judge_sha256())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -309,16 +298,25 @@ struct Ran {
     err: String,
 }
 
-/// `ran` runs `command` over `args` with the checkout's top, and writes `{dir}` and `{judge_sha256}` in
-/// its streams.
-fn ran(args: &[OsString], dir: &str) -> Ran {
+/// `ran_under` runs `command` over `args` with the top `top`, and writes `{dir}` for the scratch path
+/// `dir` in its streams.
+fn ran_under(top: &Path, args: &[OsString], dir: &str) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = command(&top(), args, &mut out, &mut err);
+    let exit = command(top, args, &mut out, &mut err);
+    let shown = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .expect("a stream's text is UTF-8")
+            .replace(dir, "{dir}")
+    };
     Ran {
         exit,
-        out: placed(&String::from_utf8(out).expect("the output is UTF-8"), dir),
-        err: placed(&String::from_utf8(err).expect("the error is UTF-8"), dir),
+        out: shown(out),
+        err: shown(err),
     }
+}
+
+fn ran(args: &[OsString], dir: &str) -> Ran {
+    ran_under(&top(), args, dir)
 }
 
 fn recorded_ran(row: &Object) -> Ran {
@@ -327,17 +325,35 @@ fn recorded_ran(row: &Object) -> Ran {
     };
     Ran {
         exit: exit.to_string().parse().expect("an exit fits a u8"),
-        out: edited(&utf8(at(row, "stdout"))),
-        err: edited(&utf8(at(row, "stderr"))),
+        out: expected(&edited(&utf8(at(row, "stdout")))),
+        err: expected(&edited(&utf8(at(row, "stderr")))),
     }
+}
+
+fn recorded_after(row: &Object) -> Value {
+    let entries = items(at(row, "after")).iter().map(|entry| {
+        let mut entry = items(entry).to_vec();
+        if let [_, Value::String(kind), Value::String(read), ..] = &mut entry[..]
+            && kind.to_str() == Some("file")
+        {
+            *read = Text::from(expected(&read.to_string()));
+        }
+        Value::Array(entry)
+    });
+    Value::Array(entries.collect())
+}
+
+fn arranged_ran(row: &Object) -> (Arranged, Ran) {
+    let arranged = Arranged::of(row);
+    let found = ran(&arranged.args(row), arranged.dir());
+    (arranged, found)
 }
 
 fn held(name: &str) -> Ran {
     let row = row(name);
-    let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
+    let (arranged, found) = arranged_ran(row);
     assert_eq!(found, recorded_ran(row), "{name}");
-    assert_eq!(arranged.after(), *at(row, "after"), "{name}");
+    assert_eq!(arranged.after(), recorded_after(row), "{name}");
     found
 }
 
@@ -346,8 +362,7 @@ fn held(name: &str) -> Ran {
 /// to `own`, the entry's line with `{dir}` for the scratch path.
 fn held_to(name: &str, split: &str, own: &str) {
     let row = row(name);
-    let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
+    let (arranged, found) = arranged_ran(row);
     let recorded = recorded_ran(row);
     assert_eq!(
         (found.exit, &found.out),
@@ -362,35 +377,16 @@ fn held_to(name: &str, split: &str, own: &str) {
     };
     assert_eq!(head(&found.err), head(&recorded.err), "{name}");
     assert_eq!(found.err, own, "{name}");
-    assert_eq!(arranged.after(), *at(row, "after"), "{name}");
+    assert_eq!(arranged.after(), recorded_after(row), "{name}");
 }
 
-/// `held_own` runs the row `name`, whose recorded standard error is a refusal line that ends in the
-/// interpreter's or the system's text, and holds its exit, standard output and scratch tree to the
-/// recorded ones and its standard error whole to `own`, the entry's line with `{dir}` for the scratch
-/// path.
-fn held_own(name: &str, own: &str) {
+/// `apart` runs the row `name`, whose outcome is a stated difference, holds its scratch tree to the
+/// recorded one and returns the entry's outcome beside the recorded script's.
+fn apart(name: &str) -> (Ran, Ran) {
     let row = row(name);
-    let recorded = recorded_ran(row);
-    assert!(
-        recorded.err.starts_with("hit-gate: refused: "),
-        "{name}: {}",
-        recorded.err
-    );
-    let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
-    assert_eq!(
-        (found.exit, found.out.as_str(), found.err.as_str()),
-        (recorded.exit, recorded.out.as_str(), own),
-        "{name}"
-    );
-    assert_eq!(arranged.after(), *at(row, "after"), "{name}");
-}
-
-fn lines(out: &str) -> Vec<Value> {
-    out.lines()
-        .map(|line| json::parse_unique(line).expect("each printed line is JSON"))
-        .collect()
+    let (arranged, found) = arranged_ran(row);
+    assert_eq!(arranged.after(), recorded_after(row), "{name}");
+    (found, recorded_ran(row))
 }
 
 fn object_of(pairs: Vec<(&str, Value)>) -> Value {
@@ -399,10 +395,6 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
         object.insert(key, value);
     }
     Value::Object(object)
-}
-
-fn integer(value: u64) -> Value {
-    Value::Integer(Integer::from(value))
 }
 
 #[test]
@@ -444,7 +436,7 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
         *at(receipt, "campaign_sha256"),
         text(&python::hexdigest(utf8(&items(campaign)[2]).as_bytes()))
     );
-    assert_eq!(*at(receipt, "judge_sha256"), text("{judge_sha256}"));
+    assert_eq!(*at(receipt, "judge_sha256"), text(judge_sha256()));
     for name in [
         "a campaign of an empty list over the committed manifest in place",
         "a campaign of a run whose block is true over the committed manifest in place",
@@ -477,19 +469,7 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
         ("seed", integer(seed)),
     ]);
     let filled = json::parse_unique(&filled).expect("the filled manifest is JSON");
-    let protocol = members(at(
-        members(at(members(&filled), "qualification")),
-        "protocol",
-    ));
-    let count = |key: &str| match at(protocol, key) {
-        Value::Integer(count) => count.to_string().parse().expect("a count fits a u32"),
-        other => panic!("{key} is a count, not {other:?}"),
-    };
-    let counts = Counts {
-        null_blocks: count("null_blocks"),
-        blocks: count("blocks"),
-        repeats: count("repeats"),
-    };
+    let counts = counts(members(at(members(&filled), "qualification")));
     let cell = [
         &Text::from("request-weighted"),
         &Text::from("idle"),
@@ -508,7 +488,6 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
             ("null", Value::Bool(position.null)),
         ])
     }));
-    assert_eq!(lines(&found.out), expected);
     let printed: String = expected
         .iter()
         .map(|line| json::line(line) + "\n")
@@ -588,8 +567,9 @@ fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
         raised.iter().map(utf8).collect::<Vec<_>>()[..2],
         ["FileNotFoundError", "ENOENT"]
     );
-    held_own(
+    held_to(
         "an output under an absent directory",
+        "refused: ",
         &format!(
             "hit-gate: refused: --output '{{dir}}/no/r' is not written: the sibling's create: {}\n",
             utf8(&raised[2])
@@ -702,6 +682,11 @@ fn an_undeclared_cell_is_refused_beside_a_declared_one() {
         refused.err,
         "hit-gate: refused: the qualification declares no cell ('request-weighted', 'publish', 30)\n"
     );
+    let phase = held("a declared share under another phase");
+    assert_eq!(
+        phase.err,
+        "hit-gate: refused: the qualification declares no cell ('request-weighted', 'idle', 100)\n"
+    );
     let declared = held("a declared publish cell");
     assert_eq!((declared.exit, declared.out.lines().count()), (0, 17));
 }
@@ -745,7 +730,7 @@ fn a_protocol_without_counts_is_refused_beside_declared_counts() {
         );
     }
     let declared = held("declared counts");
-    assert_eq!((declared.exit, declared.out.lines().count()), (0, 17));
+    assert_eq!((declared.exit, declared.out.lines().count()), (0, 57));
 }
 
 /// Each row meets two or three refusals, and its recorded line names the first of the order check,
@@ -759,6 +744,14 @@ fn the_schedule_refusals_come_in_the_scripts_order() {
     ] {
         assert_eq!(held(name).exit, 2, "{name}");
     }
+    let campaign = held("a refused campaign ahead of a refused check");
+    assert!(
+        campaign.err.contains("the campaign is not an object"),
+        "{}",
+        campaign.err
+    );
+    let checked = held("a refused check ahead of a well-shaped campaign");
+    assert!(checked.err.contains("p90_ms over 1.0"), "{}", checked.err);
     let cell = held("an undeclared cell over the committed manifest");
     assert!(cell.err.contains("declares no cell"), "{}", cell.err);
 }
@@ -785,7 +778,7 @@ fn a_share_is_read_as_python_3_9_reads_an_integer_text() {
             .contains(&format!(", {})\n", "1".repeat(4300)))
     );
     let over = held("a share of 4301 digits");
-    assert!(over.err.starts_with(SCHEDULE_USAGE), "{}", over.err);
+    assert!(over.err.starts_with(usage(SCHEDULE_HELP)), "{}", over.err);
     for name in [
         "a share with a sign, an underscore and spaces",
         "a share with leading zeros",
@@ -800,21 +793,19 @@ fn a_share_is_read_as_python_3_9_reads_an_integer_text() {
 /// the row records the script's refusal of the cell, and the entry gives the reader's usage fault.
 #[test]
 fn a_negative_share_of_a_non_ascii_digit_is_a_usage_fault() {
-    let name = "a negative share of an Arabic-Indic digit";
-    let row = row(name);
+    let (found, recorded) = apart("a negative share of an Arabic-Indic digit");
     assert_eq!(
-        recorded_ran(row).err,
+        recorded.err,
         "hit-gate: refused: the qualification declares no cell ('request-weighted', 'publish', -5)\n"
     );
-    let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
     assert_eq!(
         found,
         Ran {
             exit: 2,
             out: String::new(),
             err: format!(
-                "{SCHEDULE_USAGE}\nhit-gate schedule: error: argument --permille: expected one argument\n"
+                "{}\nhit-gate schedule: error: argument --permille: expected one argument\n",
+                usage(SCHEDULE_HELP)
             ),
         }
     );
@@ -824,6 +815,7 @@ fn a_negative_share_of_a_non_ascii_digit_is_a_usage_fault() {
 fn help_at_both_levels_prints_the_recorded_text() {
     for name in [
         "help",
+        "long help",
         "help of check",
         "help of schedule",
         "help of judge",
@@ -843,19 +835,21 @@ fn help_at_both_levels_prints_the_recorded_text() {
 #[test]
 fn the_usage_and_help_texts_are_the_recorded_ones() {
     for (name, usage, help) in [
-        ("help", USAGE, HELP),
-        ("help of check", CHECK_USAGE, CHECK_HELP),
-        ("help of schedule", SCHEDULE_USAGE, SCHEDULE_HELP),
-        ("help of judge", JUDGE_USAGE, JUDGE_HELP),
+        (
+            "help",
+            "usage: hit-gate [-h] {check,schedule,judge} ...",
+            HELP,
+        ),
+        (
+            "help of check",
+            "usage: hit-gate check [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS]",
+            CHECK_HELP,
+        ),
+        ("help of schedule", usage(SCHEDULE_HELP), SCHEDULE_HELP),
+        ("help of judge", usage(JUDGE_HELP), JUDGE_HELP),
     ] {
         assert_eq!(help, recorded_ran(row(name)).out, "{name}");
-        assert_eq!(
-            help.split_once("\n\n")
-                .expect("a help text opens with its usage")
-                .0,
-            usage,
-            "{name}"
-        );
+        assert_eq!(super::usage(help), usage, "{name}");
     }
 }
 
@@ -866,6 +860,7 @@ fn a_usage_fault_is_the_readers_and_comes_ahead_of_every_read() {
         "an unknown command word",
         "a missing required option of schedule",
         "a missing campaign",
+        "schedule with no options",
         "an unrecognized option",
         "an ambiguous prefix",
         "a share that is no integer over a refused manifest",
@@ -889,6 +884,7 @@ fn a_refused_manifest_catalog_or_campaign_is_the_refusal_line_alone() {
         "a manifest that is a directory, with a catalog that is one",
         "a catalog that is a directory",
         "a refused catalog in judge",
+        "a refused catalog ahead of an absent campaign",
     ] {
         let found = held(name);
         assert_eq!((found.exit, found.out.as_str()), (2, ""), "{name}");
@@ -930,7 +926,7 @@ fn an_empty_output_prints_the_receipt_and_creates_no_file() {
     assert_eq!((named.exit, named.out.as_str()), (1, ""));
     let written =
         fs::read_to_string(arranged.scratch.0.join("receipt.json")).expect("the receipt stands");
-    assert_eq!(placed(&written, arranged.dir()), printed.out);
+    assert_eq!(written, printed.out);
 }
 
 /// The control shows the output path refused alone, so the campaign's refusal comes first.
@@ -948,8 +944,9 @@ fn a_refused_campaign_comes_ahead_of_a_refused_output() {
 
 #[test]
 fn a_revision_that_is_no_utf8_is_a_fault_the_entry_words() {
-    held_own(
+    held_to(
         "a main revision that is no UTF-8",
+        "refused: ",
         "hit-gate: refused: the campaign seed's key holds a lone surrogate, which has no UTF-8 form\n",
     );
 }
@@ -1035,15 +1032,8 @@ fn a_failed_write_of_either_stream_exits_120() {
 /// the entry builds every position first, so its fault leaves standard output empty.
 #[test]
 fn a_fault_in_the_schedule_prints_no_line() {
-    let name = "a declared workload that is a lone surrogate";
-    assert!(
-        recorded_ran(row(name))
-            .out
-            .starts_with("{\"campaign\": \"hit-gate-")
-    );
-    let row = row(name);
-    let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
+    let (found, recorded) = apart("a declared workload that is a lone surrogate");
+    assert!(recorded.out.starts_with("{\"campaign\": \"hit-gate-"));
     assert_eq!(
         found,
         Ran {
@@ -1067,32 +1057,211 @@ fn an_unassigned_code_point_is_written_as_it_is() {
         "a share of an unassigned code point",
         "invalid int value: ",
         &format!(
-            "{SCHEDULE_USAGE}\nhit-gate schedule: error: argument --permille: invalid int value: '\u{378}'\n"
+            "{}\nhit-gate schedule: error: argument --permille: invalid int value: '\u{378}'\n",
+            usage(SCHEDULE_HELP)
         ),
     );
+    held_to(
+        "an unknown command word of an unassigned code point",
+        "invalid choice: ",
+        &format!(
+            "{}\nhit-gate: error: argument command: invalid choice: '\u{378}' (choose from 'check', 'schedule', 'judge')\n",
+            usage(HELP)
+        ),
+    );
+    for (name, help, tool) in [
+        (
+            "an attachment to -h of an unassigned code point",
+            HELP,
+            "hit-gate",
+        ),
+        (
+            "an attachment to -h of an unassigned code point after a word",
+            CHECK_HELP,
+            "hit-gate check",
+        ),
+    ] {
+        held_to(
+            name,
+            "explicit argument ",
+            &format!(
+                "{}\n{tool}: error: argument -h/--help: ignored explicit argument '\u{378}'\n",
+                usage(help)
+            ),
+        );
+    }
 }
 
 /// The library's JSON reader takes UTF-8 alone and reads a campaign nested up to `json::MAX_DEPTH`
-/// levels, where the script's reader takes UTF-16 and stops short of its recursion limit.
+/// levels. The script accepts UTF-16 and refuses the campaign nested 995 levels deep. The nested
+/// campaign produces the receipt of the campaign without its `note`, with `campaign_sha256` the digest
+/// of the nested campaign's bytes.
 #[test]
 fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
-    let utf16 = row("a campaign in UTF-16");
-    assert_eq!(recorded_ran(utf16).exit, 1);
-    let arranged = Arranged::of(utf16);
-    let found = ran(&arranged.args(utf16), arranged.dir());
-    assert_eq!((found.exit, found.out.as_str()), (2, ""), "{}", found.err);
+    let (found, recorded) = apart("a campaign in UTF-16");
+    assert_eq!(recorded.exit, 1);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "hit-gate: refused: campaign {dir}/campaign.json is not JSON: the bytes are not UTF-8 from byte 0\n".to_owned(),
+        }
+    );
+    let name = "a campaign nested 995 levels";
+    let (found, recorded) = apart(name);
+    assert_eq!(recorded.exit, 2);
+    let campaign = &items(at(row(name), "steps"))
+        .iter()
+        .map(items)
+        .find(|step| utf8(&step[1]) == "campaign.json")
+        .expect("the row writes its campaign")[2];
+    let shallow = recorded_ran(row("a receipt on standard output"));
+    let mut receipt = json::parse_unique(&shallow.out).expect("the receipt is JSON");
+    let Value::Object(members) = &mut receipt else {
+        panic!("a receipt is an object");
+    };
+    members.insert(
+        "campaign_sha256",
+        text(&python::hexdigest(utf8(campaign).as_bytes())),
+    );
+    assert_eq!(
+        found,
+        Ran {
+            exit: 1,
+            out: render(&receipt),
+            err: String::new(),
+        }
+    );
+}
+
+#[test]
+fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
+    let (found, recorded) = apart("a main revision that is the end marker");
+    assert_eq!((recorded.exit, found.exit, found.err.as_str()), (2, 0, ""));
+    assert_eq!(found.out.lines().count(), 17);
+    for (name, help, tool) in [
+        ("an empty attachment to -h", HELP, "hit-gate"),
+        (
+            "an empty attachment to -h after a word",
+            CHECK_HELP,
+            "hit-gate check",
+        ),
+    ] {
+        let (found, recorded) = apart(name);
+        assert_eq!(at(row(name), "uncaught"), &text("IndexError"), "{name}");
+        assert_eq!(recorded.exit, 1, "{name}");
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!(
+                    "{}\n{tool}: error: argument -h/--help: ignored explicit argument ''\n",
+                    usage(help)
+                ),
+            },
+            "{name}"
+        );
+    }
+    assert_eq!(held("an empty attachment to --help").exit, 2);
+    let (found, recorded) = apart("a main revision of minus an Arabic-Indic digit");
+    assert_eq!(recorded.exit, 0);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: format!(
+                "{}\nhit-gate schedule: error: argument --main: expected one argument\n",
+                usage(SCHEDULE_HELP)
+            ),
+        }
+    );
+}
+
+/// The hit gate's check reads a case's `witnesses` as a list alone, and a run's id formats the plain
+/// fields alone. The script iterates a `witnesses` object and applies a field's format specification
+/// to its value.
+#[test]
+fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
+    let (found, recorded) = apart("check over a witness object");
+    assert_eq!(recorded.exit, 0);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "hit-gate: refused: profile.roles[1].cases[0].witnesses is no list: dict\n"
+                .to_owned(),
+        }
+    );
+    let (found, recorded) = apart("a run identity with a format specification");
+    assert_eq!(recorded.exit, 1);
+    assert_eq!((found.exit, found.out.as_str()), (2, ""));
     assert!(
-        found
-            .err
-            .starts_with("hit-gate: refused: campaign {dir}/campaign.json is not JSON: "),
+        found.err.starts_with(
+            "hit-gate: refused: qualification.interface.run_identity holds a format specification"
+        ),
         "{}",
         found.err
     );
-    let nested = row("a campaign nested 995 levels");
-    assert_eq!(recorded_ran(nested).exit, 2);
-    let arranged = Arranged::of(nested);
-    let found = ran(&arranged.args(nested), arranged.dir());
-    assert_eq!((found.exit, found.err.as_str()), (1, ""));
-    let receipt = json::parse_unique(&found.out).expect("the receipt is JSON");
-    assert_eq!(*at(members(&receipt), "verdict"), text("handoff"));
+}
+
+#[test]
+fn a_scheduled_campaign_reaches_the_real_lane_through_the_entry() {
+    let found = held("a scheduled campaign without receipts");
+    assert_eq!(found.exit, 1);
+    assert!(
+        found.out.contains("role owner has 0 receipts"),
+        "{}",
+        found.out
+    );
+}
+
+#[test]
+fn a_receipt_written_to_its_output_writes_nothing_to_standard_output() {
+    let name = "a receipt over an earlier one under the mask 022";
+    let row = row(name);
+    for at_flush in [false, true] {
+        let arranged = Arranged::of(row);
+        let mut err = Vec::new();
+        let exit = command(
+            &top(),
+            &arranged.args(row),
+            &mut Failing { at_flush },
+            &mut err,
+        );
+        assert_eq!((exit, err.len()), (1, 0), "{at_flush}");
+        let written = fs::read_to_string(arranged.scratch.0.join("receipt.json"))
+            .expect("the receipt stands");
+        assert!(written.contains("\"verdict\": \"handoff\""), "{written}");
+    }
+}
+
+/// `top` and the thread's working directory are distinct directories: the bare names resolve in the
+/// working directory, and `top` stays empty.
+#[test]
+fn bare_names_are_read_and_written_in_the_working_directory() {
+    let name = "bare names in the working directory";
+    let row = row(name);
+    assert_eq!(*at(row, "cwd"), Value::Bool(true));
+    let arranged = Arranged::of(row);
+    let empty = Scratch::new("hit-gate-top");
+    let (args, dir) = (arranged.args(row), arranged.dir().to_owned());
+    let (cwd, top) = (arranged.scratch.0.clone(), empty.0.clone());
+    let found = std::thread::spawn(move || {
+        alone(mask_of(name));
+        std::env::set_current_dir(&cwd).expect("the thread enters the scratch directory");
+        ran_under(&top, &args, &dir)
+    })
+    .join()
+    .expect("the row's thread ends");
+    assert_eq!(found, recorded_ran(row));
+    assert_eq!(arranged.after(), recorded_after(row));
+    assert_eq!(
+        fs::read_dir(&empty.0).expect("the top lists").count(),
+        0,
+        "the top stays empty"
+    );
 }

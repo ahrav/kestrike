@@ -4,10 +4,11 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
+use super::binding::object;
 use super::cell::{member, section};
-use super::read::spelled;
 use super::{
     Counts, Form, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, campaign_id, campaign_seed, check,
     declared_cells, judge, obligation_ids, parse, read_document, read_file, render, revisions,
@@ -18,12 +19,12 @@ use crate::hardware_lane::judge_profile;
 use crate::json::{self, Integer, Object, Value};
 use crate::judges;
 use crate::python;
+use crate::stream::emit;
 use crate::text::{Text, text};
 
 const TOOL: &str = "hit-gate";
 const STREAM_FAILED: u8 = 120;
 
-const USAGE: &str = "usage: hit-gate [-h] {check,schedule,judge} ...";
 const HELP: &str = concat!(
     "usage: hit-gate [-h] {check,schedule,judge} ...\n\n",
     "Judge the open-loop hit-latency qualification.\n\n",
@@ -32,18 +33,12 @@ const HELP: &str = concat!(
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
 );
-const CHECK_USAGE: &str =
-    "usage: hit-gate check [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS]";
 const CHECK_HELP: &str = concat!(
     "usage: hit-gate check [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS]\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --manifest MANIFEST\n",
     "  --obligations OBLIGATIONS\n",
-);
-const SCHEDULE_USAGE: &str = concat!(
-    "usage: hit-gate schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] ",
-    "--main MAIN --candidate CANDIDATE --workload WORKLOAD --phase PHASE [--permille PERMILLE]",
 );
 const SCHEDULE_HELP: &str = concat!(
     "usage: hit-gate schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] ",
@@ -57,10 +52,6 @@ const SCHEDULE_HELP: &str = concat!(
     "  --workload WORKLOAD\n",
     "  --phase PHASE\n",
     "  --permille PERMILLE\n",
-);
-const JUDGE_USAGE: &str = concat!(
-    "usage: hit-gate judge [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] ",
-    "--campaign CAMPAIGN [--output OUTPUT]",
 );
 const JUDGE_HELP: &str = concat!(
     "usage: hit-gate judge [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] ",
@@ -119,26 +110,45 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
 fn word(
     word: &'static str,
     tool: &'static str,
-    usage: &'static str,
     help: &'static str,
     options: &'static [Opt],
 ) -> Word<'static> {
     Word {
         word,
-        reader: Reader::new(tool, usage, help, Prefixes::Select, options),
+        reader: Reader::new(tool, usage(help), help, Prefixes::Select, options),
     }
 }
 
-/// `run` parses `args`, the arguments behind the program's name, reads the files they name under the
-/// checkout's top `top`, and leaves the command's outcome on the process's standard output and standard
-/// error and in the exit it returns; `judge` writes its receipt to the file a non-empty `--output` names.
+fn usage(help: &str) -> &str {
+    help.split_once("\n\n").map_or(help, |(usage, _)| usage)
+}
+
+/// `run` parses `args`, the arguments behind the program's name, and runs the command with the process's
+/// standard output and standard error, each written through [`emit`]. A path an argument names is opened
+/// as given; the manifest and the catalog that no argument names stand under `top`. `judge` writes its
+/// receipt to the file a non-empty `--output` names, and `run` returns the command's exit.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
         top,
         args,
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
+        &mut Standard(stdout.as_fd()),
+        &mut Standard(stderr.as_fd()),
     )
+}
+
+struct Standard<'fd>(BorrowedFd<'fd>);
+
+impl Write for Standard<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        emit(self.0, text).map(|()| bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// `command` parses `args` and, for `Parsed::Run`, hands the command's word and values to
@@ -149,17 +159,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// stream returns 120.
 fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words = [
-        word("check", "hit-gate check", CHECK_USAGE, CHECK_HELP, &CHECK),
-        word(
-            "schedule",
-            "hit-gate schedule",
-            SCHEDULE_USAGE,
-            SCHEDULE_HELP,
-            &SCHEDULE,
-        ),
-        word("judge", "hit-gate judge", JUDGE_USAGE, JUDGE_HELP, &JUDGE),
+        word("check", "hit-gate check", CHECK_HELP, &CHECK),
+        word("schedule", "hit-gate schedule", SCHEDULE_HELP, &SCHEDULE),
+        word("judge", "hit-gate judge", JUDGE_HELP, &JUDGE),
     ];
-    let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
+    let (printed, exit) = match Commands::new(TOOL, usage(HELP), HELP, &words).parse(args) {
         Parsed::Help(text) => (text, 0),
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
@@ -169,6 +173,9 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
             Err(refusal) => return refused(err, &refusal),
         },
     };
+    if printed.is_empty() {
+        return exit;
+    }
     match written(out, &printed) {
         Ok(()) => exit,
         Err(error) => {
@@ -252,18 +259,18 @@ fn scheduled(
             "the schedule needs distinct main and candidate revisions",
         )));
     }
-    let Value::Object(q) = q else {
-        return Err(Refusal::fault(Text::from(
-            "the manifest's qualification is no object",
-        )));
-    };
-    let protocol = section(q, "protocol", "qualification")?;
-    let [null_blocks, blocks, repeats] = ["null_blocks", "blocks", "repeats"]
-        .map(|key| member(protocol, key, "qualification.protocol").map(|value| (key, value)));
-    let declared = [null_blocks?, blocks?, repeats?];
-    if declared
+    let protocol = section(
+        object(q, "manifest.qualification")?,
+        "protocol",
+        "qualification",
+    )?;
+    let in_protocol = |key: &str| member(protocol, key, "qualification.protocol");
+    let null_blocks = in_protocol("null_blocks")?;
+    let blocks = in_protocol("blocks")?;
+    let repeats = in_protocol("repeats")?;
+    if [null_blocks, blocks, repeats]
         .iter()
-        .any(|(_, value)| matches!(value, Value::Null))
+        .any(|value| matches!(value, Value::Null))
     {
         return Err(Refusal::refused(Text::from(
             "the protocol declares no block or repeat counts",
@@ -274,11 +281,10 @@ fn scheduled(
             "the campaign seed's key holds a lone surrogate, which has no UTF-8 form",
         ))
     })?;
-    let [null_blocks, blocks, repeats] = declared.map(|(key, value)| count(key, value));
     let counts = Counts {
-        null_blocks: null_blocks?,
-        blocks: blocks?,
-        repeats: repeats?,
+        null_blocks: count("null_blocks", null_blocks)?,
+        blocks: count("blocks", blocks)?,
+        repeats: count("repeats", repeats)?,
     };
     let digits = Text::from(share.to_string());
     let positions = schedule(
@@ -315,11 +321,11 @@ fn scheduled(
 }
 
 fn qualification(document: &Value) -> Result<&Value, Refusal> {
-    match document {
-        Value::Object(members) => members.get("qualification"),
-        _ => None,
-    }
-    .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))
+    member(
+        object(document, "the manifest")?,
+        "qualification",
+        "manifest",
+    )
 }
 
 /// `count` reads the protocol's member `key`, `value`, as a count that a [`Counts`] field holds.
@@ -353,9 +359,9 @@ fn share_check(text: &Text) -> Result<(), String> {
 }
 
 /// `judged` reads and parses the campaign, judges it with [`lane`] and the hit gate's build-time digest,
-/// and writes the receipt to the path `--output` names where that path is not empty. It returns the
-/// receipt's text for `out` where no path is named, or an empty text, with the exit of
-/// [`verdict_exit`].
+/// and returns `(text, exit)`, where [`verdict_exit`] supplies `exit`. `text` is empty after the
+/// receipt's write to a non-empty `--output`, and is the receipt's text where `--output` is absent or
+/// empty.
 fn judged(
     values: &Values,
     document: &Value,
@@ -364,7 +370,9 @@ fn judged(
 ) -> Result<(String, u8), Refusal> {
     let path = PathBuf::from(values.get("--campaign").unwrap_or_default());
     let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
-    let campaign = parse(&data, &text!("campaign ", spelled(&path, Form::Text)))?;
+    let campaign = parse(&data, &text!("campaign ", path.as_path()))?;
+    let campaign_sha256 = Text::from(python::hexdigest(&data));
+    drop(data);
     let judge_sha256 = judges::digest("hit_gate").ok_or_else(|| {
         Refusal::fault(Text::from(
             "the build holds no digest of the judge hit_gate",
@@ -376,9 +384,10 @@ fn judged(
         ids,
         &campaign,
         &lane,
-        Some(&Text::from(python::hexdigest(&data))),
+        Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;
+    drop(campaign);
     let text = render(&receipt);
     let exit = verdict_exit(&receipt);
     match values.get("--output").filter(|output| !output.is_empty()) {
