@@ -1716,6 +1716,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] when `successor.host` differs from the host the evidence names. On
     /// `Decision::Provision`, an existing record at `Key::Volume(successor.volume)` yields
     /// [`ReconcileError::Conflict`]. `Decision::Hold` yields [`ReconcileError::Exhausted`].
+    /// `successor.check()` returns [`ReconcileError::Layout`] or [`ReconcileError::Conflict`] before the successor
+    /// write and before a resumed creation. `create_successor` returns [`ReconcileError::Stale`] when its shard read
+    /// after the attach event names another generation, volume or owner.
     /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
     ///
     /// The caller keeps `successor.volume` exclusive to this shard. The step reads `Key::Volume(successor.volume)`

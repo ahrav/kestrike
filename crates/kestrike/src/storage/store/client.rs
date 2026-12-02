@@ -2,9 +2,11 @@
 //! watermark every result is checked against.
 //!
 //! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::bump_bound`],
-//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit
+//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`], [`Client::supersede`] and [`Client::retire`]
+//!   submit
 //!   [`Write::Exact`] expecting the version
-//!   their [`Read`] holds, with the whole next value; the flip, the bump, the takeover, the transfer, the designation
+//!   their [`Read`] holds, with the whole next value; the flip, the bump, the takeover, the transfer, the designation,
+//!   the supersession
 //!   and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
 //!   issues a request.
 //! - ACKNOWLEDGED-ADOPTION: the client adopts a value, and creates a witness such as [`Bumped`] or [`Transferred`],

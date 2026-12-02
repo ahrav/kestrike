@@ -796,7 +796,7 @@ property outside `Safety`: the label commits only in a step that starts with
 both roots of the owner's device carrying the pending ID. The positive case
 checks it and, by name, the four named parts of the invariants.
 
-The model abstracts five things. A decider reads at any time, so a
+The model abstracts six things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
 writes through `OldFormat` and `OldSave` included. The invariants are
 claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
@@ -808,7 +808,13 @@ read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
 the root slots have no step, so a device enrolls at most once. A process that
-resumes with no open is left out: every tenure starts at `Attach`.
+resumes with no open is left out: every tenure starts at `Attach`. The
+step's write-back behind a successor write whose reply is unknown
+(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
+read record back at the read's version, which raises the store's version
+and changes no field, and the model's version moves with `Succeed` alone, so
+the model check covers no interleaving of that write with a decider, an
+owner's label write or a parked successor write.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail

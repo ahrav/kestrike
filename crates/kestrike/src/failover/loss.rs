@@ -52,8 +52,10 @@
 //! - SINGLE-REACH-LOSS: [`single_reach`] returns [`Decision::Provision`] for a record of `Instance` or `Attached`
 //!   reach only on [`Evidence`] of three forms: `OtherDevice` or `BlankDevice` read by the record's own
 //!   `(g, owner, E)` under its committed label; `Stopped` or `Terminated` for the record's binding, on `Instance`
-//!   reach; and loss of the active volume on `Attached` reach when a complete loss run reads every shard, finds
-//!   every other volume in the zone healthy, and the judgement's `(g, owner, E)` matches the record's.
+//!   reach; and loss of the active volume on `Attached` reach when the judgement reads the volume lost on a complete
+//!   view whose streak of complete views is at least `loss_run`, the caller's unread-shard count is zero on that
+//!   tick, the judgement's count of other impaired or lost volumes is zero, and the judgement's `(g, owner, E)`
+//!   matches the record's.
 
 use std::marker::PhantomData;
 
