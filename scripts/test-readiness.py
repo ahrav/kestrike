@@ -3569,6 +3569,23 @@ class Runbooks(unittest.TestCase):
                            ("Step M3 does not serve it", unread), ("the volume retained", unread)):
             with self.subTest(mark):
                 self.assertIn(mark, text)
+        held = "or could not read takes no exit, also where the loop reads its active volume lost"
+        with self.subTest("the hold is step 3's first decision"):
+            self.assertIn(held, exits)
+            for later in ("exit A", "exit B", "the loop reads lost"):
+                self.assertNotIn(later, exits.partition(held)[0])
+        loss = exits.partition("A request whose active volume the loop reads lost")[2].partition(
+            "For a fresh acquisition's request")[0]
+        for mark in ("whatever cause step 2 read, unless the first decision holds it",
+                     "Each exit B of this rule, on the list, on the provider's diagnosis and behind a released hold, "
+                     "is the exit of a request the first decision does not hold"):
+            with self.subTest("the rule for a lost active volume excepts a held request", mark=mark):
+                self.assertIn(mark, loss)
+        declared = self.step("RB-retirement.md", r"6 \(exit B\)").partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        with self.subTest("step 6's precondition"):
+            self.assertIn("a `foreign-format` request whose root version step M1 read as `0x8005` or could not read "
+                          "has no exit B, also where its active volume reads lost", declared)
 
     def row(self, name, row):
         text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
@@ -7789,6 +7806,9 @@ class RouteGuides(unittest.TestCase):
                      "stop that procedure there and follow [RB-retirement](RB-retirement.md) alone"):
             with self.subTest("Procedure, a loss alone behind the request", mark=mark):
                 self.assertIn(mark, retired)
+        with self.subTest("Procedure, the request step 3 holds"):
+            self.assertIn("whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or "
+                          "unread at no exit, whatever the list reads", retired)
         hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
         with self.subTest("the invariant the row states"):
             self.assertEqual(step_field(hold, "1", "Expected invariant"),
@@ -7802,6 +7822,8 @@ class RouteGuides(unittest.TestCase):
         # where no request stands beside it.
         applies = header_row(retirement, "Applies to / excludes")
         for mark in ("A request whose active volume also reads lost is served here",
+                     "except a `foreign-format` request whose root version reads `0x8005` or is unread, which step 3 "
+                     "holds at no exit with the volume retained",
                      "`assess` in `failover/zone_loop/plan.rs`",
                      "a loss the reconciler judged from EC2 evidence with no retirement request beside it"):
             with self.subTest("RB-retirement, Applies to / excludes", mark=mark):
@@ -7833,7 +7855,8 @@ class RouteGuides(unittest.TestCase):
                      "Until then the volume reads impaired: take neither exit and read the list again"):
             with self.subTest("RB-retirement step 3, the loss before exit B", mark=mark):
                 self.assertIn(mark, exit_of)
-        for mark in ("A request whose active volume the loop reads lost", "whatever cause step 2 read",
+        for mark in ("A request whose active volume the loop reads lost",
+                     "whatever cause step 2 read, unless the first decision holds it",
                      "With that volume alone in the list and no held receipt behind the row: exit B",
                      "exit A's restart reads the same volume active (step 5)",
                      "With another impaired or lost volume in the list, or a held receipt: take neither exit yet",
@@ -7849,6 +7872,8 @@ class RouteGuides(unittest.TestCase):
                      "Take exit B once the provider's diagnosis and `{approver}` find this volume lost"):
             with self.subTest("RB-retirement step 3, a lost active volume", mark=mark):
                 self.assertIn(mark, exit_of)
+        with self.subTest("RB-retirement step 3, the loss rule names no exit for a held request"):
+            self.assertNotRegex(exit_of, r"whatever cause step 2 read(?!, unless the first decision holds it)")
         # Exit B's flip passes every receipt but a held one at `Created` with its target, and a later replacement
         # refuses over a receipt left at `Issued` or at `Created` with a volume the record does not name. So
         # exit B is gated on the receipt's phase.
