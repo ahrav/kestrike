@@ -817,12 +817,34 @@ fn a_receipt_of_the_frame_script_s_digest_is_not_admitted_beside_the_frame_s_own
     assert_ne!(frame_judge(), worksheet_judge());
 }
 
-fn dashes_in_the_working_directory() -> bool {
-    std::env::current_dir()
-        .expect("the working directory resolves")
-        .join("--")
-        .symlink_metadata()
-        .is_ok()
+/// `within` runs `call` on a thread whose working directory is `directory`, which leaves the test
+/// process's own working directory as it is.
+fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
+}
+
+fn names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| {
+            let name = entry.expect("an entry reads").file_name();
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
@@ -831,17 +853,43 @@ fn evaluate_prints_to_standard_output_for_an_absent_or_empty_output() {
     let mut sources = tree.sources();
     let file = replayed_row("evaluate to a file", &mut sources);
     assert!(file.out.is_empty() && file.written.is_some());
-    assert!(!dashes_in_the_working_directory());
     for name in [
         "evaluate to standard output",
         "evaluate with an empty output",
-        "evaluate to an output of two dashes attached",
     ] {
         let found = replayed_row(name, &mut sources);
         assert_eq!(found.written, None, "{name}");
         assert!(found.out.starts_with("{\n \"envelope\""), "{name}");
     }
-    assert!(!dashes_in_the_working_directory());
+    let name = "evaluate to an output of two dashes attached";
+    let cwd = Scratch::new("sizing-command-cwd");
+    added(&cwd.0.join("--"), b"kept\n");
+    let found = within(&cwd.0, || replayed_row(name, &mut sources));
+    assert!(found.out.starts_with("{\n \"envelope\""), "{name}");
+    assert_eq!(names(&cwd.0), ["--"]);
+    assert_eq!(
+        std::fs::read(cwd.0.join("--")).expect("`--` reads"),
+        b"kept\n"
+    );
+    let row = row(name);
+    let inputs = Inputs::of(row, Receipt::Admitted);
+    let args: Vec<String> = recorded_args(row, &inputs)
+        .into_iter()
+        .map(|arg| {
+            if arg == "--output=--" {
+                "--output=./--".to_owned()
+            } else {
+                arg
+            }
+        })
+        .collect();
+    let into = within(&cwd.0, || ran(&args, &mut sources, &inputs));
+    assert_eq!((into.exit, into.out.as_str()), (0, ""));
+    assert!(
+        std::fs::read_to_string(cwd.0.join("--"))
+            .expect("`--` reads")
+            .starts_with("{\n \"envelope\"")
+    );
     replayed_row("evaluate by unique prefixes", &mut sources);
     assert_eq!(
         replayed_row("check by unique prefixes", &mut sources).out,
@@ -1206,8 +1254,11 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
         let recorded = expected(row, &inputs);
         assert_eq!(recorded.exit, 2, "{name}");
         assert!(recorded.err.contains(script), "{name}: {}", recorded.err);
-        assert!(!dashes_in_the_working_directory(), "{name}");
-        let found = ran(&recorded_args(row, &inputs), &mut sources, &inputs);
+        let cwd = Scratch::new("sizing-command-cwd");
+        let found = within(&cwd.0, || {
+            ran(&recorded_args(row, &inputs), &mut sources, &inputs)
+        });
+        assert_eq!(names(&cwd.0), Vec::<String>::new(), "{name}");
         assert_eq!(
             found,
             Ran {
@@ -1340,6 +1391,11 @@ fn closed_standard_streams_take_every_byte() {
 
 #[test]
 fn role_of_the_closed_streams() {
+    let filter = "sizing_worksheet::command::tests::role_of_the_closed_streams";
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", filter, "--test-threads=1"] {
+        return;
+    }
     let Some(top) = std::env::var_os(ROLE) else {
         return;
     };
