@@ -129,15 +129,6 @@ pub fn connect_single_restart<'l, N: Native>(
     readied(disk, registration)
 }
 
-/// The single-reach fresh sequence's admission ahead of its bump: the assignment's authentication and the checks of
-/// the local record the fresh path persisted, its instance, mapped volume and zone through `metadata`, as
-/// [`SpdkDisk::attach`] runs them before its connect.
-///
-/// # Errors
-///
-/// `SpdkAttachError::Authority` with the admission's refusal.
-/// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
-/// from the `reach` argument.
 pub struct FreshAdmission {
     pub(crate) authority: crate::bind::AttachAuthority,
     pub(crate) config: SpdkConfig,
@@ -154,6 +145,15 @@ impl FreshAdmission {
     }
 }
 
+/// The single-reach fresh sequence's admission ahead of its bump: the assignment's authentication and the checks of
+/// the local record the fresh path persisted, its instance, mapped volume and zone through `metadata`, as
+/// [`SpdkDisk::attach`] runs them before its connect.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Authority` with the admission's refusal.
+/// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
+/// from the `reach` argument.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,

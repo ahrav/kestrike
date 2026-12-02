@@ -34,8 +34,8 @@
 //!   `E = 1`; at `E = 1` a restart loads the checkpoint the record names
 //!   (`host::recover_reach_tests::a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write`,
 //!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
-//! - RereadJudges: the fresh sequence rereads the shard record after a confirming write that loses its version
-//!   condition or returns `StoreError::Unknown`. A later tenure yields `Superseded`, a named checkpoint yields
+//! - RereadJudges: the fresh sequence rereads the shard record.
+//!   A later tenure yields `Superseded`, a named checkpoint yields
 //!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
 //!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`. A restart loads the checkpoint named by the
 //!   shard record, if any
@@ -247,7 +247,8 @@ fn possible(record: &ShardRecord, layout: &Layout) -> bool {
     })
 }
 
-/// A page-cap refusal stops the record step before the bump.
+/// `addressable` returns true exactly when `layout.check_floor()` succeeds and both the named checkpoint's end byte
+/// offset and the layout's end byte offset are at most `u64::MAX - READ_LEN`.
 fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
     let unit = crate::storage::IO_UNIT as u64;
     let fits = |units: u64| {
@@ -261,6 +262,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
     layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
 }
 
+/// A page-cap refusal stops the record step before the bump.
 fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
     Fencing::page_bytes(record)
         .map(drop)
@@ -492,10 +494,7 @@ impl Fresh {
     }
 
     /// Confirms the bumped record by an exact-version write of its own value and returns the read that write
-    /// acknowledged. After a confirming write that loses its version condition or returns `StoreError::Unknown`,
-    /// `reread` judges the record: a later tenure, a named checkpoint or journal ancestry ends the sequence with the
-    /// reread's check. After `StoreError::Unknown` on either write or a version-condition refusal on the final write,
-    /// `confirm` returns `SingleReachCheck::Confirm(error)` if `reread` succeeds.
+    /// acknowledged.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
