@@ -281,6 +281,12 @@ impl<'a> Source<'a> {
         parts
     }
 
+    /// `stays` returns false when `group` contains `return` or `?` at any depth.
+    fn stays(&self, group: usize) -> bool {
+        let exits = |word: &&str| matches!(*word, "return" | "?");
+        !self.words(&[group]).iter().any(exits)
+    }
+
     /// `words` emits each group's opening bracket, contents, and closing bracket in order, with each
     /// bracket as a separate word.
     fn words(&self, entries: &[usize]) -> Vec<&'a str> {
@@ -339,6 +345,42 @@ impl<'a> Source<'a> {
         Ok(inside
             .filter(|&at| self.literal(&[at]) == Some(word))
             .count())
+    }
+
+    /// `plain` permits only `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, and `\"` as escapes in `function`'s
+    /// cooked string literals. A `\x` or `\u` escape can encode a class-word character; a line
+    /// continuation can split the word in source.
+    fn plain(&self, function: &str) -> Result<(), String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
+        let end = entries[body].range().end;
+        for at in (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end) {
+            let Kind::Literal {
+                kind: LiteralKind::Str,
+                content: Some(content),
+            } = entries[at].kind()
+            else {
+                continue;
+            };
+            let mut chars = self.text[content.clone()].chars();
+            while let Some(char) = chars.next() {
+                if char != '\\' {
+                    continue;
+                }
+                if !matches!(
+                    chars.next(),
+                    Some('n' | 'r' | 't' | '0' | '\\' | '\'' | '"')
+                ) {
+                    return Err(format!(
+                        "line {} of {SEEDS}: a string literal of fn {function} holds an escape \
+                         other than \\n, \\r, \\t, \\0, \\\\, \\' or \\\", another form than the text \
+                         in which {SUSPECTS} reads and counts its class words; {ROW}",
+                        entries[at].line()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `returned` requires exactly one body for `function` and exactly one arm matching `pattern`
@@ -436,7 +478,8 @@ impl<'a> Source<'a> {
                     {
                         [head, comma, inner, payload]
                             if self.words(&[*comma, *inner]) == [",", "Some"]
-                                && self.word(*payload).starts_with('(') =>
+                                && self.word(*payload).starts_with('(')
+                                && self.stays(*payload) =>
                         {
                             self.literal(&[*head])
                         }
@@ -468,6 +511,8 @@ fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Resu
         text: seeds,
         tokens,
     };
+    source.plain("ending")?;
+    source.plain("compared")?;
     let made = [
         (source.suspect(PANICKED)?, PANICKED),
         (source.suspect(VIOLATION)?, VIOLATION),
@@ -506,13 +551,24 @@ fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Resu
     for (word, function, arms) in [
         (made[0].0, "ending", 1),
         (made[1].0, "ending", 1),
+        (replay, "ending", 0),
+        (made[0].0, "compared", 0),
+        (made[1].0, "compared", 0),
         (replay, "compared", 2),
     ] {
         let written = source.written(function, word)?;
         if written != arms {
+            let times = match written {
+                1 => "1 time".to_owned(),
+                written => format!("{written} times"),
+            };
+            let read = match arms {
+                0 => "no arm of that function".to_owned(),
+                arms => format!("{arms} of that function's arms"),
+            };
             return Err(format!(
-                "{SEEDS} writes the literal {word:?} {written} times in fn {function} where \
-                 {SUSPECTS} reads it at {arms} of that function's arms; {ROW}"
+                "{SEEDS} writes the literal {word:?} {times} in fn {function} where {SUSPECTS} \
+                 reads it at {read}; {ROW}"
             ));
         }
     }
@@ -591,7 +647,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 21] = [
+    let refused: [(&[(&str, &str)], &str); 26] = [
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
@@ -717,6 +773,35 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         (
             &[("(\"left a process\", None)", "(\"replay differs\", None)")],
             "writes the literal \"replay differs\" 3 times in fn compared",
+        ),
+        (
+            &[(
+                "Suspect(\"malformed summary\".into())",
+                "Suspect(\"replay differs\".into())",
+            )],
+            "writes the literal \"replay differs\" 1 time in fn ending where \
+             crates/kestrike-tools/src/plants/suspects.rs reads it at no arm of that function",
+        ),
+        (
+            &[("(\"left a process\", None)", "(\"panic\", None)")],
+            "writes the literal \"panic\" 1 time in fn compared where \
+             crates/kestrike-tools/src/plants/suspects.rs reads it at no arm of that function",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => Some((\"replay differs\", Some({ if left { return None; } \
+                 replayed }))),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[("code: Some(code),", "code: Some((!left).then_some(code)?),")],
+            "the arm None of fn compared returns another form",
+        ),
+        (
+            &[("\"malformed summary\"", "\"pan\\x69c\"")],
+            "a string literal of fn ending holds an escape other than",
         ),
     ];
     for (plants, reason) in refused {
