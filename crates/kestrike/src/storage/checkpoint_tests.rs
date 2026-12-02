@@ -3848,6 +3848,7 @@ fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_re
     for verdict in [None, Some(atomic)] {
         let s = storage(4, &index_config(&[4], (1, 1), 2));
         if let Some(write) = verdict {
+            s.set_attached_pair((shard(), session)).unwrap();
             s.set_block_write(write).unwrap();
         }
         assert_eq!(s.block_write(), verdict);
@@ -5156,6 +5157,16 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             &mut host,
             &mut possible,
             (retained.clone(), own()),
+            (&later, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), own()),
             (&later, &[(SESSION, 42)]),
             open_bounds(),
         );
@@ -5173,6 +5184,11 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
         );
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(
+            log_state(&elsewhere),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}"
+        );
         later.set_attached_pair((shard(), SESSION)).unwrap();
         let control = open_suffix(
             &mut host,
@@ -5291,6 +5307,60 @@ fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refus
             (false, suffix(0, 0, 0, 0)),
             "{write:?}: the log stays unplaced"
         );
+    }
+}
+
+#[test]
+fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_target_is_refused_unchanged()
+ {
+    let other_owner = Target {
+        owner: Host::new(OWNER + 1).unwrap(),
+        ..own()
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let earlier = attached_as(write, Some((shard(), SESSION)));
+        let current = (read(&mut host), own());
+        let opened = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&earlier, &[]),
+            open_bounds(),
+        );
+        let (retained, _) = opened.expect("premise: the tenure reserves its suffix");
+        let mine = suffix(SESSION, 40, 40, 44);
+        assert_eq!(retained.value().ancestry.as_slice(), &[mine], "premise");
+        assert_ne!(Target::of(retained.value()), other_owner, "premise");
+        let unused = attached_as(write, Some((shard(), SESSION)));
+        let before = record_state(&store, shard());
+        let refused = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained.clone(), other_owner),
+            (&unused, &[]),
+            open_bounds(),
+        );
+        assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(
+            log_state(&unused),
+            (false, suffix(0, 0, 0, 0)),
+            "{write:?}: the log stays unplaced"
+        );
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained, own()),
+            (&unused, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+        assert_eq!(record_state(&store, shard()), before, "{write:?}");
+        assert_eq!(log_state(&unused), (true, mine), "{write:?}");
     }
 }
 
