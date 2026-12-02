@@ -7,7 +7,7 @@ use super::lines::{fixture, line};
 use super::push::{Fixture, STUB, ZERO, executable, fresh, top, which};
 use super::repository::{child, id};
 
-const SCRIPT: &str = "scripts/verify-receipts.py";
+pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const EVERY: [&str; 3] = [
     "test-select-tests.py",
@@ -19,21 +19,21 @@ const REFUSED: &str = "echo 'fatal: refused by the stand-in' >&2; exit 128";
 
 /// The pre-push tool reads the quoted `"--base"` in this script as the sign that its `admit` takes
 /// `--base`.
-fn taught() -> String {
+pub(super) fn taught() -> String {
     format!("{STUB}BASE = \"--base\"\n# argv\n")
 }
 
-fn argv(words: &[&str]) -> Vec<String> {
+pub(super) fn argv(words: &[&str]) -> Vec<String> {
     std::iter::once(words.len().to_string())
         .chain(words.iter().map(|word| (*word).to_owned()))
         .collect()
 }
 
-fn words(base: &str) -> String {
+pub(super) fn words(base: &str) -> String {
     format!("python3 scripts/verify-receipts.py admit --base {base}")
 }
 
-fn admitted(base: &str) -> Vec<String> {
+pub(super) fn admitted(base: &str) -> Vec<String> {
     vec![
         "test-select-tests.py".to_owned(),
         format!("verify-receipts.py admit --base {base}"),
@@ -285,7 +285,7 @@ fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_origin_main()
             .into_iter()
             .filter(|command| {
                 command.starts_with("for-each-ref")
-                    || command.starts_with("merge-base refs/remotes/origin/main")
+                    || command.starts_with("merge-base ") && command.contains("origin/main")
             })
             .collect();
         let expected = read.map_or_else(Vec::new, |tip| {

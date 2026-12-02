@@ -112,9 +112,10 @@ pub(super) fn comparison_base(
 /// `git for-each-ref` lists no ref under that name or the two commits share no history. The listing
 /// matches by prefix, and `git merge-base` is given the remote-tracking ref by its full name, which Git
 /// reads ahead of every other ref, so a local branch or tag named `origin/main` decides nothing. Where
-/// the listing prints only refs below the name, the merge base is Git's error, unless a ref under
-/// `refs/`, `refs/tags/`, `refs/heads/` or `refs/remotes/` carries the full name as its own name: Git
-/// then answers from that ref, and `main_base` refuses each such answer as [`Failure::Form`].
+/// the listing holds no line equal to the full name, Git looks the name up as `refs/<name>`,
+/// `refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and `refs/remotes/<name>/HEAD`: with
+/// none of them the merge base is Git's error, and each answer Git still gives, a commit or no shared
+/// history, `main_base` refuses as [`Failure::Form`].
 fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     let listed = git(
         reads,
@@ -138,8 +139,8 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
         .any(|name| name == "refs/remotes/origin/main")
     {
         return Err(Failure::Form(
-            "no remote-tracking ref refs/remotes/origin/main stands in this clone, and \
-             git merge-base read another ref by that name"
+            "no remote-tracking ref refs/remotes/origin/main is listed in this clone, and \
+             git merge-base still answered for that name"
                 .to_owned(),
         ));
     }

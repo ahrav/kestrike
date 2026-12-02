@@ -2,120 +2,161 @@
 //! `refs/remotes/origin/main`: the scan's base and the admission's base are the merge base of the
 //! remote-tracking ref, and a clone without that ref whose listing still prints a line ends with exit 2.
 
-use super::push::{Fixture, STUB, ZERO};
+use super::admit_base::{SCRIPT, admitted, argv, taught, words};
+use super::push::{Fixture, ZERO};
 
-const SCRIPT: &str = "scripts/verify-receipts.py";
 const FULL: &str = "refs/remotes/origin/main";
+const LOGGED: &str = r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#;
+const GIT_ERROR: &str = "pre-push: git merge-base refs/remotes/origin/main ";
+const REFUSED: &str = "pre-push: no remote-tracking ref refs/remotes/origin/main is listed in this \
+                       clone, and git merge-base still answered for that name\n";
 
-/// The words of the Git command that makes a ref, and whether the ref stands at the pushed tip or at
-/// the commit below it.
-type Named = (&'static [&'static str], bool);
+/// The commit a row's ref stands at: the pushed tip, the commit below it, or the fixture's base.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Tip,
+    Mid,
+    Base,
+}
 
-const BRANCH: &[Named] = &[(&["branch", "origin/main"], true)];
+/// The words of the Git command that makes a ref, and where the ref stands.
+type Named = (&'static [&'static str], At);
+
+const BRANCH: &[Named] = &[(&["branch", "origin/main"], At::Tip)];
 const TAG: &[&str] = &["tag", "origin/main"];
 const TAGS: [&[Named]; 4] = [
-    &[(TAG, true)],
-    &[(&["tag", "-a", "-m", "annotated", "origin/main"], true)],
-    &[(TAG, true), (&["branch", "origin/main"], false)],
-    &[(TAG, false), (&["branch", "origin/main"], true)],
+    &[(TAG, At::Tip)],
+    &[(&["tag", "-a", "-m", "annotated", "origin/main"], At::Tip)],
+    &[(TAG, At::Tip), (&["branch", "origin/main"], At::Mid)],
+    &[(TAG, At::Mid), (&["branch", "origin/main"], At::Tip)],
+];
+
+/// The refs that Git's lookup of the full name reaches where the remote-tracking ref is absent.
+const ALIASES: [&[&str]; 5] = [
+    &["branch", FULL],
+    &["tag", FULL],
+    &["update-ref", "refs/refs/remotes/origin/main"],
+    &["update-ref", "refs/remotes/refs/remotes/origin/main"],
+    &["update-ref", "refs/remotes/refs/remotes/origin/main/HEAD"],
 ];
 
 /// The stand-ins' log, the admission's arguments, and the lines that announce the scan and the
 /// admission.
 type Shown = (Vec<String>, Vec<String>, Vec<String>);
 
-/// Two commits over the fixture's base, where `refs/remotes/origin/main` stands.
+/// Two commits over the fixture's base; `main` is the commit `refs/remotes/origin/main` names.
 struct History {
     fx: Fixture,
     mid: String,
     tip: String,
+    main: String,
     admits: bool,
 }
 
-/// Only a range that starts below the middle commit holds the Verus source's change, which runs
-/// reconciliation.
-fn source() -> History {
+/// `history` commits `mid` and then `tip`, a file each, over the fixture's base.
+fn history(mid: (&str, &str), tip: (&str, &str), admits: bool) -> History {
     let fx = Fixture::new();
-    let mid = fx.commit(&[("crates/v.rs", "edited\n")]);
-    let tip = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    let admits = false;
+    let (mid, tip, main) = (fx.commit(&[mid]), fx.commit(&[tip]), fx.base.clone());
     History {
         fx,
         mid,
         tip,
+        main,
         admits,
     }
+}
+
+/// Only a range that starts at the fixture's base holds the Verus source's change, which runs
+/// reconciliation.
+fn source() -> History {
+    let (mid, tip) = (("crates/v.rs", "edited\n"), ("crates/plain.rs", "edited\n"));
+    history(mid, tip, false)
 }
 
 /// The tip changes the obligation catalog and its admission script holds the quoted `"--base"`, so a
 /// range that ends at the tip runs the admission with a base.
 fn catalog() -> History {
-    let fx = Fixture::new();
-    let mid = fx.commit(&[(SCRIPT, &format!("{STUB}BASE = \"--base\"\n# argv\n"))]);
-    let tip = fx.commit(&[("verification/obligations.json", "{}")]);
-    let admits = true;
-    History {
-        fx,
-        mid,
-        tip,
-        admits,
-    }
+    let tip = ("verification/obligations.json", "{}");
+    history((SCRIPT, &taught()), tip, true)
 }
 
 impl History {
+    /// `moved` puts the remote-tracking ref at the middle commit.
+    fn moved(mut self) -> Self {
+        self.fx.git(&["update-ref", FULL, &self.mid]);
+        self.main = self.mid.clone();
+        self
+    }
+
+    /// `name` makes each ref of `refs`, a tag as the command's words give it whatever the caller's
+    /// signing configuration.
     fn name(&self, refs: &[Named]) {
-        for (words, at_tip) in refs {
-            let at = if *at_tip { &self.tip } else { &self.mid };
-            self.fx.git(&[*words, &[at.as_str()]].concat());
+        for (words, at) in refs {
+            let at = match at {
+                At::Tip => &self.tip,
+                At::Mid => &self.mid,
+                At::Base => &self.fx.base,
+            };
+            let unsigned: &[&str] = &["-c", "tag.gpgSign=false"];
+            self.fx.git(&[unsigned, *words, &[at.as_str()]].concat());
         }
     }
 
     /// `expected` is what a push of the tip shows when its scan starts at `from` and its admission
-    /// names the fixture's base.
+    /// names the commit of the remote-tracking ref.
     fn expected(&self, from: &str) -> Shown {
-        let (tip, base) = (&self.tip[..12], &self.fx.base);
+        let tip = &self.tip[..12];
         let scan = format!(
             "pre-push: {tip}: tool.sh scan-weakened-tests --base {}",
             &from[..12]
         );
         if !self.admits {
-            let ran = vec!["judge-verus.py reconcile".to_owned()];
-            return (ran, vec![], vec![scan]);
+            let reconciled = from == self.fx.base;
+            let ran = reconciled.then(|| "judge-verus.py reconcile".to_owned());
+            return (ran.into_iter().collect(), vec![], vec![scan]);
         }
-        let admit = format!("verify-receipts.py admit --base {base}");
-        let argv = ["3", "admit", "--base", base].map(str::to_owned).to_vec();
-        let announced = vec![scan, format!("pre-push: {tip}: python3 scripts/{admit}")];
-        let ran = vec!["test-select-tests.py".to_owned(), admit];
-        (ran, argv, announced)
+        let announced = vec![scan, format!("pre-push: {tip}: {}", words(&self.main))];
+        let argv = argv(&["admit", "--base", &self.main]);
+        (admitted(&self.main), argv, announced)
     }
 
-    /// `refused` replaces the remote-tracking ref by a ref below its name, pushes the tip over `remote`
-    /// and asserts exit 2, a last line that starts with `refusal`, and that no check ran.
-    fn refused(&self, remote: &str, refusal: &str) {
+    /// `refused` replaces the remote-tracking ref by the ref `below` under its name, pushes the tip
+    /// over `remote` and asserts exit 2, a standard error that is `refusal` where that ends in a line
+    /// feed and starts with it otherwise, that no check ran, and that the merge base was the last Git
+    /// command the push started.
+    fn refused(&self, below: &str, remote: &str, refusal: &str) {
         self.fx.git(&["update-ref", "-d", FULL]);
-        let below = format!("{FULL}/child");
+        let below = format!("{FULL}/{below}");
         self.fx.git(&["update-ref", &below, &self.fx.base]);
+        self.fx.wrap_git_around(LOGGED);
         self.fx.clear();
         let run = self.fx.push(&[(&self.tip, remote)]);
-        assert_eq!(run.code, Some(2), "{remote}: {}", run.stderr);
-        let last = run.stderr.lines().last().unwrap_or_default();
-        assert!(last.starts_with(refusal), "{remote}: {last}");
-        assert_eq!(self.fx.ran(), Vec::<String>::new(), "{remote}");
+        assert_eq!(run.code, Some(2), "{below} {remote}: {}", run.stderr);
+        let whole = refusal.ends_with('\n');
+        let matched = run.stderr.starts_with(refusal) && (!whole || run.stderr == refusal);
+        assert!(matched, "{below} {remote}: {}", run.stderr);
+        assert_eq!(self.fx.ran(), Vec::<String>::new(), "{below} {remote}");
+        let last = self.fx.lines(".git").pop().unwrap_or_default();
+        let asked = format!("merge-base {FULL} {}", self.tip);
+        assert_eq!(last, asked, "{below} {remote}");
     }
 
-    /// `holds` pushes the tip over each of `remotes`, first in the clone as the fixture made it and
-    /// then with `refs` added, and asserts both times that the push exits 0 and shows [`expected`]
-    /// from the remote commit, or from the fixture's base for a new branch.
+    /// `holds` pushes the tip over each of `remotes`, and once more with `refs` added where it names
+    /// any, and asserts each time that the push exits 0 and shows [`expected`] from the remote commit,
+    /// or from the commit of the remote-tracking ref for a new branch.
     ///
     /// [`expected`]: History::expected
     fn holds(&self, refs: &[Named], remotes: &[&str]) {
         for arm in ["control", "named"] {
             if arm == "named" {
+                if refs.is_empty() {
+                    return;
+                }
                 self.name(refs);
             }
             for remote in remotes {
                 let from = if *remote == ZERO {
-                    self.fx.base.as_str()
+                    self.main.as_str()
                 } else {
                     *remote
                 };
@@ -166,25 +207,34 @@ fn the_scan_and_the_admission_of_one_push_read_the_remote_tracking_ref_s_merge_b
     history.holds(BRANCH, &[ZERO, &history.mid]);
 }
 
+/// With the remote-tracking ref at the middle commit and a branch `origin/main` below it, a new
+/// branch's scan starts at the middle commit, past the Verus source's change, and an update's
+/// admission names the middle commit.
+#[test]
+fn a_branch_named_origin_main_below_the_remote_tracking_ref_leaves_both_bases_at_that_ref() {
+    let below: &[Named] = &[(&["branch", "origin/main"], At::Base)];
+    source().moved().holds(below, &[ZERO]);
+    let history = catalog().moved();
+    history.holds(below, &[&history.fx.base]);
+}
+
 /// Each row's refs leave a push as it is while the remote-tracking ref stands, which is the control.
 /// With that ref replaced by a ref below its name, which the listing still prints, a new branch and an
 /// admitting update exit 2 and run no check: on Git's error where no ref answers to the full name, and
-/// on the tool's sentence where a branch or a tag carries the full name as its own.
+/// on the tool's sentence where a ref that Git's lookup reaches carries the full name as its own.
 #[test]
 fn a_clone_without_the_remote_tracking_ref_whose_listing_prints_a_line_exits_2() {
-    let merge_base = format!("pre-push: git merge-base {FULL} ");
-    let refused = format!("pre-push: no remote-tracking ref {FULL} stands ");
-    let rows: [(&[Named], &str); 4] = [
-        (&[], &merge_base),
-        (BRANCH, &merge_base),
-        (&[(&["branch", FULL], true)], &refused),
-        (&[(&["tag", FULL], true)], &refused),
+    let mut rows: Vec<(Vec<Named>, &str, &str)> = vec![
+        (vec![], "child", GIT_ERROR),
+        (BRANCH.to_vec(), "child", GIT_ERROR),
+        (vec![], "HEAD", GIT_ERROR),
     ];
-    for (refs, refusal) in rows {
+    rows.extend(ALIASES.map(|words| (vec![(words, At::Tip)], "child", REFUSED)));
+    for (refs, below, refusal) in rows {
         for history in [source(), catalog()] {
             let remote = if history.admits { &history.mid } else { ZERO };
-            history.holds(refs, &[remote]);
-            history.refused(remote, refusal);
+            history.holds(&refs, &[remote]);
+            history.refused(below, remote, refusal);
         }
     }
 }
@@ -194,14 +244,44 @@ fn a_clone_without_the_remote_tracking_ref_whose_listing_prints_a_line_exits_2()
 #[test]
 fn a_ref_of_the_full_name_without_shared_history_is_refused_where_no_remote_tracking_ref_stands() {
     let history = source();
-    let tree = history
-        .fx
-        .git(&["hash-object", "-w", "-t", "tree", "/dev/null"]);
-    let root = history.fx.git(&["commit-tree", &tree, "-m", "unrelated"]);
+    let tree = format!("{}^{{tree}}", history.tip);
+    let root = history.fx.git(&["commit-tree", "-m", "unrelated", &tree]);
     history.fx.git(&["branch", FULL, &root]);
     history.holds(&[], &[ZERO]);
-    history.refused(
-        ZERO,
-        &format!("pre-push: no remote-tracking ref {FULL} stands "),
-    );
+    history.refused("child", ZERO, REFUSED);
+}
+
+/// With no ref under the name the listing is empty: the push starts no merge base and has no base from
+/// `origin/main`, also where a branch that carries the full name would answer one. The control adds a
+/// ref below the name, and the merge base is then the last Git command of a refused push.
+#[test]
+fn an_empty_listing_starts_no_merge_base_where_a_branch_carries_the_full_name() {
+    let history = catalog();
+    history.fx.git(&["update-ref", "-d", FULL]);
+    history.fx.git(&["branch", FULL, &history.tip]);
+    history.fx.wrap_git_around(LOGGED);
+    let every = [
+        "test-select-tests.py",
+        "verify-receipts.py admit",
+        "judge-verus.py reconcile",
+    ];
+    for (remote, ran) in [(ZERO, &every[..]), (history.mid.as_str(), &every[..2])] {
+        history.fx.clear();
+        let run = history.fx.push(&[(&history.tip, remote)]);
+        assert_eq!(run.code, Some(0), "{remote}: {}", run.stderr);
+        assert_eq!(history.fx.ran(), ran, "{remote}");
+        assert_eq!(history.fx.lines(".argv"), argv(&["admit"]), "{remote}");
+        let skipped = run
+            .stderr
+            .contains("no comparison base; weakened-test scan skipped");
+        assert_eq!(skipped, remote == ZERO, "{remote}: {}", run.stderr);
+        let reads = history.fx.lines(".git");
+        let listed = format!("for-each-ref --format=%(refname) {FULL}");
+        assert!(reads.contains(&listed), "{remote}: {reads:?}");
+        let asked = reads
+            .iter()
+            .any(|read| read.starts_with("merge-base refs/"));
+        assert!(!asked, "{remote}: {reads:?}");
+    }
+    history.refused("child", ZERO, REFUSED);
 }
