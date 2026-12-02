@@ -795,6 +795,34 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
 }
 
 #[test]
+fn the_listing_s_git_starts_in_the_caller_s_directory_with_no_input_and_replace_objects_off() {
+    let scratch = repository("tracked-start", &[("file", b"bytes\n")]);
+    let bin = Scratch::new("tracked-start-bin");
+    let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+    let shown = seen.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
+    let answers = format!(
+        "*\"ls-files\"*) printf '%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" > '{shown}'; /usr/bin/pwd -P >> '{shown}'; /usr/bin/readlink /proc/$$/fd/0 >> '{shown}'; printf 'one.py\\000'; exit 0;;"
+    );
+    let mut environ = git_stand_in(&bin.0, &log, &answers);
+    crate::environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "0".into());
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+    let listed = tracked(&mut reader).expect("the stand-in's listing is read");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("one.py")]));
+    let here = std::env::current_dir()
+        .and_then(|here| here.canonicalize())
+        .expect("the test process has a directory");
+    assert_eq!(
+        starts(&seen),
+        [
+            "1".to_owned(),
+            here.display().to_string(),
+            "/dev/null".to_owned()
+        ]
+    );
+}
+
+#[test]
 fn a_listing_that_leaves_the_framing_of_its_records_is_refused() {
     let scratch = repository("tracked-framing", &[("file", b"bytes\n")]);
     let bin = Scratch::new("tracked-framing-bin");
