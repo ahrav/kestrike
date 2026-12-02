@@ -425,6 +425,82 @@ fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writ
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[test]
+fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_error_refuses_writes() {
+    use std::io::Write;
+    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    usage.env_clear();
+    let mappings = soak_command(Path::new("notes"), Path::new("receipt"), "1");
+    let mut error = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
+    error.env_remove("KESTRIKE_N_REG");
+    let lines = [
+        (
+            usage,
+            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero\n",
+        ),
+        (
+            mappings,
+            "kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file\n",
+        ),
+        (
+            error,
+            "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n",
+        ),
+    ];
+    let expected = lines
+        .each_ref()
+        .map(|&(_, line)| (line, [(Some(2), vec![]), (Some(2), vec![])]));
+    let ends: Vec<_> = lines
+        .into_iter()
+        .map(|(mut command, line)| {
+            command.current_dir("/");
+            let written = command.output().unwrap();
+            assert_eq!(
+                (
+                    written.status.code(),
+                    String::from_utf8_lossy(&written.stderr)
+                ),
+                (Some(2), line.into()),
+                "the child reaches its line"
+            );
+            let mut full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            assert_eq!(
+                full.write(b"x").unwrap_err().raw_os_error(),
+                Some(libc::ENOSPC),
+                "the child's standard error refuses writes"
+            );
+            let filled = command.stderr(full).output().unwrap();
+            let (reader, mut gone) = std::io::pipe().unwrap();
+            drop(reader);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let refusal = loop {
+                match gone.write(b"x") {
+                    Err(refusal) => break refusal,
+                    Ok(_) => assert!(
+                        std::time::Instant::now() < deadline,
+                        "the pipe's read end stayed open for ten seconds"
+                    ),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            assert_eq!(
+                refusal.raw_os_error(),
+                Some(libc::EPIPE),
+                "the child's standard error is a pipe whose reader has gone"
+            );
+            let broken = command.stderr(gone).output().unwrap();
+            (
+                line,
+                [filled, broken].map(|output| (output.status.code(), output.stdout)),
+            )
+        })
+        .collect();
+    assert_eq!(ends, expected);
+}
+
 fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = fs::read_dir(dir)
         .unwrap()

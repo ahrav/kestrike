@@ -541,6 +541,11 @@ fn the_sealed_rule_alone_changes_s2_of_a_full_local_row_below_4096_bytes() {
         assert_eq!(record.verdicts(), expected, "{kind}");
         assert!(!record.unsupplied(), "{kind}");
         assert_eq!(record.block_write(), BlockWrite::Sealed, "{kind}");
+        assert_eq!(
+            Mechanism::Sealed.supply(),
+            Supply::Atomic,
+            "{kind}: the mechanism the sealed rule puts in the S2 slot names the supply S2"
+        );
         let record = local_under(kind, row, &at_floor);
         assert_eq!(record.verdicts(), accepted, "{kind}");
         assert!(!record.unsupplied(), "{kind}");

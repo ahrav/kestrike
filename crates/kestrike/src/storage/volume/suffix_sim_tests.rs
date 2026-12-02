@@ -10,7 +10,7 @@ use super::super::super::checkpoint::{
     suffix_step,
 };
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
-use super::super::super::device::sim::{Fault, SimControl, media};
+use super::super::super::device::sim::{Fault, SimControl};
 use super::super::super::device::{DeviceStatus, Disk, Operation};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
@@ -28,14 +28,14 @@ use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
-use super::super::super::volume_fixture::{
-    Device, MEDIA, arena_with, attach_under, bootstrap, read_back,
-};
+use super::super::super::volume_fixture::{Device, arena_with, read_back};
 use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage};
 use super::super::bootstrap_tests::submitted;
 use super::super::checkpoint::{UnitDone, UnitRefused};
 use super::super::metadata::{JOURNAL, Target};
-use super::sim_tests::{PREFIX, layout, load, predecessor_session, storage, takeover};
+use super::sim_tests::{
+    PREFIX, SUFFIX_LIMITS, cold, layout, load, predecessor_session, storage, takeover, tenure,
+};
 use super::tests::{live, tick, units};
 use crate::failover::records::{
     Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord,
@@ -48,35 +48,8 @@ use crate::failover::takeover::tests::{
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::{Arm, Shared};
 
-/// A block seals at the next delta stage, and under the fixture's one-sample clock no record stalls.
-const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 0,
-    queue_blocks: 8,
-    oldest_ns: 1 << 40,
-    uncertified: 16,
-};
-
 /// The first prefix unit of [`layout`]'s delta region: `9 + K·S`.
 const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
-
-/// A cold tenure of the predecessor's session over fresh media with its suffix open over `[0, end)`.
-fn tenure<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
-    end: u64,
-) -> Device<'s, 'a> {
-    let dev = cold(storage, buffers);
-    let own = Suffix {
-        session: predecessor_session().get(),
-        start: 0,
-        certified: 0,
-        end,
-    };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
-    assert_eq!(opened, Ok(true));
-    dev
-}
 
 /// Opens `storage`'s suffix log under `session` over `[0, 16)` of `layout`'s delta region, as a tenure does once its
 /// store records that suffix, so the changes a required log refuses are recorded.
@@ -87,21 +60,9 @@ pub(super) fn record_changes(storage: &Storage<TestPlatform>, session: u64, layo
         certified: 0,
         end: 16,
     };
-    let open = (LIMITS, layout);
+    let open = (SUFFIX_LIMITS, layout);
     let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true));
-}
-
-/// A cold tenure of the predecessor's session over fresh media whose suffix never opened.
-fn cold<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
-) -> Device<'s, 'a> {
-    let store = media(MEDIA);
-    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
-    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
-    bootstrap(&mut volume, &control);
-    Device { volume, control }
 }
 
 /// Ticks until the suffix holds no record and its last write's result was given to the log.
@@ -671,7 +632,7 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
                 .unwrap();
             let own = Own::of(read.value());
             let bounds = SuffixBounds {
-                limits: LIMITS,
+                limits: SUFFIX_LIMITS,
                 step: 2,
                 margin: 1,
             };
@@ -877,7 +838,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
     let storage = atomic(storage(1));
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 4,
         margin: 1,
     };
@@ -970,7 +931,7 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     let mut dev = tenure(&storage, &buffers, 16);
     let limits = SuffixLimits {
         flush_ns: 10,
-        ..LIMITS
+        ..SUFFIX_LIMITS
     };
     let own = Suffix {
         session: predecessor_session().get(),
@@ -1314,7 +1275,7 @@ fn suffix_step_clamps_its_extension_to_the_capacity_and_certifies_up_to_the_hand
     let own = Own::of(read.value());
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 5,
         margin: 2,
     };
@@ -1506,7 +1467,7 @@ fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mut
     let backlog = |blocks, age_ns| {
         Some(SuffixBacklog {
             blocks,
-            limit: LIMITS.queue_blocks as u64,
+            limit: SUFFIX_LIMITS.queue_blocks as u64,
             age_ns,
         })
     };
@@ -1579,11 +1540,11 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     };
     let invalid = SuffixLimits {
         uncertified: 0,
-        ..LIMITS
+        ..SUFFIX_LIMITS
     };
     assert!(!open(invalid));
     refused(&storage, &mut dev);
-    assert!(open(LIMITS));
+    assert!(open(SUFFIX_LIMITS));
     drop(publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap());
     let mut budget = WorkBudget::new(1 << 20);
     assert!(
@@ -1646,7 +1607,7 @@ fn a_publish_at_the_reserved_end_is_followed_by_a_continuation_of_the_suffix() {
     let own = Own::of(read.value());
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 2,
         margin: 1,
     };
@@ -1749,7 +1710,7 @@ fn a_publish_at_the_tenure_bound_is_followed_by_no_continuation() {
     let own = Own::of(read.value());
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 2,
         margin: 1,
     };
@@ -2063,7 +2024,7 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
     let own = Own::of(read.value());
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 2,
         margin: 21,
     };
@@ -2151,7 +2112,7 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let read = host.read::<ShardRecord>(record).unwrap();
     let own = Own::of(read.value());
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 2,
         margin: 21,
     };
@@ -2219,7 +2180,7 @@ fn open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named() {
     let own = Own::of(read.value());
     let session = predecessor_session().get();
     let bounds = SuffixBounds {
-        limits: LIMITS,
+        limits: SUFFIX_LIMITS,
         step: 2,
         margin: 1,
     };
@@ -2343,7 +2304,7 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
         certified: 0,
         end: 4,
     };
-    let open = (LIMITS, &beyond);
+    let open = (SUFFIX_LIMITS, &beyond);
     let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true));
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
@@ -2713,7 +2674,7 @@ fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
     let mut dev = tenure(&storage, &buffers, 16);
     let limits = SuffixLimits {
         flush_ns: 10,
-        ..LIMITS
+        ..SUFFIX_LIMITS
     };
     let own = Suffix {
         session: predecessor_session().get(),

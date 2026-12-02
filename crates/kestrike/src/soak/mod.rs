@@ -265,7 +265,7 @@ impl SoakFailure {
             Self::Metadata {
                 outcome: MetadataOutcome::FormatMismatch,
             } => Some(
-                "the volume's root slots record another metadata layout or format. Zeroing both root slots, the volume's first two metadata blocks, discards its recovery state and every object its payload holds, so zero them only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory",
+                "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory",
             ),
             Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,
