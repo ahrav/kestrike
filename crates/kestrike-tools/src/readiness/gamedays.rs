@@ -181,13 +181,13 @@ fn entries_of(entries: &Value) -> Option<Vec<&Object>> {
 /// [`check_steps`] reads for the nine rules behind them. `check_package` faults for an id outside
 /// [`GAMEDAYS`] before the mode rule, for an entry without `class` at the class rule, and for a
 /// manifest that [`check_fis`] refuses at the read of the profile row an entry names. Any other
-/// absent member reads as null and breaks its rule.
+/// absent member yields null and fails the rule that reads it.
 ///
 /// [`check_gameday_catalog`] has held `entry` to the keys of [`GAMEDAY_KEYS`], its id to one of
 /// [`GAMEDAYS`] and `budgets` to [`BUDGETS`], so only the manifest fault is possible.
-/// [`check_shape`] has held the id of `entry` to the key the package stands under and `budgets` to
-/// an object; `check_package` receives the package's own keys and id, so that call can return any
-/// of the three faults.
+/// [`check_gamedays`] has held `budgets` to an object, and [`check_shape`] has held the id of
+/// `entry` to the key the package stands under; `check_package` receives the package's own keys
+/// and id, so that call can return any of the three faults.
 fn check_package<'a>(
     entry: &'a Object,
     budgets: &Object,
@@ -441,19 +441,25 @@ fn budget_units() -> String {
 /// It returns each package's `mode`, `kind`, `digest` and `blocked` reasons by id, and the open reasons
 /// `gamedays` and `budgets`. Where `ctx.packages` is `None` it returns an empty package map and one
 /// `budgets` reason that reports the absent catalog. The digest is [`package_digest`] of the entry with
-/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. `check_gamedays` reads the catalog
-/// budgets of `ctx.gamedays` before the package checks for their rules and afterward for the
-/// blocking reasons and the digests.
+/// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. `check_gamedays` reads the budgets of
+/// `ctx.gamedays` before the package checks, which hold a clause's bound to a budget id, and the
+/// blocking reasons and the digests use the same budgets. A budget whose `value` is null is an
+/// open `budgets` reason and blocks each package that names it.
 ///
-/// `check_gamedays` faults if a member it reads has the wrong type, a condition the earlier checks
-/// reject, and before the package checks if `ctx.gamedays` or its budgets are no object. At each
-/// package's turn, before checking its rules, it faults if the entry's id differs from the key it
-/// stands under or is outside [`GAMEDAYS`], if the entry holds no `class`, if a package rule of the
-/// catalog from the mode through the prerequisites refuses the entry, if the entry names a profile
-/// and [`check_fis`] refuses `ctx.fis`, and if the entry's runbooks are no list of filled texts.
-/// After the package checks, it faults if a member required by [`package_digest`] is missing or of
-/// the wrong type, and for a package whose digest document nests deeper than 988 levels, an object
-/// of two or more members counting one level below its own.
+/// `check_gamedays` faults if a member of the record or of a package that it reads is absent or of
+/// a type the read cannot use, a condition the earlier checks reject. Each budget of
+/// `ctx.gamedays` must be an object that holds `value`, and the run rule must be present; both are
+/// digested as supplied, and [`check_gameday_catalog`] checks their values. Before the package
+/// checks, `check_gamedays` faults if `ctx.gamedays` or its budgets are no object. At each
+/// package's turn, before it holds the package to the record, it faults at the first of these, in
+/// this order: the entry's id differs from the key it stands under; the id is outside
+/// [`GAMEDAYS`]; the mode rule refuses the entry; the entry holds no `class`; a package rule of the
+/// catalog from the class through the bindings refuses the entry; the entry names a profile and
+/// [`check_fis`] refuses `ctx.fis`; a package rule from the injection through the prerequisites
+/// refuses the entry; the entry's runbooks are no list of filled texts. After the package checks,
+/// it faults if `ctx.gamedays` holds no run rule, if a member required by [`package_digest`] is
+/// absent or of a type it cannot read, and for a package whose digest document nests deeper than
+/// 988 levels, an object of two or more members counting one level below its own.
 pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object), Refusal> {
     let Some(packages) = &ctx.packages else {
         let absent = text!(
@@ -478,16 +484,15 @@ pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object)
         items.insert(id, *item);
         listed.push((id, *item));
     }
-    let shape_budgets = match &ctx.gamedays {
-        Some(Value::Object(catalog)) => match held(catalog, "budgets", "the game-day catalog")? {
-            Value::Object(budgets) => budgets,
-            _ => return Err(fault("the game-day catalog's budgets are no object")),
-        },
-        _ => return Err(fault("the context's game-day catalog is no object")),
+    let Some(Value::Object(catalog)) = &ctx.gamedays else {
+        return Err(fault("the context's game-day catalog is no object"));
+    };
+    let Value::Object(budgets) = held(catalog, "budgets", "the game-day catalog")? else {
+        return Err(fault("the game-day catalog's budgets are no object"));
     };
     for (name, entry) in packages.iter() {
         let entry = object_of(entry, "a package")?;
-        check_shape(entry, name, shape_budgets, &ctx.fis)?;
+        check_shape(entry, name, budgets, &ctx.fis)?;
         let mode = held(entry, "mode", "a package")?;
         let kind = kind_of(mode)?;
         let cite = text!(GAMEDAY, ":", name);
@@ -496,7 +501,7 @@ pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object)
         check_floors(entry, name, mode, &items, &grades)?;
         check_invalidators(entry, name, mode, &items, &grades)?;
     }
-    judged(record, ctx, packages)
+    judged(record, catalog, budgets, &ctx.fis, packages)
 }
 
 /// `check_shape` requires the id of `entry` to equal `name`, runs [`check_package`] and the rules of
@@ -611,6 +616,10 @@ fn check_class_rows(
     Ok(())
 }
 
+/// `check_floors` refuses a bounded clause that grades a floor item, a tabletop that grades one, and
+/// safety floor items other than those [`GAMEDAY_SAFETY`] fixes. [`check_shape`] has held each
+/// clause of `entry` to the keys `bound`, `clause` and `items`, with `items` a list of distinct
+/// texts, so the walk of a bounded clause's items reads every member.
 fn check_floors(
     entry: &Object,
     name: &Text,
@@ -733,15 +742,16 @@ fn check_invalidators(
 }
 
 /// `judged` returns each package's blocking reasons and digest, then the open reasons; its caller has
-/// passed every package through the rules of [`check_gamedays`].
-fn judged(record: &Object, ctx: &Context, packages: &Object) -> Result<(Object, Object), Refusal> {
-    let Some(Value::Object(catalog)) = &ctx.gamedays else {
-        return Err(fault("the context's game-day catalog is no object"));
-    };
+/// passed every package through the rules of [`check_gamedays`]. `catalog` is the context's game-day
+/// catalog and `budgets` its budgets.
+fn judged(
+    record: &Object,
+    catalog: &Object,
+    budgets: &Object,
+    fis: &Value,
+    packages: &Object,
+) -> Result<(Object, Object), Refusal> {
     let rule = held(catalog, "run_rule", "the game-day catalog")?;
-    let Value::Object(budgets) = held(catalog, "budgets", "the game-day catalog")? else {
-        return Err(fault("the game-day catalog's budgets are no object"));
-    };
     let mut blocked = Vec::new();
     for (_, entry) in packages.iter() {
         blocked.push(blocking(object_of(entry, "a package")?, budgets)?);
@@ -782,7 +792,7 @@ fn judged(record: &Object, ctx: &Context, packages: &Object) -> Result<(Object, 
         package.insert("kind", value(kind_of(mode)?));
         package.insert(
             "digest",
-            value(&digest_of(entry, name, rule, budgets, &ctx.fis)?),
+            value(&digest_of(entry, name, rule, budgets, fis)?),
         );
         package.insert(
             "blocked",
