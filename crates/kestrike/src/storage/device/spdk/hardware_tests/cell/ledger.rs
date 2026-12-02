@@ -174,7 +174,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `create` returns `Err` if `header.form != FORM`, serialization fails, or a file operation fails. If `dir.join(LEDGER)` exists, the hard link fails and preserves the existing contents. A staged-name removal error leaves the published header unterminated. On a directory sync error, `create` attempts to unlink `dir.join(LEDGER)`; if removal fails, the unterminated header remains. `create` can also return a line feed write error after publication. `open` refuses an unterminated header.
+    /// `create` returns `Err` if `header.form != FORM`, serialization fails, or a file operation fails. If `dir.join(LEDGER)` exists, the hard link fails and preserves the existing contents. A staged-name removal error leaves the published header unterminated. On a directory sync error, `create` attempts to unlink `dir.join(LEDGER)`; if removal fails, the unterminated header remains. `create` can also return a line feed write or sync error after publication. `open` refuses an unterminated header.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
@@ -214,12 +214,9 @@ impl Book {
             });
         }
         let len = line.len() as u64;
-        (file.write_all_at(b"\n", len)).map_err(|error| {
-            format!(
-                "the ledger's header line feed: {:?}; the ledger stands refused",
-                error.kind()
-            )
-        })?;
+        (file.write_all_at(b"\n", len))
+            .and_then(|()| file.sync_data())
+            .map_err(|error| format!("the ledger's header line feed: {:?}", error.kind()))?;
         Ok(Self::over(file, header.keys, len + 1))
     }
 
