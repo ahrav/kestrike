@@ -948,6 +948,15 @@ fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let line = super::record::identity(base, serial, "nvme1n1");
     state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
     assert_eq!(serial_held(dir, base).as_deref(), Ok(serial));
+    let other = mappings.swapped("vol0123456789abcdef1", recorded.bdf());
+    if let Some(forged) = other.restated(serial) {
+        forged.write(dir);
+        let refused = serial_held(dir, base).unwrap_err();
+        assert!(
+            refused.contains("a serial of another volume ID"),
+            "{refused}"
+        );
+    }
     std::fs::write(&path, "format=4\n").unwrap();
     assert!(serial_held(dir, base).is_err(), "an unreadable record");
 }

@@ -289,7 +289,7 @@ const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
 
 /// The replacements that turn `binding.rs` into `binding_start.rs`, in the files' order: the word of the difference, the head form's text and the start form's. `adapter` is the start commit's `bind` module seen through the file, `attach` the driver's attach, and `forward` the capped driver's single-reach forward with its case. Each head text holds whole lines and at least one.
-const REPLACEMENTS: [(&str, &str, &str); 28] = [
+const REPLACEMENTS: [(&str, &str, &str); 27] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -399,13 +399,8 @@ const REPLACEMENTS: [(&str, &str, &str); 28] = [
     ),
     (
         ADAPTER,
-        "/// valid format 4 or format 3 record with a volume serial. `recorded_serial` returns `Err` for all other records.\n",
-        "/// valid format 3 record with a volume serial. `recorded_serial` returns `Err` for all other records.\n",
-    ),
-    (
-        ADAPTER,
-        "        Ok(mappings) => (mappings.nvme.map(|nvme| nvme.serial))\n",
-        "        Ok(mappings) => (mappings.nvme.and_then(|nvme| serial_of(&nvme.volume)))\n",
+        "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
+        "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
     ),
     (
         ADAPTER,
@@ -1648,6 +1643,17 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     assert!(read().is_err(), "a record with a volume and an ENI");
     Record::sample().with_eni().without_volume().write(state);
     assert!(read().is_err(), "a record with no volume");
+    let refusal = |why: &str| Err(format!("the mappings file records {why}"));
+    if let Some(forged) = Record::sample().restated(OTHER_SERIAL) {
+        forged.write(state);
+        assert_eq!(read(), refusal("a serial of another volume ID"));
+    }
+    if let Some(local) = Record::sample().of_another_kind() {
+        local.write(state);
+        assert_eq!(read(), refusal("a device of another kind"));
+    }
+    Record::sample().restored_to("vfio-pci").write(state);
+    assert_eq!(read(), refusal("another original driver than nvme"));
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(read().is_err(), "a directory at the record's path");
