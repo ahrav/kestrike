@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, EVALUATE_HELP, EVALUATE_USAGE, HELP, Standard, USAGE, command,
+    CHECK_HELP, CHECK_USAGE, EVALUATE_HELP, EVALUATE_USAGE, HELP, USAGE, Unbuffered, command,
     refused, run, unresolved,
 };
 use crate::environ::set;
@@ -1320,7 +1320,7 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
     };
     let mut err = Vec::new();
     assert_eq!(
-        call(&["--help"], &mut Standard(read.as_fd()), &mut err),
+        call(&["--help"], &mut Unbuffered(read.as_fd()), &mut err),
         120
     );
     assert_eq!(
@@ -1329,14 +1329,17 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_exit_120() {
     );
     let mut err = Vec::new();
     assert_eq!(
-        call(&["--help"], &mut Standard(writable.as_fd()), &mut err),
+        call(&["--help"], &mut Unbuffered(writable.as_fd()), &mut err),
         0
     );
     assert!(err.is_empty());
     let mut out = Vec::new();
-    assert_eq!(call(&["frob"], &mut out, &mut Standard(read.as_fd())), 120);
     assert_eq!(
-        call(&["frob"], &mut out, &mut Standard(writable.as_fd())),
+        call(&["frob"], &mut out, &mut Unbuffered(read.as_fd())),
+        120
+    );
+    assert_eq!(
+        call(&["frob"], &mut out, &mut Unbuffered(writable.as_fd())),
         2
     );
     assert!(out.is_empty());

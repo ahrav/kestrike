@@ -63,6 +63,14 @@ COMPLETED_FUZZ = {
 FUZZ_ROWS = select.load_inventory(select.INVENTORY)["qualified"]["fuzz"]["rows"]
 
 
+# The case the workspace lane runs outside the hold, and the output of a passing run of it as `unheld.txt` holds it.
+MOUNT_CASE = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
+UNHELD_PASSED = f"test {MOUNT_CASE} ... ok\n"
+UNHELD_OUTPUT = ("     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n\nrunning 1 test\n"
+                 f"{UNHELD_PASSED}\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11501 filtered out; "
+                 "finished in 0.13s\n")
+
+
 def credit_in_process(*args, env=None):
     """Run `verify-receipts.py` with `args` in this process, with the catalog admission and the census, which other
     cases cover, left out and the step summary unset; return (code, report). `env` replaces the environment."""
@@ -288,7 +296,8 @@ class VerifyReceipts(unittest.TestCase):
     def workspace_evidence(self, name="workspace", **kwargs):
         """The workspace lane's evidence as `--cfg ordinary` judges its whole-workspace listing: every declared target
         of every crate, a required target with its witnesses and every other with one test, each with its declared
-        ignores, `kestrike` first."""
+        ignores, `kestrike` first, and `unheld.txt` with the passing run of the case the lane runs outside the
+        hold."""
         headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
@@ -300,7 +309,9 @@ class VerifyReceipts(unittest.TestCase):
                 sections.append((target, (header, runnable, declared["ignored"].get(target, []))))
         sections.sort(key=lambda section: section[0] != "kestrike")
         (header, runnable, ignored), *more = (section for _, section in sections)
-        return self.evidence(name, runnable, ignored, header=header, cfg_args=("--cfg", "ordinary"), more_targets=tuple(more), **kwargs)
+        evidence = self.evidence(name, runnable, ignored, header=header, cfg_args=("--cfg", "ordinary"), more_targets=tuple(more), **kwargs)
+        (evidence / "unheld.txt").write_text(UNHELD_OUTPUT)
+        return evidence
 
     def loom_evidence(self, module, name=None, **kwargs):
         declared = INVENTORY["loom"][module]
@@ -1595,6 +1606,61 @@ class VerifyReceipts(unittest.TestCase):
             {"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
             report["refusals"],
         )
+
+    def test_a_workspace_receipt_binds_the_run_of_the_case_that_mounts_outside_the_hold(self):
+        """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the case
+        `scripts/rust-lane.sh` names as `MOUNT_CASE`, in every run. A completed workspace receipt binds the file and
+        credit reads it again: it credits only where the file's libtest outcome lines are that case's `ok` and no
+        other, so a file without the line, with the case failed or ignored, with another case's line or with a
+        second line is `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
+        `unbound-input` and `missing-result`, so no evidence stands for a suite that ran unheld by lacking it. A
+        file changed or removed behind the receipt, and a receipt that binds no digest for it, is `unbound-input`."""
+        credit = ("credit", "--job", "workspace", "--revision", REVISION)
+        evidence = self.workspace_evidence("ran")
+        code, report = self.run_script(*credit, "--evidence", str(evidence))
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        receipt = self.receipt_of(evidence)
+        self.assertIn("unheld.txt", receipt["inputs"])
+        lacking = self.workspace_evidence("lacking")
+        (lacking / "unheld.txt").unlink()
+        code, report = self.run_script(*credit, "--evidence", str(lacking))
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        reasons = [r["reason"] for r in report["refusals"]]
+        self.assertEqual(reasons[0], "the receipt binds no digest for unheld.txt")
+        self.assertRegex(reasons[1], rf"\Aunheld\.txt cannot be read for the run of {re.escape(MOUNT_CASE)} outside the hold: ")
+        for name, text, lines in (
+                ("no outcome line", UNHELD_OUTPUT.replace(UNHELD_PASSED, ""), []),
+                ("failed", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... FAILED\n"), [f"{MOUNT_CASE} ... FAILED"]),
+                ("ignored", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... ignored\n"), [f"{MOUNT_CASE} ... ignored"]),
+                ("another case", UNHELD_OUTPUT.replace(MOUNT_CASE, "bind::another::case"), ["bind::another::case ... ok"]),
+                ("a second line", UNHELD_OUTPUT + UNHELD_PASSED, [f"{MOUNT_CASE} ... ok"] * 2),
+                ("empty", "", [])):
+            with self.subTest(file=name):
+                changed = self.workspace_evidence(f"ran-{name.replace(' ', '-')}")
+                (changed / "unheld.txt").write_text(text)
+                code, report = self.run_script(*credit, "--evidence", str(changed))
+                self.assertEqual((code, self.codes(report)), (1, ["missing-result"]), report)
+                self.assertEqual([r["reason"] for r in report["refusals"]],
+                                 [f"unheld.txt holds the outcome lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
+        judged = evidence / "judged.json"
+        judged.write_text(json.dumps(receipt))
+        behind = (*credit, "--evidence", str(evidence), "--receipt", str(judged))
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        unbound = {name: digest for name, digest in receipt["inputs"].items() if name != "unheld.txt"}
+        judged.write_text(json.dumps(dict(receipt, inputs=unbound)))
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
+        self.assertIn("the receipt binds no digest for unheld.txt", [r["reason"] for r in report["refusals"]])
+        judged.write_text(json.dumps(receipt))
+        (evidence / "unheld.txt").write_text(UNHELD_OUTPUT + "\n")
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
+        self.assertIn("unheld.txt changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
+        (evidence / "unheld.txt").unlink()
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("unheld.txt changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
 
     def test_a_miri_receipt_credits_the_detector_record_only_with_its_bound_control_outcomes(self):
         """`controls.txt`, one line per inventory control with its exit and whether its diagnostic appeared, is a

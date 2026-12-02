@@ -358,7 +358,7 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
             "        let storage = crate::storage::owner_fixture::storage(2);\n",
             "        assert!(seal(&storage).is_none());\n",
             "        for write in [BlockWrite::Sealed, BlockWrite::Atomic] {\n",
-            "            storage.set_block_write(write);\n",
+            "            storage.set_block_write(write).unwrap();\n",
             "            assert_eq!(seal(&storage).map(|(_, held)| held), Some(write));\n",
             "        }\n",
             "    }\n",
