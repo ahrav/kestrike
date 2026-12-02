@@ -242,11 +242,10 @@ names format them.
 
 A change under either directory reruns the build script, so the next call of `scripts/tool.sh`
 rebuilds the binary. A change of a file the build script hashes reruns it too and changes that judge's
-constant, and an edit of a judge's test file compiles nothing beyond the test targets. A new production
-file enters its judge's constant at the first run of the script that finds it in place: a `mod` line, a
-`#[path]` or an include written with its file gives that run, and a file created after a build that ran
-with its declaration waits for the next change the script watches, which the case names with the step
-that starts it. Cargo compares the times of the directories and their entries with its last run,
+constant, and an edit of a judge's test file compiles nothing beyond the test targets. The script runs
+when a file it hashed changes or is gone; a file that joins a judge behind a build that failed for its
+absence enters the constant at the script's next run, and until then `judge_digests` fails by that
+file's name. Cargo compares the times of the directories and their entries with its last run,
 so an entry is missed when the directory and its entries all carry older times, as when an archive
 that holds the directory is unpacked with its times: a missed tool's call exits 2 with the binary's
 refusal, and a missed case fails `every_entry_of_tests_is_a_case` in
@@ -452,13 +451,16 @@ names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` na
 `recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
 with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case
 `judge_digests::the_hashed_set_is_the_production_set` names a file that stands on the wrong side. The
-build stops with the path where `src` or a judge's directory is a link or no directory, on a link or
+build stops with the path where `src` or a judge's directory is a link or no directory, a link whose
+target is a valid judge's tree included; the two cases that read the checkout name that path too, on a
+test build made before the link. The build also stops with the path on a link or
 another entry of a judge's directory that is neither a regular file nor a directory, on an entry of either
 list that names no regular file of a judge's directory, on an
 entry of `TEST_ONLY` that the name rule leaves out or of `PRODUCTION` that it hashes, on a judge with no
 hashed file, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
 escapes, a carriage return, which splits the line a reader compares, or trailing whitespace, which Cargo
-trims from a watched path. The tool `gameday-judge` is named
+trims from a watched path, so the watch line would name another file: the message quotes the path and
+asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
