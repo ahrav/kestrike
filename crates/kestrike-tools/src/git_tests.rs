@@ -655,7 +655,10 @@ mod drain {
     fn both_pipes_closed_ahead_of_the_exit_end_in_one_wait() {
         for (script, closed) in [
             ("exec >&- 2>&-; read gate; exit 7", true),
-            ("/usr/bin/cat <&0 >/dev/null & exit 7", false),
+            (
+                "exec 3<&0; /usr/bin/cat <&3 >/dev/null 3<&- & exit 7",
+                false,
+            ),
         ] {
             let mut seen = Vec::new();
             let mut child = gated(script);
