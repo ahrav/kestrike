@@ -18,8 +18,8 @@ use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
     Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
-    imaged, limits_as_errors, memory_file, parsed, piped, relayed, sha256_of, sha256_through,
-    sha256_within, taped, tool, turn, watched,
+    imaged, limits_as_errors, memory_file, parsed, piped, read_apart, readable, relayed, sha256_of,
+    sha256_through, sha256_within, taped, tool, turn, watched,
 };
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
@@ -62,7 +62,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(!scratch.path().join("cell-out").exists());
 }
 
-/// The faulting write leaves a zero-length pipe slot that `poll` reports as readable. The non-blocking read lets `drained` return `Output::Quiet` so capture can check its deadline. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
+/// When a faulting write leaves a zero-length pipe slot, `poll` reports the pipe as readable. With `out` open, `drained` must consume the slot and return `Output::Quiet`. The change in readiness distinguishes consumption from an early return. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
 #[test]
 fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read() {
     let (mut pipe, out) = piped().unwrap();
@@ -70,6 +70,13 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     let faulted = unsafe { libc::write(out.as_raw_fd(), std::ptr::null(), 4096) };
     let fault = io::Error::last_os_error().raw_os_error();
     assert_eq!((faulted, fault), (-1, Some(libc::EFAULT)));
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    assert_eq!(
+        readable(&pipe).ok(),
+        Some(true),
+        "kernel {} leaves no empty slot behind a write that faults: the case cannot run on it",
+        kernel.trim()
+    );
     let scratch = Scratch::new();
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
     let mut left = 9;
@@ -80,27 +87,156 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
         open
     });
     let first = drained(&mut pipe, &mut stage, &mut left).ok();
+    let behind = readable(&pipe).ok();
     let _ = returned.send(());
-    assert_eq!(first, Some(Output::Quiet));
+    assert_eq!((first, behind), (Some(Output::Quiet), Some(false)));
     let open = closer.join().unwrap();
     assert!(open, "the read returned behind the writer's close");
-    let last = drained(&mut pipe, &mut stage, &mut left).ok();
-    assert_eq!((last, left), (Some(Output::Ended), 9));
+    let mut turns = (0..12_000).map(|_| drained(&mut pipe, &mut stage, &mut left).ok());
+    let last = turns.find(|turn| *turn != Some(Output::Quiet));
+    assert_eq!((last, left), (Some(Some(Output::Ended)), 9));
 }
 
-extern "C" fn noted(_signal: libc::c_int) {}
+#[test]
+fn the_capture_s_pipe_has_a_non_blocking_reader_and_a_blocking_writer() {
+    let (pipe, out) = piped().unwrap();
+    let flags = |fd: i32| status_flags(&fd.to_string()) & (libc::O_ACCMODE | libc::O_NONBLOCK);
+    assert_eq!(flags(pipe.as_raw_fd()), libc::O_RDONLY | libc::O_NONBLOCK);
+    assert_eq!(flags(out.as_raw_fd()), libc::O_WRONLY);
+}
+
+fn status_flags(fd: &str) -> libc::c_int {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
+    let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+    libc::c_int::from_str_radix(flags.unwrap().trim(), 8).unwrap()
+}
+
+/// The stand-in waits for `go` so its standard output still identifies the pipe when `clock` samples the capture's descriptors.
+#[test]
+fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
+    let body = format!(
+        "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out",
+        own.display(),
+        go.display()
+    );
+    stand_in(&inputs, &body);
+    let (mut turns, mut held) = (0, None);
+    let mut clock = || {
+        turns += 1;
+        let pid = std::fs::read_to_string(&own).unwrap_or_default();
+        if held.is_none() && pid.ends_with('\n') {
+            let output = std::fs::read_link(format!("/proc/{}/fd/1", pid.trim())).unwrap();
+            let flags = |entry: std::fs::DirEntry| {
+                let on_it = std::fs::read_link(entry.path()).ok()? == output;
+                on_it.then(|| status_flags(entry.file_name().to_str().unwrap()))
+            };
+            let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+            held = Some(
+                fds.filter_map(|entry| flags(entry.ok()?))
+                    .collect::<Vec<_>>(),
+            );
+            std::fs::write(&go, "").unwrap();
+        }
+        Some(turns)
+    };
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &sh()),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, 120_000),
+    );
+    assert_eq!(ended, Ok((0, "out\n".to_owned())));
+    let reader = libc::O_RDONLY | libc::O_NONBLOCK;
+    let held: Vec<_> = (held.unwrap().iter())
+        .map(|flags| flags & (libc::O_ACCMODE | libc::O_NONBLOCK))
+        .collect();
+    assert_eq!(held, [reader]);
+}
+
+const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
+const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
+const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
+
+/// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails, and the owner's cleanup signals the child's number, which another process can hold by then.
+fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+    assert_eq!(children_awaited(), Ok(()));
+    assert!(!ignored(libc::SIGCHLD));
+    crate::exact_child::run(id, Duration::from_secs(60), body);
+}
+
+/// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
+fn launcher_s_signals() -> io::Result<()> {
+    for signal in [libc::SIGCHLD, libc::SIGXFSZ] {
+        // SAFETY: `SIG_IGN` installs no handler; the call changes the disposition of `signal` alone, in the forked child.
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    masked(libc::SIG_BLOCK, libc::SIGUSR1)?;
+    masked(libc::SIG_BLOCK, libc::SIGXFSZ)
+}
+
+/// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
+#[test]
+fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
+    use std::os::unix::process::CommandExt;
+    assert_eq!(children_awaited(), Ok(()));
+    for id in [SIGNALLED, AWAITED, LIMITED] {
+        let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
+        launched
+            .args(["--exact", id, "--test-threads=1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
+        unsafe { launched.pre_exec(launcher_s_signals) };
+        let quiet = super::binding::spawn_quiet();
+        let child = launched.spawn();
+        drop(quiet);
+        let run = child.and_then(|child| child.wait_with_output()).unwrap();
+        let printed = String::from_utf8_lossy(&run.stdout);
+        let passed =
+            run.status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(passed, "{id}: {:?}\n{printed}\n{said}", run.status);
+    }
+}
+
+static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+extern "C" fn noted(_signal: libc::c_int) {
+    NOTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Changes the calling thread's mask for `signal` by `how`, which is `SIG_BLOCK` or `SIG_UNBLOCK`.
+fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
+    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` initializes the set that `set` points to, `sigaddset` and `pthread_sigmask` read that initialized set, and the null pointer asks for no old mask. The three calls are async-signal-safe and touch no other memory. The standard library has no call that changes a thread's signal mask.
+    let changed = unsafe {
+        libc::sigemptyset(set.as_mut_ptr());
+        libc::sigaddset(set.as_mut_ptr(), signal);
+        libc::pthread_sigmask(how, set.as_ptr(), std::ptr::null_mut())
+    };
+    match changed {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code)),
+    }
+}
 
 // The case runs in a fresh child of the test executable that runs only this case, since a signal's handler is the process's.
 #[test]
 fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit",
-        Duration::from_secs(60),
+    in_a_child_this_process_reaps(
+        SIGNALLED,
         a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit,
     );
 }
 
-/// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline.
+/// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline. The case unblocks `SIGUSR1` on the capturing thread itself, and the handler's count shows that signals reached that thread inside the capture.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -112,10 +248,12 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
         &inputs,
         &format!("echo $$ > {}; exec sleep 30", pid.display()),
     );
-    // SAFETY: `noted` returns at once and touches no state, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
+    // SAFETY: `noted` adds one to an atomic counter and returns, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
     let installed =
         unsafe { libc::signal(libc::SIGUSR1, noted as *const () as libc::sighandler_t) };
     assert_ne!(installed, libc::SIG_ERR);
+    masked(libc::SIG_UNBLOCK, libc::SIGUSR1).unwrap();
+    assert!(!listed("SigBlk:", libc::SIGUSR1));
     // SAFETY: `pthread_self` reads the calling thread's own handle.
     let capturing = unsafe { libc::pthread_self() };
     let (sent, done) = (
@@ -124,14 +262,17 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     );
     let (counted, stopped) = (sent.clone(), done.clone());
     let sender = std::thread::spawn(move || {
+        let mut refused = 0u64;
         while !stopped.load(Ordering::SeqCst) {
             if pid.exists() {
                 // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
-                unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                refused += u64::from(code != 0);
                 counted.fetch_add(1, Ordering::SeqCst);
             }
             std::thread::sleep(Duration::from_micros(200));
         }
+        refused
     });
     let mut first = None;
     let mut clock = || {
@@ -147,39 +288,44 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
         ("cell-out", 4096),
         (&mut clock, 300_000),
     );
-    let during = sent.load(Ordering::SeqCst);
+    let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
     done.store(true, Ordering::SeqCst);
-    sender.join().unwrap();
+    let refused = sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert!(during > 0, "the capture ended ahead of the first signal");
+    assert!(
+        taken > 0,
+        "no signal of {during} reached the capturing thread"
+    );
+    assert_eq!(refused, 0);
 }
 
-const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
-
-// The case runs in a child of the test executable that a shell starts with `SIGCHLD` ignored, since a disposition is the process's and an ignored one passes through the shell's `exec`.
+// The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.
 #[test]
 fn a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits() {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
-    if is_child(AWAITED) {
-        report(&entered(AWAITED));
-        return a_child_keeps_its_number_until_the_wait_behind_the_default_disposition();
-    }
-    let ignoring = ["-c", "trap '' CHLD; exec \"$@\"", "sh"];
-    let child = ExactChild::spawn_under("/bin/sh", &ignoring, AWAITED, &[]).unwrap();
-    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
-    assert!(credited(AWAITED, &outcome), "{outcome:?}");
+    in_a_child_this_process_reaps(
+        AWAITED,
+        a_child_keeps_its_number_until_the_wait_behind_the_default_disposition,
+    );
 }
 
-/// Whether `/proc/self/status` lists `signal` as ignored by this process.
-fn ignored(signal: libc::c_int) -> bool {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+/// Whether the calling thread's `/proc` status lists `signal` in the mask of `field`: `SigIgn:` for the process's ignored signals, `SigBlk:` for the thread's blocked ones.
+fn listed(field: &str, signal: libc::c_int) -> bool {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let mask = status.lines().find_map(|line| line.strip_prefix(field));
     let mask = u64::from_str_radix(mask.unwrap().trim(), 16).unwrap();
     mask & (1 << (signal - 1)) != 0
 }
 
-/// The process starts with `SIGCHLD` ignored: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
+fn ignored(signal: libc::c_int) -> bool {
+    listed("SigIgn:", signal)
+}
+
+/// The case sets `SIGCHLD` to ignored itself, which leaves the process as one started with that disposition: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
 fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
+    // SAFETY: `SIG_IGN` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGCHLD` alone, in the one-case child.
+    let set = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    assert_ne!(set, libc::SIG_ERR);
     assert!(ignored(libc::SIGCHLD));
     let state = |id: u32| {
         let stat = std::fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
@@ -302,11 +448,11 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
         (Output::Ended, "ended at or past the limit"),
         (
             Output::Quiet,
-            "exited with its output open at or past the limit",
+            "exited with the end of its output unread at or past the limit",
         ),
         (
             Output::Staged,
-            "exited with its output open at or past the limit",
+            "exited with the end of its output unread at or past the limit",
         ),
     ] {
         assert_eq!(turn(named, Ok(output), ended(0), false), refused(late));
@@ -317,9 +463,12 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
     }
 }
 
+/// `Scripted` answers each `try_wait` from `waits` and records every call. `refused` is the error number of its kill and `lost` that of its blocking wait; `None` lets the call succeed.
 struct Scripted {
     waits: std::collections::VecDeque<io::Result<Option<ExitStatus>>>,
     calls: Vec<&'static str>,
+    refused: Option<i32>,
+    lost: Option<i32>,
 }
 
 impl Scripted {
@@ -327,6 +476,8 @@ impl Scripted {
         Self {
             waits: waits.into_iter().collect(),
             calls: Vec::new(),
+            refused: None,
+            lost: None,
         }
     }
 }
@@ -337,14 +488,21 @@ impl Watched for Scripted {
         self.waits.pop_front().expect("a reading for each turn")
     }
 
+    fn pause(&mut self) {
+        self.calls.push("pause");
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         self.calls.push("kill");
-        Ok(())
+        self.refused
+            .map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
     }
 
     fn wait(&mut self) -> io::Result<ExitStatus> {
         self.calls.push("wait");
-        Ok(ExitStatus::from_raw(libc::SIGKILL))
+        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        self.lost
+            .map_or(Ok(killed), |code| Err(io::Error::from_raw_os_error(code)))
     }
 }
 
@@ -388,10 +546,190 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     let mut child = Scripted::new([running(), Ok(Some(ExitStatus::from_raw(3 << 8)))]);
     let ended = watched(named, &mut child, || Ok(Output::Ended), || true);
     assert_eq!(ended, Ok(3));
-    assert_eq!(child.calls, ["try_wait"; 2]);
+    assert_eq!(child.calls, ["try_wait", "pause", "try_wait"]);
 }
 
-/// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a pipe that such a process holds open to the limit is named and yields no output.
+/// A kill that is refused leaves the child running for all the capture knows, so the capture makes no wait that can sleep behind it: it reads the child once more and returns the capture's own error with the refusal and that reading. A wait that fails behind an accepted kill is named as well. A child whose last reading was its exit receives no kill.
+#[test]
+fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_can_sleep() {
+    let lost = || io::Error::from_raw_os_error(libc::ECHILD);
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(0))) };
+    let named = ("cell-out", 9);
+    let unreached = "no kill reached it (PermissionDenied)";
+    let unwaited = format!("its wait: {:?}", lost().kind());
+    let readings = [
+        (running(), "it still runs"),
+        (exited(), "it has exited since"),
+        (Err(lost()), unwaited.as_str()),
+    ];
+    for (reading, left) in readings {
+        let mut child = Scripted::new([running(), reading]);
+        child.refused = Some(libc::EPERM);
+        let ended = watched(named, &mut child, || Ok(Output::Quiet), || false);
+        let late = format!("cell-out: unfinished at the limit; {unreached}: {left}");
+        assert_eq!(ended, Err(late));
+        assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{left}");
+    }
+    type Read = fn() -> io::Result<Output>;
+    let ends: [(Read, &str); 2] = [
+        (|| Ok(Output::Over), "printed more than 9 bytes"),
+        (
+            || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            "its output: PermissionDenied",
+        ),
+    ];
+    for (output, text) in ends {
+        let mut child = Scripted::new([running(), running()]);
+        child.refused = Some(libc::EPERM);
+        let ended = watched(named, &mut child, output, || true);
+        let named = format!("cell-out: {text}; {unreached}: it still runs");
+        assert_eq!(ended, Err(named));
+        assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{text}");
+    }
+
+    let mut child = Scripted::new([running()]);
+    child.lost = Some(libc::ECHILD);
+    let ended = watched(named, &mut child, || Ok(Output::Quiet), || false);
+    let behind = format!("its wait behind the kill: {:?}", lost().kind());
+    let late = format!("cell-out: unfinished at the limit; {behind}");
+    assert_eq!(ended, Err(late));
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+
+    let mut child = Scripted::new([exited()]);
+    child.refused = Some(libc::EPERM);
+    let ended = watched(named, &mut child, || Ok(Output::Over), || true);
+    assert_eq!(ended, Err("cell-out: printed more than 9 bytes".to_owned()));
+    assert_eq!(child.calls, ["try_wait"]);
+}
+
+/// A turn that stages the last bytes of a pipe whose writers have all closed has read neither the pipe's end nor an open writer. Behind the child's exit at the limit, its text says that the end stayed unread and says nothing of a writer.
+#[test]
+fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {
+    let (mut pipe, mut out) = piped().unwrap();
+    out.write_all(b"last").unwrap();
+    drop(out);
+    let scratch = Scratch::new();
+    let mut stage = File::create(scratch.path().join("stage")).unwrap();
+    let mut left = 9;
+    let mut child = Scripted::new([Ok(Some(ExitStatus::from_raw(0)))]);
+    let output = || drained(&mut pipe, &mut stage, &mut left);
+    let ended = watched(("cell-out", 9), &mut child, output, || false);
+    let unread = "cell-out: exited with the end of its output unread at or past the limit";
+    assert_eq!(ended, Err(unread.to_owned()));
+    assert_eq!((child.calls, left), (vec!["try_wait"], 5));
+}
+
+/// The test releases the read after `read_apart` returns. A `true` report distinguishes release from the 60-second timeout and establishes that the asserted limit error, kill, and wait preceded read completion. The second receive detects the drop of `woke`, which the read owns.
+#[test]
+fn a_read_that_sleeps_holds_neither_the_clock_nor_the_kill_of_its_capture() {
+    use std::sync::mpsc::channel;
+    let (release, held) = channel::<()>();
+    let (woke, read_end) = channel();
+    let mut asleep = true;
+    let read = move || {
+        if std::mem::take(&mut asleep) {
+            let released = held.recv_timeout(Duration::from_secs(60)).is_ok();
+            let _ = woke.send(released);
+        }
+        Ok(Output::Quiet)
+    };
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let mut child = Scripted::new([running(), running(), running()]);
+    let mut readings = 0;
+    let timely = || {
+        readings += 1;
+        readings < 3
+    };
+    let ended = read_apart(("cell-out", 9), &mut child, read, timely);
+    let _ = release.send(());
+    let released = read_end.recv();
+    assert_eq!(released, Ok(true), "the capture waited for its read");
+    assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
+    assert_eq!(
+        child.calls,
+        ["try_wait", "try_wait", "try_wait", "kill", "wait"]
+    );
+    assert!(read_end.recv().is_err());
+}
+
+/// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.
+struct Traced<'t>(Scripted, &'t std::cell::RefCell<Vec<&'static str>>);
+
+impl Watched for Traced<'_> {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.1.borrow_mut().push("try_wait");
+        self.0.try_wait()
+    }
+
+    fn pause(&mut self) {
+        self.1.borrow_mut().push("pause");
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.1.borrow_mut().push("kill");
+        self.0.kill()
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.1.borrow_mut().push("wait");
+        self.0.wait()
+    }
+}
+
+/// A turn reads the child, the output and the clock in that order with no pause among them, so a child read as exited at its pipe's end is held against a clock reading taken at once. The capture's one pause stands behind the clock reading of a turn that read the pipe's end and the child as running, ahead of the next reading of the child.
+#[test]
+fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_of_it() {
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
+    let trace = std::cell::RefCell::new(Vec::new());
+    let run = |waits: Vec<io::Result<Option<ExitStatus>>>, outputs: Vec<Output>, limit: u32| {
+        let mut child = Traced(Scripted::new(waits), &trace);
+        let mut outputs = outputs.into_iter();
+        let output = || {
+            trace.borrow_mut().push("output");
+            Ok(outputs.next().expect("an output for each turn"))
+        };
+        let mut readings = 0;
+        let timely = || {
+            trace.borrow_mut().push("clock");
+            readings += 1;
+            readings < limit
+        };
+        let ended = watched(("cell-out", 9), &mut child, output, timely);
+        (ended, trace.take())
+    };
+    let turn = ["try_wait", "output", "clock"];
+    assert_eq!(
+        run(vec![exited()], vec![Output::Ended], 2),
+        (Ok(3), turn.to_vec())
+    );
+    let paused = [&turn[..], &["pause"], &turn[..]].concat();
+    let at_the_end = vec![Output::Ended, Output::Ended];
+    assert_eq!(
+        run(vec![Ok(None), exited()], at_the_end.clone(), 3),
+        (Ok(3), paused.clone())
+    );
+    let late = Err("cell-out: ended at or past the limit".to_owned());
+    assert_eq!(run(vec![Ok(None), exited()], at_the_end, 2), (late, paused));
+    let unpaused = [&turn[..], &turn[..], &turn[..]].concat();
+    let moving = vec![Output::Quiet, Output::Staged, Output::Ended];
+    assert_eq!(
+        run(vec![Ok(None), exited(), exited()], moving, 4),
+        (Ok(3), unpaused)
+    );
+
+    let (mut pipe, out) = piped().unwrap();
+    drop(out);
+    let scratch = Scratch::new();
+    let mut stage = File::create(scratch.path().join("stage")).unwrap();
+    let mut child = Traced(Scripted::new((0..12_000).map(|_| exited())), &trace);
+    let output = || drained(&mut pipe, &mut stage, &mut 9);
+    let ended = watched(("cell-out", 9), &mut child, output, || true);
+    assert_eq!(ended, Ok(3));
+    assert!(trace.take().iter().all(|call| *call == "try_wait"));
+}
+
+/// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a capture that reaches the limit behind the child's exit with the pipe's end unread is named and yields no output.
 #[test]
 fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends_it() {
     let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
@@ -419,12 +757,9 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
         readings < 3
     };
     let ended = watched(named, &mut child, || Ok(Output::Quiet), timely);
-    let open = "cell-out: exited with its output open at or past the limit".to_owned();
+    let open = "cell-out: exited with the end of its output unread at or past the limit".to_owned();
     assert_eq!(ended, Err(open.clone()));
-    assert_eq!(
-        child.calls,
-        ["try_wait", "try_wait", "try_wait", "kill", "wait"]
-    );
+    assert_eq!(child.calls, ["try_wait"; 3]);
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
@@ -616,16 +951,21 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
 // The case runs in a fresh child of the test executable that runs only this case, since the file size limit and the disposition of `SIGXFSZ` are the process's.
 #[test]
 fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal",
-        Duration::from_secs(60),
+    in_a_child_this_process_reaps(
+        LIMITED,
         the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit,
     );
 }
 
-/// Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
+/// The case starts from `SIGXFSZ` at its default and unblocked, which it sets itself, so a write past the limit would end the process. Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
 fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
+    // SAFETY: `SIG_DFL` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGXFSZ` alone, in the one-case child.
+    let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+    assert_ne!(set, libc::SIG_ERR);
+    masked(libc::SIG_UNBLOCK, libc::SIGXFSZ).unwrap();
+    assert!(!ignored(libc::SIGXFSZ) && !listed("SigBlk:", libc::SIGXFSZ));
     assert_eq!(limits_as_errors(), Ok(()));
+    assert!(ignored(libc::SIGXFSZ));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let held = sh();
