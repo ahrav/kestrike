@@ -24,6 +24,15 @@ driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the for
 single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
 list, since the `Disk` trait of the start commit ends at the reservation methods.
 
+The binding file also holds the functions `seal` and `area`, which `cell/owner.rs` calls for a clean stop's
+checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is the CRC kernel with the
+block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
+each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
+profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
+A baseline on the start form and a run on the head form differ by the verdict's read at those two places and
+by nothing inside a timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's
+first clock reading.
+
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each

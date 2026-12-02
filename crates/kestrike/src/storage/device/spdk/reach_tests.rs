@@ -233,7 +233,7 @@ fn nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the
 #[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
     for (row, kind) in LOCAL {
-        let bdf = format!("0000:5d:19.{row}");
+        let bdf = format!("0000:5d:18.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());

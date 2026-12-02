@@ -78,6 +78,8 @@ pub enum Job {
     },
     /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
     /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
+    /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
@@ -167,8 +169,10 @@ pub enum Done {
     /// The set and [`checkpoint::open_suffix`]'s result: the last committed read, or the supplied read when the call
     /// wrote nothing, and whether this call opened the suffix log. `false` follows a record that names no checkpoint,
     /// an unsettled floor, a busy or poisoned capture mutex, closed storage, invalid bounds, or a log already open or
-    /// used. An Open over the returned read and set with no `ends` reuses a committed reservation with no store
-    /// request. An error can follow writes that committed.
+    /// used. Where the returned read holds a suffix of the tenure's session, an Open over that read and set with no
+    /// `ends` reuses it with no store request; where the read holds none, that Open sends the reservation's write.
+    /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
+    /// block-write verdict.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,

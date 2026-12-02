@@ -22,7 +22,7 @@ use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
-    BufferArena, Crc32c, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
+    BufferArena, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
     QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
     WarmSource,
 };
@@ -701,6 +701,7 @@ fn sourced(
         return Err("Session");
     }
     let record = ShardRecord {
+        shard: authority.session().shard(),
         generation: authority.session().generation(),
         checkpoint: Some(file.captured.named),
         cut: 0,
@@ -888,7 +889,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         entries.extend(storage.capture_next(counter).map_err(capture)?);
     }
     entries.extend(storage.capture_saved(counter).map_err(capture)?);
-    let shard = crate::storage::store_tests::shard();
+    let shard = volume.tenure().shard();
     state::retire(dir, state::OWNER).map_err(failed)?;
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {
@@ -896,9 +897,9 @@ fn checkpoint<'a, R: CellRig<'a>>(
         session,
         capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
-    let block_write = (storage.block_write()).ok_or_else(|| Cut::new("checkpoint block-write"))?;
+    let seal = super::binding::seal(storage).ok_or_else(|| Cut::new("checkpoint block-write"))?;
     let mut stage = StagedCheckpoint::new(
-        (Crc32c::detect(), block_write),
+        seal,
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -988,13 +989,13 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     }
     let profile = match disk.attach_facts() {
         Some(facts) => PersistenceProfile::derive(facts)
-            .map(|profile| (profile, facts.block_write))
+            .map(|profile| (profile, facts))
             .map_err(|refusal| format!("profile {refusal:?}")),
         None => Err("profile NoAttachFacts".to_owned()),
     };
-    let area = profile.and_then(|(profile, block_write)| {
+    let area = profile.and_then(|(profile, facts)| {
         let units = end / IO_UNIT as u64;
-        let area = crate::storage::recovery::Area::new(profile, units, block_write);
+        let area = super::binding::area(profile, units, facts);
         area.map_err(|refusal| format!("area {refusal:?}"))
     });
     if let Err(refusal) = area {

@@ -146,6 +146,8 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -153,8 +155,6 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
-#[cfg(test)]
-pub(crate) use acceptance::assume_supplies;
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };

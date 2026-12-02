@@ -360,6 +360,9 @@ const _: () = {
     let _ = <Assumed as AmbiguousIfSend<_>>::item;
 };
 
+/// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
+/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
+/// unit below [`UNIT_BYTES`] bytes.
 pub(crate) fn mechanism(kind: DeviceKind, pci: (u16, u16), supply: Supply) -> Option<Mechanism> {
     mechanisms(kind, pci)[supply.index()]
 }

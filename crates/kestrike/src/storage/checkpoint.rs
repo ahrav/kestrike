@@ -578,17 +578,26 @@ impl StagedCheckpoint {
         slot: u32,
         units: Vec<Box<[u8; UNIT_LEN]>>,
     ) -> Self {
+        let sealed = super::recovery::checkpoint::sectored_key(checkpoint.shard);
+        let atomic = key(checkpoint.shard);
+        let named = |unit: &[u8; UNIT_LEN]| match &unit[16..24] {
+            prefix if prefix == &sealed[..8] => Some(BlockWrite::Sealed),
+            prefix if prefix == &atomic[..8] => Some(BlockWrite::Atomic),
+            _ => None,
+        };
+        let first = units.first().and_then(|unit| named(unit));
+        for (at, unit) in units.iter().enumerate() {
+            assert_eq!(
+                named(unit),
+                first,
+                "unit {at} and unit 0 carry different key prefixes"
+            );
+        }
         possible.reserved = Some((slot, checkpoint));
-        let sectored = units
-            .first()
-            .is_some_and(|unit| unit[16..24] == *b"IMGCKCS1");
         Self {
             checkpoint,
             slot,
-            write: match sectored {
-                true => BlockWrite::Sealed,
-                false => BlockWrite::Atomic,
-            },
+            write: first.unwrap_or(BlockWrite::Atomic),
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -939,6 +948,8 @@ pub struct SuffixBounds {
 /// read and whether this call opened the log, false for a log already open or used: it stays closed while the record names no checkpoint, since restart and takeover
 /// refuse a suffix beside none, and while the floor is unsettled, the capture mutex is busy or `bounds.limits` are
 /// invalid, and a later call opens it over the same reservation.
+/// The log also stays closed, and the call returns the read with `false`, while `storage` returns `None` for its
+/// block-write verdict.
 ///
 /// # Errors
 ///

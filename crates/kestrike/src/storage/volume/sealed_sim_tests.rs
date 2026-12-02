@@ -10,7 +10,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Probed, Root, Slot, TileRefusal,
     Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
@@ -24,7 +24,7 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
     place, read_starts, run, submitted, tick,
 };
-use super::metadata::{JOURNAL, Target};
+use super::metadata::{JOURNAL, Target, scan_step};
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
 use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
@@ -106,11 +106,17 @@ struct Seen {
 }
 
 impl Seen {
-    fn count(&mut self, bytes: &[u8], old: &[u8], new: &[u8], whole: bool) -> Result<(), String> {
+    fn count(
+        &mut self,
+        bytes: &[u8],
+        (old, old_decodes): (&[u8], bool),
+        new: &[u8],
+        whole: bool,
+    ) -> Result<(), String> {
         match (whole, bytes == new, bytes == old) {
             (true, true, _) => self.new += 1,
-            (true, false, true) => self.old += 1,
-            (false, false, _) => self.row += 1,
+            (whole, false, true) if whole == old_decodes => self.old += 1,
+            (false, false, false) => self.row += 1,
             other => return Err(format!("a decode that matches no image: {other:?}")),
         }
         Ok(())
@@ -169,7 +175,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
         Probe::Decoded(Err(Undecodable::Invalid)) => false,
         other => return Err(format!("the slot reads {other:?}")),
     };
-    seen.count(&bytes, &old, &new, whole)?;
+    seen.count(&bytes, (&old, true), &new, whole)?;
     let other = generations(&store)[slot.other().block() as usize];
     let kept = if second { expected } else { 5 };
     if other != Some(kept) {
@@ -259,7 +265,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     ];
     seen.count(
         &bytes,
-        &images[0].1[unit][..],
+        (&images[0].1[unit][..], true),
         &new,
         admitted.contains(&true),
     )?;
@@ -304,6 +310,9 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();
     let old = block_at(&store, start);
+    if old.iter().any(|&byte| byte != 0) {
+        return Err("the delta block's unit holds bytes ahead of its first write".into());
+    }
     dev.control.hold(token);
     let new = land(&dev.control, token, seed);
     for _ in 0..4 {
@@ -330,7 +339,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         Err(BlockHole::Header(_) | BlockHole::Chunk) => false,
         Err(other) => return Err(format!("the block reads {other:?}")),
     };
-    seen.count(&bytes, &old, &new, whole)?;
+    seen.count(&bytes, (&old, false), &new, whole)?;
     let roots = Layout {
         unit: 4096,
         metadata_units: PREFIX,
@@ -373,7 +382,12 @@ fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_re
     for (seen, kind) in [(&roots, "root"), (&units, "unit"), (&blocks, "block")] {
         assert!(seen.row > 0, "{kind}: some landing is torn: {seen:?}");
         assert!(seen.new > 0, "{kind}: some landing is whole: {seen:?}");
+        assert!(
+            seen.old > 0,
+            "{kind}: some landing leaves the old image: {seen:?}"
+        );
     }
+    println!("landings: roots {roots:?}, units {units:?}, blocks {blocks:?}");
 }
 
 #[test]
@@ -1434,4 +1448,95 @@ fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach
             "unit {unit}: the zeroed root area"
         );
     }
+}
+
+#[test]
+fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_the_bootstrap() {
+    let foreign_at_b = MetadataOutcome::ForeignFormat {
+        slot: Slot::B,
+        version: 0x8003,
+    };
+    let unsupported_at_b = MetadataOutcome::Unsupported {
+        slot: Slot::B,
+        version: 0x8003,
+    };
+    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+    let older = Undecodable::Foreign { version: 0x8003 };
+    let other_role = Undecodable::Unsupported { version: 0x8003 };
+    let probe = |valid: bool| {
+        if valid {
+            valid_probe()
+        } else {
+            invalid_probe()
+        }
+    };
+    for (name, a, b) in [
+        ("two valid roots", true, true),
+        ("a torn slot A", false, true),
+        ("two invalid slots", false, false),
+    ] {
+        let own = a || b;
+        let step = |candidate: Probed| scan_step(&(probe(a), probe(b)), candidate);
+        assert_eq!(step(invalid_probe()), None, "{name}: an invalid candidate");
+        assert_eq!(step(None), Some(unreadable), "{name}: an unread candidate");
+        assert_eq!(
+            step(valid_probe()),
+            Some(MetadataOutcome::FormatMismatch),
+            "{name}: a root that decodes at a candidate"
+        );
+        assert_eq!(
+            step(Some(Err(Undecodable::ForeignLayout))),
+            Some(MetadataOutcome::FormatMismatch),
+            "{name}: a whole root of this version"
+        );
+        assert_eq!(
+            step(Some(Err(older))),
+            Some(if own { unsupported_at_b } else { foreign_at_b }),
+            "{name}: a whole root of another version"
+        );
+        assert_eq!(
+            step(Some(Err(other_role))),
+            Some(unsupported_at_b),
+            "{name}: a whole block of another version and another role"
+        );
+    }
+}
+
+fn valid_probe() -> Probed {
+    Some(Ok((
+        FORMAT,
+        Root::reset(
+            3,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        ),
+    )))
+}
+
+fn invalid_probe() -> Probed {
+    Some(Err(Undecodable::Invalid))
+}
+
+#[test]
+fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan_foreign_at_slot_b()
+{
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let store = planted(12_288, &wide_root(12_288, true, Slot::B));
+    let before = store.borrow().clone();
+    let (outcome, requested, writes, reads) = cold_then_format(&store);
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: Slot::B,
+        version: 0x8003,
+    };
+    assert_eq!(
+        (outcome, requested, writes),
+        (foreign, Err(foreign), 0),
+        "the attach and a format request refuse with no write"
+    );
+    assert_eq!(
+        reads,
+        [0, 4096, 8192, 12_288, 16_384, 20_480],
+        "the two slots, the candidate at byte 8192, then the three pieces of the root at byte 12,288"
+    );
+    assert!(*store.borrow() == before, "the media is unchanged");
 }
