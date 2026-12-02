@@ -2620,10 +2620,13 @@ clone, and git merge-base still answered for that name`. The tool makes the
 two reads one after the other and judges by the listing it made first.
 In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
-`python3 scripts/verify-receipts.py admit --base "$(git show-ref --verify --hash refs/remotes/origin/main)"`
-yourself. `git show-ref --verify` reads the ref of that exact name alone;
-where none stands it prints nothing, and `admit` ends with a crash that names
-the empty base.
+`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+The script reads its `--base` argument as Git reads any revision, a tag or a
+local branch of that name first, so in a clone that holds a branch or a tag
+named `origin/main`, pass the id that
+`git show-ref --verify --hash refs/remotes/origin/main` prints: that command
+reads the ref of the exact name alone, and where none stands it prints
+nothing and `admit` ends with a crash that names the empty base.
 
 Before the guard, each ref line with a comparison base runs the weakened-test
 scan of `scan-weakened-tests` over FROM..TIP inside the tool, FROM the line's
