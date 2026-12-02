@@ -44,7 +44,25 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 
 /// An admission that passes.
 pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
-    Box::new(|reach| Ok(mapped_at(reach)))
+    Box::new(|reach| Ok(admission_of(mapped_at(reach))))
+}
+
+fn spdk_config() -> crate::storage::SpdkConfig {
+    crate::storage::SpdkConfig {
+        queue_depth: 8,
+        timeout_io_us: 1_000_000,
+        timeout_admin_us: 1_000_000,
+    }
+}
+
+fn admission_of(
+    entry: crate::bind::NvmeBinding,
+) -> crate::storage::device::connect::FreshAdmission {
+    let authority = crate::bind::AttachAuthority {
+        record: fresh_tests::local_record(),
+        mapped: entry,
+    };
+    crate::storage::device::connect::FreshAdmission::of(authority, spdk_config())
 }
 
 fn single_fencer<'a, D, C>(
@@ -1040,7 +1058,7 @@ fn a_fresh_record_of_attached_reach_over_an_instance_mapping_refuses_its_admissi
                 },
                 Box::new(move |reach| {
                     asked.set(true);
-                    admission.clone().map(|()| mapped_at(reach))
+                    admission.clone().map(|()| admission_of(mapped_at(reach)))
                 }),
             ),
             &arena,
@@ -1101,12 +1119,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
                     Ok((disk, own))
                 }),
                 Box::new(|reach| {
-                    let config = crate::storage::SpdkConfig {
-                        queue_depth: 8,
-                        timeout_io_us: 1_000_000,
-                        timeout_admin_us: 1_000_000,
-                    };
-                    admit_fresh(setup.host(), &setup.lock, &Placement, &config, reach)
+                    admit_fresh(setup.host(), &setup.lock, &Placement, spdk_config(), reach)
                 }),
             ),
             &arena,
@@ -1325,7 +1338,7 @@ fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
         };
         let admit: super::fencer::Admit<'_> = Box::new(move |_| {
             admits.set(admits.get() + 1);
-            Ok(mapped(kind))
+            Ok(admission_of(mapped(kind)))
         });
         let built = Fencer::single_reach(&gate, &entry, (connect, admit), &arena);
         assert_eq!(
@@ -1624,7 +1637,7 @@ fn an_admission_that_returns_another_entry_than_the_fencer_was_built_from_refuse
                     called.set(true);
                     Ok((disk, own))
                 }),
-                Box::new(move |_| Ok(returned.clone())),
+                Box::new(move |_| Ok(admission_of(returned.clone()))),
             ),
             &arena,
         )

@@ -55,8 +55,8 @@ use crate::failover::takeover;
 use crate::host::HostGate;
 use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
-use crate::storage::device::connect::ConnectError;
 pub use crate::storage::device::connect::Connected;
+use crate::storage::device::connect::{ConnectError, FreshAdmission};
 use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism, reach_of};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
@@ -96,32 +96,32 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// device command.
     admit: Option<Admit<'a>>,
     built: Option<NvmeBinding>,
-    admitted: Option<NvmeBinding>,
+    admitted: Option<FreshAdmission>,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
-pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<NvmeBinding, SpdkAttachError> + 'a>;
+pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<FreshAdmission, SpdkAttachError> + 'a>;
 
 pub trait Connect<D> {
     const TAKES_ADMITTED: bool;
 
-    fn connect(self, admitted: Option<NvmeBinding>) -> Connected<D>;
+    fn connect(self, admitted: Option<FreshAdmission>) -> Connected<D>;
 }
 
 impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
     const TAKES_ADMITTED: bool = false;
 
-    fn connect(self, _: Option<NvmeBinding>) -> Connected<D> {
+    fn connect(self, _: Option<FreshAdmission>) -> Connected<D> {
         self()
     }
 }
 
 pub struct Admitted<F>(pub F);
 
-impl<D, F: FnOnce(NvmeBinding) -> Connected<D>> Connect<D> for Admitted<F> {
+impl<D, F: FnOnce(FreshAdmission) -> Connected<D>> Connect<D> for Admitted<F> {
     const TAKES_ADMITTED: bool = true;
 
-    fn connect(self, admitted: Option<NvmeBinding>) -> Connected<D> {
+    fn connect(self, admitted: Option<FreshAdmission>) -> Connected<D> {
         match admitted {
             Some(entry) => (self.0)(entry),
             None => Err(ConnectError::Attach(SpdkAttachError::Authority(
@@ -671,7 +671,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
         self.reaches(reach)?;
         if let Some(admit) = &mut self.admit {
             let entry = admit(reach).map_err(Start::Attach)?;
-            if !C::TAKES_ADMITTED || self.built.as_ref() != Some(&entry) {
+            if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
                 return Err(Start::Attach(SpdkAttachError::Authority(
                     AdmissionError::Binding,
                 )));

@@ -498,34 +498,31 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
     }
 
-    pub fn attach_single_fresh(
+    pub(crate) fn attach_single_fresh(
         host: &Host,
         lock: &'l OwnerLock,
         metadata: &dyn crate::bind::Metadata,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (admitted, reach): (&NvmeBinding, crate::failover::records::Reach),
+        (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        use crate::failover::records::Reach;
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
-        let mapped = crate::storage::device::reach_of(admitted.kind, admitted.pci);
-        if reach == Reach::Shared || mapped != reach {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
+        let entry = &admitted.mapped;
+        single_entry(entry, reach)?;
         let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
-        if current.nvme.as_ref() != Some(admitted) {
+        if current.nvme.as_ref() != Some(entry) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
-        let authority = lock
+        let reread = lock
             .prepare_authority(host, metadata)
             .map_err(SpdkAttachError::Authority)?;
-        if authority.mapped != *admitted {
+        if reread.mapped != admitted.mapped || reread.record != admitted.record {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         Self::connect_admitted(
@@ -533,7 +530,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            authority,
+            admitted,
             reservation_limits,
         )
     }
@@ -556,11 +553,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let authority = restart_authority(host, lock, record)?;
-        let mapped = &authority.mapped;
-        if reach
-            .is_some_and(|reach| crate::storage::device::reach_of(mapped.kind, mapped.pci) != reach)
-        {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        if let Some(reach) = reach {
+            single_entry(&authority.mapped, reach)?;
         }
         Self::connect_admitted(
             host,
@@ -733,6 +727,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 ///
 /// `Authority(Instance)` when the host reports no instance or boot, `Mappings` for an unreadable file, and
 /// `Authority(Binding)` for a stale file, a file with no device entry or a record of another instance or volume.
+pub(super) fn single_entry(
+    mapped: &NvmeBinding,
+    reach: crate::failover::records::Reach,
+) -> Result<(), SpdkAttachError> {
+    let single = reach != crate::failover::records::Reach::Shared
+        && crate::storage::device::reach_of(mapped.kind, mapped.pci) == reach
+        && crate::storage::device::attaches_kind(mapped.kind);
+    if !single {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    if mapped.nsid == 0 {
+        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
+    }
+    Ok(())
+}
+
 pub(super) fn restart_authority(
     host: &Host,
     lock: &OwnerLock,

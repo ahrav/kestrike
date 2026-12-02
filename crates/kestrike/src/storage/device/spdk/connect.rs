@@ -132,13 +132,29 @@ pub fn connect_single_restart<'l, N: Native>(
 /// `SpdkAttachError::Authority` with the admission's refusal.
 /// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
 /// from the `reach` argument.
+pub struct FreshAdmission {
+    pub(crate) authority: crate::bind::AttachAuthority,
+    pub(crate) config: SpdkConfig,
+}
+
+impl FreshAdmission {
+    pub fn entry(&self) -> &crate::bind::NvmeBinding {
+        &self.authority.mapped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
+        Self { authority, config }
+    }
+}
+
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
     metadata: &dyn Metadata,
-    config: &SpdkConfig,
+    config: SpdkConfig,
     reach: crate::failover::records::Reach,
-) -> Result<crate::bind::NvmeBinding, SpdkAttachError> {
+) -> Result<FreshAdmission, SpdkAttachError> {
     use crate::failover::admission::AdmissionError;
     if !config.is_valid() {
         return Err(SpdkAttachError::Config);
@@ -149,11 +165,16 @@ pub fn admit_fresh(
     let authority = lock
         .prepare_authority(host, metadata)
         .map_err(SpdkAttachError::Authority)?;
-    let mapped = authority.mapped;
+    let mapped = &authority.mapped;
     if crate::storage::device::reach_of(mapped.kind, mapped.pci) != reach {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    Ok(mapped)
+    if mapped.nsid == 0 {
+        return Err(SpdkAttachError::Identity(
+            super::checks::IdentityPart::Namespace,
+        ));
+    }
+    Ok(FreshAdmission { authority, config })
 }
 
 pub fn connect_single_fresh<'l, N: Native>(
@@ -161,11 +182,13 @@ pub fn connect_single_fresh<'l, N: Native>(
     lock: &'l OwnerLock,
     metadata: &dyn Metadata,
     registration: &mut ArenaRegistration<'_>,
-    config: SpdkConfig,
-    admitted: (&crate::bind::NvmeBinding, crate::failover::records::Reach),
+    admitted: FreshAdmission,
+    reach: crate::failover::records::Reach,
     limits: ReservationLimits,
 ) -> Connected<SpdkDisk<'l, N>> {
+    let FreshAdmission { authority, config } = admitted;
     let disk = attach_or_hold(registration, |registration| {
+        let admitted = (authority, reach);
         SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
     })
     .map_err(ConnectError::Attach)?;
