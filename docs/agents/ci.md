@@ -165,7 +165,12 @@ when the step's test selection or the nightly pin changes.
   with the build cached. With the single-reach generation proof, at weight 1,
   and the budget raised from 41 to 42 to hold it, the profile holds 46
   harnesses in four batches of 16, 4, 14 and 12, so each proof of weight 14
-  keeps its batch. No time of a single harness inside those runs is
+  keeps its batch. Under the runner's limits, alone on a 32-vCPU Graviton4
+  share, four runs peaked at 8.85, 7.14, 7.14 and 7.83 GiB in 1,028, 882,
+  895 and 898 seconds with no memory-high event; the first built the crate
+  inside its memory scope, and the fourth, at the head that declares the
+  single-reach proof's five unreachable checks, is the run whose judgment
+  credits. No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
   control and the last-free-slot proof took 133, 123 and 100 seconds (the
