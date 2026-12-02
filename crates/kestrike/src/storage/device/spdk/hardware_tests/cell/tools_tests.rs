@@ -167,13 +167,16 @@ fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     crate::exact_child::run(id, Duration::from_secs(60), body);
 }
 
-/// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` ignored.
+/// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
 fn launcher_s_signals() -> io::Result<()> {
-    // SAFETY: `SIG_IGN` installs no handler; the call changes the disposition of `SIGCHLD` alone, in the forked child.
-    match unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) } {
-        libc::SIG_ERR => Err(io::Error::last_os_error()),
-        _ => Ok(()),
+    for signal in [libc::SIGCHLD, libc::SIGXFSZ] {
+        // SAFETY: `SIG_IGN` installs no handler; the call changes the disposition of `signal` alone, in the forked child.
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
     }
+    masked(libc::SIG_BLOCK, libc::SIGUSR1)?;
+    masked(libc::SIG_BLOCK, libc::SIGXFSZ)
 }
 
 /// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
@@ -188,7 +191,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, and a read of `errno` where that fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
+        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
         unsafe { launched.pre_exec(launcher_s_signals) };
         let quiet = super::binding::spawn_quiet();
         let child = launched.spawn();
@@ -202,7 +205,26 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
     }
 }
 
-extern "C" fn noted(_signal: libc::c_int) {}
+static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+extern "C" fn noted(_signal: libc::c_int) {
+    NOTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Changes the calling thread's mask for `signal` by `how`, which is `SIG_BLOCK` or `SIG_UNBLOCK`.
+fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
+    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` initializes the set that `set` points to, `sigaddset` and `pthread_sigmask` read that initialized set, and the null pointer asks for no old mask. The three calls are async-signal-safe and touch no other memory. The standard library has no call that changes a thread's signal mask.
+    let changed = unsafe {
+        libc::sigemptyset(set.as_mut_ptr());
+        libc::sigaddset(set.as_mut_ptr(), signal);
+        libc::pthread_sigmask(how, set.as_ptr(), std::ptr::null_mut())
+    };
+    match changed {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code)),
+    }
+}
 
 // The case runs in a fresh child of the test executable that runs only this case, since a signal's handler is the process's.
 #[test]
@@ -213,7 +235,7 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
     );
 }
 
-/// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline.
+/// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline. The case unblocks `SIGUSR1` on the capturing thread itself, and the handler's count shows that signals reached that thread inside the capture.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -225,10 +247,12 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
         &inputs,
         &format!("echo $$ > {}; exec sleep 30", pid.display()),
     );
-    // SAFETY: `noted` returns at once and touches no state, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
+    // SAFETY: `noted` adds one to an atomic counter and returns, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
     let installed =
         unsafe { libc::signal(libc::SIGUSR1, noted as *const () as libc::sighandler_t) };
     assert_ne!(installed, libc::SIG_ERR);
+    masked(libc::SIG_UNBLOCK, libc::SIGUSR1).unwrap();
+    assert!(!listed("SigBlk:", libc::SIGUSR1));
     // SAFETY: `pthread_self` reads the calling thread's own handle.
     let capturing = unsafe { libc::pthread_self() };
     let (sent, done) = (
@@ -237,14 +261,17 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     );
     let (counted, stopped) = (sent.clone(), done.clone());
     let sender = std::thread::spawn(move || {
+        let mut refused = 0u64;
         while !stopped.load(Ordering::SeqCst) {
             if pid.exists() {
                 // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
-                unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                refused += u64::from(code != 0);
                 counted.fetch_add(1, Ordering::SeqCst);
             }
             std::thread::sleep(Duration::from_micros(200));
         }
+        refused
     });
     let mut first = None;
     let mut clock = || {
@@ -260,11 +287,16 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
         ("cell-out", 4096),
         (&mut clock, 300_000),
     );
-    let during = sent.load(Ordering::SeqCst);
+    let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
     done.store(true, Ordering::SeqCst);
-    sender.join().unwrap();
+    let refused = sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert!(during > 0, "the capture ended ahead of the first signal");
+    assert!(
+        taken > 0,
+        "no signal of {during} reached the capturing thread"
+    );
+    assert_eq!(refused, 0);
 }
 
 // The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.
@@ -276,12 +308,16 @@ fn a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits() {
     );
 }
 
-/// Whether `/proc/self/status` lists `signal` as ignored by this process.
-fn ignored(signal: libc::c_int) -> bool {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+/// Whether the calling thread's `/proc` status lists `signal` in the mask of `field`: `SigIgn:` for the process's ignored signals, `SigBlk:` for the thread's blocked ones.
+fn listed(field: &str, signal: libc::c_int) -> bool {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let mask = status.lines().find_map(|line| line.strip_prefix(field));
     let mask = u64::from_str_radix(mask.unwrap().trim(), 16).unwrap();
     mask & (1 << (signal - 1)) != 0
+}
+
+fn ignored(signal: libc::c_int) -> bool {
+    listed("SigIgn:", signal)
 }
 
 /// The case sets `SIGCHLD` to ignored itself, which leaves the process as one started with that disposition: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
@@ -918,9 +954,15 @@ fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no
     );
 }
 
-/// Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
+/// The case starts from `SIGXFSZ` at its default and unblocked, which it sets itself, so a write past the limit would end the process. Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
 fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
+    // SAFETY: `SIG_DFL` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGXFSZ` alone, in the one-case child.
+    let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+    assert_ne!(set, libc::SIG_ERR);
+    masked(libc::SIG_UNBLOCK, libc::SIGXFSZ).unwrap();
+    assert!(!ignored(libc::SIGXFSZ) && !listed("SigBlk:", libc::SIGXFSZ));
     assert_eq!(limits_as_errors(), Ok(()));
+    assert!(ignored(libc::SIGXFSZ));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let held = sh();
