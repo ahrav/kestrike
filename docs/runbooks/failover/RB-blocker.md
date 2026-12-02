@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -752,8 +752,16 @@ The code tells a volume of another format from a damaged one by the root pair:
   `Unloadable(Unreadable)`; a suffix block of the other encoding at or above a certified end refuses
   `Unloadable(OtherEncoding)`; a missing block below a certified end, or other damaged suffix history, refuses
   `Unloadable(StaleWrite)`; an entry the suffix withheld refuses `Unloadable(Unrestorable)`; the bring-up holds
-  in each. Where the suffix refuses nothing the load opens with the entries the suffix supplies, an empty cache
-  where it supplies none, the owner reaches `Live` and its
+  in each. Where the suffix refuses nothing the load goes on to the stage's later checks, and each can still end
+  it short of `Live`: `Unloadable(Memory)` where the engine budget cannot hold the load's bytes,
+  `Unloadable(Unrestorable)` where the recovery clock's verdict refuses, and in the restore of the suffix's
+  entries `Unloadable(Limits)` where a destination is routed more entries than it holds, `Collided` where two
+  restored keys share a fingerprint, `Unloadable(Overlap)` for overlapping restored extents, `Unloadable(Slot)`
+  for an exhausted insertion clock or a slot the pool cannot take, or `MetadataFailed` where the helper pool
+  does not start or the restore refuses a session (`stage_warm` and the restore behind it in
+  `storage/volume/warm.rs`); the entry and the hold follow that refusal. Where none of them refuses, the load
+  opens with the entries the suffix supplies, an empty cache where it supplies none, the owner reaches `Live`
+  and its
   entry reads `serving`, so no hold arises for that volume and step M2's list does not show it. Where that unit
   went unread the load refuses `Unloadable(Unreadable)`, and where it passes its checks and contradicts the named
   unit count or its own counts the load refuses `Unloadable(StaleWrite)`; the bring-up holds in both. At a 16384-byte
