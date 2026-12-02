@@ -1038,7 +1038,14 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         .then(|| settled_floor(possible, read.value()))
         .flatten();
     let inherited = held.then(|| inherited(read.value(), possible.tenure.1));
+    let tenure = possible.tenure;
     let state = storage.with_suffix(|log| {
+        // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
+        // step returns `read` with `None` for the signals.
+        let logged = log.tenure().is_none_or(|pair| pair == tenure);
+        if !logged || storage.attached_pair() != Some(tenure) {
+            return None;
+        }
         if let Some(inherited) = inherited {
             log.inherits(inherited);
         }
@@ -1051,15 +1058,15 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             handoff: log.handoff_due(bounds.margin),
             publication: log.publication_due(bounds.margin),
         };
-        (
+        Some((
             log.recorded(),
             extend.then_some(end),
             log.durable(),
             due,
             log.bound(),
-        )
+        ))
     });
-    let Ok((suffix, end, durable, due, bound)) = state else {
+    let Ok(Some((suffix, end, durable, due, bound))) = state else {
         return (Ok(read), None);
     };
     if suffix.session == 0 {

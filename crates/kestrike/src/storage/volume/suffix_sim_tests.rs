@@ -2132,9 +2132,10 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
 fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
     mine: Suffix,
+    (attached, logged): (crate::net::ownership::Shard, crate::net::ownership::Shard),
 ) -> (Storage<TestPlatform>, Shared) {
     let storage = storage(1);
-    storage.set_attached_pair((shard(), mine.session)).unwrap();
+    storage.set_attached_pair((attached, mine.session)).unwrap();
     storage.set_block_write(write).unwrap();
     let records = restart_tests::store(
         ShardRecord {
@@ -2148,7 +2149,7 @@ fn open_below_the_cut(
     let opened = storage.with_suffix(|log| {
         log.seals(write);
         let opened = log.open(
-            (Crc32c::detect(), shard()),
+            (Crc32c::detect(), logged),
             (SUFFIX_LIMITS, &layout()),
             mine,
             0,
@@ -2178,7 +2179,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     };
     let slots = layout().entries as usize + 1;
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let (storage, records) = open_below_the_cut(write, mine);
+        let (storage, records) = open_below_the_cut(write, mine, (shard(), shard()));
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let shard_key = super::super::super::store::Key::Shard(shard());
@@ -2261,7 +2262,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             end: region,
             ..mine
         };
-        let (storage, records) = open_below_the_cut(write, full);
+        let (storage, records) = open_below_the_cut(write, full, (shard(), shard()));
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(shard_key).unwrap();
@@ -2312,6 +2313,126 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             "{write:?}: the same step moves the log's reserved end"
         );
         assert_eq!(requests(), sent + 1, "{write:?}: one store request");
+    }
+}
+
+#[test]
+fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no_signal() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::store::Key;
+    let session = predecessor_session().get();
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 6,
+        margin: 8,
+    };
+    let entries = u64::from(layout().entries);
+    let keys = [Key::Shard(shard()), Key::Shard(other)];
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session,
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let pairs = [
+        (shard(), other),
+        (other, shard()),
+        (other, other),
+        (shard(), shard()),
+    ];
+    for (write, (attached, logged)) in [BlockWrite::Atomic, BlockWrite::Sealed]
+        .into_iter()
+        .flat_map(|write| pairs.map(|pair| (write, pair)))
+    {
+        let arm = format!("{write:?}: the storage of {attached:?}, the log of {logged:?}");
+        let (storage, records) = open_below_the_cut(write, mine, (attached, logged));
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(keys[0]).unwrap();
+        let second = ShardRecord {
+            shard: other,
+            ..*read.value()
+        };
+        host.create_shard(second).unwrap();
+        let own = Own::of(read.value());
+        let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+        storage
+            .with_suffix(|log| {
+                log.append(1, &remove).unwrap();
+                log.seal_cut();
+                let (lsn, _) = take(log).unwrap();
+                log.written(lsn);
+                assert!(
+                    log.durable() > mine.certified && log.needs_extension(bounds.margin),
+                    "{arm}: premise: a certification and an extension are due"
+                );
+            })
+            .unwrap();
+        let state = || {
+            storage
+                .with_suffix(|log| {
+                    (
+                        log.past_entry_cap(0, entries as usize + 1),
+                        log.past_entry_cap(entries, 0),
+                        log.past_entry_cap(entries + 1, 0),
+                        log.capacity(),
+                        log.recorded(),
+                    )
+                })
+                .unwrap()
+        };
+        let stored = || {
+            keys.map(|key| {
+                let read = client(&records).read::<ShardRecord>(key).unwrap();
+                (read.version(), *read.value())
+            })
+        };
+        let requests = || keys.map(|key| records.0.borrow().requests(&key));
+        let (before, held) = (state(), stored());
+        let sent = requests();
+        assert_eq!(
+            (before.0, before.1, before.2, before.3, before.4),
+            (true, false, true, 22, mine),
+            "{arm}: premise: inherited, at the layout's entry cap and the capacity of floor 0"
+        );
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), own),
+            &storage,
+            bounds,
+        );
+        let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
+        if (attached, logged) == (shard(), shard()) {
+            let committed = Suffix {
+                certified: 5,
+                end: 11,
+                ..mine
+            };
+            assert_eq!(stepped.value().ancestry.as_slice(), [committed], "{arm}");
+            assert!(due.is_some(), "{arm}: the control samples the signals");
+            assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
+            assert_eq!(state(), (false, false, true, 26, committed), "{arm}");
+            continue;
+        }
+        assert_eq!(
+            (stepped.version(), *stepped.value()),
+            (read.version(), *read.value()),
+            "{arm}: the step returns its read"
+        );
+        assert_eq!(due, None, "{arm}: no signal");
+        assert_eq!(requests(), sent, "{arm}: no store request");
+        assert_eq!(stored(), held, "{arm}: both shards' records stay");
+        assert_eq!(state(), before, "{arm}: the log stays");
     }
 }
 
