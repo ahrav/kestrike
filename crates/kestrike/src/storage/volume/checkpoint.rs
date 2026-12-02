@@ -412,6 +412,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `MetadataFailed`, which closes admission; until then appends stay bounded by the queue and the stall bound.
     /// A pending block packed under a block-write verdict that differs from the area's ends the metadata
     /// `MetadataFailed`.
+    /// A pending log whose shard or session differs from the volume's authority ends the metadata `MetadataFailed`.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;
