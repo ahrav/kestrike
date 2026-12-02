@@ -10,11 +10,12 @@
 //! without that final lookup.
 //!
 //! The walk records each link it is resolving under the path that reached it. [`resolve`], [`realpath`],
-//! [`resolve_strict`], [`walks_whole`], [`within`], [`reached`] and [`confined`] key that record by the
+//! [`resolve_strict`], `walks_whole`, [`within`], [`reached`] and [`confined`] key that record by the
 //! path's bytes, so paths with identical bytes share a key. [`resolve_spelled`], [`realpath_spelled`] and
-//! [`walks_whole_spelled`] key it by the path's [`Text`]. A text that spells valid UTF-8 bytes by
+//! `walks_whole_spelled` key it by the path's [`Text`]. A text that spells valid UTF-8 bytes by
 //! surrogate escapes is a different key from the decoded text, and the decoded text is the spelling the
-//! walk gives a link's target read from the file system.
+//! walk gives a link's target read from the file system. Python's `os.path.realpath` keys a `bytes` path
+//! by its bytes, as the byte entries do, and a `str` path by its code points, as the spelled entries do.
 //!
 //! `joined`, `parent`, `name` and `pure` read a path's text alone, as a pure POSIX path: a root of
 //! `//` stays, empty and `.` components drop, and `..` stays.
@@ -48,9 +49,10 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Like [`resolve`], `resolve_spelled` resolves `path`, and it keys each link in progress by the text
-/// that reached it. If a link's target reaches the same link under another spelling, the walk follows
-/// the target once more before leaving the link unresolved. The walk treats a component containing NUL
-/// as an ordinary name.
+/// that reached it. The walk leaves a link unresolved where it reaches a key that is still in
+/// progress: the whole joined text, equal code point for code point. A link reached again under
+/// another spelling of the same bytes is a new key, so the walk follows its target under that key.
+/// The walk treats a component containing NUL as an ordinary name.
 ///
 /// # Errors
 ///
@@ -96,7 +98,8 @@ fn unlooped(path: PathBuf, text: impl FnOnce(&Path) -> Text) -> io::Result<PathB
     }
 }
 
-/// `realpath` resolves `path` as Python's `os.path.realpath` does and returns the absolute, lexically
+/// `realpath` resolves a path of bytes as Python's `os.path.realpath` resolves a `bytes` path and returns
+/// the absolute, lexically
 /// normalized result. It reads the components of `path` as written: after a link whose target leads back
 /// to a link still being resolved, an unread rest that opens with `/`, as a repeated separator leaves it,
 /// replaces the path resolved so far. The result may name a path whose own lookup reports `ELOOP`.
@@ -333,7 +336,7 @@ fn walked_in(path: &[u8], mode: Mode, spelling: Spelling) -> io::Result<Vec<u8>>
     let absolute = if joined.starts_with(b"/") {
         joined
     } else {
-        let base = (spelling.spelled)(std::env::current_dir()?.as_os_str().as_bytes());
+        let base = (spelling.spelled)(std::env::current_dir()?.into_os_string());
         join(&base, &joined)
     };
     Ok(normalize(&absolute))
@@ -386,12 +389,12 @@ struct Spelling {
     os: fn(&[u8]) -> io::Result<Cow<'_, [u8]>>,
     /// A path read from the file system, a link's target or the working directory, in the walk's
     /// spelling.
-    spelled: fn(&[u8]) -> Vec<u8>,
+    spelled: fn(OsString) -> Vec<u8>,
 }
 
 const BYTES: Spelling = Spelling {
     os: |path| Ok(Cow::Borrowed(path)),
-    spelled: <[u8]>::to_vec,
+    spelled: OsString::into_vec,
 };
 
 /// A walk in this spelling holds each path as the bytes of [`Text::as_bytes`], so two texts that
@@ -401,7 +404,7 @@ const TEXT: Spelling = Spelling {
         let encoded = text_of(path).and_then(|text| text.to_os());
         Ok(Cow::Owned(encoded.ok_or_else(unencodable)?.into_vec()))
     },
-    spelled: |path| Text::from_os(OsStr::from_bytes(path)).as_bytes().to_vec(),
+    spelled: |path| Text::from_os(&path).as_bytes().to_vec(),
 };
 
 /// The [`Text`] whose encoding `spelled` is, or `None` for bytes that are no text's encoding. Valid
@@ -438,7 +441,8 @@ fn unencodable() -> io::Error {
 /// still being resolved, the path with that link and the unread components appended and `false`. `seen`
 /// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
 /// `path`, `rest`, the keys of `seen` and the result are in `spelling`, whose `os` gives the bytes of each
-/// `lstat` and `readlink` call and whose `spelled` converts the target bytes returned by `read_link`.
+/// `lstat` and `readlink` call and whose `spelled` converts the target returned by `read_link`. The
+/// nesting error names the bytes of the `lstat` call.
 fn walk(
     mut path: Vec<u8>,
     mut rest: &[u8],
@@ -501,11 +505,11 @@ fn walk(
         if depth >= DEPTH {
             return Err(io::Error::other(format!(
                 "links nest more than {DEPTH} deep at {}",
-                String::from_utf8_lossy(&next)
+                String::from_utf8_lossy(&named)
             )));
         }
         let target = std::fs::read_link(OsStr::from_bytes(&named))?;
-        let target = (spelling.spelled)(target.as_os_str().as_bytes());
+        let target = (spelling.spelled)(target.into_os_string());
         seen.insert(next.clone(), None);
         let (resolved, complete) = walk(path, &target, seen, depth + 1, mode, spelling)?;
         if !complete {
@@ -545,6 +549,7 @@ pub(crate) fn walks_whole(path: &[u8]) -> io::Result<bool> {
 /// `walks_whole_spelled` returns the errors of [`walks_whole`], and an error of kind
 /// [`io::ErrorKind::InvalidInput`] if a component the walk inspects holds a surrogate outside U+DC80
 /// to U+DCFF.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn walks_whole_spelled(path: &Text) -> io::Result<bool> {
     let seen = &mut HashMap::new();
     Ok(walk(Vec::new(), path.as_bytes(), seen, 0, Mode::Lenient, TEXT)?.1)

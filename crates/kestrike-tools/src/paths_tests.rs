@@ -219,6 +219,13 @@ fn realpath_reads_the_components_after_a_loop_as_written() {
     for (rest, expected) in rows {
         let found = realpath(&at(rest)).expect("the path resolves");
         assert_eq!(found.as_os_str(), expected.as_os_str(), "{rest:?}");
+        let text = Text::from_os(at(rest).as_os_str());
+        let found = realpath_spelled(&text).expect("the text resolves");
+        assert_eq!(
+            found.as_os_str(),
+            expected.as_os_str(),
+            "{rest:?} as a text"
+        );
     }
 }
 
@@ -577,10 +584,13 @@ fn the_byte_entries_stop_at_the_first_return_to_a_link_in_progress() {
     }
 }
 
-/// A walk that keys by the path's text follows a link's target once more where the path spelled the
-/// link by escapes and the target names it decoded. Each row holds the decoded spelling's result and
-/// the escaped spelling's, which are those of `pathlib.Path(path).resolve()` on Python 3.9.25; a
-/// link that resolves gives both spellings one result.
+/// A walk that keys by the path's text follows a link's target again where the path spelled the
+/// link by escapes and the target names it decoded, since the two texts are two keys. Each row holds
+/// the decoded spelling's result and the escaped spelling's, which are those of
+/// `pathlib.Path(path).resolve()` on Python 3.9.25; a link that resolves gives both spellings one
+/// result. `resolve_spelled` drops an empty component behind a link loop before it walks, and
+/// `realpath_spelled` reads the same text as written, where that component starts the path again at
+/// the root.
 #[test]
 fn the_spelled_entries_key_a_link_in_progress_by_the_text_that_reached_it() {
     let scratch = spelled_tree();
@@ -620,6 +630,18 @@ fn the_spelled_entries_key_a_link_in_progress_by_the_text_that_reached_it() {
         base.join("J/out")
     );
     assert_ne!(rows[0].1, rows[0].2, "the two spellings differ in a row");
+
+    let doubled = decoded(base, "/dé/loop//../y");
+    assert_eq!(
+        resolve_spelled(&doubled).expect("resolves"),
+        base.join("dé/y")
+    );
+    assert_eq!(
+        realpath_spelled(&doubled).expect("walks").as_os_str(),
+        OsStr::new("/y")
+    );
+    let single = decoded(base, "/dé/loop/../y");
+    assert_eq!(realpath_spelled(&single).expect("walks"), base.join("dé/y"));
 }
 
 /// The loop error of `resolve` writes a byte outside UTF-8 as its escape, and the loop error of
@@ -660,8 +682,12 @@ fn a_loop_error_names_the_path_by_its_text() {
 
 /// A text with a surrogate outside U+DC80 to U+DCFF has no bytes: each spelled entry returns an
 /// `InvalidInput` error where the walk inspects such a component or the result holds one, and
-/// `walks_whole_spelled` returns `Ok(false)` if the walk stops before reaching that component. The
-/// spelled entries treat a component containing NUL as an ordinary path component.
+/// `walks_whole_spelled` returns `Ok(false)` if the walk stops before reaching that component. A
+/// surrogate in a component the walk leaves unread behind a link loop, which parent steps then
+/// remove, leaves `resolve_spelled` and `realpath_spelled` able to return the remaining path. The
+/// spelled entries treat NUL as part of the component: `..` removes the whole component, including
+/// the NUL, a component that survives keeps its NUL in the returned bytes, and the walk skips a link
+/// whose name matches only the bytes before the NUL.
 #[test]
 fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
     let scratch = spelled_tree();
@@ -689,8 +715,14 @@ fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
     let inspected = super::walks_whole_spelled(&lone("/a", "/b")).expect_err("no bytes");
     assert_eq!(inspected.kind(), io::ErrorKind::InvalidInput);
     assert!(!super::walks_whole_spelled(&lone("/dé/loop/a", "")).expect("the walk stops ahead"));
+    let removed = lone("/dé/loop/a", "/../../../x");
+    assert!(removed.to_os().is_none(), "{removed}");
     assert_eq!(
-        resolve_spelled(&decoded(base, "/dé/loop/../../x")).expect("the control resolves"),
+        resolve_spelled(&removed).expect("the surrogate is unread and removed"),
+        base.join("x")
+    );
+    assert_eq!(
+        realpath_spelled(&removed).expect("the surrogate is unread and removed"),
         base.join("x")
     );
 
@@ -698,20 +730,124 @@ fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
     assert_eq!(realpath_spelled(&nul).expect("walks"), base.join("y"));
     assert_eq!(resolve_spelled(&nul).expect("resolves"), base.join("y"));
     assert!(super::walks_whole_spelled(&nul).expect("walks"));
+
+    let behind_a_link = decoded(base, "/dé/loop\0/child");
+    let kept = base.join(OsStr::from_bytes(b"d\xc3\xa9/loop\0/child"));
+    for found in [
+        resolve_spelled(&behind_a_link),
+        realpath_spelled(&behind_a_link),
+    ] {
+        let found = found.expect("the name with a NUL is no link");
+        assert_eq!(found.as_os_str().as_bytes(), kept.as_os_str().as_bytes());
+    }
+    assert!(super::walks_whole_spelled(&behind_a_link).expect("walks"));
+    assert!(!super::walks_whole_spelled(&decoded(base, "/dé/loop/child")).expect("walks"));
 }
 
+/// `in_directory` runs `call` on a thread whose working directory is `directory`, which leaves the
+/// test process's own working directory as it is.
+#[cfg(target_os = "linux")]
+fn in_directory<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
+}
+
+/// A relative text starts at the working directory, which a spelled walk decodes as it decodes a
+/// link's target. Every resolved path retains the working directory's `0xFF` byte, including paths
+/// that traverse the relative link `hop`.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_relative_text_starts_at_the_working_directory() {
-    let here = std::env::current_dir().expect("the working directory reads");
-    assert_eq!(resolve_spelled(&Text::new()).expect("resolves"), here);
-    assert_eq!(
-        resolve_spelled(&Text::from("a/../b")).expect("resolves"),
-        here.join("b")
-    );
-    assert_eq!(
-        realpath_spelled(&Text::from("a/./b")).expect("walks"),
-        here.join("a/b")
-    );
+fn a_relative_text_starts_at_the_working_directory_as_its_bytes_decode() {
+    let scratch = Scratch::new("paths-relative");
+    let here = scratch.0.join(OsStr::from_bytes(b"w\xff"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&here)
+        .expect("the directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(here.join("real"))
+        .expect("the directory is made");
+    symlink("real", here.join("hop")).expect("the link is made");
+    in_directory(&here, || {
+        assert_eq!(resolve_spelled(&Text::new()).expect("resolves"), here);
+        for (text, expected) in [
+            ("hop/x", "real/x"),
+            ("hop/../y", "y"),
+            ("absent/./z", "absent/z"),
+        ] {
+            let expected = here.join(expected);
+            let found = resolve_spelled(&Text::from(text)).expect("resolves");
+            assert_eq!(
+                found.as_os_str().as_bytes(),
+                expected.as_os_str().as_bytes()
+            );
+            let found = realpath_spelled(&Text::from(text)).expect("walks");
+            assert_eq!(
+                found.as_os_str().as_bytes(),
+                expected.as_os_str().as_bytes()
+            );
+            let found = resolve(Path::new(text)).expect("resolves");
+            assert_eq!(
+                found.as_os_str().as_bytes(),
+                expected.as_os_str().as_bytes()
+            );
+        }
+        assert!(super::walks_whole_spelled(&Text::from("hop/x")).expect("walks"));
+    });
+}
+
+/// A ring of [`DEPTH`] links starts at `é` and returns to it by that name. A walk that starts at the
+/// decoded name meets its own key at the ring's end and stops there. A walk that starts at the escaped
+/// spelling holds another key for the first link, so the ring's end is one link deeper than [`DEPTH`]
+/// and the walk refuses it; the refusal names the bytes of the lookup, a byte outside UTF-8 as one
+/// U+FFFD. The byte entry stops at the ring's end for the bytes of both spellings.
+#[test]
+fn a_ring_of_the_depth_ends_at_its_first_key_or_one_link_deeper_by_the_spelling_of_its_start() {
+    on_main_thread_stack(|| {
+        let scratch = Scratch::new("paths-ring");
+        let ring = scratch.0.join(OsStr::from_bytes(b"r\xff"));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&ring)
+            .expect("the directory is made");
+        symlink("l1", ring.join("é")).expect("the link is made");
+        for at in 1..DEPTH - 1 {
+            symlink(format!("l{}", at + 1), ring.join(format!("l{at}"))).expect("the link is made");
+        }
+        symlink("é", ring.join(format!("l{}", DEPTH - 1))).expect("the link is made");
+        let (plain, spelled) = (decoded(&ring, "/é"), escaped(&ring, "/é"));
+        let bytes = plain.to_os().expect("the text has bytes");
+        assert_eq!(spelled.to_os().as_ref(), Some(&bytes));
+
+        assert!(!super::walks_whole(bytes.as_bytes()).expect("the byte walk stops at its key"));
+        assert!(!super::walks_whole_spelled(&plain).expect("the walk stops at its key"));
+        let nested = format!(
+            "links nest more than {DEPTH} deep at {}",
+            ring.join("é").display()
+        );
+        assert!(nested.contains("/r\u{fffd}/é"), "{nested}");
+        let error = super::walks_whole_spelled(&spelled).expect_err("one link past the depth");
+        assert_eq!(error.to_string(), nested);
+        let error = resolve_spelled(&spelled).expect_err("one link past the depth");
+        assert_eq!(error.to_string(), nested);
+        let error = resolve_spelled(&plain).expect_err("the ring loops");
+        assert_eq!(
+            error.to_string(),
+            format!("symlink loop from {}/é", Text::from_os(ring.as_os_str()))
+        );
+    });
 }
 
 #[test]
