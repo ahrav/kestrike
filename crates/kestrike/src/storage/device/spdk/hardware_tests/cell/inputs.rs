@@ -21,9 +21,10 @@ cell-record and cell-samples of an earlier run ahead of the bind: save them befo
 Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
-A recovery helper pool of the test build waits, at each poll of the owner, up to 60 seconds for the terminal of
-a job it runs, where a shipped build's poll returns at once: the warm load of restart reaps the device's
-completions between those waits, and the restart's figures hold for this composition.
+A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
+and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
+shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
+poll of the owner, ahead of those receives, and the restart's figures hold for this composition.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -52,11 +53,15 @@ at most 2^25 rows of one measure. A workload is refused here where sizes.populat
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
 or where rates.concurrency times the largest record of a class, weighted or not, is above 2^30 bytes,
 the owner's bound on the bytes of the fills in flight.
+The saturation's count of hits depends on the measured throughput, is not checked ahead of the run and falls
+under the judge's limit of 2^25 rows of one measure, so a run whose saturation passes it ends at the judge
+with exit 1 behind all five phases.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
 The tools binary is copied once, ahead of the bind, into a memory file that the kernel seals against every
-write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. A file at
-KESTRIKE_CELL_TOOLS that reads other bytes behind a tool's run ends that step.
+write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
+the file that was opened for the copy is read again through that descriptor, under the limit: another length,
+other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
@@ -75,9 +80,16 @@ or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
-Exit 2: this text. A refusal behind the state directory's creation (its rule, the owner lock, the device,
-the device's size, the identity record) leaves that directory, created where absent; a refusal of the device,
-of its size or of the identity record leaves its bind.lock too; every other refusal has no effect.";
+Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
+place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
+KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
+sync is refused, the levels made ahead of it stay. A refusal behind the creation (the directory's rule, the
+owner lock, the device, the device's size, the identity record) leaves that directory; a refusal of the device,
+of its size or of the identity record leaves its bind.lock too.
+A command killed between its release's restore and the removal of its mappings record leaves a record of this
+boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
+(`<name> is a live node beside the bound volume`), until the cell's pass that empties the state directory, or
+a reboot, ends it.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;

@@ -9,7 +9,7 @@ use super::binding::{
 };
 use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn, unmarked};
 use super::measure::{
-    Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
+    Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
@@ -174,7 +174,7 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
     let tenure = |boot: &str| {
         let began = freed(
             || match unmarked(&host, (&state, boot), &held, read, start) {
-                Err(Untenured::Refused(code)) if code == "lock" => Err("the owner lock".to_owned()),
+                Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
                 began => Ok(began),
             },
         );
@@ -198,7 +198,7 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
 
         let before = reads.get();
         let refused = tenure(boot).map(drop);
-        let blocked = Err(Untenured::Marked(given));
+        let blocked = Err(Untenured::marked(given));
         assert_eq!(refused, blocked, "the tenure of the mark {mark:?}");
         assert_eq!(reads.get(), before + 1, "the reads of the mark {mark:?}");
         assert_eq!(starts.get(), 0, "an environment started under {mark:?}");
@@ -206,7 +206,7 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
 
         let other = locked().unwrap();
         let second = unmarked(&host, (&state, boot), &held, read, start).map(drop);
-        assert_eq!(second, Err(Untenured::Refused("lock".to_owned())));
+        assert_eq!(second, Err(Untenured::refused("lock".to_owned())));
         assert_eq!((reads.get(), starts.get()), (before + 1, 0));
         assert_eq!(std::fs::read(&marker).unwrap(), mark.as_bytes());
         drop(other);
@@ -622,18 +622,16 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     assert_eq!(remove_store(state), Ok(()));
     assert_eq!(store_absent(state), Ok(true));
     assert_eq!(settle_store(state, false), Ok(()));
-    assert!(!advanced(|| drawn(&mut lock), recovered, needed - 1));
+    let short = advanced(|| drawn(&mut lock), || true, recovered, needed - 1);
+    assert_eq!(short, Advance::Behind);
     assert_eq!(remove_store(state), Ok(()));
     let mut draws = 0;
     let counted = |lock: &mut OwnerLock, draws: &mut usize| {
         *draws += 1;
         drawn(lock)
     };
-    assert!(advanced(
-        || counted(&mut lock, &mut draws),
-        recovered,
-        tries
-    ));
+    let passed = advanced(|| counted(&mut lock, &mut draws), || true, recovered, tries);
+    assert_eq!(passed, Advance::Passed);
     assert_eq!(draws, needed);
     let next = drawn(&mut lock).unwrap();
     assert!(next > recovered, "{next} {recovered}");

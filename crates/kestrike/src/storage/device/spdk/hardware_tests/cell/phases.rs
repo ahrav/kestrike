@@ -403,7 +403,7 @@ fn after(from: u64, seconds: u64) -> Result<u64, Cut> {
         .ok_or_else(|| Cut::new("a span past the clock"))
 }
 
-/// The order of a run: each draw stands directly behind a zeroing that ran to its end and ahead of every open that takes one of its sessions, so no session is drawn from a store that a later zeroing of the run removes.
+/// The order of a run: each draw stands directly behind a zeroing that ran to its end, and every open that takes one of its sessions runs ahead of the next zeroing. The second zeroing removes the store that the serve's sessions came from, behind the serve's last open, and the refill draws from a fresh store.
 fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench: &mut B,
     run: &mut Runner<'_, C>,
