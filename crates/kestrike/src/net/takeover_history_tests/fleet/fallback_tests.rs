@@ -163,6 +163,12 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     let kept_cut: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.cut = 1);
     let ancestry = versions(&legal)[0].ancestry;
     let kept_suffix: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.ancestry = ancestry);
+    let other_cap: Edit<'_> = &|report| {
+        record(report, 2, &|dropped| {
+            dropped.page_cap = dropped.page_cap.saturating_add(1)
+        });
+    };
+    let unnamed_standby: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.standby = None);
     let served: Edit<'_> = &|report| {
         let mut refusing = report.shards[FAULTED].recoveries[0];
         refusing.tenure.a -= 2;
@@ -193,6 +199,8 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         ("a drop at the next attempt", next_tenure),
         ("a drop that keeps the cut", kept_cut),
         ("a drop that keeps the suffix", kept_suffix),
+        ("a drop that changes the page cap", other_cap),
+        ("a drop that clears the standby", unnamed_standby),
         ("a dropping tenure that recovered", served),
         ("a dropping tenure that never activated", unactivated),
         ("the seeded checkpoint named again", named_again),

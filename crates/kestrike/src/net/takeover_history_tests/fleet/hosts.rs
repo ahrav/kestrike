@@ -3013,15 +3013,12 @@ fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &Shar
         g: cleared.generation.get(),
         a: u64::from(cleared.attempts) * 2,
     };
-    let same = (named.generation, named.attempts, named.owner, named.active)
-        == (
-            cleared.generation,
-            cleared.attempts,
-            cleared.owner,
-            cleared.active,
-        );
-    let emptied =
-        cleared.checkpoint.is_none() && cleared.cut == 0 && cleared.ancestry.as_slice().is_empty();
+    let emptied = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        ..*named
+    };
     let refused = row.is_some_and(|row| {
         row.activated.iter().any(|(of, _)| *of == tenure)
             && row
@@ -3029,7 +3026,7 @@ fn drop_of(row: Option<&super::ShardReport>, named: &ShardRecord, cleared: &Shar
                 .iter()
                 .all(|recovered| recovered.tenure != tenure)
     });
-    named.checkpoint.is_some() && same && emptied && refused
+    named.checkpoint.is_some() && *cleared == emptied && refused
 }
 
 fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
