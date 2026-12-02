@@ -982,15 +982,21 @@ fn negative_control_a_rule_that_admits_any_shard_passes_a_changed_and_a_dropped_
     assert_a_named_shard_stays(any_shard);
 }
 
-/// A coverage page never lowers its fence: a lower fence is refused `Fence`, an equal or higher one succeeds.
+/// A coverage page never lowers its fence and never clears saturation: a lower fence is refused `Fence` and an equal
+/// or higher one succeeds; a page may set saturation, a saturated page keeps it, and a successor that clears it is
+/// refused `Saturation`. A value that lowers the fence and clears saturation names `Fence`, the earlier rule.
 #[test]
-fn a_coverage_page_successor_never_lowers_its_fence() {
+fn a_coverage_page_successor_never_lowers_its_fence_or_clears_saturation() {
     let prior = CoveragePage {
         fence: session(10),
         saturated: false,
         entries: vec![1, 2, 3],
     };
-    let table: [Row<CoveragePage>; 4] = [
+    let saturated = CoveragePage {
+        saturated: true,
+        ..prior.clone()
+    };
+    let table: [Row<CoveragePage>; 5] = [
         ("unchanged", prior.clone(), Ok(())),
         (
             "the fence raised",
@@ -1017,8 +1023,28 @@ fn a_coverage_page_successor_never_lowers_its_fence() {
             },
             Err(SuccessorRule::Fence),
         ),
+        ("saturation set", saturated.clone(), Ok(())),
     ];
-    let found = disagreements(&prior, &table);
+    let mut found = disagreements(&prior, &table);
+
+    // A saturated page keeps the flag: a successor that clears it is refused.
+    let over_saturated: [Row<CoveragePage>; 3] = [
+        ("saturation kept", saturated.clone(), Ok(())),
+        (
+            "saturation cleared",
+            prior.clone(),
+            Err(SuccessorRule::Saturation),
+        ),
+        (
+            "the fence lowered and saturation cleared",
+            CoveragePage {
+                fence: session(8),
+                ..prior.clone()
+            },
+            Err(SuccessorRule::Fence),
+        ),
+    ];
+    found.extend(disagreements(&saturated, &over_saturated));
     assert!(
         found.is_empty(),
         "SUCCESSOR-RULES, coverage page: {found:#?}"
