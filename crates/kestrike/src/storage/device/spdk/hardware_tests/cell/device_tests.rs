@@ -8,7 +8,9 @@ use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
 };
 use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn, unmarked};
-use super::measure::{Device, Standing, advanced, as_admitted, held_to, marked, retired};
+use super::measure::{
+    Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
+};
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
     Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
@@ -159,12 +161,24 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
         starts.set(starts.get() + 1);
         Ok(nvme.clone())
     };
+    let reads = Cell::new(0u32);
+    let read = |state: &std::path::Path, boot: &str| {
+        reads.set(reads.get() + 1);
+        let outside = OwnerLock::acquire(state);
+        assert!(
+            outside.is_err(),
+            "the mark is read outside the tenure's lock"
+        );
+        marked(state, boot)
+    };
     let tenure = |boot: &str| {
-        freed(|| match unmarked(&host, (&state, boot), &held, start) {
-            Ok(tenure) => Ok(tenure),
-            Err(refused) if refused.code == "lock" => Err("the owner lock".to_owned()),
-            Err(refused) => Err(refused.code),
-        })
+        let began = freed(
+            || match unmarked(&host, (&state, boot), &held, read, start) {
+                Err(Untenured::Refused(code)) if code == "lock" => Err("the owner lock".to_owned()),
+                began => Ok(began),
+            },
+        );
+        began.unwrap()
     };
     let locked = || freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
 
@@ -182,22 +196,27 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
         let given = marked(&state, boot).unwrap_err();
         assert!(given.contains(text), "{given}");
 
+        let before = reads.get();
         let refused = tenure(boot).map(drop);
-        assert_eq!(refused, Err(given), "the tenure of the mark {mark:?}");
+        let blocked = Err(Untenured::Marked(given));
+        assert_eq!(refused, blocked, "the tenure of the mark {mark:?}");
+        assert_eq!(reads.get(), before + 1, "the reads of the mark {mark:?}");
         assert_eq!(starts.get(), 0, "an environment started under {mark:?}");
         assert_eq!(std::fs::read(&marker).unwrap(), mark.as_bytes());
 
         let other = locked().unwrap();
-        let second = unmarked(&host, (&state, boot), &held, start).map(drop);
-        assert_eq!(second, Err(Refused::new("lock")));
-        assert_eq!(starts.get(), 0);
+        let second = unmarked(&host, (&state, boot), &held, read, start).map(drop);
+        assert_eq!(second, Err(Untenured::Refused("lock".to_owned())));
+        assert_eq!((reads.get(), starts.get()), (before + 1, 0));
         assert_eq!(std::fs::read(&marker).unwrap(), mark.as_bytes());
         drop(other);
         std::fs::remove_file(&marker).unwrap();
     }
 
+    let before = reads.get();
     let (lock, nvme) = tenure(boot).unwrap();
     assert_eq!((nvme, starts.get()), (held.clone(), 1));
+    assert_eq!(reads.get(), before + 1);
     assert!(OwnerLock::acquire(&state).is_err());
     drop(lock);
     std::fs::write(&marker, BOOT).unwrap();
@@ -641,9 +660,13 @@ fn a_fresh_bind_is_held_to_the_admitted_serial_controller_and_namespace() {
     assert_eq!(as_admitted(&admitted, held.clone()), Ok(held.clone()));
 
     let why = "bind: the bound volume is not the admitted controller and namespace";
-    let refusal = Err((why.to_owned(), Standing::Unrestored));
+    let refusal =
+        |wrote: &Recorded| Err((why.to_owned(), Standing::Misbound(Box::new(wrote.clone()))));
     let elsewhere = moved(&held, "0000:00:1e.0");
-    assert_eq!(as_admitted(&admitted, elsewhere), refusal);
+    assert_eq!(
+        as_admitted(&admitted, elsewhere.clone()),
+        refusal(&elsewhere)
+    );
     let renumbered = (held.nsid() + 1, held.capacity());
     let resized = (held.nsid(), held.capacity() + 4096);
     for (nsid, capacity) in [renumbered, resized] {
@@ -651,18 +674,18 @@ fn a_fresh_bind_is_held_to_the_admitted_serial_controller_and_namespace() {
             resolved: Some(controller_of(&held, (nsid, capacity))),
             ..admitted.clone()
         };
-        assert_eq!(as_admitted(&other, held.clone()), refusal);
+        assert_eq!(as_admitted(&other, held.clone()), refusal(&held));
     }
     let renamed = Device {
         serial: "vol0123456789abcdef1".to_owned(),
         ..admitted.clone()
     };
-    assert_eq!(as_admitted(&renamed, held.clone()), refusal);
+    assert_eq!(as_admitted(&renamed, held.clone()), refusal(&held));
     let unresolved = Device {
         resolved: None,
         ..admitted
     };
-    assert_eq!(as_admitted(&unresolved, held), refusal);
+    assert_eq!(as_admitted(&unresolved, held.clone()), refusal(&held));
 }
 
 #[test]
@@ -680,19 +703,24 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     let stale = moved(&published, "0000:00:1e.0");
     let serial = published.serial();
 
-    assert_eq!(held_to(Binding::Reuse, Some(&stale)), Some(&stale));
-    assert_eq!(held_to(Binding::Reuse, None), None);
+    assert_eq!(held_to(Binding::Reuse, Some(&stale), None), Some(&stale));
+    assert_eq!(held_to(Binding::Reuse, None, None), None);
     for step in [Binding::Bind, Binding::RemoveThenBind, Binding::Refuse] {
-        assert_eq!(held_to(step, Some(&stale)), None, "{step:?}");
+        assert_eq!(held_to(step, Some(&stale), None), None, "{step:?}");
+        let wrote = held_to(step, Some(&stale), Some(&published));
+        assert_eq!(wrote, Some(&published), "{step:?}");
     }
     let admitted = |whole| admitted_volume(&lock, pair, serial, whole);
     let refusal = Err(Refused::new("mappings-volume"));
     assert_eq!(admitted(Some(&stale)), refusal);
-    assert_eq!(admitted(held_to(Binding::Reuse, Some(&stale))), refusal);
-    let behind_removal = held_to(Binding::RemoveThenBind, Some(&stale));
+    assert_eq!(
+        admitted(held_to(Binding::Reuse, Some(&stale), None)),
+        refusal
+    );
+    let behind_removal = held_to(Binding::RemoveThenBind, Some(&stale), None);
     assert_eq!(admitted(behind_removal), Ok(published.clone()));
 
     let source = include_str!("measure.rs");
-    assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref());"));
+    assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
 }

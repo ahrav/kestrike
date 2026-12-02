@@ -12,7 +12,7 @@ use super::owner::{Cut, Opened, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
-use super::record::{Provenance, Released, ended, identity};
+use super::record::{Provenance, Released, Unjudged, ended, identity};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
@@ -602,7 +602,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     let ran = whole(&scratch);
     let line = r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#;
     let unread: Released = Ok("Uncategorized".to_owned());
-    let judge = || Ok(vec![line.to_owned()]);
+    let judge = || Ok::<_, String>(vec![line.to_owned()]);
     let end = ended((&inputs, "made"), Ok(&ran), unread, judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
@@ -818,6 +818,29 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert_eq!(end.record["judge"], "the judge ended past the limit");
     assert_eq!(end.record["limit"], note);
 
+    let unfinished = || Err("cell-measures: unfinished at the limit".to_owned());
+    let cut = || guarded(true, unfinished, &mut || Some(10), 10);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), cut, provenance());
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(
+        end.record["judge"],
+        "cell-measures: unfinished at the limit"
+    );
+    assert_eq!(end.record["limit"], note);
+    let inside = || guarded(true, unfinished, &mut || Some(9), 10);
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        inside,
+        provenance(),
+    );
+    assert_eq!(
+        end.record["judge"],
+        "cell-measures: unfinished at the limit"
+    );
+    assert!(end.record["limit"].is_null());
+
     let unbound = Err("bind: Posture".to_owned());
     let end = ended(
         (&inputs, "made"),
@@ -979,7 +1002,7 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let line = "MEASURE {}".to_owned();
-    let judge = || Ok(vec![line.clone()]);
+    let judge = || Ok::<_, String>(vec![line.clone()]);
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 1));
     let kept = sealed(&inputs, end.clone(), true);
@@ -1028,7 +1051,7 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
     ];
-    let judge = || Ok(lines.map(str::to_owned).to_vec());
+    let judge = || Ok::<_, String>(lines.map(str::to_owned).to_vec());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
@@ -1054,23 +1077,33 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
     let lines = || Ok(vec!["MEASURE".to_owned()]);
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
     let unpublished = guarded(false, unstarted, &mut || Some(0), 10);
+    let cut = |why: &str, late| {
+        let why = why.to_owned();
+        Err(Unjudged { why, late })
+    };
     assert_eq!(
         unpublished,
-        Err("the samples file was not published".to_owned())
+        cut("the samples file was not published", false)
     );
-    let mut reads = 0;
+    let reads = std::cell::Cell::new(0);
     let mut counted = || {
-        reads += 1;
+        reads.set(reads.get() + 1);
         Some(9)
     };
-    assert_eq!(guarded(true, lines, &mut counted, 10), lines());
-    assert_eq!(reads, 1);
-    let late = Err("the judge ended past the limit".to_owned());
+    let inside = guarded(true, lines, &mut counted, 10);
+    assert_eq!((inside, reads.get()), (Ok(vec!["MEASURE".to_owned()]), 1));
+    let late = cut("the judge ended past the limit", true);
     assert_eq!(guarded(true, lines, &mut || Some(10), 10), late);
     assert_eq!(guarded(true, lines, &mut || None, 10), late);
     let failed = || Err("measure-judge exited 1".to_owned());
-    let mut unread = || -> Option<u64> { panic!("the clock was read") };
-    assert_eq!(guarded(true, failed, &mut unread, 10), failed());
+    let inside = guarded(true, failed, &mut counted, 10);
+    let exited = "measure-judge exited 1";
+    assert_eq!((inside, reads.get()), (cut(exited, false), 2));
+    assert_eq!(
+        guarded(true, failed, &mut || Some(10), 10),
+        cut(exited, true)
+    );
+    assert_eq!(guarded(true, failed, &mut || None, 10), cut(exited, true));
 }
 
 #[test]
@@ -1104,7 +1137,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
-    let judge = || Ok(Vec::new());
+    let judge = || Ok::<_, String>(Vec::new());
     let attached = Provenance {
         io: Some(io.clone()),
         ..provenance()

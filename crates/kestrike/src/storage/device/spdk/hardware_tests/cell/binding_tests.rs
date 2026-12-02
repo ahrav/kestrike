@@ -515,7 +515,7 @@ fn a_missing_manifest_ends_the_run_with_exit_1_its_name_and_no_measure_line() {
         ..provenance()
     };
     let unjudged = || -> Result<Vec<String>, String> { panic!("the judge started") };
-    let released = handed_back(Standing::None, || panic!("a release ran"));
+    let released = handed_back(Standing::None, |_| panic!("a release ran"));
     let end = ended(
         (&inputs, "ebs"),
         Err(named.clone()),
@@ -1005,11 +1005,14 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
         boot: BOOT.to_owned(),
     };
     let (why, standing) = as_admitted(&admitted, bound.recorded.clone()).unwrap_err();
-    assert_eq!(standing, Standing::Unrestored);
+    assert_eq!(
+        standing,
+        Standing::Misbound(Box::new(bound.recorded.clone()))
+    );
     let before = (bound.record(), listing(&bound.state));
 
     let label = |released: Result<Recorded, String>| released.map(|_| "released".to_owned());
-    let by_stale = handed_back(standing, || {
+    let by_stale = handed_back(standing.clone(), |_| {
         label(freed(|| binder.release(SERIAL, admitted.bound.as_ref())))
     });
     let refusal = "release: the mappings file: mappings-volume";
@@ -1023,10 +1026,30 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     assert_eq!(end.record["release"], refusal);
     assert!(end.record["kernel_read"].is_null());
 
-    let whole = held_to(admitted.step, admitted.bound.as_ref());
-    assert_eq!(whole, None);
-    let by_serial = handed_back(standing, || label(freed(|| binder.release(SERIAL, whole))));
-    assert_eq!(by_serial, Ok("released".to_owned()));
+    assert_eq!(held_to(admitted.step, admitted.bound.as_ref(), None), None);
+    let cleanup = |wrote: Option<&Recorded>| {
+        let whole = held_to(admitted.step, admitted.bound.as_ref(), wrote);
+        assert_eq!(whole, Some(&bound.recorded));
+        label(freed(|| binder.release(SERIAL, whole)))
+    };
+    planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+    let third = on_kernel(&bound.host, "0000:00:1d.0", "nvme");
+    bound
+        .mappings
+        .swapped(SERIAL, "0000:00:1d.0")
+        .write(&bound.state);
+    let replaced = (bound.record(), listing(&bound.state));
+    assert_ne!(replaced, before);
+    let by_other = handed_back(standing.clone(), cleanup);
+    assert_eq!(by_other, Err(refusal.to_owned()));
+    assert_eq!((bound.record(), listing(&bound.state)), replaced);
+    assert_eq!(std::fs::read_to_string(&third).unwrap(), UNRESTORED);
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+    drop(locked(&bound.state));
+
+    bound.mappings.write(&bound.state);
+    let by_wrote = handed_back(standing, cleanup);
+    assert_eq!(by_wrote, Ok("released".to_owned()));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     assert_eq!(bound.record(), None);
     drop(locked(&bound.state));
