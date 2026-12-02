@@ -209,7 +209,7 @@ pub(crate) enum Six {
     BoundaryAbsent,
     /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
     Late,
-    /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
+    /// Rule 6 requires each owner's sessions, its open's and its ledger lines', disjoint from the other owner's, former line sessions below the successor's, and hits answered by the successor's cell alone.
     Sessions,
     /// Rule 6 requires every version of the successor's ledger, and of its pattern where the case is the successor, above the former ledger's highest version.
     Version,
@@ -519,8 +519,12 @@ impl Judged<'_> {
         if late_line || late_reply {
             return Err(Six::Late);
         }
-        let sessions: HashSet<u64> = theirs.lines.iter().map(|line| line.session).collect();
-        let disjoint = !(case.ledger.lines.iter()).any(|line| sessions.contains(&line.session));
+        let sessions = |open: u64, ledger: &Ledger| -> HashSet<u64> {
+            (ledger.lines.iter().map(|line| line.session))
+                .chain([open])
+                .collect()
+        };
+        let disjoint = sessions(own, case.ledger).is_disjoint(&sessions(other, theirs));
         if !disjoint
             || !former.lines.iter().all(|line| line.session < successor)
             || (own < other && case.hits().next().is_some())

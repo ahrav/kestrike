@@ -1348,6 +1348,50 @@ fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
     );
 }
 
+/// Rule 6 rejects a ledger line whose session equals the peer's open session, even when the peer's ledger is empty.
+#[test]
+fn rule_6_refuses_a_line_of_one_owner_under_the_other_owners_open_session() {
+    let pattern = pattern();
+    let based = pattern.clone().starting_at(2).unwrap();
+    let later = based.acts();
+    let empty = ledger_of(Vec::new());
+    let (old, new) = (session(3, 2), session(3, 6));
+    let (cold, warm) = (opening(Opened::Cold, old), opening(Opened::Warm, new));
+    let shared = ledger_of(lines(&later[..1], &[old]));
+    let apart = ledger_of(lines(&later[..1], &[session(3, 4)]));
+    let successor = |ledger| Scene {
+        pattern: &based,
+        ledger,
+        open: &warm,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&cold, &empty)),
+        boundary: Some(observed(&empty)),
+    };
+    assert_eq!(
+        six(&successor(&shared), &misses()),
+        Err(Six::Sessions),
+        "the successor's one line stands under the former's open session"
+    );
+    assert_eq!(six(&successor(&apart), &misses()), Ok(()));
+
+    let former = |theirs| Scene {
+        pattern: &pattern,
+        ledger: &empty,
+        open: &cold,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&warm, theirs)),
+        boundary: Some(observed(&empty)),
+    };
+    assert_eq!(
+        six(&former(&shared), &misses()),
+        Err(Six::Sessions),
+        "the same two records judged from the former's side"
+    );
+    assert_eq!(six(&former(&apart), &misses()), Ok(()));
+}
+
 #[test]
 fn a_pattern_draws_its_fates_in_thirds_and_its_classes_by_weight_and_seed() {
     let keys = 30_000;
