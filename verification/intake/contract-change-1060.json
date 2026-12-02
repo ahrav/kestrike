@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-1060",
+  "kind": "contract-change",
+  "pull_request": 1060,
+  "changed": "The invariants of single-reach-label-enrollment-order (catalog E1) and single-reach-label-decides-every-open (catalog E2) gain the check of the root area's other positions. E2: on an atomic metadata area under a label other than shared, a cold open whose nominal pair would format or reset and a warm open over two invalid nominal slots first read the rest of the root area and verify each slot of every other layout and unit; a verified root of the label's own ID ends FormatMismatch, any other verified root OtherDevice, a whole root of another version its validation refusal and a failed or short read SlotUnreadable, each with the media unchanged, and a record of shared reach reads the two nominal slots alone. E1: the check precedes the Unformatted outcome the pending label write follows, so a verified root at another layout's position holds the bring-up short of Live with the label as stored and no label write. The transition of E2 states the units the attach cases run at and that the kind ebs opens under the shared label. Both records gain their cases, and E2 gains a planted control that skips the check.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "The maintainers ruled that the atomic cold attach verifies the root positions of every other layout and unit a device of the kind can have held before a reset or a format is authorized; the extended records state that check and its ends."
+  }
+}
