@@ -9,48 +9,12 @@ use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::inputs_support::{self, arranged, evidence, passing_context};
 use crate::readiness::record_support::CONTEXT;
-use crate::readiness::{Context, confirmation};
+use crate::readiness::{Context, confirmation, verdict_support};
 
 const ROWS: &str = include_str!("grades_recorded.json");
-const INPUTS_FILE: &str = "inputs_recorded.json";
 
-fn object_of(text: &str, what: &str) -> Result<Object, String> {
-    match json::parse_unique(text) {
-        Ok(Value::Object(object)) => Ok(object),
-        other => Err(format!("{what} is a JSON object, not {other:?}")),
-    }
-}
-
-fn head_member<'a>(document: &'a Object, key: &str) -> Option<&'a Value> {
-    match document.get("recorded") {
-        Some(Value::Object(head)) => head.get(key),
-        _ => None,
-    }
-}
-
-/// `admitted` returns the rows document that `inputs_support::admitted` admits over `context` when
-/// its head also names the inputs file's rows by name and by the SHA-256 of `inputs`, names the
-/// inputs rows' commit, script blob and test blob as its own, and the rows document has a
-/// top-level `document` object.
 fn admitted(rows: &str, context: &str, inputs: &str) -> Result<Object, String> {
-    let document = inputs_support::admitted(rows, context)?;
-    let head = members(document.get("recorded").expect("an admitted head"));
-    let inputs_document = object_of(inputs, "the inputs rows")?;
-    let digest = Value::String(Text::from(python::hexdigest(inputs.as_bytes())));
-    let file = Value::String(Text::from(INPUTS_FILE));
-    for (key, expected) in [
-        ("inputs", Some(&file)),
-        ("inputs_sha256", Some(&digest)),
-        ("inputs_commit", head_member(&inputs_document, "commit")),
-        ("commit", head_member(&inputs_document, "commit")),
-        ("script", head_member(&inputs_document, "script")),
-        ("test", head_member(&inputs_document, "test")),
-    ] {
-        match (head.get(key), expected) {
-            (Some(found @ Value::String(_)), Some(expected)) if found == expected => {}
-            (found, _) => return Err(format!("the rows file names another {key}: {found:?}")),
-        }
-    }
+    let document = verdict_support::admitted(rows, inputs, context)?;
     if !matches!(document.get("document"), Some(Value::Object(_))) {
         return Err("the rows file holds no object document".to_owned());
     }
@@ -242,27 +206,63 @@ fn shown(outcome: &Result<Value, Refusal>) -> String {
     }
 }
 
-/// `agrees` holds where the library's outcome is the recorded value, the recorded refusal's kind
-/// and sentence, or a fault where the script raised another class than its refusal; a fault's
-/// sentence is the library's own.
+/// `agrees` holds where the library's outcome is the recorded value in the same JSON bytes, the
+/// recorded refusal's kind and sentence, or a fault where the script raised another class than its
+/// refusal; a fault's sentence is the library's own, and it ends with the member's name, bare or
+/// quoted, where the script's `KeyError` names a text key.
 fn agrees(outcome: &Result<Value, Refusal>, expected: &Object) -> bool {
     match (outcome, expected.get("value"), expected.get("refusal")) {
-        (Ok(value), Some(recorded), _) => value == recorded,
+        (Ok(value), Some(recorded), _) => json::text(value) == json::text(recorded),
         (Err(refusal), None, Some(Value::String(sentence))) => {
             refusal.kind() == Kind::Refused && refusal.sentence() == sentence
         }
         (Err(refusal), None, None) => {
-            expected.get("fault").is_some() && refusal.kind() == Kind::Fault
+            expected.get("fault").is_some()
+                && refusal.kind() == Kind::Fault
+                && match expected.get("key") {
+                    Some(Value::String(key)) => {
+                        let sentence = refusal.sentence().to_string();
+                        sentence.ends_with(&format!(" {key}"))
+                            || sentence.ends_with(&format!(" {}", key.repr()))
+                    }
+                    _ => true,
+                }
         }
         _ => false,
     }
 }
 
+/// `written` is the row's recorded outcome in the library's writing: a row marked `unassigned`
+/// holds the escape `\u0378` that Python 3.9's `repr` writes for a code point Unicode 13.0 leaves
+/// unassigned, where the library's `repr` writes the code point itself.
+fn written(row: &Value) -> Object {
+    let mut expected = members(field(row, "expected")).clone();
+    if !matches!(members(row).get("unassigned"), Some(Value::Bool(true))) {
+        return expected;
+    }
+    let unescaped = |text: &Text| {
+        text.replace(
+            &Text::from("\\u0378"),
+            &Text::from_code_points([0x378]).expect("a code point"),
+        )
+    };
+    if let Some(Value::String(sentence)) = expected.get("refusal") {
+        let sentence = unescaped(sentence);
+        expected.insert("refusal", Value::String(sentence));
+        return expected;
+    }
+    let mut grade = members(expected.get("value").expect("a marked row records a grade")).clone();
+    let reason = unescaped(string(grade.get("reason").expect("a grade's reason")));
+    grade.insert("reason", Value::String(reason));
+    expected.insert("value", Value::Object(grade));
+    expected
+}
+
 fn holds(row: &Value) {
     let outcome = run(&arrangement(row));
-    let expected = members(field(row, "expected"));
+    let expected = written(row);
     assert!(
-        agrees(&outcome, expected),
+        agrees(&outcome, &expected),
         "{}: the library gives {}, the script {}",
         name(row),
         shown(&outcome),
@@ -296,6 +296,7 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
     let other_context = CONTEXT.replacen("\"context\"", "\"context\" ", 1);
     let why = admitted(ROWS, &other_context, inputs_support::ROWS).expect_err("another context");
     assert!(why.contains("context_sha256"), "{why}");
+    let head = members(DOCUMENT.get("recorded").expect("a head"));
     for key in [
         "inputs",
         "inputs_sha256",
@@ -303,11 +304,23 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
         "commit",
         "script",
         "test",
+        "context",
+        "context_sha256",
+        "context_commit",
+        "python",
     ] {
-        let named = format!("\"{key}\": \"");
-        let other = ROWS.replacen(&named, &format!("{named}0"), 1);
-        let why = admitted(&other, CONTEXT, inputs_support::ROWS).expect_err(key);
-        assert!(why.contains(key), "{key}: {why}");
+        let found = string(head.get(key).expect("a head member")).to_string();
+        let mut other = found.clone();
+        let first = if other.starts_with('0') { "1" } else { "0" };
+        other.replace_range(..1, first);
+        let named = format!("\"{key}\": \"{found}\"");
+        assert!(ROWS.starts_with('{') && ROWS.contains(&named), "{key}");
+        let changed = ROWS.replacen(&named, &format!("\"{key}\": \"{other}\""), 1);
+        let why = admitted(&changed, CONTEXT, inputs_support::ROWS).expect_err(key);
+        assert!(
+            why.starts_with(&format!("the rows file names another {key}:")),
+            "{key}: {why}"
+        );
     }
     let undocumented = ROWS.replacen("\"document\":", "\"documents\":", 1);
     let why = admitted(&undocumented, CONTEXT, inputs_support::ROWS).expect_err("no document");
@@ -316,8 +329,60 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
 
 #[test]
 fn every_row_gives_the_script_s_outcome() {
-    assert_eq!(rows().len(), 663);
+    assert_eq!(rows().len(), 1006);
     rows().iter().for_each(holds);
+}
+
+/// `agrees` takes a recorded value by its JSON bytes, so `-0.0` and `0.0` differ, and a recorded
+/// `KeyError` of a text key only from a fault whose sentence ends with the key, bare or in single
+/// quotes.
+#[test]
+fn the_oracle_tells_a_zero_s_sign_and_a_fault_s_member() {
+    let recorded = |value: Value| {
+        let mut expected = Object::new();
+        expected.insert("value", value);
+        expected
+    };
+    assert!(agrees(
+        &Ok(Value::Float(-0.0)),
+        &recorded(Value::Float(-0.0))
+    ));
+    assert!(!agrees(
+        &Ok(Value::Float(0.0)),
+        &recorded(Value::Float(-0.0))
+    ));
+    let mut missing = Object::new();
+    missing.insert("fault", Value::String(Text::from("KeyError")));
+    missing.insert("key", Value::String(Text::from("reason")));
+    let named = |sentence: &str| Err(Refusal::fault(Text::from(sentence)));
+    assert!(agrees(&named("the handoff holds no reason"), &missing));
+    assert!(agrees(&named("no package report names 'reason'"), &missing));
+    assert!(!agrees(&named("the handoff holds no obligation"), &missing));
+    assert!(!agrees(&named("the handoff holds no reasons"), &missing));
+}
+
+/// Python 3.9's `repr` escapes U+0378, which Unicode 13.0 leaves unassigned, inside a list that a
+/// reason or a refusal writes, and the library writes the code point itself; each U+0377 control
+/// gives the recorded outcome byte for byte.
+#[test]
+fn an_unassigned_code_point_in_a_sentence_is_written_as_it_is() {
+    let marked: Vec<_> = rows()
+        .iter()
+        .filter(|row| matches!(members(row).get("unassigned"), Some(Value::Bool(true))))
+        .collect();
+    assert_eq!(marked.len(), 2);
+    for row in marked {
+        assert_ne!(
+            &written(row),
+            members(field(row, "expected")),
+            "{}",
+            name(row)
+        );
+        holds(row);
+        let control = named_text(string(field(row, "control")));
+        assert_eq!(&written(control), members(field(control, "expected")));
+        holds(control);
+    }
 }
 
 fn differing(row: &Object, other: &Object) -> Vec<Text> {
@@ -328,7 +393,7 @@ fn differing(row: &Object, other: &Object) -> Vec<Text> {
         "function",
         "control",
         "expected",
-        "confirms",
+        "unassigned",
         "arrangement",
     ];
     let mut keys: Vec<&Text> = row.iter().chain(other.iter()).map(|(key, _)| key).collect();
@@ -336,27 +401,22 @@ fn differing(row: &Object, other: &Object) -> Vec<Text> {
     keys.dedup();
     keys.into_iter()
         .filter(|key| !kept.iter().any(|name| **key == *name))
-        .filter(|key| row.get_text(key) != other.get_text(key))
+        .filter(|key| row.get_text(key).map(json::text) != other.get_text(key).map(json::text))
         .cloned()
         .collect()
 }
 
 /// Each row that names a control gives another outcome than its control, calls the same function,
-/// and differs from it in one argument.
+/// and differs from it in one argument by JSON bytes, which count the confirming table and the
+/// order of an object's members.
 #[test]
 fn each_row_gives_another_outcome_than_its_control() {
-    let by_name = |wanted: &Text| {
-        rows()
-            .iter()
-            .find(|row| string(field(row, "name")) == wanted)
-            .unwrap_or_else(|| panic!("no row is named {wanted}"))
-    };
     let mut controlled = 0;
     for row in rows() {
         let Some(control) = members(row).get("control") else {
             continue;
         };
-        let control = by_name(string(control));
+        let control = named_text(string(control));
         assert_eq!(
             field(row, "function"),
             field(control, "function"),
@@ -365,11 +425,11 @@ fn each_row_gives_another_outcome_than_its_control() {
         );
         let (own, other) = (run(&arrangement(row)), run(&arrangement(control)));
         assert_ne!(shown(&own), shown(&other), "{}", name(row));
-        let recorded = |row: &Value| members(field(row, "expected")).clone();
-        let (own_expected, other_expected) = (recorded(row), recorded(control));
-        assert_ne!(own_expected, other_expected, "{}", name(row));
+        let recorded = |row: &Value| json::text(field(row, "expected"));
+        assert_ne!(recorded(row), recorded(control), "{}", name(row));
+        let faults = |row: &Value| members(field(row, "expected")).get("fault").is_some();
         assert!(
-            !(own_expected.get("fault").is_some() && other_expected.get("fault").is_some()),
+            !(faults(row) && faults(control)),
             "{}: a row and its control both fault",
             name(row)
         );
@@ -377,7 +437,7 @@ fn each_row_gives_another_outcome_than_its_control() {
         assert_eq!(differing.len(), 1, "{}: {differing:?}", name(row));
         controlled += 1;
     }
-    assert_eq!(controlled, 148);
+    assert_eq!(controlled, 187);
 }
 
 #[test]
@@ -426,7 +486,7 @@ fn evidence_older_than_its_age_grades_stale() {
 fn with_every_age_null_dated_evidence_binds_by_revision_and_digest_alone() {
     carried(
         "with_every_age_null_dated_evidence_binds_by_revision_and_digest_alone",
-        176,
+        480,
     );
 }
 
@@ -525,9 +585,13 @@ fn the_grades_other_cases_read_give_the_script_s_outcome() {
 }
 
 fn named(wanted: &str) -> &'static Value {
+    named_text(&Text::from(wanted))
+}
+
+fn named_text(wanted: &Text) -> &'static Value {
     rows()
         .iter()
-        .find(|row| *string(field(row, "name")) == wanted)
+        .find(|row| string(field(row, "name")) == wanted)
         .unwrap_or_else(|| panic!("no row is named {wanted}"))
 }
 
