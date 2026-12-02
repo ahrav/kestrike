@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -64,7 +64,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   volume out (`Builder::shard`), so a lost volume behind that row is not counted. The listings behind a tick
   with no whole listing start the volume's run in `error` again, and the volume reads impaired, and its row
   `VolumeImpaired`, until `loss_ticks` complete listings in a row show it in `error` (`volume_health` in
-  `failover/zone_loop/evidence.rs`). On a status that reads none of these, record the condition as ended.
+  `failover/zone_loop/evidence.rs`). A shard of `Instance` or `Attached` reach whose active volume is lost is
+  retained: the loss decision returns `Retain` for every reach other than `Shared` (`decide` in
+  `failover/loss.rs`), so its row reads `StandbyUnknown` or `Initial` while the count still holds its volume. With
+  both true, a volume in state `error` and a row of such a shard that reads `StandbyUnknown` or `Initial`, keep
+  the page open: the shard's procedure is
+  [RB-retirement's section for a single-reach shard](RB-retirement.md#a-single-reach-shard), which names the
+  escalation. On a status that reads none of these, record the condition as ended.
   `read-defect` fires on a rise of its count: a count that stands still shows no new defect, and the defects it
   counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.
