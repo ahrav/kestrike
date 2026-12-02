@@ -392,19 +392,8 @@ impl Tool {
             self.process = confirm(&mut self.child);
         }
         match &self.process {
-            Process::Confirmed(descriptor) => match signal(descriptor) {
-                Ok(()) => true,
-                Err(error) => {
-                    if error.raw_os_error() == Some(libc::ESRCH) {
-                        self.process = Process::Released(error);
-                    }
-                    false
-                }
-            },
-            Process::Refused(_) => {
-                kill_by_pid(&mut self.child);
-                true
-            }
+            Process::Confirmed(descriptor) => signal(descriptor).is_ok(),
+            Process::Refused(_) => kill_by_pid(&mut self.child).is_ok(),
             Process::Reaped(_) | Process::Released(_) => false,
         }
     }
@@ -655,10 +644,10 @@ fn try_wait(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     child.try_wait()
 }
 
-fn kill_by_pid(child: &mut Child) {
+fn kill_by_pid(child: &mut Child) -> io::Result<()> {
     #[cfg(test)]
     record(|acts| acts.pid_signals = acts.pid_signals.saturating_add(1));
-    let _killed = child.kill();
+    child.kill()
 }
 
 fn again(error: &io::Error) -> io::Error {

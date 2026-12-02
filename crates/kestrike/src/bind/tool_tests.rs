@@ -112,8 +112,8 @@ fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() 
                 "exec 3<&0; { read line <&3; head -c 1048577 /dev/zero; } &",
             );
             let pid = child.id();
-            let mut running = Running::new(child);
             await_release(pid);
+            let mut running = Running::new(child);
             running.feed("go\n");
             let error = running.run().expect_err("the run past its bound");
             assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
@@ -131,9 +131,14 @@ fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() 
                 "{error}"
             );
             let ran = tool::acts();
-            assert_eq!(ran.pid_signals, 0, "{ran:?}");
-            assert!(ran.descriptor_signals <= 1, "{ran:?}");
-            assert_eq!(ran.waits, 1, "{ran:?}");
+            assert_eq!(
+                ran,
+                Acts {
+                    pid_signals: 0,
+                    descriptor_signals: 0,
+                    waits: 1,
+                }
+            );
             drop(running);
             assert_eq!(tool::acts(), ran, "the drop acted on a stopped tool");
         },
@@ -141,12 +146,12 @@ fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() 
 }
 
 /// When `SIGCHLD` is ignored, the kernel releases a tool that exits behind
-/// its confirmed descriptor, and the drop's signal through that descriptor
-/// fails with `ESRCH`.
+/// its confirmed descriptor, and the signal through that descriptor fails
+/// with `ESRCH`, at the drop and at the stop.
 #[test]
-fn a_confirmed_tool_released_before_its_drop_gets_one_descriptor_signal_and_no_wait() {
+fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no_wait() {
     exact_child::run(
-        "bind::tool_tests::a_confirmed_tool_released_before_its_drop_gets_one_descriptor_signal_and_no_wait",
+        "bind::tool_tests::a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no_wait",
         CHILD_DEADLINE,
         || {
             let child = spawn_released_at_exit("read line");
@@ -155,16 +160,47 @@ fn a_confirmed_tool_released_before_its_drop_gets_one_descriptor_signal_and_no_w
             running.feed("go\n");
             await_release(pid);
             drop(running);
+            let one_signal = Acts {
+                pid_signals: 0,
+                descriptor_signals: 1,
+                waits: 1,
+            };
+            assert_eq!(tool::acts(), one_signal, "the drop");
+
+            let before = tool::acts();
+            let child = spawn_released_at_exit("read line; head -c 1048577 /dev/zero &");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_release(pid);
+            let error = running.run().expect_err("the run past its bound");
+            let stopped = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<Stopped>())
+                .copied();
             assert_eq!(
-                tool::acts(),
-                Acts {
-                    pid_signals: 0,
-                    descriptor_signals: 1,
-                    waits: 1,
-                }
+                stopped,
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: false,
+                }),
+                "{error}"
             );
+            drop(running);
+            assert_eq!(since(before), one_signal, "the stop");
         },
     );
+}
+
+fn since(before: Acts) -> Acts {
+    let now = tool::acts();
+    let less = |now: u32, before: u32| now.checked_sub(before).expect("a count only grows");
+    Acts {
+        pid_signals: less(now.pid_signals, before.pid_signals),
+        descriptor_signals: less(now.descriptor_signals, before.descriptor_signals),
+        waits: less(now.waits, before.waits),
+    }
 }
 
 /// With `pidfd_open` failing with `ENOSYS` while the tool runs, the stop and
@@ -186,15 +222,17 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
             let stopped = tool::acts();
             drop(stopping);
             let after_stop = tool::acts();
+            let before_held = tool::acts();
             drop(Running::new(held));
-            let after_drop = tool::acts();
+            let held_acts = since(before_held);
+            let before_quiet = tool::acts();
             let mut outlived = Running::new(quiet);
             let refused = outlived
                 .run()
                 .expect_err("the run of a tool past its pipes");
-            let after_run = tool::acts();
+            let quiet_run = since(before_quiet);
             drop(outlived);
-            let after_last = tool::acts();
+            let quiet_acts = since(before_quiet);
 
             assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
             let record = error
@@ -209,33 +247,28 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                 descriptor_signals: 0,
                 waits: 3,
             };
-            assert_eq!(stopped, one_kill);
+            assert_eq!(stopped, one_kill, "the stop");
             assert_eq!(after_stop, stopped, "the drop acted on a stopped tool");
-            assert_eq!(
-                after_drop,
-                Acts {
-                    pid_signals: 2,
-                    descriptor_signals: 0,
-                    waits: 6,
-                }
-            );
+            assert_eq!(held_acts, one_kill, "the drop of a runner never run");
             assert!(!is_child(held_pid), "the drop left {held_pid} unreaped");
             assert_eq!(refused.raw_os_error(), Some(libc::ENOSYS), "{refused}");
             assert_eq!(
-                after_run,
+                quiet_run,
                 Acts {
-                    pid_signals: 2,
+                    pid_signals: 0,
                     descriptor_signals: 0,
-                    waits: 8,
-                }
+                    waits: 2,
+                },
+                "the run of a tool past its pipes"
             );
             assert_eq!(
-                after_last,
+                quiet_acts,
                 Acts {
-                    pid_signals: 3,
+                    pid_signals: 1,
                     descriptor_signals: 0,
-                    waits: 10,
-                }
+                    waits: 4,
+                },
+                "the drop behind that run"
             );
             assert!(!is_child(quiet_pid), "the drop left {quiet_pid} unreaped");
         },
