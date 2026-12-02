@@ -5396,3 +5396,77 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
         assert!(control.expect("the control opens").1, "{write:?}");
     }
 }
+
+#[test]
+fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures_storage() {
+    let generation = (2 << 32) | (LATER & u64::from(u32::MAX));
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let (store, mut host, second) = tenure(2, &[]);
+        let layout = *suffix_set(2).layout();
+        let mut possible = PossiblyNamed::new((shard(), LATER), layout, Some(prior()));
+        let current = read(&mut host);
+        let before = record_state(&store, shard());
+        for earlier in [SESSION, generation] {
+            assert!(earlier < LATER, "premise: the storage's session precedes");
+            let attached = attached_as(write, Some((shard(), earlier)));
+            let refused = open_suffix(
+                &mut host,
+                &mut possible,
+                (current.clone(), second),
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let refused = refused.map(|_| ());
+            assert_eq!(refused, Err(WriteRefused::Tenure), "{write:?} {earlier:#x}");
+            let after = record_state(&store, shard());
+            assert_eq!(after, before, "{write:?} {earlier:#x}");
+            let log = log_state(&attached);
+            assert_eq!(log, (false, suffix(0, 0, 0, 0)), "{write:?} {earlier:#x}");
+        }
+        let matching = attached_as(write, Some((shard(), LATER)));
+        let control = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, second),
+            (&matching, &[]),
+            open_bounds(),
+        );
+        assert!(control.expect("the control opens").1, "{write:?}");
+        let (open, recorded) = log_state(&matching);
+        assert_eq!((open, recorded.session), (true, LATER), "{write:?}");
+    }
+}
+
+#[test]
+fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let store = opened_record(shard());
+        let mut host = client(&store);
+        let layout = *suffix_set(1).layout();
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let current = (read(&mut host), own());
+        let first = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&attached, &[]),
+            open_bounds(),
+        );
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        assert!(opened, "premise: the log opens");
+        let before = (record_state(&store, shard()), log_state(&attached));
+        assert_eq!(before.1, (true, suffix(SESSION, 40, 40, 44)), "premise");
+        let again = open_suffix(
+            &mut host,
+            &mut possible,
+            (retained, own()),
+            (&attached, &[]),
+            open_bounds(),
+        );
+        let (_, opened) = again.expect("the open over the tenure's open log is unrefused");
+        assert!(!opened, "{write:?}: the call opens nothing");
+        let after = (record_state(&store, shard()), log_state(&attached));
+        assert_eq!(after, before, "{write:?}");
+    }
+}

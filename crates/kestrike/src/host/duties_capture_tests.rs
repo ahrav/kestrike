@@ -2792,6 +2792,155 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
     });
 }
 
+/// `unit_write_of` returns the pass step and abandonment count from `duties.unit`, plus the accepted device writes
+/// observed through the stop round. When `foreign` is true, the staged checkpoint uses session `owner.tenure().get() + 2`.
+fn unit_write_of(foreign: bool) -> ((u8, Option<Unit>), u64, usize) {
+    use crate::storage::device::{BlockWrite, Operation};
+    let mut result = None;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let writes = Cell::new(0);
+        let ended = Cell::new(None::<(usize, u32)>);
+        let mut staged_unit = None;
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                writes.set(rounds.control.accepted(Operation::Write));
+                if let Some((before, rounds_left)) = ended.get() {
+                    ended.set(Some((before, rounds_left.saturating_sub(1))));
+                    if rounds_left == 0 {
+                        stop.store(true, Ordering::Release);
+                    }
+                }
+            },
+            |owner, now| {
+                if ended.get().is_some() {
+                    return None;
+                }
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_mut().unwrap();
+                let counter = match capture.pass {
+                    Pass::Writing {
+                        counter,
+                        unit: Unit::Write(0),
+                        retries: 0,
+                        ..
+                    } => counter,
+                    _ => return exit,
+                };
+                let Pass::Writing { mut staged, .. } =
+                    std::mem::replace(&mut capture.pass, Pass::Finishing { counter })
+                else {
+                    unreachable!("the pass writes unit 0")
+                };
+                let named = staged.named();
+                assert_eq!(named.session, owner.tenure().get(), "premise");
+                if foreign {
+                    let session = named.session + 2;
+                    let checkpoint = Checkpoint {
+                        shard: shard(),
+                        session,
+                        capture: named.capture,
+                    };
+                    let units = staged.units().to_vec();
+                    let mut other = PossiblyNamed::new((shard(), session), layout(), None);
+                    staged =
+                        StagedCheckpoint::reserved_at(&mut other, checkpoint, named.slot, units);
+                    duties.returned(other);
+                }
+                assert_eq!(staged.block_write(), BlockWrite::Atomic, "premise");
+                assert!(
+                    duties.here().admits(&staged),
+                    "premise: the set reserved it"
+                );
+                let before = (writes.get(), duties.capture.as_ref().unwrap().abandoned);
+                let pass = duties.unit(owner, (counter, staged), (Unit::Write(0), 0), now);
+                let abandoned = duties.capture.as_ref().unwrap().abandoned - before.1;
+                staged_unit = Some((step_of(&pass), abandoned));
+                duties.capture.as_mut().unwrap().pass = pass;
+                ended.set(Some((before.0, 8)));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (step, abandoned) = staged_unit.expect("a pass reached its first unit write");
+        let (before, _) = ended.get().unwrap();
+        result = Some((step, abandoned, writes.get() - before));
+    });
+    result.expect("the stage ran")
+}
+
+#[test]
+fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
+    let (step, abandoned, writes) = unit_write_of(true);
+    assert_eq!(step.0, 7, "the pass ends");
+    assert_eq!(abandoned, 1, "the pass ends abandoned");
+    assert_eq!(writes, 0, "no unit write reaches the device");
+    let (step, abandoned, writes) = unit_write_of(false);
+    assert_eq!(
+        step,
+        (4, Some(Unit::Written(0))),
+        "the control stages its unit"
+    );
+    assert_eq!(abandoned, 0, "the control's pass goes on");
+    assert!(writes > 0, "the control's unit write reaches the device");
+}
+
+/// `open_under` returns the final `duties.open`, `log_open(storage)`, and a per-turn trace of `duties.open` with the
+/// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
+/// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
+/// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
+fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
+    let mut result = None;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let (store, storage) = (stage.store.clone(), stage.storage);
+        let (attached, session) = storage.attached_pair().expect("premise: a published pair");
+        if foreign {
+            storage.set_attached_pair((attached, session + 2)).unwrap();
+        }
+        let first = Cell::new(None::<u64>);
+        let ended = Cell::new(false);
+        let mut settled = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                assert_eq!(owner.tenure().get(), session, "premise");
+                let began = first.get().unwrap_or(now);
+                first.set(Some(began));
+                if !settled.is_empty() || matches!(duties.open, Open::Stopped | Open::Opened) {
+                    let commits = store.0.borrow().commit_count(&Key::Shard(shard()));
+                    settled.push((duties.open, commits));
+                }
+                ended.set(now >= began + 12 * VIEW_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        result = Some((duties.open, log_open(storage), settled));
+    });
+    result.expect("the stage ran")
+}
+
+#[test]
+fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
+    let (open, log, settled) = open_under(true);
+    assert_eq!(open, Open::Stopped, "the refused open stops");
+    assert!(!log, "the log stays closed");
+    let stopped = settled.first().copied().expect("the open stopped");
+    assert!(settled.len() > 1, "turns follow the stop");
+    assert!(
+        settled.iter().all(|turn| *turn == stopped),
+        "no later turn views, confirms, opens or writes the record: {settled:?}"
+    );
+    let (open, log, _) = open_under(false);
+    assert_eq!((open, log), (Open::Opened, true), "the control opens");
+}
+
 /// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {

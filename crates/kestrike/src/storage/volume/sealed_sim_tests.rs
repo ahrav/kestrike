@@ -1538,6 +1538,13 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
                 Err(UnitRefused::Tenure),
                 "{area:?} {pair:?}"
             );
+            for unit in 1..=stage.units().len() as u32 {
+                assert_eq!(
+                    volume.stage_unit_write(&possible, &mut stage, unit),
+                    Err(UnitRefused::Tenure),
+                    "{area:?} {pair:?}: unit {unit}"
+                );
+            }
             for _ in 0..8 {
                 tick(&mut volume, &control);
             }

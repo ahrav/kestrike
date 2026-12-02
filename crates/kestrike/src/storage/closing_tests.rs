@@ -1066,6 +1066,12 @@ fn the_attached_pair_reads_and_sets_only_while_live() {
     ticks(&storage, &[Some(1)]);
     publish(&storage, key(0x41), DEADLINE, &body(0x41));
     storage.set_attached_pair((shard, 9)).unwrap();
+    assert_eq!(storage.block_write(), None, "premise: no verdict stands");
+    assert_eq!(
+        storage.attached_pair(),
+        None,
+        "the pair reads behind the verdict"
+    );
     storage
         .set_block_write(super::device::BlockWrite::Sealed)
         .unwrap();
