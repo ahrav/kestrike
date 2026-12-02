@@ -3022,13 +3022,19 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
                         armed.set(true);
                     }
                     stopped |= duties.open == Open::Stopped;
-                    ended.set(stopped || (opens.len() == 4 && log_open(storage)));
+                    let settled = opens.len() >= 4 && after != (Open::Opening, true);
+                    ended.set(stopped || settled);
                     exit
                 },
             )
         });
         assert_eq!(served.exit, Exit::Stopped);
         assert!(!stopped, "no open is refused: {opens:?}");
+        assert_eq!(
+            duties.open,
+            Open::Opened,
+            "the duty settles its fourth open as opened: {opens:?}"
+        );
         let encoded_on = duties.capture.as_ref().unwrap().encoded_on.clone();
         let here = std::thread::current().name().map(str::to_owned);
         assert_eq!(encoded_on, here, "the encode runs on the test thread");
