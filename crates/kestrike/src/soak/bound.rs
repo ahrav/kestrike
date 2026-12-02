@@ -102,7 +102,7 @@ fn operator_reservations(
             }
         })
     })?;
-    if limits.commands() != 2 {
+    if limits.commands() != COMMANDS {
         return Err(OperatorInputError::Invalid("KESTRIKE_N_RESV"));
     }
     if limits.report_bytes() as usize > HUGEPAGE.bytes() {
@@ -116,23 +116,30 @@ pub(super) fn operator_inputs(
     recorded: impl FnOnce() -> Option<Exclusion>,
 ) -> Result<Option<ReservationLimits>, OperatorInputError> {
     let baseline = operator_reservations(&read);
-    let own = |name| match name {
-        "KESTRIKE_N_RESV" => count(&read, name).is_ok_and(|commands| commands == 2),
-        _ => number(&read, name).is_ok_and(|timeout| timeout > 0),
-    };
-    if baseline.is_ok() || (own("KESTRIKE_N_RESV") && own("KESTRIKE_T_PA")) {
+    let read: Read<'_> = &read;
+    if baseline.is_ok()
+        || (commands_pass(read) && deadline_passes(read))
+        || !matches!(recorded(), Some(Exclusion::SingleReach(_)))
+    {
         return baseline.map(Some);
     }
-    if !matches!(recorded(), Some(Exclusion::SingleReach(_))) {
-        return baseline.map(Some);
-    }
-    single_reach_inputs(&read).map(|()| None)
+    single_reach_inputs(read).map(|()| None)
+}
+
+const COMMANDS: u32 = 2;
+
+fn commands_pass(read: Read<'_>) -> bool {
+    count(read, "KESTRIKE_N_RESV").is_ok_and(|commands| commands == COMMANDS)
+}
+
+fn deadline_passes(read: Read<'_>) -> bool {
+    number(read, "KESTRIKE_T_PA").is_ok_and(|timeout| timeout > 0)
 }
 
 fn single_reach_inputs(read: Read<'_>) -> Result<(), OperatorInputError> {
     let registrants = count(read, "KESTRIKE_N_REG")?;
     let report = number(read, "KESTRIKE_T_REPORT")?;
-    let limits = ReservationLimits::new(registrants, 2, report, 1).map_err(|error| {
+    let limits = ReservationLimits::new(registrants, COMMANDS, report, 1).map_err(|error| {
         OperatorInputError::Invalid(match error {
             crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
             crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
