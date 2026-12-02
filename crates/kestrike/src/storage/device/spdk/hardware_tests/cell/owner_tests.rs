@@ -435,7 +435,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     stop(&mut rig, tenure).unwrap();
 }
 
-/// Both sessions share a shard distinct from `store_tests::shard()` so the warm reopen tests checkpoint recovery on the attach shard.
+/// The sessions share a shard distinct from `store_tests::shard()` so the warm reopen tests checkpoint recovery on the attach shard.
 #[test]
 fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
     let scratch = super::device_tests::BuildScratch::new();
@@ -444,13 +444,13 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     Record::sample().write(scratch.path());
     let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let drawn = super::device::authorities(&mut lock, 2);
+    let drawn = super::device::authorities(&mut lock, 3);
     let shards: Vec<_> = (drawn.iter())
         .map(|draw| draw.as_ref().map(|authority| authority.session().shard()))
         .collect();
     let attached = shards[0].unwrap();
     assert_ne!(attached, crate::storage::store_tests::shard());
-    assert_eq!(shards[1], Ok(attached));
+    assert_eq!(shards[1..], [Ok(attached); 2]);
     rig.drawn = Some(drawn);
 
     let storages = Storages::default();

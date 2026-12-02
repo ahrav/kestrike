@@ -899,6 +899,44 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let _ = child.wait();
 }
 
+/// Writing `go` releases the stand-in's first output. Stage growth before `clock` returns shows that a separate reader thread stages that output while `clock` waits.
+#[test]
+fn a_tool_s_first_output_is_staged_inside_the_clock_reading_that_releases_it() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let go = scratch.path().join("go");
+    let body = format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; printf second",
+        go.display()
+    );
+    stand_in(&inputs, &body);
+    let (mut turns, mut kept, mut grew) = (0, None, false);
+    let mut clock = || {
+        turns += 1;
+        if kept.is_none() {
+            kept = unnamed_stage(&scratch);
+            if let Some(stage) = &kept {
+                std::fs::write(&go, "").unwrap();
+                let began = Instant::now();
+                while !grew && began.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_micros(100));
+                    grew = stage.metadata().unwrap().len() > 0;
+                }
+            }
+        }
+        Some(turns)
+    };
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &sh()),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, u64::MAX),
+    );
+    assert_eq!(ended, Ok((0, "second".to_owned())));
+    assert!(grew, "no byte was staged inside a clock reading");
+}
+
 /// `received` marks the next `read` call after `Output::Staged`. A further `Output::Quiet` during `time` shows the reader can poll while the callback waits; stage growth beyond the five bytes of `first` after `time` writes `go` shows the reader can also stage bytes from `second` before the callback returns.
 #[test]
 fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
