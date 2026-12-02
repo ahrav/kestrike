@@ -94,7 +94,18 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
-    pub(super) named: Option<Read<ShardRecord>>,
+    named: Option<Read<ShardRecord>>,
+}
+
+impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
+    pub(super) fn take_named(&mut self) -> Option<Read<ShardRecord>> {
+        self.named.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(&mut self, read: Read<ShardRecord>) {
+        self.named = Some(read);
+    }
 }
 
 /// An owner, or the bring-up that ended before it with its exit and custody. [`bring_up`]'s owner is `Live`.

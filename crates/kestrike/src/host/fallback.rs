@@ -104,7 +104,7 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    let read = unbrought.named.take();
+    let read = unbrought.take_named();
     let Custody::Owner(owner) = &unbrought.custody else {
         return Fallback::Kept;
     };
