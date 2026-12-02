@@ -747,13 +747,28 @@ thread_local! {
 }
 
 fn relaunch_covering_key_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    relaunched_covering_key_1(world, now, None)
+}
+
+fn relaunch_covering_key_1_clocked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    match load_clock(world, -30 * SECOND_I64, SUCCESSOR_TICK) {
+        Some(clock) => relaunched_covering_key_1(world, now, Some(clock)),
+        None => premised(world, false, DEADLINE_READ),
+    }
+}
+
+fn relaunched_covering_key_1(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    clock: Option<LoadClock>,
+) -> u64 {
     plant_once(world, |_| true);
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
     let layout = warm_state(world).layout;
     let coverage = crate::storage::volume_fixture::fenced(&[key(1)]);
-    let inputs = (None, Some(&coverage));
+    let inputs = (clock, Some(&coverage));
     let open = relaunched_covered(world, now, (&record, layout, session), inputs);
     let started = world.history.marks.contains(&LOADED_OPEN);
     let kept = resident_keys(world)(world.storage());
@@ -769,19 +784,31 @@ static COVERING: [Step; 12] = replaced(
     step("relaunch-covering", relaunchable, relaunch_covering_key_1),
 );
 
+static COVERING_CLOCKED: [Step; 12] = replaced(
+    WL2_KEPT,
+    "relaunch",
+    step(
+        "relaunch-covering-clocked",
+        relaunchable,
+        relaunch_covering_key_1_clocked,
+    ),
+);
+
 #[test]
 fn a_probe_under_the_successors_coverage_keeps_the_keys_the_successor_keeps() {
-    for root in ROOTS {
-        COVERED.with(|covered| covered.set(None));
-        let expect = Expect::Violation(Obligation::Restart, LOST);
-        let first = run("covering", &COVERING, expect, &[], 1, root);
-        assert!(PLANTED.with(Cell::get), "covering at {root}");
-        assert_eq!(
-            COVERED.with(Cell::get),
-            Some((true, true, false)),
-            "covering at {root}"
-        );
-        assert_eq!(first, Ok(expect.failure()), "covering at {root}");
+    for (name, script) in [("covering", &COVERING), ("clocked", &COVERING_CLOCKED)] {
+        for root in ROOTS {
+            COVERED.with(|covered| covered.set(None));
+            let expect = Expect::Violation(Obligation::Restart, LOST);
+            let first = run(name, script, expect, &[], 1, root);
+            assert!(PLANTED.with(Cell::get), "{name} at {root}");
+            assert_eq!(
+                COVERED.with(Cell::get),
+                Some((true, true, false)),
+                "{name} at {root}"
+            );
+            assert_eq!(first, Ok(expect.failure()), "{name} at {root}");
+        }
     }
 }
 

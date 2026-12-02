@@ -203,6 +203,7 @@ impl Mixed<'_, '_, '_> {
         &mut self,
         now: u64,
         (named, clock): (Named<'_>, LoadClock),
+        coverage: Option<&Coverage>,
         between: impl FnOnce(&Media) -> R,
     ) -> (MetadataOutcome, R) {
         assert!(
@@ -210,7 +211,7 @@ impl Mixed<'_, '_, '_> {
             "a warm relaunch runs under a plan declared with warm(..)"
         );
         let mut ran = None;
-        self.relaunch_from(now, Some((named, Some(clock), None)), |media| {
+        self.relaunch_from(now, Some((named, Some(clock), coverage)), |media| {
             ran = Some(between(media));
         });
         (
@@ -364,7 +365,9 @@ impl Mixed<'_, '_, '_> {
         let media = self.scene.control.shared_media().borrow().clone();
         let media = Rc::new(RefCell::new(media));
         let tick = clock.map_or(super::ticks(now), |clock| clock.monotonic_ns);
-        let successor = Some((tick, self.relaunches.hashers[0].clone()));
+        let hasher = self.relaunches.hashers.first();
+        let hasher = hasher.expect("a relaunchable run holds its next successor's hasher");
+        let successor = Some((tick, hasher.clone()));
         loaded_over(&media, named, (clock, coverage), successor, |storage, _| {
             open(storage)
         })

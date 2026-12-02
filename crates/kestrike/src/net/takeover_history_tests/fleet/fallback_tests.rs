@@ -382,6 +382,17 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
         matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::HEALTHY_MOVED),
         "{failed:?}"
     );
+    let zone = run_shared(&Config::zone_loss(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&zone), Verdict::Pass);
+    let returned = zone.zones.restarts[0].0;
+    let id = zone.shards[returned as usize - 1].placement.shard;
+    let mut cut = zone.clone();
+    cut.evidence.histories.retain(|(shard, _)| *shard != id);
+    let failed = hosts::expected(&cut);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::COLD_RETURN),
+        "{failed:?}"
+    );
 }
 
 #[test]

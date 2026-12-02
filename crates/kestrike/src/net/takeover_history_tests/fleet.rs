@@ -3246,6 +3246,17 @@ impl Cell {
 
     /// Whether the cut `tenure`'s activation names captured object `n`: the World holds a `Captured` row of `n` under
     /// that cut. An activation from no cut captured nothing.
+    fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
+        use super::Event;
+        let events = &self.world.events;
+        let Some(cut) = self.activated_cut(tenure) else {
+            return false;
+        };
+        events.iter().any(|event| {
+            matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut))
+        })
+    }
+
     fn activated_cut(&self, tenure: Tenure) -> Option<crate::oracle::CutId> {
         use super::Event;
         let activated = self
@@ -3262,17 +3273,6 @@ impl Cell {
 
     fn activated_warm(&self, tenure: Tenure) -> bool {
         self.activated_cut(tenure).is_some()
-    }
-
-    fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
-        use super::Event;
-        let events = &self.world.events;
-        let Some(cut) = self.activated_cut(tenure) else {
-            return false;
-        };
-        events.iter().any(|event| {
-            matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut))
-        })
     }
 
     /// The history oracle's judgment of the shard. A passing history must also account, for each swept recovery,

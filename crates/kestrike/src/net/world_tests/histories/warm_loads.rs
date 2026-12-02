@@ -891,11 +891,8 @@ fn relaunched_after(
     let named = (record, layout, session);
     let loaded = match clock {
         Some(clock) => {
-            assert!(
-                coverage.is_none(),
-                "a relaunch under a load clock checks an empty fenced coverage"
-            );
-            world.relaunch_warm_after(now, (named, clock), |_| ()).0
+            let relaunched = world.relaunch_warm_after(now, (named, clock), coverage, |_| ());
+            relaunched.0
         }
         None => world.relaunch_warm(now, named, coverage),
     };
@@ -1005,7 +1002,7 @@ fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) ->
     let (layout, unit) = (warm.layout, unit as usize);
     let named = (&successor.0, layout, successor.1);
     let media = world.scene.control.shared_media();
-    let (loaded, between) = world.relaunch_warm_after(now, (named, second), |media| {
+    let (loaded, between) = world.relaunch_warm_after(now, (named, second), None, |media| {
         let before = media.borrow().clone();
         let named = (&tenure.0, layout, tenure.1);
         let payload = (unit as u64 - layout.units, 1);

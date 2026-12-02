@@ -1763,6 +1763,10 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         if at.is_none() || tenure.a != (u64::from(from) + 1) * 2 {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
         }
+        if history_at(report, shard as usize - 1).is_none() {
+            let at = format!("shard {shard} holds no single history");
+            return Some(Verdict::Fail(COLD_RETURN, at));
+        }
         let swept = at.and_then(|at| recoveries[at].sweep);
         let owed = owes_a_retained_set(report, shard, tenure);
         if swept.is_none_or(|(eligible, served)| served != eligible || (eligible == 0 && owed)) {
