@@ -379,7 +379,8 @@ pub(crate) fn sample() -> Stored {
     Stored(Ok(local_record()))
 }
 
-fn bound(binding: Binding) -> LocalRecord {
+/// A local record that holds the sample record's pair under `binding`.
+pub(crate) fn bound(binding: Binding) -> LocalRecord {
     let pair = local_record().pair();
     LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap()
 }
@@ -607,10 +608,13 @@ fn local_rows() -> Vec<Case> {
             )
         },
         Case {
-            local: Ok(crate::failover::assignment_tests::other_record()),
+            local: Ok(bound(Binding {
+                volume: "vol-0fffffffffffffff0".into(),
+                ..local_record().binding().clone()
+            })),
             flip: Flip::None,
             ..case(
-                "local record bound to another volume",
+                "local record of this instance bound to another volume",
                 0,
                 Check::Local(Local::Binding),
             )
@@ -1144,6 +1148,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::RecordedHolder,
         Check::Unheld,
         Check::Fresh,
+        Check::Reach(crate::failover::records::Reach::Instance),
         Check::SuffixOnly,
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
         Check::Coverage(FenceRefused::Fence(Withdraw::NewerFence {
@@ -1233,6 +1238,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             Check::Records(_)
             | Check::Deposed
             | Check::Fresh
+            | Check::Reach(_)
             | Check::SuffixOnly
             | Check::Local(_) => Class::Neither,
         };

@@ -507,6 +507,14 @@ pub const CASES: &[(&str, fn())] = &[
         an_assignment_download_that_leaves_no_file_names_its_key_once,
     ),
     (
+        "a_refused_copy_stays_named_at_a_stop_and_until_a_copy_is_accepted",
+        a_refused_copy_stays_named_at_a_stop_and_until_a_copy_is_accepted,
+    ),
+    (
+        "a_late_read_that_parses_leaves_a_refused_copy_named",
+        a_late_read_that_parses_leaves_a_refused_copy_named,
+    ),
+    (
         "a_failed_fetch_waits_a_stint_and_stale_staging_is_removed",
         a_failed_fetch_waits_a_stint_and_stale_staging_is_removed,
     ),
@@ -4108,6 +4116,158 @@ fn an_assignment_download_that_leaves_no_file_names_its_key_once() {
     let error = case.health_now()["assignment_error"].clone();
     stop(runner);
     assert_eq!(error, "assignment.json: the download left no file");
+}
+
+/// The path at which the runner stores its copy of `assignment`.
+fn copy_path(case: &Case, assignment: &Value) -> PathBuf {
+    let mut document = assignment.clone();
+    let build = document
+        .as_object_mut()
+        .expect("an object")
+        .remove("build")
+        .expect("a build");
+    let copy = sim_host::assignment::Assignment {
+        document: serde_json::from_value(document).expect("a document"),
+        commit: serde_json::from_value(commit(build.as_str().expect("a build")))
+            .expect("a commit record"),
+    };
+    let bytes = serde_json::to_vec(&copy).expect("the copy encodes");
+    sim_host::state::assignment_path(&case.state(), &sim_host::file::sha256(&bytes))
+}
+
+/// Whether `health` names the refusal of the copy at `blocked`.
+fn names_refusal(health: &Value, blocked: &Path) -> bool {
+    health["assignment_error"]
+        .as_str()
+        .is_some_and(|error| error.starts_with(blocked.to_str().expect("a text path")))
+}
+
+/// Starts a runner, lets one stint run from profile `a`, and assigns
+/// profile `c` with a directory at the path of that assignment's copy, so
+/// the runner cannot store the copy and refuses it. Returns the runner, the
+/// path, and the digest of the copy in force, once the health record names
+/// the refusal.
+fn with_a_refused_copy(case: &Case, stint: u64) -> (Running, PathBuf, Value) {
+    let build = case.build("one");
+    case.assign(&build, &["a"], stint);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    let next = Case::assignment(&build, &["c"], stint);
+    let blocked = copy_path(case, &next);
+    fs::create_dir(&blocked).expect("a directory at the copy's path");
+    case.write_assignment(&next);
+    case.wait_for("the refusal", |case| {
+        names_refusal(&case.health_now(), &blocked)
+    });
+    (runner, blocked, digest)
+}
+
+/// A copy the runner cannot store leaves the previous copy in force, and
+/// the health record names the refusal until a copy is accepted: in the
+/// `stopped` record of a stop that arrives as the next read's last
+/// download returns, and no longer once the runner that starts next, which
+/// refuses the copy again, stores it at the freed path. Where that read
+/// ends ahead of the runner's next poll, the poll takes the read's result
+/// and stops; otherwise the stop drops the read. The `stopped` record
+/// names the refusal in both.
+fn a_refused_copy_stays_named_at_a_stop_and_until_a_copy_is_accepted() {
+    let case = Case::new("refused-copy");
+    let (runner, blocked, digest) = with_a_refused_copy(&case, 1);
+    // The last download of the next read holds once it is written. The
+    // case sends the stop to the runner it holds and lets the download
+    // return. The runner's next poll takes that read's result and stops,
+    // unless it comes ahead of the read's end, or the read's thread ends
+    // the held download at the stop: then the stop drops the read.
+    case.script("aws.hold.key", "current.json");
+    let held = case.dir.join("aws.held");
+    let until = Instant::now() + WAIT;
+    while !held.exists() {
+        assert!(Instant::now() < until, "no download of the next read held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    signal(&runner, libc::SIGTERM);
+    fs::remove_file(&held).expect("the download returns");
+    let (output, _) = exited(runner);
+    assert!(
+        output.status.success(),
+        "the runner stops cleanly: {output:?}"
+    );
+    let stopped = case.health();
+    assert_eq!(stopped["phase"], "stopped");
+    assert_eq!(stopped["assignment"], digest);
+    assert!(names_refusal(&stopped, &blocked), "{stopped:#}");
+    let runner = case.start();
+    case.wait_for("a record of the runner that starts next", |case| {
+        case.health_now()["phase"] == "sweeping"
+    });
+    let refused = case.events("sweep", "start").len();
+    fs::remove_dir(&blocked).expect("the copy's path is freed");
+    case.wait_for("the refusal to clear", |case| {
+        case.health_now()["assignment_error"].is_null()
+    });
+    case.wait_for("a stint of the accepted copy", |case| {
+        case.events("sweep", "start")
+            .iter()
+            .any(|entry| arg(entry, "--profiles") == "c")
+    });
+    stop(runner);
+    let copy = fs::read(&blocked).expect("the accepted copy");
+    assert_eq!(
+        json!(sim_host::file::sha256(&copy)),
+        case.runner_state()["assignment"]
+    );
+    let sweeps = case.events("sweep", "start");
+    assert!(
+        sweeps[..refused]
+            .iter()
+            .all(|entry| arg(entry, "--profiles") == "a"),
+        "every stint under the refusal ran from the previous copy"
+    );
+}
+
+/// A read that outlives its stint's 15-second wait and parses while the
+/// stint's sweep runs leaves a refused copy named: the health record
+/// written after the runner took the read's result names the refusal, and
+/// so does the `stopped` record of a stop that follows, before the next
+/// stint composes a copy.
+fn a_late_read_that_parses_leaves_a_refused_copy_named() {
+    let case = Case::new("refused-late-read");
+    let (runner, blocked, _) = with_a_refused_copy(&case, 2);
+    // Each later read waits 16 seconds for the assignment, so it ends one
+    // second into the two-second sweep its stint starts after 15 seconds.
+    let armed = fake::now_ms();
+    case.script("aws.delay.assignment.json", "16000");
+    // The start, on the record's clock, of the download of `current.json`
+    // that ends the late read: the first one 15 seconds after the delay
+    // was set, since a read in flight then ends at once.
+    let late = |case: &Case| {
+        calls(case, "aws")
+            .iter()
+            .find(|call| call["key"] == "current.json" && time(call) >= armed + 15_000)
+            .map(|call| call["unix_ms"].as_u64().expect("a time"))
+    };
+    case.wait_for("the late read", |case| late(case).is_some());
+    let read = late(&case).expect("the late read");
+    // The runner polls every 100 ms, so a record written a second after the
+    // read's last download began follows the poll that took its result.
+    case.wait_for("a record written after the late read", |case| {
+        case.health_now()["written"]
+            .as_u64()
+            .is_some_and(|written| written * 1_000 >= read + 1_000)
+    });
+    let health = case.health();
+    stop(runner);
+    let stopped = case.health();
+    assert!(names_refusal(&health, &blocked), "{health:#}");
+    assert_eq!(stopped["phase"], "stopped");
+    assert!(names_refusal(&stopped, &blocked), "{stopped:#}");
+    assert!(
+        case.events("sweep", "start")
+            .iter()
+            .all(|entry| arg(entry, "--profiles") == "a"),
+        "every stint ran from the previous copy"
+    );
 }
 
 fn a_failed_fetch_waits_a_stint_and_stale_staging_is_removed() {
