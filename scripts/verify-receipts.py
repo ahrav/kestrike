@@ -144,7 +144,13 @@ controls credit a record only from a line whose exit is failing and outside
 the interrupted codes, whose log holds the inventory's diagnostic and cargo's
 line for a failed test executable, and whose own flag records the diagnostic
 found; any other line, or none, is `missing-result`, and a completed receipt
-without `controls.txt` or a control's log is also `unbound-input`. The cargo lanes
+without `controls.txt` or a control's log is also `unbound-input`. The workspace
+lane writes `unheld.txt`, the output of its run, outside the hold, of the one
+case that mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, whether its suite ran
+held or not. A completed workspace receipt binds that file as an input, and
+credit reads it again: its libtest outcome lines must be that case's `ok` and
+no other, or the lane is `missing-result`; a completed receipt without the file
+is also `unbound-input`, so no evidence credits by lacking it. The cargo lanes
 complete as `completed`, `timeout`
 (exit 124, 130 or 143, or a cancel marker), `skipped` (no evidence) or `tool
 failure` (a `failure.txt` beside a credited report or no report, an unjudged
@@ -187,7 +193,8 @@ declaration and every input the declaration binds (each litmus test the RC11
 declaration lists; the recipe, patches and kernel package the GenMC
 declaration builds), and a `completed`
 lane receipt also names one for the evidence its counts come from (`run.txt`,
-`report.json` and `pins.txt` for a cargo lane, and `controls.txt` and each control's `control-N.txt` as well
+`report.json` and `pins.txt` for a cargo lane, `unheld.txt` as well for the workspace lane,
+and `controls.txt` and each control's `control-N.txt` as well
 for the Miri lane, `kani-run.json` and each declared batch's command, output and exit code for a Kani
 profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
 `campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
@@ -391,7 +398,10 @@ REFUSALS = {
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
 # The guest lane's run record, written by scripts/guest-binder.py.
 GUEST_RECORD = "guest.json"
-INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD)
+# The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
+# `unheld_case` writes it in every run of the lane.
+UNHELD = "unheld.txt"
+INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD, UNHELD)
 COMMITTED = (ROOT / "scripts/test-inventory.json", ROOT / "scripts/test-registry.json", CATALOG)
 # The inventory's qualified test lanes name a target; its fuzz lanes do not.
 LANES = json.loads(COMMITTED[0].read_text())["qualified"]
@@ -407,7 +417,7 @@ FUZZ_LOGS = {"frame": "run.txt", "campaign": "campaign.txt", "record": "record.t
 FUZZ_SEEDED = {target: f"{target}-seeded.txt" for target in ("campaign", "record", "wire")}
 FUZZ_LOG_BYTES = 256 << 20
 LANE_EVIDENCE = {
-    "workspace": ("report.json", "pins.txt", *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
+    "workspace": ("report.json", "pins.txt", UNHELD, *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
     **{lane: ("report.json", "pins.txt", *SELECTED) for lane in QUALIFIED},
     **{lane: ("fuzz.json", "pins.txt", "exit.txt", *FUZZ_LOGS.values(), *FUZZ_SEEDED.values(), "campaign-control.txt") for lane in FUZZ},
     "asan": ("report.json", "pins.txt", "qualified.json", *SELECTED),
@@ -2510,6 +2520,26 @@ def control_runs(evidence):
     return runs
 
 
+def unheld_gap(evidence):
+    """Why the workspace lane's `unheld.txt` does not show the case that mounts run and pass outside the hold, or None.
+    The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`. The file must hold that case's libtest outcome
+    line with `ok` and no other outcome line: none, another case's, a second line of the case, or an outcome other
+    than `ok` is a gap, and so is a file that is missing or no UTF-8 text."""
+    declared = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8"), re.M)
+    if declared is None:
+        return "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of"
+    case = declared.group(1)
+    try:
+        text = (Path(evidence) / UNHELD).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return f"{UNHELD} cannot be read for the run of {case} outside the hold: {error}"
+    outcomes = re.findall(r"^test (\S+) \.\.\. (.*)$", text, re.M)
+    if outcomes != [(case, "ok")]:
+        return (f"{UNHELD} holds the outcome lines {[' ... '.join(outcome) for outcome in outcomes]}, not the one passing "
+                f"run of {case} outside the hold")
+    return None
+
+
 def control_gaps(receipt, inventory):
     """Return the inventory's miri controls whose recorded run does not credit them: no line, a passing exit, an
     interrupted exit, a log of another test, the diagnostic or the failed test executable absent from the log, or a
@@ -2735,6 +2765,8 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     if job == "miri":
         for reason in control_gaps(receipt, inventory):
             refuse("missing-result", None, reason)
+    if job == "workspace" and completion == COMPLETED and (reason := unheld_gap(evidence)):
+        refuse("missing-result", None, reason)
     for record in records:
         for test in record["tests"]:
             if test not in executed:
