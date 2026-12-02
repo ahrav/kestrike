@@ -48,9 +48,8 @@ struct Manifest {
     sha256: Text,
 }
 
-/// `OwningJudges` holds the first adapters with the acceptance judges built over the acceptance
-/// context and the revision log of the [`Committed`] it holds, and the hardware manifest once the
-/// hardware lane has admitted it.
+/// `OwningJudges` holds the first adapters, the acceptance judges that `new` takes from its
+/// builder, and the hardware manifest once the hardware lane has admitted it.
 pub struct OwningJudges<'a> {
     adapters: Adapters<'a>,
     ctx: &'a Committed,
@@ -64,11 +63,13 @@ pub struct OwningJudges<'a> {
 
 impl<'a> OwningJudges<'a> {
     /// `new` holds `adapters` and reads from them the committed context, the hardware lane's
-    /// judgment and the owning map that every call judges under. It holds `acceptance_key` as the
-    /// acceptance judge's name in that map and `registry` as the hardware lane's check of its
-    /// registry. It calls `judges` once, with the context's `acceptance_ctx` and `log`, and keeps
-    /// the acceptance judges it returns, so [`OwningJudges::acceptance`] judges over the context
-    /// those judges were built from.
+    /// judgment and the owning map that `OwningJudges` uses for its judgments. It holds
+    /// `acceptance_key` as the acceptance judge's name in that map and `registry` as the hardware
+    /// lane's check of its registry. It calls `judges` once, with the context's `acceptance_ctx`
+    /// and `log`, and keeps the acceptance judges it returns; [`OwningJudges::acceptance`] passes
+    /// [`acceptance::judge`] those judges with that same `acceptance_ctx`. The lane and the digests
+    /// the acceptance judges use come from the captures of `judges` and must match the lane of
+    /// `adapters` and the digests of its owning map.
     pub fn new(
         adapters: Adapters<'a>,
         acceptance_key: &'a str,
@@ -100,8 +101,9 @@ impl<'a> OwningJudges<'a> {
     /// list `lanes`, then with [`Adapters::evidence`] each nonempty text among `sizing` and the
     /// values of an object `packages` or `comparisons`, in that order. It passes
     /// [`acceptance::judge`] the context's acceptance record, the inputs, the acceptance context,
-    /// the acceptance judges and, as `judge_sha256`, the entry of `owning` under the acceptance
-    /// judge's name. It returns `{receipt, revision, identity}`: that receipt, its `revision`, and
+    /// the acceptance judges and, as `judge_sha256`, the entry of the owning map
+    /// ([`Adapters::owning`]) under the acceptance judge's name. It returns `{receipt, revision,
+    /// identity}`: that receipt, its `revision`, and
     /// `identity` with `inputs_sha256`, `receipt_sha256` as [`canonical`] gives it and the
     /// receipt's `accepted`.
     ///
@@ -110,8 +112,8 @@ impl<'a> OwningJudges<'a> {
     /// `acceptance` passes on the refusals of [`Adapters::read`], [`recovery_packages::parse`],
     /// [`Adapters::tree`], [`Adapters::evidence`] and [`acceptance::judge`]. It returns a
     /// [`Refusal::fault`] where the pinned acceptance record is absent, the pinned files hold
-    /// `acceptance_sha256` other than once, `owning` holds no text under the acceptance judge's
-    /// name, or the receipt holds no `revision` or no `accepted`.
+    /// `acceptance_sha256` other than once, the owning map holds no text under the acceptance
+    /// judge's name, or the receipt holds no `revision` or no `accepted`.
     pub fn acceptance(&mut self, path: &Text) -> Result<Value, Refusal> {
         const WHAT: &str = "acceptance inputs file";
         let (data, inputs_sha256) = self.took(&Value::String(path.clone()), WHAT)?;
@@ -127,18 +129,18 @@ impl<'a> OwningJudges<'a> {
             if let Some(Value::Array(lanes)) = named.get("lanes") {
                 for lane in lanes {
                     if let Value::Object(lane) = lane
-                        && let evidence @ Value::String(path) = got(lane, "evidence")
+                        && let evidence @ Value::String(tree) = got(lane, "evidence")
                         && nonempty(evidence)
                     {
-                        self.adapters.tree(path)?;
+                        self.adapters.tree(tree)?;
                     }
                 }
             }
             for file in files {
-                if let Value::String(path) = file
+                if let Value::String(evidence_file) = file
                     && nonempty(file)
                 {
-                    self.adapters.evidence(path, EVIDENCE_FILE)?;
+                    self.adapters.evidence(evidence_file, EVIDENCE_FILE)?;
                 }
             }
         }
@@ -184,7 +186,7 @@ impl<'a> OwningJudges<'a> {
     /// `lane evidence <repr> holds <entry>, a symbolic link or special file`, `<entry>` being the
     /// [`Text::repr`] of the first such entry's path under the root, the entries of each directory
     /// taken by name ahead of the directories below it; the refusals of the read, which write the
-    /// joined path as `PosixPath(<repr>)`, and of the parse;
+    /// joined path as `PosixPath(<path>)`, `<path>` being its [`Text::repr`], and of the parse;
     /// `the lane receipt of <repr> is no object naming a revision`; and the refusal of the
     /// acceptance judges' lane. In each sentence that names the lane evidence, `<repr>` is the
     /// [`Text::repr`] of `evidence`. A status read that fails with `ENOENT`, `ENOTDIR`, `EBADF` or
@@ -250,11 +252,11 @@ impl<'a> OwningJudges<'a> {
     /// # Errors
     ///
     /// The refusal of [`recovery_packages::parse`], and `hardware manifest is not JSON: the JSON
-    /// object must be str, bytes or bytearray, not NoneType` where the pinned manifest is absent;
-    /// `the hardware lane refuses its manifest:
+    /// object must be str, bytes or bytearray, not NoneType` where the pinned files hold
+    /// `hardware_profiles_sha256` once with no bytes; `the hardware lane refuses its manifest:
     /// <sentence>` with the sentence of a refusal of [`check_manifest`] or of the registry's check;
-    /// a [`Refusal::fault`] where [`check_manifest`] or the registry's check fails with
-    /// another kind of error.
+    /// a [`Refusal::fault`] where the pinned files hold `hardware_profiles_sha256` other than once,
+    /// or where [`check_manifest`] or the registry's check fails with another kind of error.
     pub fn manifest(&mut self) -> Result<(&Value, &Object, &Text), Refusal> {
         let kept = checked(&mut self.manifest, self.ctx, self.registry)?;
         Ok((&kept.platforms, &kept.profiles, &kept.sha256))
@@ -272,7 +274,8 @@ impl<'a> OwningJudges<'a> {
     /// file and the manifest's digest. It returns `{episode, lane, revision, reasons, drift,
     /// lane_manifest, profile_sha256, fis_profiles_sha256, observed, identity}`: `lane` is true,
     /// `revision` the section's, `reasons` the lane function's over the manifest's platform rows,
-    /// the role's profile, the lane receipt, the manifest's digest and `revision`, `observed` the
+    /// the role's profile, the lane receipt, the manifest's digest and the argument `revision`,
+    /// `observed` the
     /// [`lane_events`] of the section, and `identity` gains `lane_sha256`. `lane_manifest` is the
     /// section's `manifest_sha256` as the lane receipt holds it, `profile_sha256` the
     /// [`canonical`] digest of the pinned profile and `fis_profiles_sha256` the SHA-256 of the
@@ -281,19 +284,21 @@ impl<'a> OwningJudges<'a> {
     /// # Errors
     ///
     /// In order: the refusals of the episode's read and parse, a path that is no text giving
-    /// `<what> <repr> is unreadable: open: path should be string, bytes or os.PathLike, not
-    /// <type>`; `the fault-injection receipt is no
+    /// `<what> <path> is unreadable: open: path should be string, bytes or os.PathLike, not
+    /// <type>`, `<path>` being the [`python::repr`] of the path; `the fault-injection receipt is no
     /// <envelope> envelope with a text profile, episode, status and verdict`, `<envelope>` being
-    /// the [`python::repr`] of [`FIS_ENVELOPE`]; `the episode receipt is profile <repr>, not
-    /// <profile>`; with a null lane, `the episode reads <status> <verdict> and names no lane
-    /// receipt`; the refusals of the lane receipt's read and parse; `the lane receipt is episode
-    /// <named>, not the fault-injection episode <name>`, both by [`python::repr`]; `the lane
-    /// receipt is no hardware lane receipt of profile <profile> role <role>`; and the refusals of
-    /// [`OwningJudges::manifest`]. A [`Refusal::fault`] stands where `files` holds no `episode` or
-    /// `lane`, the context's profiles hold no profile `profile`, the
+    /// the [`python::repr`] of [`FIS_ENVELOPE`]; `the episode receipt is profile <named>, not
+    /// <profile>`, `<named>` being the [`Text::repr`] of the episode's profile and `<profile>` the
+    /// argument `profile`; with a null lane, `the episode reads <status> <verdict> and names no
+    /// lane receipt`; the refusals of the lane receipt's read and parse; `the lane receipt is
+    /// episode <cited>, not the fault-injection episode <name>`, both by [`python::repr`]; `the
+    /// lane receipt is no hardware lane receipt of profile <lane profile> role <role>`, the pinned
+    /// profile's lane profile and role as [`python::str_of`] writes them; and the refusals and
+    /// faults of [`OwningJudges::manifest`]. A [`Refusal::fault`] stands where `files` holds no
+    /// `episode` or `lane`, the context's profiles hold no profile `profile`, the
     /// pinned profile holds no lane profile, role, `action` or `timeout_io_us`, the manifest holds
-    /// no profile of the role's profile name, the pinned files hold `fis_profiles_sha256` other
-    /// than once or its file is absent, [`failed_injection`] or
+    /// no profile of the role's profile name or that name is no text, the pinned files hold
+    /// `fis_profiles_sha256` other than once or its file is absent, [`failed_injection`] or
     /// [`lane_events`] faults, or the lane function returns an error.
     pub fn fis(
         &mut self,
@@ -375,10 +380,10 @@ impl<'a> OwningJudges<'a> {
         let Some(hardware) = bound.filter(|hardware| {
             filled(&episode_name) && equal(got(hardware, "episode"), &episode_name)
         }) else {
-            let named = bound.map_or(&Value::Null, |hardware| got(hardware, "episode"));
+            let cited = bound.map_or(&Value::Null, |hardware| got(hardware, "episode"));
             return Err(Refusal::refused(text!(
                 "the lane receipt is episode ",
-                repr(named),
+                repr(cited),
                 ", not the fault-injection episode ",
                 name.repr()
             )));
@@ -430,9 +435,9 @@ impl<'a> OwningJudges<'a> {
                 str_of(timeout)
             ));
         }
-        let mut digest_drift = |cited: &Value, sentence: &str, pinned: &Text| {
-            if digest(cited) && !equal(cited, &Value::String(pinned.clone())) {
-                drift.push(text!(sentence, str_of(cited), ", not the pinned ", pinned));
+        let mut digest_drift = |cited: &Value, sentence: &str, held: &Text| {
+            if digest(cited) && !equal(cited, &Value::String(held.clone())) {
+                drift.push(text!(sentence, str_of(cited), ", not the pinned ", held));
             }
         };
         digest_drift(
@@ -450,21 +455,21 @@ impl<'a> OwningJudges<'a> {
             "the lane receipt ran under manifest ",
             &kept.sha256,
         );
-        let Value::String(lane_profile) = role_profile else {
+        let Value::String(hardware_profile) = role_profile else {
             return Err(Refusal::fault(text!(
                 "the manifest's profiles are keyed by text, not by ",
                 repr(role_profile)
             )));
         };
-        let Some(manifest_profile) = kept.profiles.get_text(lane_profile) else {
+        let Some(manifest_profile) = kept.profiles.get_text(hardware_profile) else {
             return Err(Refusal::fault(text!(
                 "the manifest holds no profile ",
-                lane_profile.repr()
+                hardware_profile.repr()
             )));
         };
         let reasons = (self.profile_lane)(
             &kept.platforms,
-            lane_profile,
+            hardware_profile,
             manifest_profile,
             std::slice::from_ref(&lane),
             &kept.sha256,
