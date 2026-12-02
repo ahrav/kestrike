@@ -773,11 +773,17 @@ The code tells a volume of another format from a damaged one by the root pair:
   `U` ends by byte 524,288: on a device whose usable capacity ends inside that span the attach ends
   `SlotUnreadable` where the first 4096 bytes at byte `U` end past the device's end, or hold the magic and that
   unit.
-- A warm attach on a sealed area reads each root slot once and judges it on those 4096 bytes: a whole root of a
-  longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the warm
-  attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach
+- A warm attach's root gate on a sealed area judges each root slot on the 4096 bytes of its first read: a whole
+  root of a longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the
+  warm attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
-  On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written.
+  Past the gate, where that pair would reset or format or slot A's first block records a longer unit, the attach
+  reads the root pair again as a cold attach does, slot A at its recorded length, slot B and each longer layout's
+  slot B candidate, before its first slot read. Those reads store the cold fallback's root answer
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); the warm load goes on after each of
+  them, a failed one included, and the attach writes nothing.
+  On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written, and a
+  warm attach reads each root slot once.
 - A warm load over a volume whose root pair shows no other format admits each checkpoint unit and suffix block by
   its own identity. On a volume of the earlier layout whose roots were damaged, the named slot's units fail those
   checks, and a checkpoint with a data unit ends `Unloadable(StaleWrite)` with no write, the labels a stale write
