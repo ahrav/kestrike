@@ -92,6 +92,8 @@ pub(crate) struct State {
 /// between the [`Watchdog`] and its thread.
 pub(crate) type Shared = Arc<(Mutex<State>, Condvar)>;
 
+/// [`Watchdog::disarm`] returns `Ended` unless the worker decided expiry first, in which case it
+/// returns `Expired`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Disarm {
     Ended,
