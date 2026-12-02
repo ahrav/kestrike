@@ -1052,6 +1052,33 @@ fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_success
     );
 }
 
+#[test]
+fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_and_holds() {
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    let before = shard_now(&store);
+    let world = (&store, &registry, &media);
+    let untrusted = ScriptedClock::untrusted();
+    let (reason, fallen) = incarnation_clocked(world, None, untrusted, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live under an untrusted clock");
+        };
+        let (_, owner) = held(unbrought);
+        let reason = owner.open_reason().to_string();
+        (reason, fall_back(&gate, unbrought, &mut client(&store)))
+    });
+    assert_eq!(reason, "LoadRefusal::Unrestorable cause=Clock");
+    assert_eq!(fallen, Fallback::Held(Held::Cause));
+    assert_eq!(
+        shard_now(&store),
+        ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        }
+    );
+}
+
 fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
     use crate::host::serve::tests::content;
     use crate::storage::device::BlockWrite;
