@@ -1601,6 +1601,7 @@ enum Raced {
     Binding,
     Pages,
     PageCap,
+    LaterAttemptAndPages,
 }
 
 fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
@@ -1630,6 +1631,24 @@ fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
             },
             Raced::Tenure => {
                 other.bump(&read).unwrap();
+                return;
+            }
+            Raced::LaterAttemptAndPages => {
+                other.bump(&read).unwrap();
+                let bumped = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+                let widened = ShardRecord {
+                    pages: bumped.value().pages.checked_add(1).unwrap(),
+                    ..*bumped.value()
+                };
+                let write = Write::Exact {
+                    expect: bumped.version(),
+                    value: widened.encode(),
+                };
+                let mut raw = writer.clone();
+                assert!(matches!(
+                    raw.write(&Key::Shard(shard()), &write),
+                    Outcome::Committed(_)
+                ));
                 return;
             }
             Raced::Binding => ShardRecord {
@@ -1746,6 +1765,11 @@ fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_ten
             Some(SingleReachCheck::Superseded),
         ),
         (
+            Raced::LaterAttemptAndPages,
+            Some(SingleReachCheck::Superseded),
+            Some(SingleReachCheck::Superseded),
+        ),
+        (
             Raced::Pages,
             Some(damaged(SuccessorRule::Pages)),
             Some(damaged(SuccessorRule::Pages)),
@@ -1812,6 +1836,32 @@ fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_ten
                 assert_eq!(refusal, confirm, "{at}: the confirm label");
             }
         }
+    }
+}
+
+#[test]
+fn a_confirming_write_whose_reply_is_lost_and_whose_reread_passes_ends_confirm_unknown() {
+    use crate::host::{Exit, Rerun, Role};
+    for write in [2, 3] {
+        let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+        let fenced = fences(&store);
+        let refused = fresh_with_a_raced_confirm(&store, write, true, || {});
+        assert_eq!(
+            refused.check,
+            SingleReachCheck::Confirm(StoreError::Unknown),
+            "shard write {write}: the reread passes and confirms nothing"
+        );
+        assert_eq!(
+            crate::host::recover::single_exit(&refused, Role::Fresh).0,
+            Exit::Rerun(Rerun::Unactivated),
+            "shard write {write}"
+        );
+        assert_eq!(shard_now(&store).attempts, 1, "shard write {write}");
+        assert_eq!(
+            fences(&store),
+            fenced,
+            "shard write {write}: no page fenced"
+        );
     }
 }
 
