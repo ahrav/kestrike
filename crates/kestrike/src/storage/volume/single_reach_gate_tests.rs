@@ -219,10 +219,8 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     use std::rc::Rc;
 
     use super::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
-    use crate::failover::records::ShardRecord;
     use crate::failover::serving::Machine;
-    use crate::host::renewal::Renewal;
-    use crate::storage::store_tests;
+    use crate::host::renewal::read_naming;
     const WINDOW: u64 = 1_000;
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
@@ -246,24 +244,12 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
         Some(super::Basis::Record),
         "premise: the gate passed"
     );
-    let tenure = volume.tenure();
-    let naming = store_tests::instance_reach(ShardRecord {
-        shard: tenure.shard(),
-        generation: tenure.target().generation,
-        owner: tenure.target().owner,
-        attempts: tenure.target().attempts,
-        active: tenure.active(),
-        ..store_tests::record()
-    });
-    let store = store_tests::planted(&naming);
-    let mut client = store_tests::client(&store);
-    let mut renewal = Renewal::new(&mut client);
     now.set(10);
     assert!(
         !volume.record_window_open(),
         "no admission before a naming read"
     );
-    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    read_naming(&mut volume);
     now.set(10 + WINDOW - 1);
     assert!(volume.record_window_open(), "admitted inside the window");
     let state = volume.authority_state();
@@ -274,7 +260,7 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
         ((Some(10), Some(10 + WINDOW), None), state),
         "the end refuses, records no close and keeps the state"
     );
-    assert_eq!(renewal.read(&mut volume, 0), Ok(()));
+    read_naming(&mut volume);
     assert!(
         volume.record_window_open(),
         "admitted behind the naming read"
