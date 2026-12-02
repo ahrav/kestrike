@@ -32,7 +32,8 @@ Required variables:
   KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name>
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run;
+  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
+                             /var/run as spelled and as resolved;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
@@ -50,7 +51,8 @@ Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the ledger already holds an
+a unit of the cycle still active. start refuses a state directory that does not exist with exit 2 and
+creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record

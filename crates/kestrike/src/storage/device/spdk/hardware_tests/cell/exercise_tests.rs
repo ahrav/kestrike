@@ -948,6 +948,15 @@ fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let line = super::record::identity(base, serial, "nvme1n1");
     state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
     assert_eq!(serial_held(dir, base).as_deref(), Ok(serial));
+    let other = mappings.swapped("vol0123456789abcdef1", recorded.bdf());
+    if let Some(forged) = other.restated(serial) {
+        forged.write(dir);
+        let refused = serial_held(dir, base).unwrap_err();
+        assert!(
+            refused.contains("a serial of another volume ID"),
+            "{refused}"
+        );
+    }
     std::fs::write(&path, "format=4\n").unwrap();
     assert!(serial_held(dir, base).is_err(), "an unreadable record");
 }
@@ -1097,6 +1106,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the ledger's lines are not the pattern's; a ledger append fails",
         "or standard output refuses RESULT or CLOCK",
         "A state directory whose records the commands refuse ends stop with 1 behind the unit's end and the release",
+        "start refuses a state directory that does not exist with exit 2 and creates none",
+        "/var/run as spelled and as resolved",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");

@@ -174,7 +174,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `create` returns `Err` if `header.form != FORM`, serialization fails, or a file operation fails. If `dir.join(LEDGER)` exists, the hard link fails and preserves the existing contents. A staged-name removal error leaves the published header unterminated. On a directory sync error, `create` attempts to unlink `dir.join(LEDGER)`; if removal fails, the unterminated header remains. `create` can also return a line feed write or sync error after publication. `open` refuses an unterminated header.
+    /// `create` returns `Err` on `header.form != FORM`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
@@ -203,11 +203,10 @@ impl Book {
         published?;
         removed?;
         if let Err(error) = state::sync_directory(dir) {
-            let unlinked = unlinked(&dir.join(LEDGER));
-            return Err(match unlinked {
+            return Err(match state::remove(dir, LEDGER) {
                 Ok(()) => failed(error),
                 Err(kept) => format!(
-                    "{}; its removal failed ({:?}), so the ledger's name stands unsynced",
+                    "{}; its removal is unproven ({:?}), so the ledger's name may stand unsynced",
                     failed(error),
                     kept.kind()
                 ),
@@ -332,7 +331,6 @@ thread_local! {
 pub(crate) enum Fault {
     Cut,
     End,
-    Unlink,
 }
 
 #[cfg(test)]
@@ -362,14 +360,6 @@ fn cut(file: &File, len: u64) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
     file.set_len(len)
-}
-
-fn unlinked(path: &Path) -> io::Result<()> {
-    #[cfg(test)]
-    if faulted(Fault::Unlink) {
-        return Err(io::Error::from_raw_os_error(libc::EIO));
-    }
-    std::fs::remove_file(path)
 }
 
 fn synced(file: &File) -> io::Result<()> {
