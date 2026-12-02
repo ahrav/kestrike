@@ -222,7 +222,7 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
         "the same inputs over the ebs file end with the baseline's refusal"
     );
     single.write(&path).unwrap();
-    let (nvme, reach, opened) = store_opened(&host, &mut setup.lock, None).unwrap();
+    let (nvme, reach, opened, _) = store_opened(&host, &mut setup.lock, None).unwrap();
     assert_eq!((nvme.kind, reach), (DeviceKind::Nvme, Reach::Instance));
     assert_eq!(opened.read.value().reach, Reach::Instance);
     let mut unowned = single.clone();

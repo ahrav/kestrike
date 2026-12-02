@@ -607,3 +607,8 @@ macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
 pub(crate) use head_form;
+
+macro_rules! forward_single_reach {
+    () => {};
+}
+pub(crate) use forward_single_reach;

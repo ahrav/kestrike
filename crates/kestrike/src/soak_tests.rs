@@ -270,6 +270,7 @@ fn a_no_fault_soak_reads_exact_bytes_across_many_bounded_windows_and_drains() {
     );
     let line = lifecycle(&ended);
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
+    assert!(!line.contains("\"paused_turns\""), "{line}");
     assert!(
         line.contains(&format!(
             "\"session\": {SESSION}, \"tenure_session\": {SESSION},"

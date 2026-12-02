@@ -15,6 +15,7 @@ use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
+use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
@@ -479,7 +480,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let (nvme, reach, opened) = store_opened(&Host::system(), &mut lock, reservations)?;
+    let (nvme, reach, opened, claim) = store_opened(&Host::system(), &mut lock, reservations)?;
     let Opened {
         session,
         mut client,
@@ -535,7 +536,7 @@ pub fn soak_bound<W: Write>(
             &metadata,
             registration,
             SPDK,
-            (limits, &nvme),
+            (limits, &nvme, claim),
         )
     })
     .map_err(|error| format!("attach: {error}"))?;
@@ -557,12 +558,16 @@ pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
     reservations: Option<ReservationLimits>,
-) -> Result<(NvmeBinding, Reach, Opened), String> {
+) -> Result<(NvmeBinding, Reach, Opened, Option<DeviceClaim>), String> {
     let Recorded { nvme, .. } = recorded(host, lock)?;
     let reach = super::store::reach(&nvme);
     super::policy::admitted(&nvme, reach, reservations).map_err(|refused| refused.to_string())?;
+    let claim = (reach != Reach::Shared)
+        .then(|| DeviceClaim::acquire(host, &nvme))
+        .transpose()
+        .map_err(|error| format!("attach: {error}"))?;
     let opened = super::store::open(lock, &nvme)?;
-    Ok((nvme, reach, opened))
+    Ok((nvme, reach, opened, claim))
 }
 
 pub(super) fn tenure(

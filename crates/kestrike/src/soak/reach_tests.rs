@@ -295,6 +295,7 @@ fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving(
     assert_eq!(run.writes, 0, "no window admitted a root write");
     assert_eq!(run.label, None, "no label was enrolled");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -490,6 +491,7 @@ fn refused_with_no_write(lock: &mut OwnerLock, device: &Media, outcome: Metadata
     assert!(*device.borrow() == before, "the device keeps every byte");
     assert_eq!(run.label, record.and_then(|record| record.label));
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     run
 }
 
@@ -663,6 +665,7 @@ fn a_record_basis_run_with_an_unenrolled_store_handle_ends_before_any_device_wri
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*other.borrow() == before, "the device keeps every byte");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop((lock, other_lock));
     remove(&state);
     remove(&other_state);
@@ -691,6 +694,44 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_befo
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*other.borrow() == before, "the device keeps every byte");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+/// A handle given another store's bump read at the run's own `(g, owner, E)` and active volume ends the run `Label`:
+/// the read names the tenure, the handle's own store holds another record, and the device that carries the foreign
+/// label's roots stays unchanged.
+#[test]
+fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_at_its_own_attempt_ends_label() {
+    let (other_state, mut other_lock, other) = formatted("reach-foreign-equal-source");
+    let foreign = open(&mut other_lock, &nvme()).unwrap().read;
+    let (state, mut lock) = scratch("reach-foreign-equal");
+    open(&mut lock, &nvme()).unwrap();
+    assert_eq!(
+        foreign.value().attempts,
+        shard_now(&lock).attempts + 1,
+        "premise: the foreign read names the attempt the run's own bump takes"
+    );
+    assert_eq!(foreign.value().active, shard_now(&lock).active);
+    assert!(foreign.value().label.is_some() && shard_now(&lock).label.is_none());
+    let (before, foreign_label) = (other.borrow().clone(), shard_now(&other_lock).label);
+    FOREIGN.set(Some(foreign));
+    let run = run_over(&mut lock, &other, WIDE, soak_for(600));
+    FOREIGN.take();
+    let run = run.unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*other.borrow() == before, "the device keeps every byte");
+    assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    assert_eq!(
+        shard_now(&lock).label,
+        None,
+        "the run's store takes no label"
+    );
+    assert_eq!(shard_now(&other_lock).label, foreign_label);
     drop((lock, other_lock));
     remove(&state);
     remove(&other_state);
@@ -825,6 +866,15 @@ fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() 
     })
     .unwrap();
     assert_eq!(run.failure, None, "{run:?}");
+    let counts = ["paused_turns", "closed_reads", "closures"].map(|field| {
+        let at = run.line.find(&format!("\"{field}\": ")).expect(field) + field.len() + 4;
+        let digits = run.line[at..].split(|c: char| !c.is_ascii_digit()).next();
+        digits
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .expect(field)
+    });
+    assert!(counts[0] >= 50, "the fifty paused turns: {counts:?}");
+    assert_eq!(counts[1..], [1, 1], "one closed read, one closure");
     assert!(code(&run.line, "opened fresh"), "{run:?}");
     drop(lock);
     remove(&state);
@@ -880,6 +930,7 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
         store: Some(class),
     };
     assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -1228,6 +1279,7 @@ fn begin_replay_ahead_of_loaded_writes_no_label() {
 
 #[test]
 fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
+    let mut refused_paused = Vec::new();
     for n in 1..=16 {
         let (state, mut lock) = scratch(&format!("reach-submit-closed-{n}"));
         let device = media(MEDIA);
@@ -1244,20 +1296,39 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
                 .position(Option::is_some)
                 .unwrap() as u8;
             let planted = NoRead::planted();
+            let admitted = scene.soak.next_id;
+            let control = scene.soak.device.clone().unwrap();
+            let commands = control.accepted(Operation::Read) + control.pending();
             STEP_AT.set(Some((n, WINDOW)));
             let _ = scene.soak.read(key);
-            STEP_AT.set(None);
+            let reached = STEP_AT.take().is_none();
             assert_eq!(
                 scene.soak.failure(),
                 None,
                 "reading {n} past the window's end"
             );
+            if reached && scene.soak.next_id == admitted {
+                refused_paused.push(n);
+                assert!(
+                    scene.soak.paused(),
+                    "reading {n}: the refusal is the pause's"
+                );
+                assert_eq!(
+                    control.accepted(Operation::Read) + control.pending(),
+                    commands,
+                    "reading {n}: the volume sent no device command"
+                );
+            }
             drop(planted);
         });
         let _ = run;
         drop(lock);
         remove(&state);
     }
+    assert!(
+        refused_paused.contains(&2),
+        "reading 2 meets the window's end at the read's first command: {refused_paused:?}"
+    );
 }
 
 #[test]
@@ -1323,6 +1394,470 @@ fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first()
     })
     .unwrap();
     assert_eq!(run.failure, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_that_turn() {
+    let (other_state, mut other_lock) = scratch("reach-swap-source");
+    let foreign = (0..3)
+        .map(|_| open(&mut other_lock, &nvme()).unwrap().read)
+        .last()
+        .unwrap();
+    let (state, mut lock) = scratch("reach-swap");
+    let device = media(MEDIA);
+    let mut foreign = Some(foreign);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        for _ in 0..200 {
+            scene.step();
+        }
+        assert_eq!(scene.soak.failure(), None);
+        assert!(
+            scene.soak.volume.record_window_open(),
+            "premise: the window reads open"
+        );
+        let admitted = scene.soak.next_id;
+        scene.records.enroll(foreign.take());
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(
+            scene.soak.next_id, admitted,
+            "the failing turn admits nothing"
+        );
+        assert_ne!(
+            scene.soak.volume.readiness(),
+            Readiness::Live,
+            "the failing turn closes the volume"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+/// The returned `ReadOp` identifies the read admitted before the window closed.
+fn a_read_behind_a_renewed_closure(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    withdraw: bool,
+) -> crate::storage::ReadOp {
+    let published = |soak: &SimSoak<'_, '_>| {
+        soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
+    };
+    assert!(scene.until(2000, published), "premise: a published key");
+    let key = scene
+        .soak
+        .published
+        .iter()
+        .position(Option::is_some)
+        .unwrap() as u8;
+    let admitted = scene.soak.next_id;
+    let _ = scene.soak.read(key);
+    assert!(
+        scene.soak.next_id > admitted,
+        "premise: the read is admitted"
+    );
+    let read = scene.soak.reads.last().unwrap();
+    let (op, closures) = (read.op, read.closures);
+    scene.now.set(WINDOW);
+    assert!(scene.soak.paused(), "the window closes");
+    assert_eq!(scene.soak.closures, closures + 1);
+    assert_eq!(
+        super::open::read_step(&mut scene.soak.volume, scene.records),
+        Ok(super::open::Step::Renewed)
+    );
+    assert!(!scene.soak.paused(), "the next due read renews the window");
+    if withdraw {
+        scene
+            .soak
+            .volume
+            .authority_event(crate::failover::serving::Event::Withdraw(Cause::Flipped));
+        assert_eq!(
+            scene.soak.volume.authority_withdrawal(),
+            Some(Cause::Flipped)
+        );
+    }
+    op
+}
+
+#[test]
+fn a_withdrawal_outside_a_due_read_behind_a_renewed_closure_fails_the_run_withdrawn() {
+    let (state, mut lock) = scratch("reach-withdrawn-behind-closure");
+    let device = media(MEDIA);
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Flipped,
+    });
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_read_behind_a_renewed_closure(scene, true);
+        scene.step();
+        assert_eq!(scene.soak.failure(), withdrawn);
+    })
+    .unwrap();
+    assert_eq!(run.failure, withdrawn, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdrawal_stands() {
+    use crate::storage::ReadStatus;
+    for withdraw in [false, true] {
+        let (state, mut lock) = scratch(&format!("reach-quiesced-behind-closure-{withdraw}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let op = a_read_behind_a_renewed_closure(scene, withdraw);
+            scene.soak.done(op, ReadStatus::Quiesced);
+            let failure = scene.soak.failure();
+            assert_eq!(
+                matches!(
+                    failure,
+                    Some(SoakFailure::Read {
+                        status: ReadStatus::Quiesced,
+                        ..
+                    })
+                ),
+                withdraw,
+                "withdrawn {withdraw}: {failure:?}"
+            );
+            assert!(withdraw || failure.is_none(), "{failure:?}");
+        });
+        drop(run);
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
+fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() {
+    let published = |soak: &SimSoak<'_, '_>| {
+        soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
+    };
+    let (state, mut lock) = scratch("reach-storage-closed-in-pause");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        assert!(scene.until(2000, published), "premise: a published key");
+        let key = scene
+            .soak
+            .published
+            .iter()
+            .position(Option::is_some)
+            .unwrap() as u8;
+        scene.now.set(WINDOW);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        super::CLOSE_AT_LOOKUP.set(true);
+        let _ = scene.soak.read(key);
+        assert!(
+            !super::CLOSE_AT_LOOKUP.get(),
+            "premise: the lookup took the lease"
+        );
+        assert!(scene.soak.storage.is_closed(), "premise");
+        assert!(
+            matches!(scene.soak.failure(), Some(SoakFailure::Refused { .. })),
+            "{:?}",
+            scene.soak.failure()
+        );
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
+    let (state, mut lock) = scratch("reach-storage-closed-fill");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        assert!(scene.until(2000, published), "premise: a published key");
+        let fresh: Vec<u8> = (0..=u8::MAX)
+            .filter(|n| {
+                scene
+                    .soak
+                    .published
+                    .get(usize::from(*n))
+                    .is_some_and(Option::is_none)
+            })
+            .collect();
+        for n in fresh {
+            if scene.soak.filling.is_some() {
+                break;
+            }
+            let _ = scene.soak.fill(n);
+        }
+        let key = scene
+            .soak
+            .filling
+            .as_ref()
+            .expect("premise: a fill in progress")
+            .key;
+        scene.now.set(WINDOW);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        scene.soak.storage.close();
+        scene.soak.advance();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_pending_label_waits_for_the_record_window_and_formats_behind_the_next_renewal() {
+    let mut waited = Vec::new();
+    for n in 1..=40 {
+        let (state, mut lock) = scratch(&format!("reach-format-window-{n}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            STEP_AT.set(Some((n, WINDOW)));
+            for _ in 0..400 {
+                if scene.soak.volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                    break;
+                }
+                scene.step();
+            }
+            STEP_AT.set(None);
+            if scene.soak.volume.metadata_outcome() != MetadataOutcome::Unformatted {
+                return;
+            }
+            waited.push(n);
+            assert_eq!(shard_now(lock).label, None, "reading {n}: no label write");
+            assert_eq!(scene.soak.failure(), None, "reading {n}");
+            assert!(!scene.soak.formatted, "reading {n}: no format began");
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live), "reading {n}: the next read renews");
+            assert_eq!(
+                shard_now(lock).label.map(|label| label.state),
+                Some(LabelState::Committed),
+                "reading {n}"
+            );
+            assert!(scene.soak.formatted, "reading {n}");
+        });
+        let run = run.unwrap();
+        if waited.last() == Some(&n) {
+            assert_eq!(run.failure, None, "reading {n}: {run:?}");
+        }
+        drop(lock);
+        remove(&state);
+    }
+    assert!(
+        !waited.is_empty(),
+        "premise: a reading closes the window ahead of the label write"
+    );
+}
+
+#[test]
+fn a_renewing_read_between_closed_reads_restarts_the_closed_read_count() {
+    let (state, mut lock) = scratch("reach-unrenewed-consecutive");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let mut read = 0;
+        let mut due = |scene: &mut Scene<'_, '_, '_, '_>| {
+            read += 1;
+            scene.now.set(read * PERIOD);
+            scene.step();
+            scene.step();
+        };
+        for round in 0..3 {
+            shard_mode(lock, 0o644);
+            for _ in 1..super::CLOSED_READS {
+                due(scene);
+            }
+            assert_eq!(
+                scene.soak.closed_reads,
+                super::CLOSED_READS - 1,
+                "round {round}: idle turns keep the count"
+            );
+            shard_mode(lock, 0o600);
+            due(scene);
+            assert_eq!(
+                scene.soak.closed_reads, 0,
+                "round {round}: the renewal resets it"
+            );
+            assert_eq!(scene.soak.failure(), None, "round {round}");
+        }
+        shard_mode(lock, 0o644);
+        for _ in 0..super::CLOSED_READS {
+            due(scene);
+        }
+        shard_mode(lock, 0o600);
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            run.failure,
+            Some(SoakFailure::Unrenewed {
+                reads: super::CLOSED_READS,
+                store: Some(_)
+            })
+        ),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn successful_reads_that_leave_the_window_closed_end_the_run_unrenewed_with_no_store_class() {
+    let (state, mut lock) = scratch("reach-unrenewed-storeless");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        for read in 1..=u64::from(super::CLOSED_READS) {
+            assert_eq!(scene.soak.failure(), None, "before read {read}");
+            scene.now.set(2 * read * WINDOW);
+            STEP_AT.set(Some((3, (2 * read + 1) * WINDOW)));
+            let ended = scene.soak.renew(scene.records);
+            STEP_AT.set(None);
+            assert_eq!(ended, read == u64::from(super::CLOSED_READS), "read {read}");
+        }
+    })
+    .unwrap();
+    let unrenewed = SoakFailure::Unrenewed {
+        reads: super::CLOSED_READS,
+        store: None,
+    };
+    assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
+    let (state, mut lock) = scratch("reach-long-pause");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        close_by_an_unavailable_read(scene, lock);
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        let window = scene.soak.window;
+        for _ in 0..=super::STEPS_PER_WINDOW {
+            scene.step();
+        }
+        assert!(scene.soak.paused(), "no read was due");
+        assert_eq!(scene.soak.window, window, "the pause cut no window");
+        assert_eq!(scene.soak.failure(), None);
+    });
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at_close() {
+    let (state, mut lock) = scratch("reach-withdrawn-in-flight");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.hold(token);
+        let successor = open(lock, &nvme()).unwrap();
+        scene.now.set(PERIOD);
+        scene.step();
+        assert_eq!(
+            scene.soak.failure(),
+            Some(SoakFailure::Withdrawn {
+                cause: Cause::Flipped
+            })
+        );
+        assert!(scene.soak.filling.is_some(), "the fill is in flight");
+        assert!(
+            control.held().iter().any(|held| held.token == token),
+            "its write is held at the device"
+        );
+        control.release(token);
+        drop(successor);
+    })
+    .unwrap();
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Withdrawn {
+            cause: Cause::Flipped
+        }),
+        "{run:?}"
+    );
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_write() {
+    use crate::failover::records::VolumeId;
+    use crate::net::ownership::Shard;
+    let (state, mut lock) = scratch("reach-label-boundary");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        assert!(scene.soak.volume.record_window_open());
+        let control = scene.soak.device.clone().unwrap();
+        let (writes, label) = (write_tokens(&control).len(), shard_now(lock).label);
+        let session = scene.soak.volume.tenure();
+        let (target, active) = (session.target(), session.active());
+        let naming = ShardRecord {
+            shard: session.shard(),
+            generation: target.generation,
+            owner: target.owner,
+            attempts: target.attempts,
+            active,
+            ..crate::storage::store_tests::record()
+        };
+        let rows = [
+            (
+                "another shard",
+                ShardRecord {
+                    shard: Shard::new(session.shard().get() + 1).unwrap(),
+                    ..naming
+                },
+            ),
+            (
+                "another active volume",
+                ShardRecord {
+                    active: VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                    ..naming
+                },
+            ),
+            (
+                "another attempt",
+                ShardRecord {
+                    attempts: target.attempts + 1,
+                    ..naming
+                },
+            ),
+        ];
+        let refusals = |scene: &mut Scene<'_, '_, '_, '_>, handle: Option<&mut Renewal<'_>>| {
+            let mut handle = handle;
+            let formatted = super::open::format(&mut scene.soak.volume, handle.as_deref_mut());
+            let replayed = super::open::begin_replay(&mut scene.soak.volume, handle);
+            (formatted, replayed.map(drop))
+        };
+        let label_err = (Err(SoakFailure::Label), Err(SoakFailure::Label));
+        assert_eq!(refusals(scene, None), label_err, "no handle");
+        let store = crate::storage::store::sim::Shared::new();
+        let mut client = crate::storage::store_tests::client(&store);
+        let mut unenrolled = Renewal::new(&mut client);
+        assert_eq!(
+            refusals(scene, Some(&mut unenrolled)),
+            label_err,
+            "an unenrolled handle"
+        );
+        for (name, record) in rows {
+            let store = crate::storage::store::sim::Shared::new();
+            let mut client = crate::storage::store_tests::client(&store);
+            let read = client.create_shard(record).unwrap();
+            let mut foreign = Renewal::new(&mut client);
+            foreign.enroll(Some(read));
+            assert_eq!(refusals(scene, Some(&mut foreign)), label_err, "{name}");
+        }
+        assert_eq!(write_tokens(&control).len(), writes, "no device write");
+        assert_eq!(shard_now(lock).label, label, "the run's label stands");
+    });
+    drop(run);
     drop(lock);
     remove(&state);
 }

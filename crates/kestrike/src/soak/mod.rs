@@ -97,6 +97,7 @@ fn candidate(action: Action) -> Candidate {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -444,6 +445,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closed_reads: u32,
     closed_store: Option<crate::failover::report::StoreClass>,
     closures: u64,
+    paused_turns: u64,
+    closed_total: u64,
     was_paused: bool,
     #[cfg(test)]
     clock: Option<u64>,
@@ -517,6 +520,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             closed_reads: 0,
             closed_store: None,
             closures: 0,
+            paused_turns: 0,
+            closed_total: 0,
             was_paused: false,
             #[cfg(test)]
             clock: None,
@@ -622,16 +627,22 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     ) -> Result<(), Inconclusive> {
         if let Some(records) = records.as_deref_mut() {
             self.enrolled |= records.enrolled().is_some();
-            self.renew(records);
+            if self.renew(records) {
+                let _ = self.volume.close();
+                self.stepped += 1;
+                return Ok(());
+            }
         }
-        let outcome = if self.paused() {
+        let paused = self.paused();
+        let outcome = if paused {
+            self.paused_turns += 1;
             self.pause();
             Ok(())
         } else {
             self.act()
         };
         self.poll_with(records);
-        self.stepped += 1;
+        self.stepped += u32::from(!paused);
         if outcome.is_err() {
             self.refused += 1;
             self.fail(SoakFailure::Inconclusive);
@@ -791,7 +802,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
                     ) => {}
-                    Err(ReceiveError::Closed) if filling.paused || self.paused() => {
+                    Err(ReceiveError::Closed) if !self.storage.is_closed() && self.paused() => {
                         self.filling = Some(filling);
                         self.pause();
                         return;
@@ -807,7 +818,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.filling = Some(filling);
             return;
         }
-        let (n, len, paused) = (filling.key, filling.bytes.len(), filling.paused);
+        let (n, len) = (filling.key, filling.bytes.len());
         match filling
             .fill
             .publish(&mut self.volume, u64::MAX, TRIES, &mut budget())
@@ -830,7 +841,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             Err(FillPublishError::IndexFull) => {}
-            Err(FillPublishError::Closed) if paused || self.paused() => self.aborted_fill = true,
+            Err(FillPublishError::Closed) if !self.storage.is_closed() && self.paused() => {
+                self.aborted_fill = true;
+            }
             Err(_) => self.fail(SoakFailure::Fill { key: n }),
         }
         self.settled += 1;
@@ -885,6 +898,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let Some(lease) = self.lookup(n) else {
             return Ok(());
         };
+        #[cfg(test)]
+        if CLOSE_AT_LOOKUP.take() {
+            self.storage.close();
+        }
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
                 let id = self.admit();
@@ -915,7 +932,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         ..
                     }),
                 ) => {}
-                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed) if self.paused() => {}
+                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed)
+                    if !self.storage.is_closed() && self.paused() => {}
                 refusal => self.fail(SoakFailure::Refused { key: n, refusal }),
             },
         }
@@ -1021,7 +1039,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     fn format(&mut self, records: Option<&mut Renewal<'_>>) {
         match open::format(&mut self.volume, records) {
-            Ok(()) => self.formatted = true,
+            Ok(()) => {
+                self.formatted |= self.volume.metadata_outcome() != MetadataOutcome::Unformatted
+            }
             Err(failure) => self.fail(failure),
         }
     }
@@ -1035,39 +1055,51 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    fn renew(&mut self, records: &mut Renewal<'_>) {
+    fn renew(&mut self, records: &mut Renewal<'_>) -> bool {
         #[cfg(test)]
         if PLANT_NO_READ.get() {
-            return;
+            return false;
         }
-        match open::read_step(&mut self.volume, records) {
-            Ok(open::Step::Idle) => {}
+        let step = open::read_step(&mut self.volume, records);
+        if let (Ok(_), Some(cause)) = (&step, self.volume.authority_withdrawal()) {
+            self.fail(SoakFailure::Withdrawn { cause });
+            return true;
+        }
+        match step {
+            Ok(open::Step::Idle) => false,
             Ok(open::Step::Renewed) => {
                 self.closed_reads = 0;
                 self.closed_store = None;
+                false
             }
             Ok(open::Step::Closed { store }) => {
                 self.closed_reads = self.closed_reads.saturating_add(1);
+                self.closed_total = self.closed_total.saturating_add(1);
                 self.closed_store = store;
-                if self.closed_reads >= CLOSED_READS {
+                let ended = self.closed_reads >= CLOSED_READS;
+                if ended {
                     self.fail(SoakFailure::Unrenewed {
                         reads: self.closed_reads,
                         store,
                     });
                 }
+                ended
             }
-            Err(failure) => self.fail(failure),
+            Err(failure) => {
+                self.fail(failure);
+                true
+            }
         }
     }
 
     fn reason(&self) -> OpenReason {
-        match (self.volume.metadata_outcome(), self.failure) {
+        match self.failure {
             _ if self.live && self.formatted => OpenReason::OpenedFresh,
             _ if self.live => OpenReason::OpenedCold,
-            (_, Some(SoakFailure::Records { error, .. })) => OpenReason::SingleReach(
+            Some(SoakFailure::Records { error, .. }) => OpenReason::SingleReach(
                 crate::failover::single_reach::SingleReachCheck::Records(error),
             ),
-            (outcome, _) => OpenReason::Metadata(outcome),
+            _ => OpenReason::Metadata(self.volume.metadata_outcome()),
         }
     }
 
@@ -1207,7 +1239,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             ReadStatus::Complete => self.fail(SoakFailure::Bytes { key, generation }),
             ReadStatus::Cancelled => {}
-            ReadStatus::Quiesced if self.paused() || read.closures != self.closures => {}
+            ReadStatus::Quiesced
+                if self.volume.authority_withdrawal().is_none()
+                    && (self.paused() || read.closures != self.closures) => {}
             status => self.fail(SoakFailure::Read { key, status }),
         }
         self.settled += 1;
@@ -1307,8 +1341,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let lifecycle = if drained { "drained" } else { "retained" };
         let table = self.volume.table_report();
         let clock = self.volume.report().clock;
+        let record = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => format!(
+                ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
+                self.paused_turns, self.closed_total, self.closures
+            ),
+            _ => String::new(),
+        };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),

@@ -37,6 +37,9 @@ pub(crate) fn format<P: Platform, D: Disk>(
     let Some(records) = labeled(volume, records)? else {
         return volume.format_from(os_entropy).map_err(metadata);
     };
+    if !window_open(volume) {
+        return Ok(());
+    }
     let id = match nonce_from(os_entropy) {
         Ok(id) => FormatId(id),
         Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
@@ -111,14 +114,13 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<Option<bool>, SoakFailure> {
-    if volume.readiness() != Readiness::Loaded {
-        return Ok(Some(false));
-    }
     if !window_open(volume) {
         return Ok(None);
     }
     if let Some(records) = labeled(volume, records)? {
-        commit(volume, records)?;
+        if !commit(volume, records)? {
+            return Ok(Some(false));
+        }
         #[cfg(test)]
         AT_COMMIT.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
         if !window_open(volume) {
@@ -142,21 +144,27 @@ fn names(record: &ShardRecord, session: &Session) -> bool {
         && record.active == session.active()
 }
 
-/// Whether the handle holds an enrolled read that names the volume's tenure. Off the record basis, a handle with no
-/// enrolled read answers `false`.
+/// Whether the handle holds an enrolled read that names the volume's tenure and equals the shard record of the
+/// handle's own client. Off the record basis, a handle with no enrolled read answers `false`.
 ///
 /// # Errors
 ///
-/// [`SoakFailure::Label`] for a handle with no enrolled read on the record basis, and for an enrolled read that
-/// names another tenure on any basis.
+/// [`SoakFailure::Label`] for a handle with no enrolled read on the record basis, for an enrolled read that names
+/// another tenure on any basis, and for one that differs from the record the handle's client reads;
+/// [`SoakFailure::Records`] when that client read fails.
 fn enrolled_for<P: Platform, D: Disk>(
     volume: &Volume<'_, '_, P, D>,
-    records: &Renewal<'_>,
+    records: &mut Renewal<'_>,
 ) -> Result<bool, SoakFailure> {
     match records.enrolled() {
-        None => unlabeled(volume).map(|()| false),
-        Some(read) if names(read.value(), volume.tenure()) => Ok(true),
-        Some(_) => Err(SoakFailure::Label),
+        None => return unlabeled(volume).map(|()| false),
+        Some(read) if names(read.value(), volume.tenure()) => {}
+        Some(_) => return Err(SoakFailure::Label),
+    }
+    match records.enrolled_own(|record| names(record, volume.tenure())) {
+        Ok(true) => Ok(true),
+        Ok(false) => Err(SoakFailure::Label),
+        Err(error) => Err(self::records(&error)),
     }
 }
 
@@ -167,8 +175,7 @@ fn labeled<'h, 'c, P: Platform, D: Disk>(
     records: Option<&'h mut Renewal<'c>>,
 ) -> Result<Option<&'h mut Renewal<'c>>, SoakFailure> {
     match records {
-        Some(records) if enrolled_for(volume, records)? => Ok(Some(records)),
-        Some(_) => Ok(None),
+        Some(records) => Ok(enrolled_for(volume, records)?.then_some(records)),
         None => unlabeled(volume).map(|()| None),
     }
 }
@@ -183,13 +190,16 @@ fn unlabeled<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> Result<(), 
 fn commit<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
-) -> Result<(), SoakFailure> {
+) -> Result<bool, SoakFailure> {
+    if volume.readiness() != Readiness::Loaded {
+        return Ok(false);
+    }
     let pending = records
         .enrolled()
         .and_then(|read| read.value().label)
         .filter(|label| label.state == LabelState::Pending);
     let Some(Label { id, .. }) = pending else {
-        return Ok(());
+        return Ok(true);
     };
     if volume.format_id() != Some(id) {
         return Err(SoakFailure::Label);
@@ -197,5 +207,6 @@ fn commit<P: Platform, D: Disk>(
     let target = volume.tenure().target();
     records
         .write_label(target, id, LabelState::Committed)
+        .map(|()| true)
         .map_err(|error| self::records(&error))
 }

@@ -208,8 +208,9 @@ pub(crate) use spdk::{
     scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
-    EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
+    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
+    StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
