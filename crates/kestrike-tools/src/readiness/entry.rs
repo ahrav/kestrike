@@ -291,8 +291,9 @@ fn verified_status(
 ///
 /// `linked` maps each runbook id to the sorted ids of the alarm catalog rows that name it, or is `None`
 /// while the catalog is absent. `readme` returns the README's text, or `None` for an absent README.
-/// `sections` returns the map [`super::check_sections`] gives for the index's sections list, with the
-/// `seen` and `sources` it is handed. `check_entry` calls `readme` only for an entry that records a
+/// `sections` returns the map [`super::check_sections`] gives for the index's sections list over the
+/// README text, using `seen` and `sources`; `check_entry` passes `sections` the text its call of
+/// `readme` returned just ahead. `check_entry` calls `readme` only for an entry that records a
 /// digest and whose runbook links a README anchor, once for [`cited_sections`] and once more for its
 /// reason or for [`bound_sources`], and calls `sections` only behind that second call where every
 /// linked anchor resolves. The caller keeps each function's result for one check and hands both the
@@ -316,7 +317,7 @@ pub fn check_entry(
     linked: Option<&BTreeMap<Text, Vec<Text>>>,
     root: &Path,
     mut readme: impl FnMut() -> Result<Option<String>, Refusal>,
-    mut sections: impl FnMut(&mut Seen, &mut Sources) -> Result<Sections, Refusal>,
+    mut sections: impl FnMut(Option<&str>, &mut Seen, &mut Sources) -> Result<Sections, Refusal>,
     seen: &mut Seen,
     sources: &mut Sources,
 ) -> Result<(Option<Text>, String), Refusal> {
@@ -377,7 +378,8 @@ pub fn check_entry(
                 Vec::new()
             } else {
                 let read = readme()?;
-                bound_sources(&cited, read.as_deref(), &sections(seen, sources)?)
+                let found = sections(read.as_deref(), seen, sources)?;
+                bound_sources(&cited, read.as_deref(), &found)
             };
             if *recorded != rested_digest(&data, &parts, &bound)?.as_str() {
                 let mut rests = text!(path);

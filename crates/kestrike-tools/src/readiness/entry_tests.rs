@@ -252,13 +252,19 @@ fn entries_ran(row: &Row, root: &Path, sources: &mut Sources) -> Ran {
             }
             readme_text(root, INPUT_LIMIT)
         };
-        let sections = |seen: &mut Seen, sources: &mut Sources| {
+        let sections = |readme: Option<&str>, seen: &mut Seen, sources: &mut Sources| {
             sections_calls.set(sections_calls.get() + 1);
             if sections_faults {
                 return Err(Refusal::fault(Text::from("the sections list faults")));
             }
-            let readme = readme_text(root, INPUT_LIMIT)?;
-            check_sections(&listed, readme.as_deref(), seen, sources)
+            let held = readme_text(root, INPUT_LIMIT)?;
+            assert_eq!(
+                readme,
+                held.as_deref(),
+                "{}: the README handed in",
+                row.name
+            );
+            check_sections(&listed, readme, seen, sources)
         };
         match check_entry(
             entry,
