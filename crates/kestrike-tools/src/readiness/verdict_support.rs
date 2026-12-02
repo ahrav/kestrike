@@ -9,7 +9,6 @@ use super::inputs_support::{self, arranged, evidence, passing_context};
 use super::record_support::{CONTEXT, CONTEXT_FILE};
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::COMMIT;
 use crate::measurement_frame::edits_support::{apply, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python;
@@ -37,19 +36,18 @@ fn head_of(document: &Object, what: &str) -> Result<Object, String> {
     }
 }
 
-fn hexadecimal(value: Option<&Value>) -> bool {
-    matches!(value, Some(Value::String(found)) if COMMIT.fullmatch(found))
-}
-
-/// `admitted` returns the rows document when its `recorded` member names [`INPUTS_FILE`] with the
-/// SHA-256 of `inputs`. Both `inputs_commit` and `commit` must match `inputs.recorded.commit`. The
-/// rows header must also name the script and test blobs that `inputs` names, and [`CONTEXT_FILE`]
-/// with the SHA-256 of `context` and the context commit that `inputs` names; and nonempty texts under
-/// `python`, `command` and `program`. The error names the first failed check.
+/// `admitted` returns the rows document when [`inputs_support::admitted`] admits `inputs` over
+/// `context` and the `recorded` member of `rows` names [`INPUTS_FILE`] with the SHA-256 of `inputs`,
+/// [`CONTEXT_FILE`] with the SHA-256 of `context`, and the commit, script blob, test blob, context
+/// commit and `python` release of `inputs.recorded`. `inputs_commit` also matches
+/// `inputs.recorded.commit`. `command` and `program` each hold a nonempty text. The error names the
+/// first failed check.
 pub(crate) fn admitted(rows: &str, inputs: &str, context: &str) -> Result<Object, String> {
     let document = object(rows, "rows file")?;
     let head = head_of(&document, "rows file")?;
-    let from = head_of(&object(inputs, "inputs file's rows")?, "inputs file's rows")?;
+    let from = inputs_support::admitted(inputs, context)
+        .map_err(|why| format!("the inputs file's rows are refused: {why}"))?;
+    let from = head_of(&from, "inputs file's rows")?;
     let text = |value: &str| Value::String(Text::from(value));
     let inputs_digest = python::hexdigest(inputs.as_bytes());
     let context_digest = python::hexdigest(context.as_bytes());
@@ -63,6 +61,7 @@ pub(crate) fn admitted(rows: &str, inputs: &str, context: &str) -> Result<Object
         ("context", Some(text(CONTEXT_FILE))),
         ("context_sha256", Some(text(&context_digest))),
         ("context_commit", from.get("context_commit").cloned()),
+        ("python", from.get("python").cloned()),
     ];
     for (key, value) in expected {
         if head.get(key) != value.as_ref() {
@@ -72,15 +71,7 @@ pub(crate) fn admitted(rows: &str, inputs: &str, context: &str) -> Result<Object
             ));
         }
     }
-    if from.get("context_sha256") != Some(&text(&context_digest)) {
-        return Err("the inputs file's rows name another context".to_owned());
-    }
-    for key in ["commit", "script", "test", "context_commit"] {
-        if !hexadecimal(head.get(key)) {
-            return Err(format!("the rows file names no {key}: {:?}", head.get(key)));
-        }
-    }
-    for key in ["python", "command", "program"] {
+    for key in ["command", "program"] {
         if !matches!(head.get(key), Some(Value::String(found)) if !found.is_empty()) {
             return Err(format!("the rows file holds no {key}"));
         }
