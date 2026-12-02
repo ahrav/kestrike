@@ -1353,7 +1353,8 @@ pub(super) enum Walk {
     /// The path names no directory, for the entry and the [`Gap`] given.
     Missing(PathBuf, Gap),
     /// The first link that [`planted`] holds for, the first directory that [`barred`] holds for, or
-    /// the first directory in which the walk looks a name up while [`writable`] holds for its mode.
+    /// the first directory in which the walk looks up a name other than `..` while [`writable`]
+    /// holds for its mode.
     Foreign(PathBuf, Exposure),
 }
 
@@ -1562,7 +1563,8 @@ pub(super) fn walked<E: Entries>(
 /// directory's mode with [`writable`]. It tests each link's two filesystems with [`linked`].
 /// A status that a fresh `..` reads counts for the held directory above: its group and other write
 /// bits join the mode that [`planted`] and [`barred`] read for that directory, and its
-/// [`writable`] result refuses the next lookup there and the directory where the path ends there.
+/// [`writable`] result refuses the next lookup of a name other than `..` there and the
+/// directory where the path ends there.
 /// The early listing can refuse a known FUSE or ID-mapped mount before the walk descends into it.
 /// `finish_walk` calls `listing` after the last open, while the walk holds all its entries. Their
 /// mount IDs stay allocated through this read. The final read governs every pass and any mount
