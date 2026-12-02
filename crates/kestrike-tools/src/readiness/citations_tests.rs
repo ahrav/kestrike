@@ -5,19 +5,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use super::{
-    Citations, DEFINED, EXTENSION, LOCAL, MARKS_READ, OPENED, QUOTING, QUOTING_AT, READINGS, RUN,
-    Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, Stops, TAG,
-    TAG_ONLY, TAIL_BYTES, TAILS_COPIED, Tails, cited_sources, decoded, hidden, line_ends,
-    linked_source, matched, named, named_sources, production, source_citations, source_files,
-    sourced, strip_str, untagged, urlsplit,
+    COMMENT_SEARCHES, Citations, DEFINED, EXTENSION, LOCAL, MARKS_READ, OPENED, PATHS_COMPARED,
+    QUOTING, QUOTING_AT, READINGS, RUN, Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG,
+    SPANNING_TAG_AT, SPELLED, Stops, TAG, TAG_ONLY, TAIL_BYTES, TAILS_COPIED, Tails, cited_sources,
+    decoded, hidden, line_ends, linked_source, matched, named, named_sources, production,
+    source_citations, source_files, sourced, strip_str, untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
-use crate::json::tests::with_cpu_time;
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, git, starts};
@@ -562,8 +560,9 @@ fn a_citation_past_the_pattern_size_limit_names_the_path_it_spells() {
 /// The citation has 100,003 components: 100,000 `a` components followed by `x/a/tool.py`.
 /// `named_sources` returns no path for an untracked file name, for a short listed path that no tail
 /// spells, or for a listed path as long as the citation that no tail spells, and returns the listed
-/// path the citation's last three components spell and one the last 50,003 spell, in less than five
-/// seconds of the thread's CPU time.
+/// path the citation's last three components spell and one the last 50,003 spell. The four calls
+/// whose citation ends in the listed `tool.py` compare the path three times each: for the whole
+/// citation from the root, for the citation below a lead, and once for all the shorter tails.
 #[test]
 fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
     let many = format!("{}x/a/tool.py", "a/".repeat(100_000));
@@ -571,7 +570,7 @@ fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
         format!("{}x/a/tool.py", "b/".repeat(100_000)),
         format!("{}x/a/tool.py", "a/".repeat(50_000)),
     );
-    let (found, spent) = with_cpu_time(|| {
+    let (found, work) = counted(|| {
         [
             named_sources(&many, &tool("scripts/tool.py")),
             named_sources(&many.replace("tool.py", "note.py"), &tool("x/a/tool.py")),
@@ -590,7 +589,7 @@ fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
             vec![Text::from(half.as_str())],
         ]
     );
-    assert!(spent < Duration::from_secs(5), "the reads took {spent:?}");
+    assert_eq!(work.paths, 3 * 4);
 }
 
 /// A literal tail read below `crates/` or `scripts/` takes a lead with no line feed; a component of a
@@ -631,12 +630,16 @@ fn each_branch_of_fits_reads_its_lead_its_escapes_and_its_start() {
     );
 }
 
-/// The run of 100,000 copies of `<!--x>` holds no `-->`. `named`, `untagged`, `hidden` and both orders
-/// of `continued` read texts that hold it in less than five seconds of the thread's CPU time.
+/// The run of 100,000 copies of `<!--x>` holds no `-->`. A search uses a pattern with the comment
+/// alternative three times: once in `untagged` and once for each order of `Tails`, each on a text
+/// where a `-->` follows the run. Every other search uses a tag pattern, whose match ends at the
+/// opener's own `>`. `Tails` tries one reading at an opener under the first order and two under the
+/// second, and copies the one kept range behind the run.
 #[test]
 fn unclosed_comment_openers_are_read_in_linear_time() {
-    let openers = "<!--x>".repeat(100_000);
-    let ((), spent) = with_cpu_time(|| {
+    let count = 100_000;
+    let openers = "<!--x>".repeat(count);
+    let ((), work) = counted(|| {
         assert!(named(&format!("a.{openers}rs")));
         assert_eq!(untagged(&format!("a{openers}b")), "ab");
         assert_eq!(untagged(&format!("a{openers}-->b")), "ab");
@@ -644,37 +647,80 @@ fn unclosed_comment_openers_are_read_in_linear_time() {
         hidden(&format!("See scripts/hit-gate.p{openers}\n"), &mut unread)
             .expect("no decoding faults");
         assert!(unread.is_empty());
+    });
+    assert_eq!(
+        work,
+        Work {
+            comments: 1,
+            ..Work::default()
+        }
+    );
+    let mut unread = BTreeSet::new();
+    let (read, work) = counted(|| {
         hidden(
             &format!("See scripts/hit-gate.p<b\n>{openers}y\n"),
             &mut unread,
         )
-        .expect("no decoding faults");
-        assert_eq!(unread, BTreeSet::from([1]));
-        for readings in READINGS {
-            for text in [format!("a{openers}b"), format!("a{openers}\n-->b")] {
-                assert_eq!(kept(&text, 0, readings), "ab");
-            }
-        }
     });
-    assert!(spent < Duration::from_secs(5), "the reads took {spent:?}");
+    read.expect("no decoding faults");
+    assert_eq!(unread, BTreeSet::from([1]));
+    let marks = u64::try_from(count).expect("the count fits");
+    let once = Work {
+        readings: 3 * marks,
+        tails: 2,
+        bytes: 2,
+        ..Work::default()
+    };
+    assert_eq!(work, once);
+    for (tried, readings) in [(1, READINGS[0]), (2, READINGS[1])] {
+        let ((), work) = counted(|| assert_eq!(kept(&format!("a{openers}b"), 0, readings), "ab"));
+        let open = Work {
+            readings: tried * marks,
+            tails: 1,
+            bytes: 2,
+            ..Work::default()
+        };
+        assert_eq!(work, open);
+        let ((), work) =
+            counted(|| assert_eq!(kept(&format!("a{openers}\n-->b"), 0, readings), "ab"));
+        let closed = Work {
+            readings: tried,
+            comments: 1,
+            tails: 1,
+            bytes: 2,
+            ..Work::default()
+        };
+        assert_eq!(work, closed);
+    }
 }
 
 /// Each of the 20,000 repeated line pairs opens a tag on its first line and closes it on its second
-/// ahead of a comment, and the last line of 1,000,000 bytes holds no `-->`. `hidden` reads the text in
-/// less than five seconds of the thread's CPU time and holds the first line unread, whose tag joins
-/// `p` and `y`.
+/// ahead of a comment, and the last line of 1,000,000 bytes holds no `-->`. `hidden` holds the first
+/// line unread, whose tag joins `p` and `y`. For each of the 20,001 tags it tries three readings at
+/// the comment behind it, one under the first order and two under the second, and builds two
+/// suffixes of one byte from the text ahead of that comment; the comment's tail keeps nothing. Four
+/// searches for each tag use a pattern with the comment alternative: two of `matched`, which finds
+/// the tag and the comment, and one of each order at the comment.
 #[test]
 fn many_comments_ahead_of_a_long_tail_are_read_in_linear_time() {
+    let pairs = 20_000;
     let content = format!(
         "See scripts/hit-gate.p<b\n>y<!--x-->\n{}{}\n",
-        "a<b\n>c<!--x-->\n".repeat(20_000),
+        "a<b\n>c<!--x-->\n".repeat(pairs),
         "z".repeat(1_000_000)
     );
     let mut unread = BTreeSet::new();
-    let (read, spent) = with_cpu_time(|| hidden(&content, &mut unread));
+    let (read, work) = counted(|| hidden(&content, &mut unread));
     read.expect("no decoding faults");
     assert_eq!(unread, BTreeSet::from([1]));
-    assert!(spent < Duration::from_secs(5), "the read took {spent:?}");
+    let tags = u64::try_from(pairs + 1).expect("the count fits");
+    let expected = Work {
+        readings: 3 * tags,
+        comments: 4 * tags,
+        bytes: 2 * tags,
+        ..Work::default()
+    };
+    assert_eq!(work, expected);
 }
 
 /// `reread` returns the lines [`hidden`] leaves unread where each suffix comes from `continued`,
@@ -875,36 +921,93 @@ fn tails_keep_over_each_recorded_text_what_a_fresh_search_keeps() {
     assert_eq!(marked, 35);
 }
 
-/// `counted` returns the result of `work` with three counts of the calling thread's work meanwhile:
-/// the readings tried at a `<`, the tails copied into a suffix and the bytes of the suffixes built.
-fn counted<T>(work: impl FnOnce() -> T) -> (T, [u64; 3]) {
-    let counts = || [MARKS_READ.get(), TAILS_COPIED.get(), TAIL_BYTES.get()];
-    let before = counts();
-    let result = work();
-    let after = counts();
-    (result, [0, 1, 2].map(|at| after[at] - before[at]))
+/// The counts of [`counted`]: the readings tried at a `<`, the searches with a pattern that holds the
+/// comment alternative, the tails copied into a suffix, the bytes of the suffixes built, and the
+/// listed paths taken for a comparison.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Work {
+    readings: u64,
+    comments: u64,
+    tails: u64,
+    bytes: u64,
+    paths: u64,
 }
 
-/// For each `share` in `[16, 8, 4, 2, 1]`, the test prints one line per unit. Each input repeats its
-/// unit `INPUT_LIMIT / share / unit.len()` times.
+/// `counted` returns the result of `work` with the counts of the calling thread's work meanwhile.
+fn counted<T>(work: impl FnOnce() -> T) -> (T, Work) {
+    let counts = || {
+        [
+            MARKS_READ.get(),
+            COMMENT_SEARCHES.get(),
+            TAILS_COPIED.get(),
+            TAIL_BYTES.get(),
+            PATHS_COMPARED.get(),
+        ]
+    };
+    let before = counts();
+    let result = work();
+    let [readings, comments, tails, bytes, paths] = {
+        let after = counts();
+        [0, 1, 2, 3, 4].map(|at| after[at] - before[at])
+    };
+    let work = Work {
+        readings,
+        comments,
+        tails,
+        bytes,
+        paths,
+    };
+    (result, work)
+}
+
+/// The marks of one logical line: tags that each hold a line end, with nothing between them in the
+/// first text and an `x` ahead of each in the second. `KESTRIKE_HIDDEN_SHARES` lists comma-separated
+/// shares and defaults to `256`. For each share, the test repeats each unit
+/// `INPUT_LIMIT / share / unit.len()` times. The test prints one line per text with the work counts
+/// and elapsed seconds for the `counted` call.
+///
+/// Each order reads once every `<` behind the first tag that has a nonblank prefix: the second tag
+/// of the first text, whose prefix is the `>` of the first, and the first tag of the second text.
+/// Where nothing stands between the tags every suffix is empty, so `hidden` copies zero tails. Where
+/// an `x` stands ahead of each tag, the suffix of tag `i` of `count` holds `count - 1 - i` bytes.
+/// Each nonempty suffix starts with the `x` after tag `i` and takes one byte from each later
+/// nonfinal tag's tail. `hidden` builds each suffix under both orders, so the suffix bytes are
+/// `count * (count - 1)`.
 #[test]
-#[ignore = "a measurement, run by name"]
 fn hidden_reports_its_work_over_marks_that_each_hold_a_line_end() {
     let limit = usize::try_from(INPUT_LIMIT).expect("the limit fits a usize");
-    for share in [16, 8, 4, 2, 1] {
+    let shares = std::env::var("KESTRIKE_HIDDEN_SHARES").unwrap_or_else(|_| "256".to_owned());
+    for share in shares.split(',') {
+        let share: usize = share.parse().expect("a share is a whole number");
         for unit in ["<\n>", "x<\n>"] {
             let marks = limit / share / unit.len();
             let content = unit.repeat(marks);
             let mut unread = BTreeSet::new();
             let started = std::time::Instant::now();
-            let (read, [readings, tails, bytes]) = counted(|| hidden(&content, &mut unread));
+            let (read, work) = counted(|| hidden(&content, &mut unread));
             let seconds = started.elapsed().as_secs_f64();
             read.expect("no decoding faults");
+            assert!(unread.is_empty());
+            let (readings, tails, bytes) = (work.readings, work.tails, work.bytes);
             println!(
-                "hidden over {unit:?} repeated: {} bytes, {marks} marks, {readings} readings tried, {tails} tails copied, {bytes} tail bytes built, {} lines unread, {seconds:.3} s",
-                content.len(),
-                unread.len()
+                "hidden over {unit:?} repeated: {} bytes, {marks} marks, {readings} readings tried, {tails} tails copied, {bytes} tail bytes built, {seconds:.3} s",
+                content.len()
             );
+            let count = u64::try_from(marks).expect("the count fits");
+            let expected = if unit.starts_with('x') {
+                Work {
+                    readings: 2 * (count - 1),
+                    tails: (count - 1) * (count - 2),
+                    bytes: count * (count - 1),
+                    ..Work::default()
+                }
+            } else {
+                Work {
+                    readings: 2 * (count - 2),
+                    ..Work::default()
+                }
+            };
+            assert_eq!(work, expected, "{unit:?} repeated {marks} times");
         }
     }
 }

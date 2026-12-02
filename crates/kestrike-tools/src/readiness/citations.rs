@@ -102,10 +102,14 @@ static RUN: LazyLock<Regex> =
 thread_local! {
     /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_COPIED` counts the tails
     /// whose kept range [`Tails::continued`] copies, and `TAIL_BYTES` counts the bytes it returns.
-    /// The cases that bound the work of [`hidden`] read all three.
+    /// `COMMENT_SEARCHES` counts the searches of [`matched`] and of [`Reading::at`] with a pattern
+    /// that holds the comment alternative, and `PATHS_COMPARED` counts the listed paths each call
+    /// of [`fits`] and of [`suffixed`] takes. The cases that bound this module's work read them.
     static MARKS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAILS_COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAIL_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static COMMENT_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATHS_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -139,6 +143,8 @@ impl Reading {
         let text = &content[at..];
         match self {
             Self::Spanning if last.is_some_and(|last| last >= at + 4) => {
+                #[cfg(test)]
+                counted(&COMMENT_SEARCHES, 1);
                 SPANNING_AT.find(text).map(|found| found.end())
             }
             Self::Spanning => SPANNING_TAG_AT.find(text).map(|found| found.end()),
@@ -165,6 +171,8 @@ fn matched(
     let (mut ranges, mut from) = (Vec::new(), 0);
     while from < text.len() {
         let form = if last.is_some_and(|last| last >= from + 4) {
+            #[cfg(test)]
+            counted(&COMMENT_SEARCHES, 1);
             full
         } else {
             tags
@@ -531,6 +539,8 @@ fn width(tail: &[&str]) -> usize {
 /// below a constant times the longest listed path. For a literal `tail`, `fits` compares bytes
 /// directly. For a `tail` containing `...`, `fits` lifts the pattern size limit during compilation.
 fn fits(listed: &[Text], tail: &[&str], below: bool) -> Vec<Text> {
+    #[cfg(test)]
+    counted(&PATHS_COMPARED, listed.len());
     let fewest = width(tail) + if below { 2 } else { 0 };
     let candidates = listed.iter().filter(|path| path.as_bytes().len() >= fewest);
     if !tail.contains(&"...") {
@@ -644,6 +654,8 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
 /// in `rest.join("/")`. A path of `n` bytes can equal only the suffix of `normal` that starts `n` bytes
 /// before its end, so `suffixed` compares each listed path with at most one slice of `normal`.
 fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> Vec<Text> {
+    #[cfg(test)]
+    counted(&PATHS_COMPARED, listed.len());
     let mut offset = normal.len() + 1 - rest.iter().map(|part| part.len() + 1).sum::<usize>();
     let mut starts = HashMap::new();
     for (at, part) in rest.iter().enumerate() {
