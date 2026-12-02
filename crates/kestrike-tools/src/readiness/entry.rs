@@ -45,12 +45,6 @@ fn member<'e>(entry: &'e Object, key: &str) -> Result<&'e Value, Refusal> {
         .ok_or_else(|| Refusal::fault(text!("the runbook index entry holds no ", key)))
 }
 
-fn field<'e>(rehearsal: &'e Object, key: &str) -> Result<&'e Value, Refusal> {
-    rehearsal
-        .get(key)
-        .ok_or_else(|| Refusal::fault(text!("the rehearsal holds no ", key)))
-}
-
 fn among(value: &Value, items: &[&str]) -> bool {
     items
         .iter()
@@ -116,9 +110,9 @@ fn holds(value: &Value, item: &str) -> Option<bool> {
 ///
 /// `check_rehearsal` returns [`Refusal::refused`] under the runbook index for the first rule broken,
 /// and [`Refusal::fault`] for a missing member it reads, for `paths` that [`python::iterated`] cannot
-/// iterate or that hold a list or an object, for unknown paths of two kinds that Python cannot order,
-/// for `rungs` of a number, a boolean or null, and for a status other than `DRAFT` and the two
-/// verified ones once the paths pass.
+/// iterate or that hold a list or an object, for unknown paths of two kinds that Python cannot order or
+/// with a `NaN` beside another number, for `rungs` of a number, a boolean or null, and for a status
+/// other than `DRAFT` and the two verified ones once the paths pass.
 pub fn check_rehearsal(
     name: &Text,
     entry: &Object,
@@ -142,7 +136,7 @@ pub fn check_rehearsal(
     }
     let paths = member(entry, "paths")?;
     let unknown = unanchored(name, paths, defined)?;
-    let file = python::str_of(member(entry, "file")?);
+    let file = member(entry, "file")?;
     need_index(unknown.is_empty(), || {
         text!(
             "runbook ",
@@ -150,17 +144,19 @@ pub fn check_rehearsal(
             " paths ",
             python::repr(&Value::Array(unknown)),
             " are no anchors of ",
-            &file
+            python::str_of(file)
         )
     })?;
     if matches!(status, Value::String(status) if *status == "DRAFT") {
         return Ok(());
     }
-    verified_status(name, entry, status, rehearsal, &file)
+    verified_status(name, entry, status, rehearsal, file)
 }
 
-/// `unanchored` returns the distinct members of `paths` that are no text of `defined`, in Python's
-/// order: members that [`python::equal`] holds equal count once, as the first of them.
+/// `unanchored` returns the distinct members of `paths` that are no text of `defined`, sorted as Python
+/// sorts them, where members that [`python::same`] holds equal count once as the first of them. It
+/// returns a fault where two members are of kinds Python cannot order, and where a `NaN` stands beside
+/// another number.
 fn unanchored(
     name: &Text,
     paths: &Value,
@@ -168,47 +164,69 @@ fn unanchored(
 ) -> Result<Vec<Value>, Refusal> {
     let fault = |rest: &str| Refusal::fault(text!("runbook ", name, " paths ", rest));
     let named = python::iterated(paths).ok_or_else(|| fault("are no iterable"))?;
-    let mut unknown: Vec<Value> = Vec::new();
+    let (mut texts, mut others): (BTreeSet<&Text>, Vec<&Value>) = (BTreeSet::new(), Vec::new());
     for path in named.iter() {
-        if matches!(path, Value::Array(_) | Value::Object(_)) {
-            return Err(fault("hold a member that has no hash"));
-        }
-        let known = matches!(path, Value::String(path) if path.to_str().is_some_and(|path| defined.contains(path)));
-        if !known && !unknown.iter().any(|held| python::equal(held, path)) {
-            unknown.push(path.clone());
+        match path {
+            Value::Array(_) | Value::Object(_) => {
+                return Err(fault("hold a member that has no hash"));
+            }
+            Value::String(text) => {
+                if !text.to_str().is_some_and(|text| defined.contains(text)) {
+                    texts.insert(text);
+                }
+            }
+            _ => {
+                if !others.iter().any(|held| python::same(held, path)) {
+                    others.push(path);
+                }
+            }
         }
     }
-    let mut ordered = true;
-    unknown.sort_by(
-        |left, right| match (python::less(left, right), python::less(right, left)) {
-            (Some(true), _) => std::cmp::Ordering::Less,
-            (Some(false), Some(true)) => std::cmp::Ordering::Greater,
-            (Some(false), Some(false)) => std::cmp::Ordering::Equal,
-            _ => {
-                ordered = false;
-                std::cmp::Ordering::Equal
-            }
-        },
-    );
-    if !ordered {
+    let numbers = others
+        .iter()
+        .filter(|path| !matches!(path, Value::Null))
+        .count();
+    let kinds = usize::from(!texts.is_empty())
+        + usize::from(numbers > 0)
+        + usize::from(numbers < others.len());
+    if kinds > 1 {
         return Err(fault("hold members that Python cannot order"));
     }
-    Ok(unknown)
+    let nan = others
+        .iter()
+        .any(|path| matches!(path, Value::Float(float) if float.is_nan()));
+    if nan && others.len() > 1 {
+        return Err(fault("hold a NaN beside another number"));
+    }
+    others.sort_by(|left, right| {
+        if python::less(left, right) == Some(true) {
+            std::cmp::Ordering::Less
+        } else if python::less(right, left) == Some(true) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    Ok(texts
+        .into_iter()
+        .map(|text| Value::String(text.clone()))
+        .chain(others.into_iter().cloned())
+        .collect())
 }
 
 fn rehearsed(name: &Text, rehearsal: &Object) -> Result<(), Refusal> {
     let refusing = |rest: &str| text!("runbook ", name, rest);
-    need_index(digest(field(rehearsal, "record_sha256")?), || {
+    need_index(digest(member(rehearsal, "record_sha256")?), || {
         refusing(" rehearsal record_sha256 is no SHA-256")
     })?;
-    let (executor, author) = (field(rehearsal, "executor")?, field(rehearsal, "author")?);
+    let (executor, author) = (member(rehearsal, "executor")?, member(rehearsal, "author")?);
     need_index(filled(executor) && filled(author), || {
         refusing(" rehearsal names no executor and author handle")
     })?;
-    need_index(dated(field(rehearsal, "date")?), || {
+    need_index(dated(member(rehearsal, "date")?), || {
         refusing(" rehearsal date is no YYYY-MM-DD calendar date")
     })?;
-    need_index(among(field(rehearsal, "result")?, &RESULTS), || {
+    need_index(among(member(rehearsal, "result")?, &RESULTS), || {
         text!(
             "runbook ",
             name,
@@ -231,7 +249,7 @@ fn verified_status(
     entry: &Object,
     status: &Value,
     rehearsal: Option<&Object>,
-    file: &Text,
+    file: &Value,
 ) -> Result<(), Refusal> {
     let limited = match status {
         Value::String(status) => VERIFIED
@@ -276,7 +294,7 @@ fn verified_status(
             " reads ",
             &shown,
             ", but its rehearsal names no path of ",
-            file
+            python::str_of(file)
         )
     })?;
     let recorded = *member(entry, "verified_sha256")? != Value::Null
@@ -292,26 +310,30 @@ fn verified_status(
 /// `linked` maps each runbook id to the sorted ids of the alarm catalog rows that name it, or is `None`
 /// while the catalog is absent. `readme` returns the README's text, or `None` for an absent README.
 /// `sections` returns the map [`super::check_sections`] gives for the index's sections list over the
-/// README text, using `seen` and `sources`; `check_entry` passes `sections` the text its call of
-/// `readme` returned just ahead. `check_entry` calls `readme` only for an entry that records a
-/// digest and whose runbook links a README anchor, once for [`cited_sections`] and once more for its
-/// reason or for [`bound_sources`], and calls `sections` only behind that second call where every
-/// linked anchor resolves. The caller keeps each function's result for one check and hands both the
-/// `seen` and `sources` of that check, whose root is `root`. `sources` reads the repository: the
-/// actions' anchors and the runbook's citations can start Git, Cargo, the lister and the Python
-/// command on the conditions [`check_action`] and [`cited_sources`] state.
+/// README text handed to it, using `seen` and `sources`. `check_entry` calls both only for an entry
+/// whose `verified_sha256` is a nonempty text and whose runbook cites a README anchor, the whole
+/// README's empty anchor among them: `readme` once for [`cited_sections`] and once more, for the stale
+/// reason where a cited anchor is missing, and otherwise ahead of one call of `sections` with the text
+/// that second call returned, for [`bound_sources`]. The caller keeps each function's result for one
+/// check and hands both the `seen` and `sources` of that check, whose root is `root`. `sources` reads
+/// the repository: the actions' anchors can start Git, Cargo, the lister and the Python command on the
+/// conditions [`check_action`] states; [`cited_sources`] reads Git's listing through `sources`, which
+/// starts Git where `sources` holds no listing yet, and placing a cited Rust source in a build can start
+/// Cargo and the lister.
 ///
 /// # Errors
 ///
 /// `check_entry` returns [`Refusal::refused`] under the runbook index for the first rule broken: the
-/// entry's keys, its id, its file, the refusals of [`runbook_file`], its kind, its kind against the
-/// file's name, its status, its actions' shape, the refusals of [`check_action`] in the actions' order,
-/// the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and loose
-/// citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's rows,
-/// its digest, its revision, its rungs, its paths and limitations, and the refusals of
-/// [`check_rehearsal`]. It passes on each fault of the functions it calls and of `readme` and
-/// `sections`, and returns [`Refusal::fault`] where the directory of the entry's file holds a lone
-/// surrogate.
+/// entry's keys, its id, its file, its kind, its kind against the file's name, its status, its actions'
+/// shape, the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and
+/// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
+/// rows, its digest, its revision, its rungs, and its paths and limitations. It propagates each
+/// callee's refusal or fault with its own subject: [`runbook_file`] after the file's rule,
+/// [`check_action`] for each action in the actions' order after their shape, [`cited_sources`] ahead of
+/// the unplaced sources, [`check_rehearsal`] after the paths and limitations, and after
+/// `check_rehearsal` [`cited_anchors`], `readme`, `sections` and [`rested_digest`]. It returns
+/// [`Refusal::fault`] where the directory of the entry's file holds a lone surrogate, after the
+/// actions' checks.
 pub fn check_entry(
     entry: &Value,
     linked: Option<&BTreeMap<Text, Vec<Text>>>,
@@ -416,41 +438,18 @@ pub fn check_entry(
     Ok((why, content))
 }
 
-/// `last_name` returns the last component of `path` that is neither empty nor `.`, and an empty text
-/// where `path` holds none.
-fn last_name(path: &Text) -> Text {
-    let mut rest = path.clone();
-    loop {
-        let (head, tail) = rest.rpartition(b'/');
-        if !tail.is_empty() && tail != "." {
-            return tail;
-        }
-        if head.is_empty() && !rest.contains(&Text::from("/")) {
-            return Text::new();
-        }
-        rest = head;
-    }
-}
-
+/// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'
+/// directory, so its last `/` ends a component that is neither empty nor `.`.
 fn folder(name: &Text, path: &Text) -> Result<String, Refusal> {
-    if !path.contains(&Text::from("/")) {
-        return Ok(String::new());
-    }
     let (head, _) = path.rpartition(b'/');
-    let Some(head) = head.to_str() else {
-        return Err(Refusal::fault(text!(
+    head.to_str().map(str::to_owned).ok_or_else(|| {
+        Refusal::fault(text!(
             "the directory of runbook ",
             name,
             "'s file ",
             path.repr(),
             " holds a lone surrogate"
-        )));
-    };
-    let head = format!("{head}/");
-    Ok(if head.bytes().all(|byte| byte == b'/') {
-        head
-    } else {
-        head.trim_end_matches('/').to_owned()
+        ))
     })
 }
 
@@ -463,9 +462,8 @@ fn kinds(name: &Text, entry: &Object, path: &Text) -> Result<(), Refusal> {
             " kind is neither procedure nor investigation"
         )
     })?;
-    let guide = last_name(path)
-        .to_str()
-        .is_some_and(|last| GUIDE.is_match(last));
+    let (_, last) = path.rpartition(b'/');
+    let guide = last.to_str().is_some_and(|last| GUIDE.is_match(last));
     let investigation = matches!(kind, Value::String(kind) if *kind == "investigation");
     need_index(guide == investigation, || {
         text!(

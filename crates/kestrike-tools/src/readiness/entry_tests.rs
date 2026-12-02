@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{GUIDE, check_entry, check_rehearsal, read_index};
-use crate::environ::remove;
+use crate::environ::{Environ, get, remove, set};
+use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
@@ -121,10 +122,20 @@ struct Planted {
     scratch: Scratch,
     root: PathBuf,
     tools: ModuleStandIns,
+    traps: PathBuf,
+    refusing: std::ffi::OsString,
 }
 
+/// The command names a trap takes at the front of a case's `PATH`, so a command started by one of
+/// these names without a path runs the trap.
+const TRAPPED: [&str; 3] = ["python3", "python", "cargo"];
+
+/// The stand-ins write these names to the start log; a trap writes `real-<name>`.
+const STAND_INS: [&str; 4] = ["python", "cargo", "lister", "refusing-lister"];
+
 /// `planted` writes the recorded sources under a fresh scratch directory, tracks them with git and
-/// writes the stand-ins beside the tree; each row then writes its documents under `docs/`.
+/// writes the stand-ins beside the tree, with a trap for each name of [`TRAPPED`] that appends
+/// `real-<name>` to the stand-ins' log and fails; each row then writes its documents under `docs/`.
 fn planted() -> Planted {
     let scratch = Scratch::new("entry");
     let root = scratch.0.join("tree");
@@ -140,10 +151,35 @@ fn planted() -> Planted {
         .map(|line| word(Some(line), "a declaration"))
         .collect();
     let tools = module_stand_ins(&scratch.0, &declared);
+    let traps = scratch.0.join("traps");
+    fs::create_dir(&traps).expect("the traps' directory is made");
+    let log = tools.log.to_str().expect("a scratch path is UTF-8");
+    for name in TRAPPED {
+        script(
+            &traps.join(name),
+            &format!("#!/bin/sh\necho real-{name} >> '{log}'\nexit 1\n"),
+        );
+    }
+    let refusing = scratch.0.join("refusing");
+    fs::create_dir(&refusing).expect("the refusing lister's directory is made");
+    let (cargo, lister) = (refusing.join("cargo"), refusing.join("lister"));
+    let shown = lister.to_str().expect("a scratch path is UTF-8");
+    script(
+        &cargo,
+        &format!(
+            "#!/bin/sh\necho cargo >> '{log}'\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n"
+        ),
+    );
+    script(
+        &lister,
+        &format!("#!/bin/sh\necho refusing-lister >> '{log}'\nexit 1\n"),
+    );
     Planted {
         scratch,
         root,
         tools,
+        traps,
+        refusing: cargo.into_os_string(),
     }
 }
 
@@ -177,15 +213,26 @@ fn laid(root: &Path, row: &Row) {
     }
 }
 
-/// `sourced` removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from the environment of `Sources`,
-/// since the frame refuses to start Python where either is set.
-fn sourced(root: &Path, tools: &ModuleStandIns, python: std::ffi::OsString) -> Sources {
+/// `trapped` removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from the frame's test environment,
+/// since either one stops the frame from starting Python, and puts the traps' directory first on
+/// `PATH`.
+fn trapped(planted: &Planted) -> Environ {
     let mut environ = tracked_tree::environ();
     for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
         remove(&mut environ, name);
     }
-    Sources::new(root.to_path_buf(), root.to_path_buf(), environ)
-        .with_cargo(tools.cargo.clone())
+    let mut path = planted.traps.clone().into_os_string();
+    if let Some(rest) = get(&environ, "PATH") {
+        path.push(":");
+        path.push(rest);
+    }
+    set(&mut environ, "PATH", path);
+    environ
+}
+
+fn sourced(planted: &Planted, cargo: std::ffi::OsString, python: std::ffi::OsString) -> Sources {
+    Sources::new(planted.root.clone(), planted.root.clone(), trapped(planted))
+        .with_cargo(cargo)
         .with_python(python)
 }
 
@@ -230,8 +277,8 @@ struct Ran {
 
 fn entries_ran(row: &Row, root: &Path, sources: &mut Sources) -> Ran {
     let (readme_calls, sections_calls) = (Cell::new(0), Cell::new(0));
-    let faults = |key: &str| text_of(row.args.get(key)) == Some("fault");
-    let (readme_faults, sections_faults) = (faults("readme"), faults("sections_call"));
+    let mode = |key: &str| text_of(row.args.get(key));
+    let (readme_mode, sections_faults) = (mode("readme"), mode("sections_call") == Some("fault"));
     let listed = row
         .args
         .get("sections")
@@ -247,7 +294,9 @@ fn entries_ran(row: &Row, root: &Path, sources: &mut Sources) -> Ran {
     for entry in entries {
         let readme = || {
             readme_calls.set(readme_calls.get() + 1);
-            if readme_faults {
+            if readme_mode == Some("fault")
+                || readme_mode == Some("second") && readme_calls.get() == 2
+            {
                 return Err(Refusal::fault(Text::from("the README read faults")));
             }
             readme_text(root, INPUT_LIMIT)
@@ -308,7 +357,11 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
     };
     match row.used {
         "read_index" => {
-            let data = text_of(row.args.get("data")).map(latin);
+            let data = match row.args.get("data") {
+                Some(Value::Null) => None,
+                Some(Value::String(_)) => Some(latin(word(row.args.get("data"), row.name))),
+                other => panic!("{}: the data is a text or null, not {other:?}", row.name),
+            };
             alone(read_index(data.as_deref()).map(|(entries, sections)| {
                 Value::Array(vec![Value::Array(entries), Value::Array(sections)])
             }))
@@ -324,16 +377,41 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
                 .iter()
                 .map(|anchor| word(Some(anchor), row.name).to_owned())
                 .collect();
-            let entry = object(Some(member(row.args, "entry")), row.name);
+            let decoded;
+            let entry = match row.args.get("entry_json") {
+                Some(text) => {
+                    decoded = crate::json::parse(word(Some(text), row.name))
+                        .unwrap_or_else(|why| panic!("{}: {why:?}", row.name));
+                    object(Some(&decoded), row.name)
+                }
+                None => object(Some(member(row.args, "entry")), row.name),
+            };
             alone(check_rehearsal(name, entry, &defined).map(|()| Value::Null))
         }
         "check_entry" => {
             let planted = planted.expect("a row of check_entry runs over a tree");
             laid(&planted.root, row);
-            let mut sources = sourced(&planted.root, &planted.tools, planted.tools.python.clone());
+            let refusing = text_of(row.args.get("lister")) == Some("refusing");
+            let cargo = if refusing {
+                &planted.refusing
+            } else {
+                &planted.tools.cargo
+            };
+            let mut sources = sourced(planted, cargo.clone(), planted.tools.python.clone());
             assert_eq!(sources.python(), planted.tools.python.as_os_str());
-            assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
-            entries_ran(row, &planted.root, &mut sources)
+            assert_eq!(sources.cargo(), cargo.as_os_str());
+            let before = starts(&planted.tools.log).len();
+            let got = entries_ran(row, &planted.root, &mut sources);
+            let logged = starts(&planted.tools.log);
+            assert_eq!(
+                logged[before..]
+                    .iter()
+                    .any(|start| start == "refusing-lister"),
+                refusing,
+                "{}: {logged:?}",
+                row.name
+            );
+            got
         }
         other => panic!("{}: the function {other}", row.name),
     }
@@ -365,6 +443,9 @@ fn count(value: Option<&Value>) -> usize {
 fn holds(row: &Row, got: &Ran) {
     let (key, value) = expected(row);
     match (key, &got.got) {
+        ("value", Ok(got)) if row.used == "read_index" => {
+            assert_eq!(got, value, "{}", row.name);
+        }
         ("value", Ok(got)) => assert!(
             crate::python::equal(got, value),
             "{}: {got:?} against {value:?}",
@@ -381,10 +462,14 @@ fn holds(row: &Row, got: &Ran) {
         }
         ("raised", Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal:?}", row.name);
-            if let Some(key) = word(Some(value), row.name).strip_prefix("KeyError ") {
+            let raised = word(Some(value), row.name);
+            let named = raised
+                .strip_prefix("KeyError ")
+                .or_else(|| raised.strip_prefix("fault "));
+            if let Some(words) = named {
                 assert!(
-                    refusal.sentence().contains(&Text::from(key)),
-                    "{}: {refusal:?} names {key}",
+                    refusal.sentence().contains(&Text::from(words)),
+                    "{}: {refusal:?} holds {words}",
                     row.name
                 );
             }
@@ -415,7 +500,7 @@ fn checked(rows: &[&Row]) {
         assert!(
             logged
                 .iter()
-                .all(|start| ["python", "cargo", "lister"].contains(&start.as_str())),
+                .all(|start| STAND_INS.contains(&start.as_str())),
             "{logged:?}"
         );
     }
@@ -441,7 +526,11 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let row = named(&rows, "a DRAFT entry over its runbook reads no reason");
     let planted = planted();
     laid(&planted.root, row);
-    let mut sources = sourced(&planted.root, &planted.tools, planted.tools.python.clone());
+    let mut sources = sourced(
+        &planted,
+        planted.tools.cargo.clone(),
+        planted.tools.python.clone(),
+    );
     assert_eq!(sources.python(), planted.tools.python.as_os_str());
     assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
     holds(row, &entries_ran(row, &planted.root, &mut sources));
@@ -450,7 +539,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     assert!(
         logged
             .iter()
-            .all(|start| ["python", "cargo", "lister"].contains(&start.as_str())),
+            .all(|start| STAND_INS.contains(&start.as_str())),
         "{logged:?}"
     );
     let other = planted.scratch.0.join("other");
@@ -458,8 +547,8 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let other_log = other.join("starts.log");
     python(&other.join("python"), &other_log, &["def check"]);
     let mut elsewhere = sourced(
-        &planted.root,
-        &planted.tools,
+        &planted,
+        planted.tools.cargo.clone(),
         other.join("python").into_os_string(),
     );
     holds(row, &entries_ran(row, &planted.root, &mut elsewhere));
@@ -472,6 +561,22 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     for tool in ["cargo", "lister"] {
         assert!(placing.iter().any(|start| start == tool), "{placing:?}");
     }
+    assert!(
+        placing
+            .iter()
+            .all(|start| STAND_INS.contains(&start.as_str())),
+        "{placing:?}"
+    );
+    laid(&planted.root, row);
+    let mut named_alone = Sources::new(
+        planted.root.clone(),
+        planted.root.clone(),
+        trapped(&planted),
+    );
+    entries_ran(row, &planted.root, &mut named_alone);
+    let reached = starts(&planted.tools.log);
+    assert_eq!(reached[..placing.len()], placing[..]);
+    assert_eq!(reached[placing.len()..], ["real-python3"]);
 }
 
 #[test]
@@ -500,15 +605,15 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 685);
-    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 2);
+    assert_eq!(rows.len(), 709);
+    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 12);
 }
 
 #[test]
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 144);
+    assert_eq!(held.len(), 167);
     checked(&held);
 }
 
@@ -579,7 +684,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 90);
+    assert_eq!(paired, 102);
 }
 
 /// Each rule site's words, with the row that breaks that rule alone, in the order the checks run.
@@ -724,7 +829,7 @@ fn each_rule_fires_alone_in_a_row_beside_its_control() {
 
 /// Each tuple gives the earlier and later rules' refusal fragments, in that order, and the suffix of
 /// the row that breaks both.
-const ORDER: [(&str, &str, &str); 31] = [
+const ORDER: [(&str, &str, &str); 33] = [
     (
         "an entry is not",
         "is no slug",
@@ -759,6 +864,11 @@ const ORDER: [(&str, &str, &str); 31] = [
         "actions are no",
         "cites a Rust source this check cannot place",
         "actions that are no list ahead of an unplaced source",
+    ),
+    (
+        "actions are no",
+        "is DRAFT with the sha256",
+        "the actions' shape ahead of an earlier action's refusal",
     ),
     (
         "is DRAFT with the sha256",
@@ -879,6 +989,11 @@ const ORDER: [(&str, &str, &str); 31] = [
         "but its rehearsal names no path of",
         "without a verified digest and revision",
         "no path ahead of no revision",
+    ),
+    (
+        "without a verified digest and revision",
+        "is no file in its own spelling",
+        "no revision ahead of a README that is a directory",
     ),
 ];
 
@@ -1036,7 +1151,7 @@ fn a_rehearsal_path_the_file_lacks_is_refused() {
 fn a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry() {
     case_rows(
         "a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry",
-        262,
+        263,
     );
 }
 
