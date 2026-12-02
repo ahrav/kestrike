@@ -613,13 +613,20 @@ session. The dropping incarnation ends held; the next one bumps `E`,
 fences every coverage page again and opens cold, so the record then reads the same `g`, `E` two higher than before
 the refused restart, and no checkpoint. After a crash or an unanswered write the next start reads either record:
 it drops again where the checkpoint is still named, or opens cold. A store client that adopted the dropped
-checkpoint reads the cleared record with no `Checkpoint` regression and keeps the adopted checkpoint as its floor.
+checkpoint reads the cleared record with no `Checkpoint` regression and keeps the adopted checkpoint as its floor,
+in a build whose `Watermark::check_checkpoint` asks `cleared`; a client of an earlier artifact withdraws on it,
+and [RB-rollback](RB-rollback.md) states the order of builds that follows. A record that names a checkpoint of
+an even epoch above the record's `2E` keeps it at that incarnation and is cleared by a later one whose `E` has
+passed the capture's.
 
 What an operator reads: the refusing incarnation's entry reads `unloadable` with its `entries.load_refusal`, and
 the next incarnation's entry reads no `unloadable` and serves an empty index, which refills from the origin. An
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or the
 owner's composition does not call it. At this head the gated composition of the crate's test build alone calls
 the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
+The change that opens a gate for a composition that drops states the order of builds first: every store client
+that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops
+([RB-rollback](RB-rollback.md)).
 
 A build that introduces an incompatibility of cause `Limit`, one that is no numeric limit among them, reopens
 cold each device whose saved state it cannot take, so such a build is rolled out in steps, each sized by the
