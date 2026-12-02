@@ -330,13 +330,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let Some(connect) = connect else {
             return Ok(());
         };
-        let admitted = self.admitted.take();
-        if admitted.is_some() && !C::TAKES_ADMITTED {
-            return Err(Start::Attach(SpdkAttachError::Authority(
-                AdmissionError::Binding,
-            )));
-        }
-        match connect.connect(admitted) {
+        match connect.connect(self.admitted.take()) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
             Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
                 self.state = State::Unready(*disk);
@@ -677,7 +671,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
         self.reaches(reach)?;
         if let Some(admit) = &mut self.admit {
             let entry = admit(reach).map_err(Start::Attach)?;
-            if self.built.as_ref() != Some(&entry) {
+            if !C::TAKES_ADMITTED || self.built.as_ref() != Some(&entry) {
                 return Err(Start::Attach(SpdkAttachError::Authority(
                     AdmissionError::Binding,
                 )));

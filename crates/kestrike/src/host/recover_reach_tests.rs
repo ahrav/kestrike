@@ -1469,8 +1469,8 @@ fn a_fencer_whose_admission_returned_an_entry_refuses_a_connector_that_takes_non
     assert_eq!(medium(&control), 0);
     assert_eq!(
         shard_now(&store).attempts,
-        1,
-        "the connect stands behind the bump"
+        0,
+        "the admission refuses ahead of the bump"
     );
 }
 
