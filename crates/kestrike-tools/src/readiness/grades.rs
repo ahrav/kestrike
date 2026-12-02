@@ -93,8 +93,9 @@ fn regraded(mut result: Object, grade: &str, reason: Text) -> Object {
 }
 
 /// `hit_checked` returns `Break` with the grade [`unusable`] gives the hit-gate evidence `ev` or the
-/// grade [`bound`] gives the receipt's `candidate` against `revision` under the evidence's
-/// `identity`, and otherwise `Continue` with the receipt and that identity.
+/// grade [`bound`] gives the receipt's `candidate` against `revision`, and otherwise `Continue`
+/// with the receipt and the evidence's `identity`. A grade of [`bound`] carries that identity where
+/// it is truthy, and null otherwise.
 fn hit_checked<'v>(
     ev: Option<&'v Value>,
     revision: &Text,
@@ -122,8 +123,10 @@ fn hit_checked<'v>(
 }
 
 /// `hit_stop` returns the grade [`unusable`] gives the hit-gate evidence `ev`, or else the grade
-/// [`bound`] gives the receipt's `candidate` against `revision` under the evidence's `identity`, or
-/// `None` for a receipt whose candidate is `revision`.
+/// [`bound`] gives the receipt's `candidate` against `revision`, under the evidence's `identity`
+/// where it is truthy and null otherwise. It returns `None` where the candidate is a text of 40
+/// lowercase hexadecimal digits equal to `revision`. [`bound`] returns `UNVERIFIED` for a candidate that
+/// fails that format check and `STALE` for a well-formed candidate that differs from `revision`.
 ///
 /// # Errors
 ///
@@ -135,8 +138,9 @@ pub fn hit_stop(ev: Option<&Value>, revision: &Text) -> Result<Option<Object>, R
 }
 
 /// `handoff_of` returns `None` where [`hit_stop`] gives a grade or the receipt holds no `handoff`,
-/// and otherwise the receipt's `handoff` as it stands, `null` included; its callers test the
-/// handoff with [`python::truthy`].
+/// and otherwise the receipt's `handoff` as it stands, `null` included. A caller that acts on a
+/// handoff tests it with [`python::truthy`], as the preservation gate of [`source_grade`] tests
+/// the bound receipt's `handoff`.
 ///
 /// # Errors
 ///
@@ -199,7 +203,7 @@ pub fn hit_grade(ev: Option<&Value>, revision: &Text, publish: &Value) -> Result
         ControlFlow::Break(stopped) => return Ok(stopped),
         ControlFlow::Continue(checked) => checked,
     };
-    let mut verdict = member(receipt, "verdict", "the hit-gate receipt")?.clone();
+    let mut verdict = Cow::Borrowed(member(receipt, "verdict", "the hit-gate receipt")?);
     let pacing = match receipt.get("pacing") {
         Some(pacing) if python::truthy(pacing) => Some(object(pacing, "the hit-gate pacing")?),
         _ => None,
@@ -210,12 +214,18 @@ pub fn hit_grade(ev: Option<&Value>, revision: &Text, publish: &Value) -> Result
         None => Cow::Borrowed(&[][..]),
     };
     let mut handed = None;
-    let handoff = receipt.get("handoff");
-    if is(&verdict, "handoff") && handoff.is_some_and(python::truthy) {
+    if is(&verdict, "handoff")
+        && let Some(handoff) = receipt
+            .get("handoff")
+            .filter(|handoff| python::truthy(handoff))
+    {
         let failed = paced("verdict").is_some_and(|paced| is(paced, "handoff"))
             || failed_outside(member(receipt, "cells", "the hit-gate receipt")?, publish)?;
-        verdict = Value::String(Text::from(if failed { "fail" } else { "inconclusive" }));
-        let handoff = handoff.unwrap_or(&Value::Null);
+        verdict = Cow::Owned(Value::String(Text::from(if failed {
+            "fail"
+        } else {
+            "inconclusive"
+        })));
         handed = Some(Value::String(text!(
             "preservation ",
             str_of(subscript(handoff, "obligation", "the handoff")?),
@@ -262,7 +272,8 @@ pub fn hit_grade(ev: Option<&Value>, revision: &Text, publish: &Value) -> Result
 /// # Errors
 ///
 /// `runbook_grade` returns a fault for `ev` without `runbook_status` or `runbooks`, a status object
-/// without a key equal to `name`, a non-object `runbooks` value, a missing matching entry, or an
+/// without a key equal to `name`, a `runbook_status` or `runbooks` value that is no object, a
+/// missing matching entry, or an
 /// entry before the match that is a non-object or lacks `id`. The matching entry must contain
 /// `rehearsal`; a truthy `rehearsal` must be an object containing `record_sha256` and `date`. If
 /// rule 2 continues, digest comparison requires the supplied record and the rehearsal each to be an
@@ -339,9 +350,10 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
 
 fn index_entry<'v>(entries: &'v [Value], name: &Text) -> Result<&'v Object, Refusal> {
     for found in entries {
-        if matches!(subscript(found, "id", "a runbook index entry")?, Value::String(id) if id == name)
+        let entry = object(found, "a runbook index entry")?;
+        if matches!(member(entry, "id", "a runbook index entry")?, Value::String(id) if id == name)
         {
-            return object(found, "a runbook index entry");
+            return Ok(entry);
         }
     }
     Err(Refusal::fault(text!("no index entry names ", name.repr())))
@@ -504,10 +516,9 @@ fn record_grade(
     let entry = catalog
         .get_text(id)
         .ok_or_else(|| Refusal::fault(text!("the catalog holds no record ", id.repr())))?;
-    let job = subscript(entry, "job", "the catalog record")?;
-    let module = object(entry, "the catalog record")?
-        .get("module")
-        .unwrap_or(&Value::Null);
+    let entry = object(entry, "the catalog record")?;
+    let job = member(entry, "job", "the catalog record")?;
+    let module = entry.get("module").unwrap_or(&Value::Null);
     let lanes = lane_entries(member(ev, "lanes", "the evidence")?)?;
     let named = |lane: &&LaneEntry| {
         matches!(job, Value::String(job) if *job == lane.job)
@@ -560,9 +571,7 @@ fn gameday_item_grade(
 ) -> Result<Object, Refusal> {
     let runs = object(member(ev, "gamedays", "the evidence")?, "the game-day runs")?;
     let run = runs.get_text(package);
-    let Value::String(id) = member(item, "id", "the item")? else {
-        return Err(fault("a game-day item's id is no text"));
-    };
+    let id = member(item, "id", "the item")?;
     let catalog = ctx
         .context
         .gamedays
@@ -593,11 +602,23 @@ fn gameday_item_grade(
         Value::Object(reported) => reported,
         _ => &blank,
     };
+    let stopped = match run {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(run)) => run.get("missing").is_some(),
+        Some(_) => false,
+    };
+    let unnamed = Text::new();
+    let id = match id {
+        Value::String(id) => id,
+        _ if stopped => &unnamed,
+        _ => return Err(fault("a game-day item's id is no text")),
+    };
     let result = gameday_grade(id, entry, run, revision, reported, confirms)?;
-    if unusable(run, Text::new())?.is_some() {
-        return Ok(result);
-    }
-    Ok(marked(result, "run_record_graded"))
+    Ok(if stopped {
+        result
+    } else {
+        marked(result, "run_record_graded")
+    })
 }
 
 /// `source_grade` grades one applicable item from the evidence its `source` names. `entries` holds
@@ -625,7 +646,11 @@ fn gameday_item_grade(
 /// 7. `<GAMEDAY>:<package>`: [`gameday_grade`] uses the catalog entry at the package's position in
 ///    [`GAMEDAYS`], marked `run_record_graded` when [`unusable`] returns `None` for the run;
 /// 8. `hit-gate`: [`hit_grade`] under `ctx.document.qualification.pacing.phase` for any hit-gate
-///    evidence; 9. `fis:<profile>`: [`fis_grade`].
+///    evidence;
+/// 9. `fis:<profile>`: [`fis_grade`].
+///
+/// Every value `source_grade` reads nests within [`crate::json::MAX_DEPTH`] levels; [`gameday_grade`]
+/// and [`unjudged`] take that bound from their caller.
 ///
 /// # Errors
 ///
@@ -633,7 +658,8 @@ fn gameday_item_grade(
 /// `source` other than text or null, or a required member of the selected branch that is missing
 /// or has the wrong type; for a document without `qualification.pacing.phase` behind a lifted gate
 /// or a `hit-gate` source; for a delegate item whose `kind` is no text over a receipt bound to
-/// `revision`, and for a game-day item whose `id` is no text. Each member of `lanes` must be an
+/// `revision`, and for a game-day item whose `id` is no text over a run that [`unusable`] passes.
+/// Each member of `lanes` must be an
 /// object with a text `job`, a null or text `module` and a `lane`. It passes on the errors of the
 /// functions it calls.
 pub fn source_grade(
@@ -716,7 +742,9 @@ fn day_of(value: &Value, what: &str) -> Result<i64, Refusal> {
 /// `UNVERIFIED`, an age above `max_age_days` reads `STALE`, and any other age returns through
 /// [`unjudged`]. An aged grade keeps its identity and marks. `entries` and `confirms` reach
 /// [`source_grade`], and `confirms` also reaches [`unjudged`], where a `VERIFIED` game-day grade
-/// of a package that `confirms` names no function for reads `UNVERIFIED`.
+/// of a package that `confirms` names no function for reads `UNVERIFIED`. Every value `grade_item`
+/// reads nests within [`crate::json::MAX_DEPTH`] levels, the bound it hands to [`source_grade`] and
+/// [`unjudged`].
 ///
 /// # Errors
 ///

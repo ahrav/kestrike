@@ -141,6 +141,19 @@ fn entries_of(row: &Object) -> Vec<Value> {
     }
 }
 
+/// `argued` returns the row's inputs, its record, and the item the row names by `item` as the record
+/// holds it with the row's `item_steps` applied; the record keeps the item as it stands.
+fn argued(row: &Object) -> (Value, Object, Object) {
+    let (inputs, record, _, _) = arranged(&Value::Object(row.clone()));
+    let id = string(row.get("item").expect("the row holds item"));
+    let found = items(record.get("items").expect("the record holds items"))
+        .iter()
+        .find(|item| members(item).get("id") == Some(&Value::String(id.clone())))
+        .unwrap_or_else(|| panic!("the record holds the item {id}"));
+    let item = owned(stepped(found.clone(), row.get("item_steps")));
+    (inputs, record, item)
+}
+
 /// `run` calls the row's function over its arguments and gives its value as JSON holds it.
 fn run(row: &Object) -> Result<Value, Refusal> {
     let member = |key: &str| {
@@ -164,20 +177,8 @@ fn run(row: &Object) -> Result<Value, Refusal> {
     if function == "runbook_grade" {
         return runbook_grade(string(member("name_argument")), &entries, &ev).map(Value::Object);
     }
-    let (inputs, record, _, _) = arranged(&Value::Object(row.clone()));
-    let id = string(member("item"));
-    let item = items(record.get("items").expect("the record holds items"))
-        .iter()
-        .find(|item| members(item).get("id") == Some(&Value::String(id.clone())))
-        .map(members)
-        .unwrap_or_else(|| panic!("the record holds the item {id}"));
-    let mut changed = item.clone();
-    if let Some(Value::Object(changes)) = row.get("item_changes") {
-        for (key, value) in changes.iter() {
-            changed.insert(key.clone(), value.clone());
-        }
-    }
-    let item = &changed;
+    let (inputs, record, item) = argued(row);
+    let item = &item;
     let ctx = committed(row);
     let confirms = table(row);
     match function.as_str() {
@@ -314,7 +315,6 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
         let first = if other.starts_with('0') { "1" } else { "0" };
         other.replace_range(..1, first);
         let named = format!("\"{key}\": \"{found}\"");
-        assert!(ROWS.starts_with('{') && ROWS.contains(&named), "{key}");
         let changed = ROWS.replacen(&named, &format!("\"{key}\": \"{other}\""), 1);
         let why = admitted(&changed, CONTEXT, inputs_support::ROWS).expect_err(key);
         assert!(
@@ -329,7 +329,7 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
 
 #[test]
 fn every_row_gives_the_script_s_outcome() {
-    assert_eq!(rows().len(), 1006);
+    assert_eq!(rows().len(), 1255);
     rows().iter().for_each(holds);
 }
 
@@ -370,7 +370,7 @@ fn an_unassigned_code_point_in_a_sentence_is_written_as_it_is() {
         .iter()
         .filter(|row| matches!(members(row).get("unassigned"), Some(Value::Bool(true))))
         .collect();
-    assert_eq!(marked.len(), 2);
+    assert_eq!(marked.len(), 3);
     for row in marked {
         assert_ne!(
             &written(row),
@@ -385,7 +385,7 @@ fn an_unassigned_code_point_in_a_sentence_is_written_as_it_is() {
     }
 }
 
-fn differing(row: &Object, other: &Object) -> Vec<Text> {
+fn effective(row: &Object) -> Vec<(String, String)> {
     let kept = [
         "name",
         "case",
@@ -395,20 +395,51 @@ fn differing(row: &Object, other: &Object) -> Vec<Text> {
         "expected",
         "unassigned",
         "arrangement",
+        "item",
+        "item_steps",
+        "record",
+        "context",
+        "document",
     ];
-    let mut keys: Vec<&Text> = row.iter().chain(other.iter()).map(|(key, _)| key).collect();
-    keys.sort();
-    keys.dedup();
-    keys.into_iter()
-        .filter(|key| !kept.iter().any(|name| **key == *name))
-        .filter(|key| row.get_text(key).map(json::text) != other.get_text(key).map(json::text))
+    let shown = |key: &str| row.get(key).map_or_else(String::new, json::text);
+    let mut found: Vec<(String, String)> = row
+        .iter()
+        .filter(|(key, _)| !kept.iter().any(|name| *key == *name))
+        .map(|(key, value)| (key.to_string(), json::text(value)))
+        .collect();
+    found.push((
+        "ctx".to_owned(),
+        format!("{} {}", shown("context"), shown("document")),
+    ));
+    if row.get("item").is_some() {
+        let (_, record, item) = argued(row);
+        found.push(("record".to_owned(), json::text(&Value::Object(record))));
+        found.push(("item".to_owned(), json::text(&Value::Object(item))));
+    }
+    found
+}
+
+fn differing(row: &Object, other: &Object) -> Vec<String> {
+    let (mine, theirs) = (effective(row), effective(other));
+    let mut names: Vec<&String> = mine.iter().chain(&theirs).map(|(name, _)| name).collect();
+    names.sort();
+    names.dedup();
+    let value = |found: &[(String, String)], name: &String| {
+        found
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    names
+        .into_iter()
+        .filter(|name| value(&mine, name) != value(&theirs, name))
         .cloned()
         .collect()
 }
 
 /// Each row that names a control gives another outcome than its control, calls the same function,
-/// and differs from it in one argument by JSON bytes, which count the confirming table and the
-/// order of an object's members.
+/// and differs from it in one argument the function takes, by JSON bytes, which count the confirming
+/// table and the order of an object's members.
 #[test]
 fn each_row_gives_another_outcome_than_its_control() {
     let mut controlled = 0;
@@ -437,7 +468,7 @@ fn each_row_gives_another_outcome_than_its_control() {
         assert_eq!(differing.len(), 1, "{}: {differing:?}", name(row));
         controlled += 1;
     }
-    assert_eq!(controlled, 187);
+    assert_eq!(controlled, 254);
 }
 
 #[test]
@@ -504,7 +535,7 @@ fn each_grade_states_the_reason_its_evidence_gives() {
 fn a_grade_read_from_a_run_record_carries_the_run_record_mark() {
     carried(
         "a_grade_read_from_a_run_record_carries_the_run_record_mark",
-        58,
+        240,
     );
 }
 
@@ -610,8 +641,8 @@ fn steps(text: &str) -> Value {
     json::parse_unique(text).expect("steps of JSON")
 }
 
-fn is_fault(outcome: &Result<Value, Refusal>) -> bool {
-    matches!(outcome, Err(refusal) if refusal.kind() == Kind::Fault)
+fn faults_with(outcome: &Result<Value, Refusal>, sentence: &str) -> bool {
+    matches!(outcome, Err(refusal) if refusal.kind() == Kind::Fault && *refusal.sentence() == sentence)
 }
 
 #[test]
@@ -619,48 +650,178 @@ fn a_lane_off_its_shape_is_a_fault_of_the_record_branch() {
     let passing = run(&arrangement(named("a credited lane record")));
     let grade = field(passing.as_ref().expect("a grade"), "grade");
     assert_eq!(grade, &Value::String(Text::from("VERIFIED")));
-    for edit in [
-        r#"[["push", ["lanes"], ["workspace"]]]"#,
-        r#"[["set", ["lanes", 0, "job"], 5]]"#,
-        r#"[["set", ["lanes", 0, "module"], 5]]"#,
-        r#"[["drop", ["lanes", 0, "lane"]]]"#,
-        r#"[["set", ["lanes"], {}]]"#,
-        r#"[["drop", ["lanes", 0, "job"]]]"#,
-        r#"[["drop", ["lanes", 0, "module"]]]"#,
+    for (edit, sentence) in [
+        (
+            r#"[["push", ["lanes"], ["workspace"]]]"#,
+            "a lane of the evidence is no object",
+        ),
+        (
+            r#"[["set", ["lanes", 0, "job"], 5]]"#,
+            "a lane of the evidence names a job that is no text",
+        ),
+        (
+            r#"[["set", ["lanes", 0, "module"], 5]]"#,
+            "a lane of the evidence names a module that is no text",
+        ),
+        (
+            r#"[["drop", ["lanes", 0, "lane"]]]"#,
+            "a lane of the evidence holds no lane",
+        ),
+        (
+            r#"[["set", ["lanes"], {}]]"#,
+            "the evidence's lanes are no array",
+        ),
+        (
+            r#"[["drop", ["lanes", 0, "job"]]]"#,
+            "a lane of the evidence holds no job",
+        ),
+        (
+            r#"[["drop", ["lanes", 0, "module"]]]"#,
+            "a lane of the evidence holds no module",
+        ),
     ] {
         let outcome = run(&with_steps("a credited lane record", "ev", steps(edit)));
-        assert!(is_fault(&outcome), "{edit}: {}", shown(&outcome));
+        assert!(
+            faults_with(&outcome, sentence),
+            "{edit}: {}",
+            shown(&outcome)
+        );
     }
 }
 
-/// The library faults on three inputs that its callees take as texts: an inputs `revision`, an
-/// acceptance item's `kind` and a game-day item's `id` that are no texts. The same arrangements
-/// with texts grade.
 #[test]
 fn a_revision_a_kind_or_a_game_day_id_of_another_kind_is_a_fault() {
     let changed = [
         (
             "an applicable review",
             "inputs",
-            steps(r#"[["set", ["revision"], 5]]"#),
+            r#"[["set", ["revision"], 5]]"#,
+            "the inputs' revision is no text",
         ),
         (
             "a passing acceptance cell",
-            "item_changes",
-            steps(r#"{"kind": 5}"#),
+            "item_steps",
+            r#"[["set", ["kind"], 5]]"#,
+            "an item's kind is no text",
         ),
-        ("a game-day run", "item_changes", steps(r#"{"id": 5}"#)),
+        (
+            "a game-day run",
+            "item_steps",
+            r#"[["set", ["id"], 5]]"#,
+            "a game-day item's id is no text",
+        ),
     ];
-    for (base, key, change) in changed {
+    for (base, key, change, sentence) in changed {
         let control = run(&arrangement(named(base)));
         assert!(control.is_ok(), "{base}: {}", shown(&control));
-        let mut row = arrangement(named(base));
-        if key == "inputs" {
-            row = with_steps(base, key, change);
-        } else {
-            row.insert(key, change);
-        }
-        let outcome = run(&row);
-        assert!(is_fault(&outcome), "{base}: {}", shown(&outcome));
+        let outcome = run(&with_steps(base, key, steps(change)));
+        assert!(
+            faults_with(&outcome, sentence),
+            "{base}: {}",
+            shown(&outcome)
+        );
     }
+}
+
+#[test]
+fn an_explicit_null_handoff_is_told_from_an_absent_one() {
+    let base = "the handoff of a campaign without one";
+    let revision = Text::from("c".repeat(40).as_str());
+    let absent = hit_of(&arrangement(named(base)));
+    assert_eq!(
+        handoff_of(absent.as_ref(), &revision).expect("a bound receipt"),
+        None
+    );
+    let null = hit_of(&with_steps(
+        base,
+        "hit",
+        steps(r#"[["set", ["receipt", "handoff"], null]]"#),
+    ));
+    assert_eq!(
+        handoff_of(null.as_ref(), &revision).expect("a bound receipt"),
+        Some(Value::Null)
+    );
+}
+
+/// The record, its `items` array and the item each take one level, so a `gap_owner` of
+/// `MAX_DEPTH - 3` nested arrays puts the record at [`json::MAX_DEPTH`] levels.
+#[test]
+fn a_gap_owner_nested_at_the_reader_s_bound_is_written_whole() {
+    let levels = json::MAX_DEPTH - 3;
+    let owner = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let row = arrangement(named("a null source"));
+    let (_, record, item) = argued(&row);
+    let place = items(record.get("items").expect("items"))
+        .iter()
+        .position(|found| members(found).get("id") == item.get("id"))
+        .expect("the item's place");
+    let nested = |levels: usize| {
+        let mut record = Value::Object(record.clone());
+        let path = format!(
+            r#"[["set", ["items", {place}, "source"], null], ["set", ["items", {place}, "gap_owner"], {}]]"#,
+            owner(levels)
+        );
+        apply(&mut record, &steps(&path));
+        record
+    };
+    assert!(json::parse(&json::dump(&nested(levels + 1))).is_err());
+    let record = nested(levels);
+    assert!(json::parse(&json::dump(&record)).is_ok());
+    let grade = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let record = owned(record);
+            let item = members(&items(record.get("items").expect("items"))[place]).clone();
+            let ctx = committed(&row);
+            source_grade(
+                &item,
+                &record,
+                &ctx,
+                &ev_of(&row),
+                string(row.get("revision").expect("a revision")),
+                &entries_of(&row),
+                &table(&row),
+            )
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the grade returns")
+        .expect("a grade");
+    let reason = format!("no source grades it yet; {} owns the gap", owner(levels));
+    assert_eq!(
+        grade.get("reason"),
+        Some(&Value::String(Text::from(reason.as_str())))
+    );
+}
+
+/// Moving the `item_steps` of the row `a null source` into record steps on the same item leaves
+/// its outcome as it is and makes [`differing`] name both `item` and `record`.
+#[test]
+fn a_record_step_on_the_item_counts_as_two_arguments() {
+    let control = arrangement(named("a review entry graded VERIFIED"));
+    let row = arrangement(named("a null source"));
+    assert_eq!(differing(&row, &control), ["item"]);
+    let (_, record, item) = argued(&row);
+    let place = items(record.get("items").expect("items"))
+        .iter()
+        .position(|found| members(found).get("id") == item.get("id"))
+        .expect("the item's place");
+    let mut moved = row.clone();
+    let Some(Value::Array(own)) = moved.remove("item_steps") else {
+        panic!("the row holds item_steps");
+    };
+    let mut record_steps = items(row.get("record").expect("record steps")).to_vec();
+    for step in own {
+        let mut step = items(&step).to_vec();
+        let mut path = vec![
+            Value::String(Text::from("items")),
+            Value::Integer(Integer::from(place as u64)),
+        ];
+        path.extend(items(&step[1]).iter().cloned());
+        step[1] = Value::Array(path);
+        record_steps.push(Value::Array(step));
+    }
+    moved.insert("record", Value::Array(record_steps));
+    assert_eq!(shown(&run(&moved)), shown(&run(&row)));
+    assert_eq!(differing(&moved, &control), ["item", "record"]);
 }
