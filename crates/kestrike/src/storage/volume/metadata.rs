@@ -159,6 +159,16 @@ fn invalid(probe: &Probed) -> bool {
     matches!(probe, Some(Err(Undecodable::Invalid)))
 }
 
+/// A `None` return advances the slot B scan to the next candidate; `Some(outcome)` ends the bootstrap with `outcome`.
+pub(super) fn scan_step(pair: &(Probed, Probed), candidate: Probed) -> Option<MetadataOutcome> {
+    match candidate {
+        Some(Err(Undecodable::Invalid)) => None,
+        Some(Err(whole)) => Some(beside(&pair.0, &pair.1, whole)),
+        Some(Ok(_)) => Some(MetadataOutcome::FormatMismatch),
+        None => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+    }
+}
+
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
 pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone> {
     match target {
@@ -756,16 +766,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Before writing a RESET or returning `Unformatted`, a sealed cold bootstrap probes slot B candidates for a whole root. The scan advances on `Invalid`. A verified root triggers the refusal from `beside`; a root that decodes under this layout triggers `FormatMismatch`.
-    pub(super) fn scanned(&mut self, candidate: Probed) {
+    fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block } = std::mem::replace(&mut self.metadata.phase, Phase::Ended)
         else {
             unreachable!("a candidate's probe follows the scan's start")
         };
-        match candidate {
-            Some(Err(Undecodable::Invalid)) => self.scan(pair, block),
-            Some(Err(whole)) => self.end(beside(&pair.0, &pair.1, whole)),
-            Some(Ok(_)) => self.end(MetadataOutcome::FormatMismatch),
-            None => self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+        match scan_step(&pair, candidate) {
+            None => self.scan(pair, block),
+            Some(outcome) => self.end(outcome),
         }
     }
 
