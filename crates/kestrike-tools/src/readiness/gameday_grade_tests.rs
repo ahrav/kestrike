@@ -15,6 +15,7 @@ use crate::readiness::record_support::{self, CONTEXT};
 use crate::readiness::{Context, check_gamedays};
 
 const ROWS: &str = include_str!("gameday_grade_recorded.json");
+const READINESS_RECORD: &str = include_str!("../../../../verification/readiness/failover.json");
 const INPUTS_FILE: &str = "inputs_recorded.json";
 
 fn object_of(text: &str, what: &str) -> Result<Object, String> {
@@ -485,9 +486,18 @@ fn the_first_pair_of_a_package_confirms_and_its_error_returns_as_a_fault() {
         .expect("the stand-in refuses")
         .0
         .expect("a refusal");
+    let recorded = |named: &str| {
+        members(
+            expected(row_named(named))
+                .get("value")
+                .expect("a recorded grade"),
+        )
+        .clone()
+    };
+    assert_eq!(refusal, recorded("a stand-in of refusal for GD-9"));
     assert_eq!(grade(&[("GD-9", refusing), ("GD-9", neither)]), refusal);
     let passed = grade(&[("GD-9", neither), ("GD-9", refusing)]);
-    assert_eq!(passed, grade(&[("GD-9", neither)]));
+    assert_eq!(passed, recorded("a stand-in of neither for GD-9"));
     assert_eq!(*string(passed.get("grade").expect("a grade")), "VERIFIED");
     let error = grade_of(row, ev.as_ref(), &[("GD-9", stopping)])
         .expect_err("the stand-in's error returns");
@@ -567,6 +577,12 @@ fn evidence_at_the_reader_s_nesting_bound_compares_and_writes() {
             let written = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
             let reason =
                 |grade: &Object| string(grade.get("reason").expect("a reason")).to_string();
+            assert!(
+                reason(&shallow).contains("reads [1]"),
+                "{}",
+                reason(&shallow)
+            );
+            assert!(reason(&deep).contains(&written));
             assert_eq!(reason(&deep), reason(&shallow).replace("[1]", &written));
             assert_eq!(deep.get("grade"), shallow.get("grade"));
         })
@@ -649,7 +665,7 @@ fn every_row_of_a_case_runs_under_the_test_of_its_name() {
         cased.len(),
         CASES.iter().map(|(_, count)| count).sum::<usize>()
     );
-    let lined: Vec<_> = (cased.iter())
+    let lined: Vec<_> = (rows().iter())
         .filter(|row| members(row).get("lines").is_some())
         .collect();
     let cases: std::collections::BTreeSet<_> =
@@ -775,7 +791,7 @@ fn objectives_off_their_shape_grade_unverified_and_list_no_refusal() {
 }
 
 /// The package report entry of GD-2 that `check_gamedays` gives under `catalog`, the committed
-/// fault-injection profiles and the recorded readiness record.
+/// fault-injection profiles and the checkout's readiness record.
 fn report(catalog: &Value) -> Object {
     let mut ctx = record_support::context(top());
     let mut catalog = catalog.clone();
@@ -784,7 +800,9 @@ fn report(catalog: &Value) -> Object {
     ctx.gamedays = Some(catalog);
     ctx.fis = profiles();
     ctx.packages = Some(packages);
-    let (judged, _) = check_gamedays(&record_support::record(), &ctx).expect("the catalog checks");
+    let record =
+        object_of(READINESS_RECORD, "the readiness record").unwrap_or_else(|why| panic!("{why}"));
+    let (judged, _) = check_gamedays(&record, &ctx).expect("the catalog checks");
     members(judged.get(PACKAGE).expect("the report holds GD-2")).clone()
 }
 
