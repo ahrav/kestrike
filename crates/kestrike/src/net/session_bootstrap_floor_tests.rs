@@ -1,11 +1,14 @@
 //! On an owner, a client bootstrap sequence is checked against the floor of its boot nonce and
-//! raises that floor. Sequence 0 is always stale. A nonce other than the active one and the most recent other one
-//! starts a new floor at its sequence and passes.
+//! raises that floor. Sequence 0 and the nonce the last activation displaced are always stale. A nonce other than
+//! the active one and the most recent other one starts a new floor at its sequence, replacing the other one, and
+//! passes. A CONFIRM that names neither the pending nor the active handshake is a `Mismatch` ahead of the floor
+//! check, whatever its sequence.
 //!
 //! The tests deliver authenticated HELLOs and CONFIRMs to one owner `Sessions` table under two client boot
 //! nonces, at rising, repeated, lower and zero bootstrap sequences. `Model` keeps, apart from the code, the highest
 //! sequence each nonce passed, the epochs issued, and the pending and active handshakes; every verdict, the stale
-//! count and the owner's state after every step are compared with it. No step displaces a nonce.
+//! count and the owner's state after every step are compared with it. The first nonce is active before the
+//! second appears and stays active, so no step displaces a nonce or replaces a floor.
 
 use std::collections::BTreeMap;
 
@@ -86,7 +89,9 @@ struct Model {
 }
 
 impl Model {
-    /// The answer the owner owes `sent`: the epoch and echoed sequence, or `Stale`.
+    /// The answer the owner owes `sent`: the epoch and echoed sequence, `Mismatch` for a CONFIRM that names
+    /// neither the pending nor the active handshake, or `Stale`. The handshake match comes ahead of the floor,
+    /// so a `Mismatch` counts no stale frame and raises no floor.
     fn answer(&mut self, sent: Sent) -> Result<(u64, u64), SessionReject> {
         let (nonce, sequence) = match sent {
             Sent::Hello { nonce, sequence }
@@ -94,6 +99,12 @@ impl Model {
                 nonce, sequence, ..
             } => (nonce, sequence),
         };
+        if let Sent::Confirm { epoch, .. } = sent {
+            let named = Some((epoch, nonce));
+            if named != self.pending && named != self.active {
+                return Err(SessionReject::Mismatch);
+            }
+        }
         // Sequence 0 is stale, and so is a sequence at or below the highest its nonce passed.
         let passes = sequence != 0 && self.highest.get(&nonce).is_none_or(|&top| sequence > top);
         if !passes {
@@ -129,7 +140,7 @@ fn disagreements(script: &[Sent]) -> (Vec<String>, u64) {
         let got = deliver(&mut owner, &rings, sent);
         if got != expected {
             found.push(format!(
-                "step {at} {sent:?}: answered {got:?}, the floor rule gives {expected:?}"
+                "step {at} {sent:?}: answered {got:?}, the rules give {expected:?}"
             ));
         }
         let stale = owner.report().stale;
@@ -224,6 +235,28 @@ fn rising_bootstrap_sequences_all_pass() {
         hello(b, 1001),
         hello(a, 10),
         confirm(a, 5, 11),
+    ];
+    let (found, stale) = disagreements(&script);
+    assert_eq!(stale, 0, "premise: the script holds no stale frame");
+    assert!(found.is_empty(), "bootstrap floor: {found:#?}");
+}
+
+/// A CONFIRM that names neither the pending nor the active handshake is a `Mismatch` whatever its sequence. At
+/// zero, at the active floor and at the other floor it counts no stale frame, and above the active floor it
+/// raises none, so the active session's CONFIRM then passes at the sequence the mismatch carried.
+#[test]
+fn a_confirm_naming_neither_handshake_is_a_mismatch_at_any_sequence_and_leaves_the_active_floor() {
+    let (a, b) = (NONCE_A, NONCE_B);
+    let script = [
+        hello(a, 5),         // epoch 1 pending
+        confirm(a, 1, 6),    // activates epoch 1: A's floor is the active one, at 6
+        confirm(a, 99, 0),   // an epoch the owner never issued, at zero: a mismatch, not stale
+        confirm(a, 99, 6),   // the same at the active floor: a mismatch, not stale
+        confirm(a, 99, 7),   // the same above the active floor: a mismatch
+        confirm(a, 1, 7),    // the floor stayed at 6, so the active session's CONFIRM passes at 7
+        hello(b, 1000),      // epoch 2 pending, B's floor the other one
+        hello(b, 1001),      // epoch 3 pending in place of epoch 2
+        confirm(b, 2, 1001), // the replaced handshake at the other floor: a mismatch, not stale
     ];
     let (found, stale) = disagreements(&script);
     assert_eq!(stale, 0, "premise: the script holds no stale frame");

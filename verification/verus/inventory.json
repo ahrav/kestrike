@@ -1,6 +1,6 @@
 {
   "sources": {
-    "crates/kestrike/src/storage/volume/authority.rs": "d2633584fbfe9e8414a627f662f8a082f6767d37b202485262a4b366a26dea35",
+    "crates/kestrike/src/storage/volume/authority.rs": "009456bfa133f2088f9b430d9447b96ff98b1bcf6d90d7d02b6adc842492fd19",
     "crates/kestrike/src/failover/window.rs": "8883948aac246a955c102b7fd537cbb583806c39140a6c8aae23b0f4eba3dc0a",
     "crates/kestrike/src/failover/assignment.rs": "0b49c34d4b81297da03cc8675802d07d48d26e8c7722e8b9504c082fdd518d18",
     "crates/kestrike/src/failover/record.rs": "a00f796b3f67735881b13f7ec40155c81cb1ec5178bbd6914c660ddeabbb9fd6",
@@ -33,10 +33,10 @@
     "crates/kestrike/src/storage/device/table_tests.rs": "bdc4b695299a7430a2616324ac33b109a34adfdea4f6cff366607b3e62ac0999",
     "crates/kestrike/src/net/upload.rs": "244df835fbd3653da693073f2d18f8b5f218526ef8ba434e18f56065deb7a063",
     "crates/kestrike/src/storage/device/nic_tests.rs": "6a88f0a6205f30012fda5f2f8a33196c2863fa4f998fcee5ee52184d09a45fc6",
-    "crates/kestrike/src/net/upload_tests.rs": "8b98ee92be0ef4c5b1ec3e7b19089c6d7a82a81aa238a22952ce2aedf71f9309",
+    "crates/kestrike/src/net/upload_tests.rs": "1359cae924d5f9caa5ce857bd6b2a9c7d15eb1994c7ee94648bfc68825c49f79",
     "crates/kestrike/src/storage/device/spdk/staging.rs": "68d4f30bf253f3f71d314149fca13baef4bde0595c1dbf60c67f0fd7a817d3b7",
-    "crates/kestrike/src/storage/device/spdk/disk.rs": "6b867c8ee0de3e0c39f139988b332b646677889c4e3655498924353fef371fdb",
-    "crates/kestrike/src/storage/device/spdk/native.rs": "2b7da7cf04d20d110338243894980231e4f72f08a93b7dc7f54ca8f999191d02",
+    "crates/kestrike/src/storage/device/spdk/disk.rs": "df1fec3b6818aee0bb09def9633bae6f27c63077f65637efd1e4a3cf39e52d4a",
+    "crates/kestrike/src/storage/device/spdk/native.rs": "f424e3321ed26730a44e30252270c18a6b9def20ac187d6bd4bd6a73be3ac524",
     "crates/kestrike/src/storage/device/spdk/stop_tests.rs": "653109c91e1ae71197a804702a94cbc37c1b60641721795c1a1dd9a9fc762eb3",
     "crates/kestrike/src/storage/extent/plan.rs": "27f59651fe19a30b9e76a2f8d6d530f3132581c301267ed62f3a03e490209c97",
     "verification/verus/src/owners.rs": "6359b031ac4ebe964dd9fe829271d1f96cb60e5eef97c1933abcb5920baae044",
