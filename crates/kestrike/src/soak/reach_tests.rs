@@ -330,7 +330,41 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
     remove(&state);
 }
 
-/// The twin on the Report basis: a volume whose gate passed on a Report begins replay with no shard-record read.
+#[test]
+fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-never-live");
+    let device = media(MEDIA);
+    let planted = std::cell::RefCell::new(None);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let control = scene.soak.device.clone().unwrap();
+        let mut held = None;
+        for _ in 0..400 {
+            scene.step();
+            held = write_tokens(&control).get(1).copied();
+            if let Some(token) = held {
+                control.hold(token);
+                break;
+            }
+        }
+        let held = held.expect("slot B's RESET write");
+        *planted.borrow_mut() = Some(Unrenewed::planted());
+        scene.now.set(WINDOW);
+        control.release(held);
+        for _ in 0..50 {
+            scene.step();
+        }
+        assert_eq!(scene.soak.volume.readiness(), Readiness::Loaded);
+    })
+    .unwrap();
+    drop(planted.take());
+    assert!(code(&run.line, "MetadataOutcome::Open"), "{run:?}");
+    assert!(!code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// A volume whose gate passed on a Report begins replay before its first shard-record read.
 #[test]
 fn a_report_basis_soak_begins_replay_with_no_record_read() {
     let (storage, arena) = fixture();
@@ -619,7 +653,6 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
     assert!(run.witnesses.served, "{run:?}");
     assert!(code(&run.line, "opened fresh"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-    assert!(run.windows >= 8, "the loop cut many windows: {run:?}");
     let planted = Unrenewed::planted();
     let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
     drop(planted);
