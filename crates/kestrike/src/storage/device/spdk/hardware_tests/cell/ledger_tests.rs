@@ -1,15 +1,13 @@
 use std::fs::{OpenOptions, TryLockError};
 use std::io;
 
-use crate::bind::fixture::Live;
-
+use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
     Book, FAILED_SYNCS, Header, LEDGER, Ledger, MAX_LEDGER, lock_refusal, read_capped,
 };
 use super::ops::Op;
 use super::owner_tests::Scratch;
 use super::rules_tests::SEED;
-use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
 const SESSION: u64 = (3 << 32) + 2;
 
@@ -36,7 +34,7 @@ fn steps_of<T>(
 
 #[test]
 fn a_ledger_with_no_line_feed_is_refused_and_left_as_it_stands() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
@@ -52,7 +50,7 @@ fn a_ledger_with_no_line_feed_is_refused_and_left_as_it_stands() {
 
 #[test]
 fn a_create_publishes_its_whole_header_under_the_name_alone() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let (book, steps) = steps_of(vec![], || Book::create(dir, &header()).unwrap());
@@ -79,7 +77,7 @@ fn a_create_publishes_its_whole_header_under_the_name_alone() {
 
 #[test]
 fn an_open_syncs_the_directory_before_it_returns_a_book() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     drop(Book::create(dir, &header()).unwrap());
@@ -96,7 +94,7 @@ fn an_open_syncs_the_directory_before_it_returns_a_book() {
 
 #[test]
 fn a_create_whose_directory_sync_fails_removes_its_name_and_a_retry_creates_it() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
@@ -123,7 +121,7 @@ fn a_create_whose_directory_sync_fails_removes_its_name_and_a_retry_creates_it()
 
 #[test]
 fn a_second_book_is_refused_while_one_holds_the_ledger() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
@@ -154,7 +152,7 @@ fn a_second_book_is_refused_while_one_holds_the_ledger() {
 
 #[test]
 fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let path = scratch.path().join(LEDGER);
     let file = || {
@@ -183,7 +181,7 @@ fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
 
 #[test]
 fn an_open_refuses_an_expected_header_of_another_form_ahead_of_the_file() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let foreign = Header {
@@ -201,7 +199,7 @@ fn an_open_refuses_an_expected_header_of_another_form_ahead_of_the_file() {
 
 #[test]
 fn an_append_behind_a_cut_tail_writes_its_exact_line_after_the_whole_lines() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
@@ -230,7 +228,7 @@ fn an_append_behind_a_cut_tail_writes_its_exact_line_after_the_whole_lines() {
 
 #[test]
 fn the_ledger_refuses_rows_of_another_shape_and_sessions_no_activation_issues() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let head = serde_json::to_string(&header()).unwrap() + "\n";
     let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";
     assert_eq!(
@@ -262,7 +260,7 @@ fn the_ledger_refuses_rows_of_another_shape_and_sessions_no_activation_issues() 
 
 #[test]
 fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let path = scratch.path().join(LEDGER);
     let file = || {
@@ -300,7 +298,7 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
 
 #[test]
 fn the_states_a_killed_create_leaves_read_as_no_ledger_or_as_its_whole_header() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let line = format!("{}\n", serde_json::to_string(&header()).unwrap());
@@ -318,7 +316,7 @@ fn the_states_a_killed_create_leaves_read_as_no_ledger_or_as_its_whole_header() 
 
 #[test]
 fn an_open_refuses_a_directory_an_oversized_file_and_bytes_of_no_utf8_and_leaves_each() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
@@ -344,7 +342,7 @@ fn an_open_refuses_a_directory_an_oversized_file_and_bytes_of_no_utf8_and_leaves
 
 #[test]
 fn a_second_open_leaves_a_torn_tail_the_first_writer_holds() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
@@ -359,7 +357,7 @@ fn a_second_open_leaves_a_torn_tail_the_first_writer_holds() {
 
 #[test]
 fn a_row_whose_data_sync_fails_is_cut_back_and_the_next_open_reads_the_synced_rows() {
-    let _live = Live::enter();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut book = Book::create(dir, &header()).unwrap();
