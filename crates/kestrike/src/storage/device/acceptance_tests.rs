@@ -181,6 +181,17 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
         IDENTITIES.map(|(kind, pci)| attaches_kind(kind, pci)),
         [true, true, true, false]
     );
+    for (kind, pci) in [
+        (DeviceKind::Ebs, CD01),
+        (DeviceKind::Ebs, (0x144d, 0x8061)),
+        (DeviceKind::Nvme, CD02),
+        (DeviceKind::Hdd, CD01),
+    ] {
+        assert!(
+            !attaches_kind(kind, pci),
+            "{kind} on {pci:04x?} is no identity row"
+        );
+    }
     for supply in SUPPLIES {
         let mut row = FULL;
         row[supply.index()] = None;

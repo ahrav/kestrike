@@ -363,9 +363,11 @@ const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     }
 }
 
-/// Whether the table holds a mechanism for every supply of the kind and PCI identity.
 pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
-    attaches_row(mechanisms(kind, pci))
+    crate::bind::IDENTITIES
+        .iter()
+        .any(|row| row.kind == kind && row.identity.pci == pci)
+        && attaches_row(mechanisms(kind, pci))
 }
 
 fn observe<T>(

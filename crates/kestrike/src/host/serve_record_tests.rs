@@ -1778,6 +1778,26 @@ fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip
     });
 }
 
+#[test]
+fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    let world = World::new();
+    started!(world, owner, _control, _gate);
+    inline(|| {
+        assert_eq!(
+            owner.authority_state(),
+            State::PreBoundary,
+            "premise: before the crossing"
+        );
+        owner.authority_event(Event::Expire { now: u64::MAX }, world.now());
+        let (_, _, expired) = owner.serving_window();
+        assert!(
+            expired.is_some_and(|at| at <= world.serving()),
+            "the expiry is held to the authority's sample: {expired:?}"
+        );
+    });
+}
+
 fn stepped_ahead(
     event: impl FnOnce(u64) -> crate::failover::serving::Event,
 ) -> (bool, Option<u64>, u64) {

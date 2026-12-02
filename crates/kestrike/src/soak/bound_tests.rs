@@ -1019,6 +1019,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
         binding(DeviceKind::Nvme, 0xcd01, STATED),
         binding(DeviceKind::Hdd, 0xcd02, STATED),
         binding(DeviceKind::Hdd, 0x8061, "vol0a"),
+        binding(DeviceKind::Ebs, 0xcd01, "vol0a"),
     ];
     let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
     let state = state("unattachable-kind");
