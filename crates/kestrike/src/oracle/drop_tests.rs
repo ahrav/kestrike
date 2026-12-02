@@ -4,6 +4,7 @@
 //! the tenure that activated it, until a capture or a cut record follows
 //! the drop.
 
+use super::action::ActionKind;
 use super::checker::check;
 use super::golden::*;
 use super::history::History;
@@ -41,6 +42,13 @@ enum Refused {
     ServedOne,
     MissedOne,
     InvalidatedOne,
+    PublishedOne,
+    FilledOne,
+    PendingInvalidation,
+    ExpiredOne,
+    RecoveredMiss,
+    UninformedLookup,
+    RecordedThenDropped,
     LateDrop,
 }
 
@@ -51,6 +59,7 @@ enum After {
     ColdAgain,
     CapturedThenCold,
     RecordedThenCold,
+    PublishedThenWarm,
     RestoredAndServed,
 }
 
@@ -75,6 +84,36 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
         }
         Refused::InvalidatedOne => {
             s.invalidate(K, Outcome::Acknowledged);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::PublishedOne => {
+            s.publish(J, B, BODY);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::FilledOne => {
+            s.fill(J, B, BODY);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::PendingInvalidation => {
+            let pending = s.begin_invalidate(K);
+            s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ExpiredOne => {
+            s.lookup(K, Outcome::Expired, Some(A));
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::RecoveredMiss => {
+            s.recovered_lookup(RECOVERED, K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::UninformedLookup => {
+            s.without_information_next();
+            s.lookup(K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::RecordedThenDropped => {
+            s.cut_recorded(RECOVERED, OTHER_CUT);
             s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
         }
         Refused::OtherTenure => s.dropped(RECOVERED, (Tenure::INITIAL, CUT), LoadCause::Saved),
@@ -127,6 +166,16 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
             s.cut_recorded(RECOVERED, OTHER_CUT);
             s.activate(RECOVERED, Some(T1_THIRD), None);
         }
+        After::PublishedThenWarm => {
+            s.publish(K, B, BODY);
+            s.captured(RECOVERED, (K, B), OTHER_CUT, (0, 3));
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+            s.restore(K, B, OTHER_CUT);
+            let op = s.lookup(K, HIT, Some(B));
+            let payload = bytes(K, B, BODY);
+            s.deliver(op, K, B, BODY, Outcome::Complete, payload);
+            return s.finish();
+        }
     }
     s.lookup(K, MISSING, None);
     s.lookup(J, MISSING, None);
@@ -135,6 +184,22 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
 
 fn violated(history: &History) -> &'static str {
     assert_violates(history, Obligation::Restart)
+}
+
+fn restart(history: &History, nth: usize) -> OpId {
+    let mut restarts = (history.rows().iter()).filter(|row| row.kind == ActionKind::Restart);
+    restarts.nth(nth).expect("a restart row").op
+}
+
+fn passes_with_no_member(history: &History) -> bool {
+    let empty = |accounts: Vec<_>| {
+        accounts
+            .first()
+            .is_some_and(|account: &super::preservation::Preserved| {
+                (account.tenure, account.members, account.served) == (T1, 0, 0)
+            })
+    };
+    matches!(check(history), Verdict::Pass(_)) && preserved(history).is_ok_and(empty)
 }
 
 #[test]
@@ -155,7 +220,12 @@ fn a_cold_start_behind_the_activating_tenures_drop_passes_with_an_empty_retained
 
 #[test]
 fn a_drop_row_of_another_tenure_cut_or_span_keeps_the_retained_set() {
-    for refused in [Refused::OtherTenure, Refused::OtherCut, Refused::Uninformed] {
+    for refused in [
+        Refused::OtherTenure,
+        Refused::OtherCut,
+        Refused::Uninformed,
+        Refused::LateDrop,
+    ] {
         let kept = history(refused, None, After::Served);
         assert_eq!(violated(&kept), LOST, "{refused:?}");
     }
@@ -183,13 +253,15 @@ fn a_history_with_no_drop_row_keeps_the_refusing_tenures_retained_set() {
 }
 
 #[test]
-fn a_tenure_that_restored_or_served_an_entry_keeps_its_retained_set() {
+fn a_tenure_that_restored_answered_a_lookup_or_wrote_keeps_its_retained_set() {
     for refused in [
         Refused::RestoredOne,
         Refused::ServedOne,
         Refused::MissedOne,
+        Refused::ExpiredOne,
         Refused::InvalidatedOne,
-        Refused::LateDrop,
+        Refused::PublishedOne,
+        Refused::FilledOne,
     ] {
         let used = history(refused, None, After::Served);
         assert_eq!(violated(&used), LOST, "{refused:?}");
@@ -197,6 +269,23 @@ fn a_tenure_that_restored_or_served_an_entry_keeps_its_retained_set() {
     // With both entries restored `T1`'s own activation passes, so the verdict is the cold start's.
     let restored = history(Refused::RestoredBoth, None, After::Served);
     assert_eq!(violated(&restored), COLD);
+}
+
+#[test]
+fn a_row_that_records_no_use_of_the_tenure_leaves_its_drop_counted() {
+    for refused in [
+        Refused::PendingInvalidation,
+        Refused::RecoveredMiss,
+        Refused::UninformedLookup,
+        Refused::RecordedThenDropped,
+    ] {
+        let dropped = history(refused, None, After::Served);
+        assert!(
+            passes_with_no_member(&dropped),
+            "{refused:?}: {:?}",
+            check(&dropped)
+        );
+    }
 }
 
 #[test]
@@ -210,6 +299,16 @@ fn a_later_activation_of_the_dropped_cut_fails_though_it_restores_and_serves_eve
         After::RestoredAndServed,
     ));
     assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
+    let renewed = check(&history(Refused::Dropped, None, After::PublishedThenWarm));
+    assert!(matches!(renewed, Verdict::Pass(_)), "{renewed:?}");
+}
+
+fn cold_at(history: &History, nth: usize) -> bool {
+    let Verdict::Violation(failed) = check(history) else {
+        return false;
+    };
+    (failed.obligation, failed.rule, failed.op)
+        == (Obligation::Restart, COLD, restart(history, nth))
 }
 
 #[test]
@@ -218,8 +317,18 @@ fn the_admission_ends_at_the_first_capture_or_cut_record_behind_the_drop() {
     assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
     for after in [After::CapturedThenCold, After::RecordedThenCold] {
         let ended = history(Refused::Dropped, None, after);
-        assert_eq!(violated(&ended), COLD, "{after:?}");
+        assert!(cold_at(&ended, 2), "{after:?}: {:?}", check(&ended));
     }
+}
+
+#[test]
+fn a_cold_start_is_judged_against_the_latest_activation_that_names_a_cut() {
+    let undropped = history(
+        Refused::RecordedThenDropped,
+        Some(OTHER_CUT),
+        After::ColdAgain,
+    );
+    assert!(cold_at(&undropped, 2), "{:?}", check(&undropped));
 }
 
 #[test]
@@ -359,6 +468,8 @@ fn the_monitor_admits_cutless_fences_behind_the_latest_tenures_drop_of_its_durab
     assert_eq!(judge(&first), Ok(()));
     let second = steps(&[&first, &cold(S3)]);
     assert_eq!(judge(&second), Ok(()));
+    let renewed = steps(&[&first, &warm(S3, OTHER_CUT)]);
+    assert_eq!(judge(&renewed), Ok(()));
 }
 
 #[test]
@@ -504,6 +615,18 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
         &cold(S3),
     ]);
     assert_eq!(o3_at(&renamed), 6);
+    let redropped = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &dropped(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&redropped), 7);
 }
 
 #[test]

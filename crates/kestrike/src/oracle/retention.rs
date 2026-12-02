@@ -524,18 +524,16 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         .min();
     let used = rows.iter().any(|row| {
         let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
-        let answered = row.kind == ActionKind::Lookup
-            && !row.evidence.is_recovery()
-            && matches!(
-                row.outcome,
-                Some(Outcome::Hit | Outcome::Missing | Outcome::Expired)
-            );
-        let wrote = !row.evidence.is_recovery()
+        let live = !row.evidence.is_recovery();
+        let answered = live && row.kind == ActionKind::Lookup;
+        let wrote = live
             && matches!(
                 row.kind,
                 ActionKind::Publish | ActionKind::Replace | ActionKind::Invalidate
             );
-        (restored || answered || wrote) && row.records_event() && log.tag(row) == tenure
+        let filled =
+            live && row.kind == ActionKind::Fill && row.outcome == Some(Outcome::Acknowledged);
+        (restored || answered || wrote || filled) && row.records_event() && log.tag(row) == tenure
     });
     if used {
         return None;
@@ -604,7 +602,7 @@ fn revived(
         };
         live && log.tag(hit) == tenure
             && captured.iter().any(|entry| of_hit(entry))
-            && !rows.iter().any(|publication| explained(publication))
+            && !rows.iter().any(explained)
     })?;
     Some(fail(hit.op, REVIVED))
 }

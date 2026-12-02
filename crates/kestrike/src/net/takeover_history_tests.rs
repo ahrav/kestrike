@@ -3046,6 +3046,13 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         cause: LoadCause::Saved,
     };
     let mut unused = refused();
+    unused.events.push(Event::Read {
+        n: 1,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Refused,
+    });
     unused.events.push(dropped);
     let accounts = unused.judged_history().expect("a counted drop");
     assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
