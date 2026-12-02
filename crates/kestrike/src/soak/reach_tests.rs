@@ -295,6 +295,7 @@ fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving(
     assert_eq!(run.writes, 0, "no window admitted a root write");
     assert_eq!(run.label, None, "no label was enrolled");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -490,6 +491,7 @@ fn refused_with_no_write(lock: &mut OwnerLock, device: &Media, outcome: Metadata
     assert!(*device.borrow() == before, "the device keeps every byte");
     assert_eq!(run.label, record.and_then(|record| record.label));
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     run
 }
 
@@ -663,6 +665,7 @@ fn a_record_basis_run_with_an_unenrolled_store_handle_ends_before_any_device_wri
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*other.borrow() == before, "the device keeps every byte");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop((lock, other_lock));
     remove(&state);
     remove(&other_state);
@@ -691,6 +694,7 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_befo
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*other.borrow() == before, "the device keeps every byte");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop((lock, other_lock));
     remove(&state);
     remove(&other_state);
@@ -721,6 +725,7 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_at_its_own_atte
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*other.borrow() == before, "the device keeps every byte");
     assert!(!run.witnesses.served);
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     assert_eq!(
         shard_now(&lock).label,
         None,
@@ -925,6 +930,7 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
         store: Some(class),
     };
     assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -1723,6 +1729,46 @@ fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
         assert_eq!(scene.soak.failure(), None);
     });
     drop(run);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at_close() {
+    let (state, mut lock) = scratch("reach-withdrawn-in-flight");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.hold(token);
+        let successor = open(lock, &nvme()).unwrap();
+        scene.now.set(PERIOD);
+        scene.step();
+        assert_eq!(
+            scene.soak.failure(),
+            Some(SoakFailure::Withdrawn {
+                cause: Cause::Flipped
+            })
+        );
+        assert!(scene.soak.filling.is_some(), "the fill is in flight");
+        assert!(
+            control.held().iter().any(|held| held.token == token),
+            "its write is held at the device"
+        );
+        control.release(token);
+        drop(successor);
+    })
+    .unwrap();
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Withdrawn {
+            cause: Cause::Flipped
+        }),
+        "{run:?}"
+    );
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
     remove(&state);
 }
