@@ -4342,20 +4342,26 @@ fn a_key_opens_only_the_counted_rows_whose_key_field_holds_it() {
 
 #[test]
 fn a_tear_flips_bit_0_of_the_rows_cache_version_and_no_other_byte_of_the_unit() {
-    let n = 4;
-    let mut world = World::new(6, false);
-    let keys = world.a.entries.iter().map(|entry| entry.key);
-    let index = (keys.into_iter().position(|key| key == object_key(n))).expect("a captured entry");
-    let version = world.a.entries[index].version;
-    let (unit, _) = world.units(n);
-    let intact = world.unit(unit);
-    let (header, _) = checked_unit(unit, &intact);
-    let row = index % crate::failover::records::UNIT_ENTRIES as usize;
-    let field = header + 8 + row * 96 + 48..header + 8 + row * 96 + 56;
-    world.tear(unit, n);
-    let torn = world.unit(unit);
-    let read = |bytes: &[u8]| u64::from_le_bytes(bytes[field.clone()].try_into().unwrap());
-    assert_eq!((read(&intact), read(&torn)), (version, version ^ 1));
-    assert!(intact[..field.start] == torn[..field.start]);
-    assert!(intact[field.end..] == torn[field.end..]);
+    let rows = crate::failover::records::UNIT_ENTRIES as usize;
+    for (objects, index) in [(6, 3), (44, rows - 1)] {
+        let mut world = World::new(objects, false);
+        let (key, version) = (world.a.entries[index].key, world.a.entries[index].version);
+        let n = (1..=objects).find(|&n| object_key(n) == key);
+        let n = n.expect("a captured object");
+        let (unit, _) = world.units(n);
+        assert_eq!(
+            world.rows_on(unit).count(),
+            usize::from(objects).min(rows),
+            "the rows of object {n}'s unit in a world of {objects} objects"
+        );
+        let intact = world.unit(unit);
+        let (header, _) = checked_unit(unit, &intact);
+        let field = header + 8 + index * 96 + 48..header + 8 + index * 96 + 56;
+        world.tear(unit, n);
+        let torn = world.unit(unit);
+        let read = |bytes: &[u8]| u64::from_le_bytes(bytes[field.clone()].try_into().unwrap());
+        assert_eq!((read(&intact), read(&torn)), (version, version ^ 1));
+        assert!(intact[..field.start] == torn[..field.start]);
+        assert!(intact[field.end..] == torn[field.end..]);
+    }
 }
