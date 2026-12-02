@@ -702,8 +702,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   root, so the warm attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold
   attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
-  On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at its recorded unit
-  as the cold attach does and each slot B candidate of the cold attach's scan: a whole root of a longer unit ends the
+  On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at the longer unit
+  its header records, where it records one, as the cold attach does, and then each slot B candidate of the cold
+  attach's scan: a whole root of a longer unit ends the
   attach with the code the cold attach reads for it, with no write and no read past the root area, and a failed
   candidate read ends it `slot-unreadable` at slot B
   (`volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank`).
@@ -1028,16 +1029,21 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
 
 - `entries.metadata` `other-device` (`MetadataOutcome::OtherDevice`): a valid root carries another format ID than
   the label, or the record holds no label and a slot holds a valid root; on a warm open it is also every pair
-  under no label or a pending one, since only a committed label admits a warm source. Under no label or a pending
-  one this is no loss evidence. Where a valid root carries another format ID than the label, or the record holds
-  no label, the device holds roots of another enrollment, and the remedy is to clear the device's two root
-  slots, after which the next attempt enrolls the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this
-  build clears root slots). A warm open under a pending label whose roots carry its ID retains the roots. In each
-  case escalate to `{escalation_owner}` with the entry and the record's label.
+  under no label or a pending one that root validation passes, two invalid slots included, since only a committed
+  label admits a warm source; a validation refusal ends such an open with its own code first. Under no label or a
+  pending one this is no loss evidence. On a cold open (the record names no checkpoint) under no label with a
+  valid root, or under a pending label with a valid root of another format ID, the device holds roots of another
+  enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll
+  the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). On a warm open under
+  no label or a pending one, and under a committed label, retain both root slots and the record: clearing them
+  does not make the next attempt cold, and under a committed label a cleared pair reads `blank-device`. A warm
+  open under a pending label whose roots carry its ID retains the roots. In each case escalate to
+  `{escalation_owner}` with the entry and the record's label.
 - `entries.metadata` `blank-device` (`MetadataOutcome::BlankDevice`): the record holds a committed label and
   both slots decode invalid (a slot of another version or layout reads its own validation code; on a sealed area
   the warm and the cold open read each longer layout's slot B first, and a whole root there reads its own
-  validation code), so the device that held the shard's saved state is gone or was wiped. Under a
+  validation code). The open observed two invalid root slots and proves no physical loss; it is the sign that the
+  device that held the shard's saved state is gone or was wiped. Under a
   committed label `other-device` and `blank-device` are evidence for a new generation, which this build does not
   start: escalate to `{escalation_owner}` with the entry and the record's label, and retain the record.
 

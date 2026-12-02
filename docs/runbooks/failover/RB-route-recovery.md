@@ -87,8 +87,9 @@ with that alarm record.
 ## An owner entry that reads `entries.metadata` `other-device` or `blank-device`
 
 No row reads either label. A single-reach open compared the shard record's label with the device's roots and
-found a device that is not the recorded one; it wrote nothing and the bring-up holds with no retirement request,
-cold or warm. Open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
+found a root pair the label does not admit (`other-device`), or two invalid root slots under a committed label
+(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. Neither label
+alone shows which device stands behind the name: retain the root slots and the record. Open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 

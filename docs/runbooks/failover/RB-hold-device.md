@@ -433,8 +433,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   `entries.flip` reads false, since a refused sequence builds no serving authority. `entries.metadata` reads
   `foreign-format` with `entries.ended` `retire`: the bring-up parked on a volume another build formatted
   (`short_of_live` in `host/serve.rs`). `entries.metadata` reads `other-device` or `blank-device` with
-  `entries.ended` `held`: a single-reach open found a device that is not the recorded one, and the bring-up holds
-  with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
+  `entries.ended` `held`: a single-reach open found a root pair its record's label does not admit, and the
+  bring-up holds with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry.
