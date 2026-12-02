@@ -12,7 +12,7 @@ use super::super::bootstrap_tests::{
     FORMAT, arena_maintaining, attach_with, over, read_starts, submitted, tick, writes,
 };
 use super::super::metadata::{PLANT, Plant};
-use super::super::sealed_sim_tests::{another_version, place_sectored};
+use super::super::sealed_sim_tests::{another_version, place_sectored, planted};
 use super::super::volume_tests::storage as plain;
 use super::{OTHER, below};
 
@@ -26,12 +26,6 @@ fn reset() -> Root {
 
 fn atomic_root(unit: u32, format: FormatId, slot: Slot) -> Vec<u8> {
     root_of_unit(unit, format, below(), slot)
-}
-
-fn planted(at: usize, block: &[u8]) -> Media {
-    let store = media(MEDIA);
-    store.borrow_mut()[at..at + block.len()].copy_from_slice(block);
-    store
 }
 
 /// For an 8,192-byte atomic unit, `ruling` places a valid `format` root at byte 4,096. That offset is slot B of the

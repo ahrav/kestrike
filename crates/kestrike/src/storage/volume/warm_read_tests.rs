@@ -2742,6 +2742,36 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             );
         }
     }
+    for under in [Labeled::Pending(own), Labeled::Unlabeled] {
+        let own_ends = match under {
+            Labeled::Pending(_) => MetadataOutcome::FormatMismatch,
+            _ => MetadataOutcome::OtherDevice,
+        };
+        for (plant, ended) in [
+            (
+                &elsewhere as &dyn Fn(&mut Vec<u8>),
+                MetadataOutcome::OtherDevice,
+            ),
+            (&own_elsewhere, own_ends),
+        ] {
+            let mut bytes = clean.clone();
+            plant(&mut bytes);
+            *store.borrow_mut() = bytes;
+            assert_eq!(
+                labeled_attach(&store, under, (named, layout), None),
+                (ended, blocks(4)),
+                "{under:?}"
+            );
+        }
+        let mut bytes = clean.clone();
+        zeroed(&mut bytes);
+        *store.borrow_mut() = bytes;
+        assert_eq!(
+            labeled_attach(&store, under, (named, layout), Some(12_288)).0,
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            "{under:?}: a failed read of another position is no pass"
+        );
+    }
 }
 
 #[test]

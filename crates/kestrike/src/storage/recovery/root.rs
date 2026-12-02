@@ -21,6 +21,7 @@ use super::persisted::Area;
 use super::session::Session;
 use crate::failover::records::{MAX_ROOT_UNIT, ROOT_UNITS};
 
+/// `ROOT_AREA` measures the root area in bytes from device offset zero.
 pub(crate) const ROOT_AREA: usize = (ROOT_UNITS * super::layout::UNIT_BYTES) as usize;
 
 const INCARNATION_AT: usize = PAYLOAD;
@@ -281,22 +282,19 @@ pub(crate) fn elsewhere(
     from: usize,
 ) -> Option<Result<FormatId, Undecodable>> {
     let unit = super::layout::UNIT_BYTES as usize;
-    let own = (
-        area.layout().unit as usize,
-        area.block_write() == BlockWrite::Sealed,
-    );
-    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, false));
-    std::iter::once((unit, true))
+    let own = (area.layout().unit as usize, area.block_write());
+    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
+    std::iter::once((unit, BlockWrite::Sealed))
         .chain(atomic)
         .filter(|&layout| layout != own)
-        .flat_map(|(len, sealed)| [Slot::A, Slot::B].map(|slot| (slot, len, sealed)))
-        .find_map(|(slot, len, sealed)| {
+        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+        .find_map(|(slot, len, write)| {
             let at = slot.block() as usize * len;
             if at + len <= from {
                 return None;
             }
             let block = read.get(at..at + len)?;
-            match block::verified(crc, block, sealed, slot.block()) {
+            match block::verified(crc, block, write, slot.block()) {
                 Err(Undecodable::Invalid) => None,
                 found => Some(found),
             }

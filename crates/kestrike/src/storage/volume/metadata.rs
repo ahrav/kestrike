@@ -575,15 +575,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Stages the bootstrap phase's command into a maintenance buffer: the read of the slot being probed, or the RESET root of the slot being written; staging requires an available maintenance buffer.
     fn stage(&mut self) {
-        let (slot, written) = match &self.metadata.phase {
-            Phase::ProbeA | Phase::Widen { .. } => (Slot::A, None),
-            Phase::ProbeB(_) | Phase::Scan { .. } => (Slot::B, None),
+        let (slot, at, written) = match &self.metadata.phase {
+            Phase::ProbeA | Phase::Widen { .. } => (Slot::A, Slot::A.block(), None),
+            Phase::ProbeB(_) => (Slot::B, Slot::B.block(), None),
+            &Phase::Scan { block, .. } => (Slot::B, block, None),
             &Phase::Reset {
                 slot,
                 format,
                 session,
                 ..
-            } => (slot, Some((format, session))),
+            } => (slot, slot.block(), Some((format, session))),
             _ => unreachable!("only a probe or a RESET stages a bootstrap command"),
         };
         // A wider root read may extend past the metadata prefix. If a piece ends beyond the device's usable capacity, the bootstrap ends with `MetadataOutcome::SlotUnreadable` for the probed slot before buffer acquisition.
@@ -621,10 +622,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe(slot)
         };
         let generation = written.map_or(0, |(_, session)| session);
-        let at = match metadata.phase {
-            Phase::Scan { block, .. } if metadata.area.block_write() == BlockWrite::Atomic => block,
-            _ => slot.block(),
-        };
         let command = match piece {
             Some((block, range)) => Command::unit(target, block, range, buffer),
             None => Command::staged(&metadata.area, target, (at, generation), buffer),
@@ -678,11 +675,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if let Some(read) = metadata.root_area.as_deref_mut() {
                     let at = usize::try_from(recorded.block)
                         .ok()
-                        .and_then(|block| block.checked_mul(unit))
-                        .unwrap_or(ROOT_AREA);
-                    if let Some(into) = read.get_mut(at..) {
-                        let len = into.len().min(unit);
-                        into[..len].copy_from_slice(&block[..len]);
+                        .and_then(|block| block.checked_mul(unit));
+                    match at.and_then(|at| read.get_mut(at..)) {
+                        Some(into) => {
+                            let len = into.len().min(unit);
+                            into[..len].copy_from_slice(&block[..len]);
+                        }
+                        None => metadata.root_area = None,
                     }
                 }
                 let step = match metadata.wider.take() {
@@ -790,10 +789,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let skips = !sealed && PLANT.with(std::cell::Cell::get) == Some(Plant::SkipsOtherRoots);
         #[cfg(not(test))]
         let skips = false;
-        let labeled = label != Labeled::Shared && !skips;
+        let checks = label != Labeled::Shared && !skips;
         if self.warm_rooting() {
             let gated = warm_gate_under(&a, &probed, label);
-            if labeled && invalid(&a) && invalid(&probed) {
+            if checks && invalid(&a) && invalid(&probed) {
                 if let Some(wide) = self.metadata.held.take() {
                     let unit = wide.unit().map_or(0, u64::from);
                     self.metadata.wide_a = Some(unit / u64::from(self.metadata.area.layout().unit));
@@ -809,7 +808,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.metadata.format = [&a, &probed]
                         .into_iter()
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
-                    if labeled && !sealed {
+                    if checks && !sealed {
                         let unread = [(Slot::A, &a), (Slot::B, &probed)]
                             .into_iter()
                             .find_map(|(slot, probed)| probed.is_none().then_some(slot));
@@ -827,7 +826,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             decide(&a, &probed, self.authority.session()),
             Decision::Refused(_)
         );
-        if (sealed || labeled) && writes {
+        if (sealed || checks) && writes {
             return self.scan((a, probed), Slot::B.block(), None);
         }
         self.decided(&a, &probed);
@@ -836,7 +835,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Stages the read of the scan's next slot B candidate above area block `after`. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A. Once each candidate was read, the bootstrap ends the saved `warm` outcome if present, enters `Phase::Rooted` on a warm bootstrap without one, and otherwise decides `pair`.
     fn scan(&mut self, pair: (Probed, Probed), after: u64, warm: Option<MetadataOutcome>) {
         if self.metadata.area.block_write() == BlockWrite::Atomic
-            && let Some(outcome) = self.elsewhere(&pair, after)
+            && let Some(outcome) = self.other_root(&pair, after)
         {
             return self.end(outcome);
         }
@@ -855,7 +854,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    fn elsewhere(&self, pair: &(Probed, Probed), after: u64) -> Option<MetadataOutcome> {
+    fn other_root(&self, pair: &(Probed, Probed), after: u64) -> Option<MetadataOutcome> {
         let unit = self.metadata.area.layout().unit as usize;
         let Some(read) = self.metadata.root_area.as_deref() else {
             return Some(MetadataOutcome::SlotUnreadable { slot: Slot::B });

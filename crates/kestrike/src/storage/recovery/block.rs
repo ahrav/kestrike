@@ -11,6 +11,7 @@
 //! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 were damaged reads `Unsupported` and one whose layout bytes 12..24 were damaged reads `ForeignLayout`, each of which refuses a cold attach, where damage elsewhere reads `Invalid`. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
+use super::super::device::BlockWrite;
 use super::super::record::{Crc32c, RunningCrc};
 use super::sector::{WriteId, stamp, stamped};
 #[cfg(test)]
@@ -244,9 +245,10 @@ pub(crate) fn open(
 pub(crate) fn verified(
     crc: Crc32c,
     block: &[u8],
-    sealed: bool,
+    write: BlockWrite,
     index: u64,
 ) -> Result<FormatId, Undecodable> {
+    let sealed = write == BlockWrite::Sealed;
     if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
         return Err(Undecodable::Invalid);
     }

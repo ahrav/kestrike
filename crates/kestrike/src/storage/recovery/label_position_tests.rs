@@ -131,13 +131,13 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
         version(block);
         block[10] = 2;
     });
-    assert_eq!(verified(crc, &root, false, 1), Ok(OTHER));
+    assert_eq!(verified(crc, &root, BlockWrite::Atomic, 1), Ok(OTHER));
     assert_eq!(
-        verified(crc, &foreign, false, 1),
+        verified(crc, &foreign, BlockWrite::Atomic, 1),
         Err(Undecodable::Foreign { version: 0x8003 })
     );
     assert_eq!(
-        verified(crc, &role, false, 1),
+        verified(crc, &role, BlockWrite::Atomic, 1),
         Err(Undecodable::Unsupported { version: 0x8003 })
     );
     let area = atomic_area(8192);
@@ -162,34 +162,46 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     let invalid = [
         (
             "another version and another recorded unit, the root's role",
-            verified(crc, &foreign_wide, false, 1),
+            verified(crc, &foreign_wide, BlockWrite::Atomic, 1),
         ),
         (
             "another version and another recorded unit, another role",
-            verified(crc, &role_wide, false, 1),
+            verified(crc, &role_wide, BlockWrite::Atomic, 1),
         ),
-        ("a failed crc", verified(crc, &torn, false, 1)),
-        ("no magic", verified(crc, &flipped(&root, 0), false, 1)),
+        ("a failed crc", verified(crc, &torn, BlockWrite::Atomic, 1)),
+        (
+            "no magic",
+            verified(crc, &flipped(&root, 0), BlockWrite::Atomic, 1),
+        ),
         (
             "another version, a failed crc",
-            verified(crc, &flipped(&foreign, 200), false, 1),
+            verified(crc, &flipped(&foreign, 200), BlockWrite::Atomic, 1),
         ),
-        ("another recorded unit", verified(crc, &wide, false, 1)),
-        ("another slot's index", verified(crc, &root, false, 0)),
+        (
+            "another recorded unit",
+            verified(crc, &wide, BlockWrite::Atomic, 1),
+        ),
+        (
+            "another slot's index",
+            verified(crc, &root, BlockWrite::Atomic, 0),
+        ),
         (
             "an atomic root read as sealed",
-            verified(crc, &root, true, 1),
+            verified(crc, &root, BlockWrite::Sealed, 1),
         ),
         (
             "a sealed root read as atomic",
-            verified(crc, &sealed, false, 1),
+            verified(crc, &sealed, BlockWrite::Atomic, 1),
         ),
-        ("a sector of another write", verified(crc, &sector, true, 1)),
+        (
+            "a sector of another write",
+            verified(crc, &sector, BlockWrite::Sealed, 1),
+        ),
     ];
     for (case, read) in invalid {
         assert_eq!(read, Err(Undecodable::Invalid), "{case}");
     }
-    assert_eq!(verified(crc, &sealed, true, 1), Ok(OTHER));
+    assert_eq!(verified(crc, &sealed, BlockWrite::Sealed, 1), Ok(OTHER));
     assert_eq!(elsewhere(crc, &area, &image(&torn, Slot::B), 0), None);
 }
 
