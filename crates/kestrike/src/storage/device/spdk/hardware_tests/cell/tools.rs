@@ -286,7 +286,7 @@ fn readable(pipe: &PipeReader) -> io::Result<bool> {
     }
 }
 
-/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither, so its caller reads the clock between any two of them: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. At the pipe's end, it sleeps for `POLL` and returns `Ended`.
+/// `drained` moves one block of the child's output from the non-blocking `pipe` to `stage` and subtracts its length from `left`. A block longer than `left` returns `Over` and leaves `stage` unchanged. It makes one `poll` and at most one read and retries neither, so its caller reads the clock between any two of them: a poll with nothing ready, an interrupted poll or read, and a read that finds no byte behind a positive poll each return `Quiet`. At the pipe's end it returns `Ended` at once, so its caller reads the clock with no wait behind that end.
 pub(crate) fn drained(
     pipe: &mut PipeReader,
     stage: &mut File,
@@ -305,10 +305,7 @@ pub(crate) fn drained(
         read => read?,
     };
     match read {
-        0 => {
-            std::thread::sleep(POLL);
-            Ok(Output::Ended)
-        }
+        0 => Ok(Output::Ended),
         read if read as u64 > *left => Ok(Output::Over),
         read => {
             stage.write_all(&block[..read])?;
@@ -345,8 +342,11 @@ pub(crate) fn turn(
     }
 }
 
+/// `Watched` is a tool's child as its capture reads and ends it. `pause` is the one sleep of a capture's thread: `POLL` between two readings of a child whose output has ended.
 pub(crate) trait Watched {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+
+    fn pause(&mut self);
 
     fn kill(&mut self) -> io::Result<()>;
 
@@ -358,6 +358,10 @@ impl Watched for Child {
         Child::try_wait(self)
     }
 
+    fn pause(&mut self) {
+        std::thread::sleep(POLL);
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         Child::kill(self)
     }
@@ -367,6 +371,7 @@ impl Watched for Child {
     }
 }
 
+/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, with no wait between the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it.
 pub(crate) fn watched(
     named: (&str, u64),
     child: &mut dyn Watched,
@@ -376,8 +381,13 @@ pub(crate) fn watched(
     let (seen, held) = loop {
         let waited = child.try_wait();
         let held = waited.is_ok();
-        if let Some(seen) = turn(named, output(), waited, timely()).transpose() {
+        let output = output();
+        let ended = matches!(output, Ok(Output::Ended));
+        if let Some(seen) = turn(named, output, waited, timely()).transpose() {
             break (seen, held);
+        }
+        if ended {
+            child.pause();
         }
     };
     if seen.is_err() && held {

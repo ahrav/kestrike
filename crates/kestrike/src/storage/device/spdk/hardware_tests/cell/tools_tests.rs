@@ -337,6 +337,10 @@ impl Watched for Scripted {
         self.waits.pop_front().expect("a reading for each turn")
     }
 
+    fn pause(&mut self) {
+        self.calls.push("pause");
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         self.calls.push("kill");
         Ok(())
@@ -388,7 +392,82 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     let mut child = Scripted::new([running(), Ok(Some(ExitStatus::from_raw(3 << 8)))]);
     let ended = watched(named, &mut child, || Ok(Output::Ended), || true);
     assert_eq!(ended, Ok(3));
-    assert_eq!(child.calls, ["try_wait"; 2]);
+    assert_eq!(child.calls, ["try_wait", "pause", "try_wait"]);
+}
+
+/// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.
+struct Traced<'t>(Scripted, &'t std::cell::RefCell<Vec<&'static str>>);
+
+impl Watched for Traced<'_> {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.1.borrow_mut().push("try_wait");
+        self.0.try_wait()
+    }
+
+    fn pause(&mut self) {
+        self.1.borrow_mut().push("pause");
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.1.borrow_mut().push("kill");
+        self.0.kill()
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.1.borrow_mut().push("wait");
+        self.0.wait()
+    }
+}
+
+/// A turn reads the child, the output and the clock in that order with no pause among them, so a child read as exited at its pipe's end is held against a clock reading taken at once. The capture's one pause stands behind the clock reading of a turn that read the pipe's end and the child as running, ahead of the next reading of the child.
+#[test]
+fn a_child_read_as_exited_at_its_pipe_s_end_meets_the_clock_with_no_pause_ahead_of_it() {
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(3 << 8))) };
+    let trace = std::cell::RefCell::new(Vec::new());
+    let run = |waits: Vec<io::Result<Option<ExitStatus>>>, outputs: Vec<Output>, limit: u32| {
+        let mut child = Traced(Scripted::new(waits), &trace);
+        let mut outputs = outputs.into_iter();
+        let output = || {
+            trace.borrow_mut().push("output");
+            Ok(outputs.next().expect("an output for each turn"))
+        };
+        let mut readings = 0;
+        let timely = || {
+            trace.borrow_mut().push("clock");
+            readings += 1;
+            readings < limit
+        };
+        let ended = watched(("cell-out", 9), &mut child, output, timely);
+        (ended, trace.take())
+    };
+    let turn = ["try_wait", "output", "clock"];
+    assert_eq!(
+        run(vec![exited()], vec![Output::Ended], 2),
+        (Ok(3), turn.to_vec())
+    );
+    let paused = [&turn[..], &["pause"], &turn[..]].concat();
+    let at_the_end = vec![Output::Ended, Output::Ended];
+    assert_eq!(
+        run(vec![Ok(None), exited()], at_the_end.clone(), 3),
+        (Ok(3), paused.clone())
+    );
+    let late = Err("cell-out: ended at or past the limit".to_owned());
+    assert_eq!(run(vec![Ok(None), exited()], at_the_end, 2), (late, paused));
+    let unpaused = [&turn[..], &turn[..], &turn[..]].concat();
+    let moving = vec![Output::Quiet, Output::Staged, Output::Ended];
+    assert_eq!(
+        run(vec![Ok(None), exited(), exited()], moving, 4),
+        (Ok(3), unpaused)
+    );
+
+    let (mut pipe, out) = piped().unwrap();
+    drop(out);
+    let scratch = Scratch::new();
+    let mut stage = File::create(scratch.path().join("stage")).unwrap();
+    let mut child = Traced(Scripted::new([exited()]), &trace);
+    let output = || drained(&mut pipe, &mut stage, &mut 9);
+    let ended = watched(("cell-out", 9), &mut child, output, || true);
+    assert_eq!((ended, trace.take()), (Ok(3), vec!["try_wait"]));
 }
 
 /// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a pipe that such a process holds open to the limit is named and yields no output.
