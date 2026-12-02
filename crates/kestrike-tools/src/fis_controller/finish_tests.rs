@@ -1,19 +1,22 @@
+use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Cursor};
 use std::path::Path;
 use std::time::Duration;
 
-use super::{last_receipt, read_receipt, receipt_line};
+use super::{last_receipt, read_receipt, receipt_line, string};
 use crate::fis_controller::{
     Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, check_manifest,
     check_operator,
 };
+use crate::fixtures::close;
 use crate::hardware_host::Clocks;
 use crate::hardware_lane::manifest_path;
 use crate::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use crate::json::{self, MAX_DEPTH, Value};
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::text::Text;
 
 const ROWS: &str = include_str!("finish_receipts.jsonl");
@@ -23,7 +26,7 @@ fn kind(receipt: &[u8]) -> (&'static str, bool, Option<String>) {
     let path = scratch.0.join("receipt.json");
     fs::write(&path, receipt).expect("the receipt is written");
     let name = Text::from_os(path.as_os_str());
-    let reading = read_receipt(Some(&name));
+    let reading = read_receipt(Some(&name), close);
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
     match reading {
         None => ("unreadable", false, None),
@@ -108,7 +111,8 @@ fn a_receipt_named_with_a_trailing_slash_or_dot_reads_as_its_plain_name() {
     fs::write(&path, receipt).expect("the receipt is written");
     for suffix in ["", "/", "/.", "/./"] {
         let name = Text::from(format!("{}{suffix}", path.display()));
-        let reading = read_receipt(Some(&name)).unwrap_or_else(|| panic!("{suffix:?} reads"));
+        let reading =
+            read_receipt(Some(&name), close).unwrap_or_else(|| panic!("{suffix:?} reads"));
         assert_eq!(reading.data, receipt, "{suffix:?}");
         assert!(!reading.credited && !reading.failed, "{suffix:?}");
         assert_eq!(
@@ -118,7 +122,7 @@ fn a_receipt_named_with_a_trailing_slash_or_dot_reads_as_its_plain_name() {
     }
     let beside = Text::from(format!("{}/..", path.display()));
     assert!(
-        read_receipt(Some(&beside)).is_none(),
+        read_receipt(Some(&beside), close).is_none(),
         "`..` stays in the name"
     );
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
@@ -126,11 +130,11 @@ fn a_receipt_named_with_a_trailing_slash_or_dot_reads_as_its_plain_name() {
 
 #[test]
 fn no_name_an_empty_name_and_a_missing_file_each_read_as_no_receipt() {
-    assert!(read_receipt(None).is_none());
-    assert!(read_receipt(Some(&Text::new())).is_none());
+    assert!(read_receipt(None, close).is_none());
+    assert!(read_receipt(Some(&Text::new()), close).is_none());
     let scratch = Scratch::new("fis-receipt-missing");
     let missing = Text::from_os(scratch.0.join("absent.json").as_os_str());
-    assert!(read_receipt(Some(&missing)).is_none());
+    assert!(read_receipt(Some(&missing), close).is_none());
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
 }
 
@@ -152,17 +156,21 @@ fn the_receipt_is_the_text_behind_the_last_receipt_line_of_the_log() {
     ];
     let scratch = Scratch::new("fis-receipt-line");
     let log = scratch.0.join("case.log");
-    assert_eq!(receipt_line(&log), None, "a log that does not open");
+    assert_eq!(receipt_line(&log, close), None, "a log that does not open");
     for (bytes, expected) in rows {
         fs::write(&log, bytes).expect("the log is written");
         assert_eq!(
-            receipt_line(&log),
+            receipt_line(&log, close),
             expected.map(Text::from),
             "{}",
             String::from_utf8_lossy(bytes)
         );
     }
-    assert_eq!(receipt_line(&scratch.0), None, "a directory cannot be read");
+    assert_eq!(
+        receipt_line(&scratch.0, close),
+        None,
+        "a directory cannot be read"
+    );
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
 }
 
@@ -188,7 +196,65 @@ fn the_log_s_scan_holds_one_line_at_a_time_whatever_ends_its_lines() {
     }
 }
 
-struct Idle;
+/// The closure increments `closed` before it calls `close(file)`. It returns a `close` error
+/// directly and injects `EIO` only if `close` succeeds and the count in `closed` is `failing`.
+fn closing(closed: &Cell<usize>, failing: usize) -> impl Fn(File) -> io::Result<()> + '_ {
+    move |file| {
+        closed.set(closed.get() + 1);
+        close(file)?;
+        if closed.get() == failing {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
+    }
+}
+
+/// The directory opens and its read fails, so its rows reach the close behind a failed read.
+#[test]
+fn a_log_gives_its_receipt_only_where_its_scan_and_its_close_both_succeed() {
+    let scratch = Scratch::new("fis-log-close");
+    let log = scratch.0.join("case.log");
+    fs::write(&log, b"receipt: /a\n").expect("the log is written");
+    assert!(fs::read(&scratch.0).is_err(), "a directory's read fails");
+    for (path, fails, expected) in [
+        (&log, false, Some("/a")),
+        (&log, true, None),
+        (&scratch.0, false, None),
+        (&scratch.0, true, None),
+    ] {
+        let closed = Cell::new(0);
+        let found = receipt_line(path, closing(&closed, fails.into()));
+        let row = format!("{}, a failing close: {fails}", path.display());
+        assert_eq!(found, expected.map(Text::from), "{row}");
+        assert_eq!(closed.get(), 1, "{row}");
+    }
+}
+
+#[test]
+fn a_receipt_reads_only_where_its_read_and_its_close_both_succeed() {
+    let scratch = Scratch::new("fis-receipt-close");
+    let path = scratch.0.join("receipt.json");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    fs::write(&path, receipt).expect("the receipt is written");
+    assert!(fs::read(&scratch.0).is_err(), "a directory's read fails");
+    for (path, fails, reads) in [
+        (&path, false, true),
+        (&path, true, false),
+        (&scratch.0, false, false),
+        (&scratch.0, true, false),
+    ] {
+        let name = Text::from_os(path.as_os_str());
+        let closed = Cell::new(0);
+        let reading = read_receipt(Some(&name), closing(&closed, fails.into()));
+        let found = reading.map(|reading| (reading.data, reading.credited));
+        let row = format!("{}, a failing close: {fails}", path.display());
+        assert_eq!(found, reads.then(|| (receipt.to_vec(), true)), "{row}");
+        assert_eq!(closed.get(), 1, "{row}");
+    }
+}
+
+/// `Idle` counts the judge's answers, each an empty list of reasons. As a case it has ended with 0.
+struct Idle(usize);
 
 impl Clocks for Idle {
     fn monotonic_ns(&self) -> io::Result<u64> {
@@ -210,7 +276,7 @@ impl Case for Idle {
     }
 
     fn wait(&mut self, _: &mut Record<'_>, _: Duration) -> Result<Option<i32>, Failure> {
-        unreachable!("these arms hold no case")
+        Ok(Some(0))
     }
 
     fn terminate(&mut self) -> io::Result<()> {
@@ -244,7 +310,8 @@ impl Seam for Idle {
     }
 
     fn judge(&mut self, _: &mut Record<'_>, _: &Judgment<'_>) -> Result<Judged, Interrupted> {
-        unreachable!("these arms judge nothing")
+        self.0 += 1;
+        Ok(Judged::Reasons(Vec::new()))
     }
 }
 
@@ -309,7 +376,7 @@ fn a_stored_signal_ends_the_witness_of_a_proven_stop_and_of_an_episode_with_no_t
             if signalled {
                 store.deliver(Signal::Terminate);
             }
-            let witnessed = episode.witness(&mut Idle, &mut record);
+            let witnessed = episode.witness(&mut Idle(0), &mut record);
             let proof = episode.section.get("release_proof");
             if signalled {
                 let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
@@ -325,6 +392,40 @@ fn a_stored_signal_ends_the_witness_of_a_proven_stop_and_of_an_episode_with_no_t
                 Some(&Value::Null),
                 "{row}"
             );
+        });
+    }
+}
+
+#[test]
+fn a_failed_close_of_the_log_or_of_the_receipt_ends_the_case_as_an_unreadable_file_does() {
+    for failing in [0, 1, 2] {
+        with_episode(|episode| {
+            let path = Path::new(episode.invocation.custody).with_file_name("receipt.json");
+            let receipt = br#"{"hardware": {"credited": true, "manifest_sha256": "ab"}}"#;
+            fs::write(&path, receipt).expect("the receipt is written");
+            let log = path.with_file_name("case.log");
+            fs::write(&log, format!("receipt: {}\n", path.display())).expect("the log is written");
+            (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+            let (store, closed, mut seam) = (Delivered::new(), Cell::new(0), Idle(0));
+            let mut record = Record::new(&store);
+            let close = closing(&closed, failing);
+            let ended = episode.finish_closing(&mut seam, &Disk, &mut record, false, close);
+            assert_eq!(ended, Ok(()), "{failing}");
+            let member = |key| episode.section.get(key).cloned();
+            let found = (member("lane_receipt"), member("first_failure"));
+            let asked = (closed.get(), seam.0, member("lane_receipt_sha256"));
+            let named = string(&path.display().to_string());
+            let unreadable = string("the case wrote no readable lane receipt");
+            let (section, calls) = match failing {
+                0 => (
+                    (named, Value::Null),
+                    (2, 1, Some(string(&hexdigest(receipt)))),
+                ),
+                1 => ((Value::Null, unreadable), (1, 0, None)),
+                _ => ((named, unreadable), (2, 0, None)),
+            };
+            assert_eq!(found, (Some(section.0), Some(section.1)), "{failing}");
+            assert_eq!(asked, calls, "{failing}");
         });
     }
 }
