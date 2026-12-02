@@ -235,11 +235,14 @@ mod verification {
                 stale.then_some(Refused::Tenure(TenureRefusal::Target))
             }
             Writer::Dropped { target, refused } => {
+                let epoch = u64::from(refused.session as u32);
                 let stale = Target::of(read) != target
                     || read.attempts == 0
                     || read.checkpoint != Some(refused)
                     || refused.session >> 32 != read.generation.get()
-                    || 2 * u64::from(read.attempts) <= u64::from(refused.session as u32);
+                    || epoch == 0
+                    || epoch % 2 == 1
+                    || 2 * u64::from(read.attempts) <= epoch;
                 stale.then_some(Refused::Tenure(TenureRefusal::Target))
             }
         }

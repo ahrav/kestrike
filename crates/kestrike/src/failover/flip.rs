@@ -254,8 +254,8 @@ pub fn label_committed(
     })
 }
 
-/// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, with `E`
-/// above the `E` of `named`'s capturing session, whose epoch is `2E`.
+/// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, `named`'s
+/// capturing epoch is a nonzero even number `2E`, and `after` holds an `E` above that `E`.
 pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
     #[cfg(test)]
     if plant::set(plant::Break::AdmitsUnnamed) {
@@ -266,6 +266,8 @@ pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
         && after.cut == 0
         && after.ancestry.as_slice().is_empty()
         && captured.0 == after.generation.get()
+        && captured.1 != 0
+        && captured.1 % 2 == 0
         && 2 * u64::from(after.attempts) > captured.1
 }
 

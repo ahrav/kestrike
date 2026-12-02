@@ -1124,3 +1124,50 @@ fn on_a_sealed_area_a_whole_longer_root_or_a_failed_candidate_read_keeps_the_che
         });
     }
 }
+
+#[test]
+fn a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_and_its_drop() {
+    use crate::failover::records::NamedCheckpoint;
+    use crate::failover::retire::Stale;
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    crate::failover::takeover::tests::rewrite(&store, |record| {
+        let named = record.checkpoint.expect("the record names a checkpoint");
+        assert_eq!(named.session % 2, 0, "the fixture's capture is a session's");
+        ShardRecord {
+            checkpoint: Some(NamedCheckpoint {
+                session: named.session + 1,
+                ..named
+            }),
+            ..record
+        }
+    });
+    let before = shard_now(&store);
+    let world = (&store, &registry, &media);
+    let (reason, fallen) = incarnation(world, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live");
+        };
+        let (_, owner) = held(unbrought);
+        let reason = owner.open_reason().to_string();
+        let requests = store.0.borrow().requests(&Key::Shard(before.shard));
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
+        assert_eq!(
+            store.0.borrow().requests(&Key::Shard(before.shard)),
+            requests,
+            "the drop refuses before any request"
+        );
+        (reason, fallen)
+    });
+    assert_eq!(reason, "LoadRefusal::StaleWrite cause=Saved");
+    assert_eq!(fallen, Fallback::Refused(StoreError::Stale(Stale::Target)));
+    assert_eq!(
+        shard_now(&store),
+        ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        },
+        "the record keeps naming the checkpoint"
+    );
+}

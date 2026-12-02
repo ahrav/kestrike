@@ -598,12 +598,18 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
 - the device's identity stands: the volume the sequence checked on `ebs`, and on single reach a committed label
   that the valid roots carry;
 - the tenure holds its complete coverage fencing;
-- the cold root decision over the root pair this bootstrap probed would reset or format.
+- the cold root decision over the root pair this bootstrap probed would reset or format. On a sealed area the
+  bootstrap also reads slot A at its recorded length and each longer layout's slot B candidate, as a cold bootstrap
+  does before its RESET; a whole root there or a failed read of one holds.
 
 The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
 from (`Client::drop_checkpoint`): it clears checkpoint, cut and ancestry together, keeps `(g, owner, E)` and every
 other field, and writes no coverage page. A record any writer moved since that read, a designation or a takeover
-included, refuses the write and nothing changes. The dropping incarnation ends held; the next one bumps `E`,
+included, refuses the write and nothing changes. A record whose named checkpoint carries a capturing epoch of zero
+or an odd number, an epoch that belongs to no session, refuses the write before any request: each incarnation of
+such a record bumps `E`, refuses its load and holds until the record is repaired, and single reach refuses it
+ahead of its bump. Over the cleared record a plain replacement names only a checkpoint of the record's current
+session. The dropping incarnation ends held; the next one bumps `E`,
 fences every coverage page again and opens cold, so the record then reads the same `g`, `E` two higher than before
 the refused restart, and no checkpoint. After a crash or an unanswered write the next start reads either record:
 it drops again where the checkpoint is still named, or opens cold. A store client that adopted the dropped

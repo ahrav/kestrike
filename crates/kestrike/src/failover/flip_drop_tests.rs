@@ -493,3 +493,50 @@ fn negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back
     let _planted = Planted::new(Break::AdmitsUnnamed);
     assert!(an_unnamed_record_at_the_capturing_tenure_regresses().is_err());
 }
+
+#[test]
+fn a_checkpoint_of_an_epoch_no_session_holds_is_neither_dropped_nor_cleared_for_a_client() {
+    for epoch in [0, 1, 3] {
+        let impossible = NamedCheckpoint {
+            session: (3 << 32) | epoch,
+            ..NAMED
+        };
+        let store = seeded();
+        put(
+            &store,
+            ShardRecord {
+                checkpoint: Some(impossible),
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..named_record()
+            },
+        );
+        let log = MemLog::default();
+        let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+        let read = owner.read::<ShardRecord>(key()).unwrap();
+        let committed = owner.bump(&read).unwrap().committed().clone();
+        let target = Target::of(committed.value());
+        assert_eq!(committed.value().attempts, 2, "epoch {epoch}");
+        let unnamed = cleared_of(committed.value());
+        assert!(!cleared(&impossible, &unnamed), "epoch {epoch}");
+        let requests = store.0.borrow().requests(&key());
+        assert_eq!(
+            owner
+                .drop_checkpoint(&committed, target, impossible)
+                .map(drop),
+            Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
+            "epoch {epoch}"
+        );
+        assert_eq!(store.0.borrow().requests(&key()), requests);
+        assert_eq!(stored(&store), *committed.value(), "epoch {epoch}");
+        put(&store, unnamed);
+        let reopened = Client::open(store.clone(), log).unwrap();
+        for (name, mut client) in [("live", owner), ("reopened from the log", reopened)] {
+            assert_eq!(
+                client.read::<ShardRecord>(key()).map(drop),
+                Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+                "epoch {epoch}, {name}"
+            );
+        }
+    }
+}
