@@ -12,6 +12,7 @@
 //! weakened-test scan of each range through [`scan_range`], with standard error as its report stream, the
 //! chaos record guard, and each tip's checks in a worktree of the tip that the run adds and removes. Every
 //! failure is printed as `pre-push: failed: <failure>` at the end.
+//! Where the plan names a base for a tip's admission, `--base` and that commit follow the admission's words.
 //!
 //! Exit 0 passes; 1 is a failed check or a failed step of the tool's own, a scratch directory whose
 //! status cannot be read, a Git start error with a raw OS error code and a
@@ -209,7 +210,13 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     cancel::check()?;
     failures.extend(guarded.map_err(|failure| refused(&failure))?);
     for (tip, checks) in plan.checks() {
-        failures.extend(worktree::run_checks(environ, top, tip, &checks)?);
+        failures.extend(worktree::run_checks(
+            environ,
+            top,
+            tip,
+            &checks,
+            plan.admission_base(tip),
+        )?);
     }
     for failure in &failures {
         let said = say(&format!("pre-push: failed: {failure}"));

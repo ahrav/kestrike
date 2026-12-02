@@ -2545,13 +2545,19 @@ escape whose fix is not delivered, and, for a model reference, the `tla/` and
 moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
-The tool starts `python3 scripts/verify-receipts.py admit` with no base, which
-compares no earlier text. After a change to an `invariant` of
-`verification/obligations.json`, run
-`python3 scripts/verify-receipts.py admit --base origin/main` yourself: it
-refuses a record whose `invariant` differs from the text at the merge base of
-`origin/main` and `HEAD` unless a `contract-change` row new since that merge
-base names it, as [Intake](#intake) states.
+Where a tip's checks hold the admission, the tool starts
+`python3 scripts/verify-receipts.py admit --base BASE`, BASE the full id of
+the tip's merge base with `origin/main`, also where the files are listed
+against the remote commit, and prints it so. `admit` then refuses a record
+whose `invariant` differs from the text at that merge base unless a
+`contract-change` row new since that merge base names it, as
+[Intake](#intake) states. The tool starts
+`python3 scripts/verify-receipts.py admit` with no base where the tip's
+`scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
+no ref under `refs/remotes/origin/main`, and where `origin/main` shares no
+history with the tip. In a clone without the hook, after a change to an
+`invariant` of `verification/obligations.json`, run
+`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
 
 Before the guard, each ref line with a comparison base runs the weakened-test
 scan of `scan-weakened-tests` over BASE..TIP inside the tool, with the push's
@@ -2981,9 +2987,10 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `contract-change`, a changed one that no `contract-change` row absent from
   the merge base names; the refusal names the record. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
-  none of the pull request's. A call that names no base compares no earlier
-  text and says so. The pre-push tool starts `admit` with no base, as
-  [the pre-push checks](#pre-push-checks) state. The
+  none of the pull request's. The pre-push tool names the base, the pushed
+  tip's merge base with `origin/main`, as
+  [the pre-push checks](#pre-push-checks) state. A call that names no base
+  compares no earlier text and says so. The
   `Obligation catalog admission` step of CI is such a call, so a reviewer
   still reports a changed `invariant` without its row. `admit` compares no
   rule text, model or cited item with a base: a reviewer reports one of those

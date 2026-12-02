@@ -86,8 +86,7 @@ pub(super) fn holds_check(reads: Reads<'_>, commit: &Text, check: Check) -> Resu
 }
 
 /// `comparison_base` returns the commit a tip's changes are read against: `remote` when this clone holds it
-/// as a commit, else the merge base of `origin/main` and `local`, and `None` when the clone has no
-/// `origin/main` or it shares no history with `local`.
+/// as a commit, else [`main_base`] of `local`.
 pub(super) fn comparison_base(
     reads: Reads<'_>,
     local: &Text,
@@ -106,6 +105,14 @@ pub(super) fn comparison_base(
             return Ok(Some(remote.clone()));
         }
     }
+    main_base(reads, local)
+}
+
+/// `main_base` returns the merge base of `origin/main` and `local`, and `None` when `git for-each-ref`
+/// lists no ref under `refs/remotes/origin/main` or the two commits share no history. The listing matches
+/// by prefix and `git merge-base` resolves the short name `origin/main`, a local branch or tag of that
+/// name first, so `git merge-base` can read another ref than the one `git for-each-ref` lists.
+fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     let listed = git(
         reads,
         &[
@@ -123,6 +130,32 @@ pub(super) fn comparison_base(
         argument(local),
     );
     Ok(probed(reads, base)?.map(Text::from))
+}
+
+/// The admission's script, whose text at a tip decides whether its `admit` takes a base.
+const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
+
+/// The option's spelling between double quotes, as the script's parser declares it.
+const BASE_OPTION: &[u8] = b"\"--base\"";
+
+/// `admission_base` returns the base the admission at `tip` names: [`main_base`] of `tip` where the tip's
+/// [`ADMISSION_SCRIPT`] is a blob that holds [`BASE_OPTION`], and `None` otherwise. Its three Git reads
+/// stop at the first that names no base, and each failed read is the plan's failure.
+pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
+    let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
+    let script = blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?
+        .into_iter()
+        .next()
+        .flatten();
+    let takes_base = script.is_some_and(|bytes| {
+        bytes
+            .windows(BASE_OPTION.len())
+            .any(|window| window == BASE_OPTION)
+    });
+    if !takes_base {
+        return Ok(None);
+    }
+    main_base(reads, tip)
 }
 
 /// `shown_file` returns the bytes `git show <commit>:<path>` prints, and `None` when it runs and exits
