@@ -794,7 +794,7 @@ impl Watched for Watch {
         }
     }
 
-    fn pause(&mut self) {
+    fn pause(&mut self, _: Duration) {
         self.ran.push("pause");
     }
 

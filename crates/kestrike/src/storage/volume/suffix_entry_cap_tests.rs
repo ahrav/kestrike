@@ -213,7 +213,7 @@ fn publish_pass<'s, S: Store, L: WatermarkLog>(
         capture: counter,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -1506,7 +1506,7 @@ fn two_extent_tenure() -> Rows {
         let named = read.value().checkpoint;
         let mut possible = PossiblyNamed::new((shard(), session), layout(), named);
         StagedCheckpoint::new(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &mut possible,
             (checkpoint, &entries),
             &EngineBudget::unlimited(),

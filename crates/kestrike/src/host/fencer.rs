@@ -20,17 +20,17 @@
 //!   refuses before its submit.
 //! - Two Report contracts. The takeover's `report` returns a Report's bytes once the driver's identity check passed.
 //!   The restart's and the fresh path's `report` return the bytes of every Report that completed with success,
-//!   through [`CommandTable::refused_report`] when that check refused, so the sequence's own parse judges an
+//!   through `CommandTable::refused_report` when that check refused, so the sequence's own parse judges an
 //!   own-host-ID alias or a second own record as observed evidence and keeps its flip.
 //! - NoWriteBeforeFB: the fresh path's activation-unit write and read pass the sequence's `Fenced` value to
-//!   [`CommandTable::admit_medium`] before the table submits them, so the driver admits a medium command only after
+//!   `CommandTable::admit_medium` before the table submits them, so the driver admits a medium command only after
 //!   the fencing boundary. A `Fenced` value for another pair, or a unit other than the activation unit, refuses before the
 //!   admission.
 //! - DEVICE-FAILURE-HOLD: a command that ends without success, or whose wait ends before a poll delivers its
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
 //!   [`CommandTable::timeout_report`]; its late terminal ends custody and exposes status alone.
-//! - NoPredecessorEffectAfterFB: [`Fencer::release`] returns the driver through [`CommandTable::release_idle`] only
+//! - NoPredecessorEffectAfterFB: [`Fencer::release`] returns the driver through `CommandTable::release_idle` only
 //!   after the fencer's table has received every command's terminal. If a command remains outstanding,
 //!   `Fencer::release` returns the `CommandTable` with admission closed so the caller can stop the driver, and every
 //!   step refuses before its submit.
