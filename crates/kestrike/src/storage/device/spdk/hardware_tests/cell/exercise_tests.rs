@@ -1096,6 +1096,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "the ledger's lines are not the pattern's; a ledger append fails",
         "or standard output refuses RESULT or CLOCK",
+        "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
