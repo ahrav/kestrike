@@ -8,13 +8,18 @@
 //! Each declaration's `#[path]` is the absolute path of the module's source file: `<id>.rs`, or
 //! `<id>/mod.rs` for a directory entry.
 //!
-//! The script checks directories, links to directories, and entries matching `*.rs` when the first byte
-//! of the entry's name differs from `.`. The script requires each checked entry to match `<id>.rs` or
-//! `<id>/`. The script stops the build on the first mismatch and reports the entry's path. The script
-//! checks entries in ascending order of their names' bytes, so for a fixed set of failing candidates it
-//! reports the same path regardless of directory enumeration order. The script reads listings and file
-//! types and the bytes of the files `judges` hashes, so an untracked file counts as a tracked one does.
-//! It writes only under `OUT_DIR`.
+//! The script checks directories, links to directories, and entries matching `*.rs` of `src/tools/` and
+//! `tests/` when the first byte of the entry's name differs from `.`. The script requires each checked
+//! entry to match `<id>.rs` or `<id>/`. The script stops the build on the first mismatch and reports the
+//! entry's path. The script checks entries in ascending order of their names' bytes, so for a fixed set of
+//! failing candidates it reports the same path regardless of directory enumeration order. The script reads
+//! listings and file types and the bytes of the files `judges` hashes, so an untracked file counts as a
+//! tracked one does. It writes only under `OUT_DIR`.
+//!
+//! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, and `TEST_ONLY_PATHS`.
+//! A digest is the SHA-256 of one line per hashed file in ascending byte order of the paths: the file's
+//! SHA-256 in lowercase hexadecimal, two spaces, the path and a line feed. The script watches each hashed
+//! file by its own path, so an edit under a judge's directory reruns it when the edit changes a hashed file.
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -123,6 +128,20 @@ fn judges(package: &Path) -> Result<String, String> {
         JUDGES.len()
     );
     for judge in JUDGES {
+        for directory in [Path::new("src").to_owned(), Path::new("src").join(judge)] {
+            let at = package.join(&directory);
+            match fs::symlink_metadata(&at) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "{}: src and a judge's directory are directories, and this is a link or \
+                         another entry",
+                        at.display()
+                    ));
+                }
+                Err(error) => return Err(format!("{}: {error}", at.display())),
+            }
+        }
         let mut found = Vec::new();
         walk(package, &Path::new("src").join(judge), &mut found)?;
         let mut hashed = Vec::new();
@@ -148,11 +167,14 @@ fn judges(package: &Path) -> Result<String, String> {
                 continue;
             }
             match named {
-                Some(named) if !named.contains(['\\', '\n', '\r']) => hashed.push(named.to_owned()),
+                Some(named) if !named.contains(['\\', '\n', '\r']) && named.trim_end() == named => {
+                    hashed.push(named.to_owned())
+                }
                 _ => {
                     return Err(format!(
                         "{shown}: a hashed path is UTF-8 and holds no backslash or line feed, which \
-                         sha256sum escapes, and no carriage return, which splits the line a reader compares"
+                         sha256sum escapes, no carriage return, which splits the line a reader compares, \
+                         and no trailing whitespace, which Cargo trims from a watched path"
                     ));
                 }
             }

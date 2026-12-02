@@ -27,11 +27,15 @@ enum Form {
     Argument,
     /// `#![cfg(...)]` or `#![cfg_attr(...)]` heads a walked file.
     Inner,
+    Module,
+    /// A `..` of a path literal follows a component whose name begins with `.`, or the literal climbs above
+    /// its starting directory's first two components and ends under them again.
+    Traversal,
     /// `read` gives `None` for each path of a declared module, or for an include's target.
     Absent,
 }
 
-const FORMS: [Form; 8] = [
+const FORMS: [Form; 10] = [
     Form::Unread,
     Form::Body,
     Form::Cfg,
@@ -39,6 +43,8 @@ const FORMS: [Form; 8] = [
     Form::Include,
     Form::Argument,
     Form::Inner,
+    Form::Module,
+    Form::Traversal,
     Form::Absent,
 ];
 
@@ -55,15 +61,26 @@ impl fmt::Display for Refusal {
         let reason = match self.form {
             Form::Unread => "the file is no UTF-8 or does not lex",
             Form::Body => "a `mod` item with a body stands under no `#[cfg(test)]`",
-            Form::Cfg => "a `cfg` other than `cfg(test)` stands on a `mod` item",
-            Form::CfgAttr => "a `cfg_attr` stands on a `mod` item",
+            Form::Cfg => {
+                "a `cfg` other than `cfg(test)` stands on a `mod` item, or other than `cfg(test)` and \
+                 `cfg(not(test))` on an item or statement that holds an include"
+            }
+            Form::CfgAttr => {
+                "a `cfg_attr` stands on a `mod` item or on an item or statement that holds an include"
+            }
             Form::Include => {
-                "an `include!`, or an include macro named other than in its call, stands in a walked file"
+                "an `include!`, or an identifier spelled as an include macro other than in its call, \
+                 stands in a walked file"
             }
             Form::Argument => {
                 "an include or a `#[path]` takes an argument other than one string literal"
             }
             Form::Inner => "an inner `cfg` or `cfg_attr` attribute heads a walked file",
+            Form::Module => "a `mod` takes a token other than a name, `;` or a braced body",
+            Form::Traversal => {
+                "a path literal steps back through a name that begins with `.`, or climbs out of the \
+                 judge's directory and back into it"
+            }
             Form::Absent => "no file stands at the declared module's paths or the include's target",
         };
         write!(f, "{}:{}: {reason}", self.file, self.line)
@@ -88,7 +105,7 @@ fn production(
 ) -> Result<BTreeSet<String>, Refusal> {
     let root = format!("src/{judge}/mod.rs");
     let mut found = BTreeSet::from([root.clone()]);
-    let mut walked = found.clone();
+    let mut walked = BTreeSet::from([(root.clone(), true)]);
     let mut queue = vec![(root, true)];
     while let Some((file, beside)) = queue.pop() {
         let refusal = |line, form| Refusal {
@@ -108,7 +125,7 @@ fn production(
                 return Err(refusal(target.line, Form::Absent));
             };
             found.insert(path.clone());
-            if target.module && walked.insert(path.clone()) {
+            if target.module && walked.insert((path.clone(), target.beside)) {
                 queue.push((path, target.beside));
             }
         }
@@ -163,6 +180,11 @@ impl<'a> Walk<'a> {
             && self.spelled(index) == word
     }
 
+    fn named(&self, index: usize, word: &str) -> bool {
+        matches!(self.kind(index), Kind::Ident { .. })
+            && self.spelled(index).trim_start_matches("r#") == word
+    }
+
     fn bracket(&self, index: usize) -> Option<Bracket> {
         match self.kind(index) {
             Kind::Group { bracket, .. } => Some(*bracket),
@@ -192,15 +214,31 @@ impl<'a> Walk<'a> {
 
     fn attribute(&self, brackets: usize) -> Option<&'a str> {
         let first = *self.inside(brackets).first()?;
-        matches!(self.kind(first), Kind::Ident { raw: false }).then(|| self.spelled(first))
+        matches!(self.kind(first), Kind::Ident { .. })
+            .then(|| self.spelled(first).trim_start_matches("r#"))
     }
 
     fn cfg_test(&self, brackets: usize) -> bool {
         match self.inside(brackets) {
+            [test] => self.named(*test, "test"),
             [cfg, predicate] => {
-                self.is(*cfg, "cfg")
+                self.named(*cfg, "cfg")
                     && self.bracket(*predicate) == Some(Bracket::Parenthesis)
-                    && matches!(self.inside(*predicate), [test] if self.is(*test, "test"))
+                    && matches!(self.inside(*predicate), [test] if self.named(*test, "test"))
+            }
+            _ => false,
+        }
+    }
+
+    fn cfg_not_test(&self, brackets: usize) -> bool {
+        match self.inside(brackets) {
+            [cfg, predicate] => {
+                self.named(*cfg, "cfg")
+                    && self.bracket(*predicate) == Some(Bracket::Parenthesis)
+                    && matches!(self.inside(*predicate), [not, inner]
+                        if self.named(*not, "not")
+                            && self.bracket(*inner) == Some(Bracket::Parenthesis)
+                            && matches!(self.inside(*inner), [test] if self.named(*test, "test")))
             }
             _ => false,
         }
@@ -217,10 +255,6 @@ impl<'a> Walk<'a> {
         group.get(at + 1).is_some_and(|&next| self.is(next, "!"))
     }
 
-    /// `item_end` gives the end of the item or statement whose attributes start at `at` in `group`. One that
-    /// opens with `let`, `const`, `static`, `type` or `use` after its visibility, with no `fn`, `unsafe`,
-    /// `async` or `extern` next, ends at its first `;`. Any other ends at its first `;`, at its first braced
-    /// group that no `else` follows, or at its first `,` outside angle brackets and ahead of a `where`.
     fn item_end(&self, group: &[usize], mut at: usize) -> usize {
         while at < group.len() {
             if self.outer(group, at) {
@@ -256,10 +290,24 @@ impl<'a> Walk<'a> {
             if assigned {
                 continue;
             }
-            if self.bracket(index) == Some(Bracket::Brace) && !opens(&["else"], place + 1) {
+            if self.bracket(index) == Some(Bracket::Brace)
+                && !opens(
+                    &[
+                        "else", "=", "=>", "in", ".", "?", "as", "+", "/", "%", "^", ">",
+                    ],
+                    place + 1,
+                )
+            {
                 return self.range(index).end;
             }
-            if self.is(index, "<") {
+            if self.is(index, "<")
+                && place.checked_sub(1).is_some_and(|before| {
+                    let before = group[before];
+                    self.range(before).end == self.range(index).start
+                        && (matches!(self.kind(before), Kind::Ident { .. })
+                            || self.is(before, "::"))
+                })
+            {
                 angles += 1;
             } else if self.is(index, ">") {
                 angles = angles.saturating_sub(1);
@@ -274,18 +322,38 @@ impl<'a> Walk<'a> {
             .map_or(self.text.len(), |&last| self.range(last).end)
     }
 
-    /// `skipped` gives the byte range of each item or statement under `#[cfg(test)]`, from the `#` of that
-    /// attribute to the end `item_end` gives.
-    fn skipped(&self) -> Vec<Range<usize>> {
-        let mut ranges = Vec::new();
+    fn skipped(&self) -> (Vec<Range<usize>>, Vec<(Range<usize>, Form)>) {
+        let (mut tests, mut guards) = (Vec::new(), Vec::new());
         for group in self.siblings.values() {
             for at in 0..group.len() {
-                if self.outer(group, at) && self.cfg_test(group[at + 1]) {
-                    ranges.push(self.range(group[at]).start..self.item_end(group, at));
+                if !self.outer(group, at) {
+                    continue;
+                }
+                let brackets = group[at + 1];
+                let mut first = at;
+                loop {
+                    if first >= 1 && matches!(self.kind(group[first - 1]), Kind::DocComment) {
+                        first -= 1;
+                    } else if first >= 2 && self.outer(group, first - 2) {
+                        first -= 2;
+                    } else {
+                        break;
+                    }
+                }
+                let range = self.range(group[first]).start..self.item_end(group, at);
+                if self.cfg_test(brackets) {
+                    tests.push(range);
+                } else if self.cfg_not_test(brackets) {
+                } else if self.attribute(brackets) == Some("cfg") {
+                    guards.push((range, Form::Cfg));
+                } else if self.attribute(brackets) == Some("cfg_attr") {
+                    guards.push((range, Form::CfgAttr));
                 }
             }
         }
-        ranges
+        tests.sort_unstable_by_key(|range| range.start);
+        guards.sort_unstable_by_key(|(range, _)| range.start);
+        (tests, guards)
     }
 
     fn targets(&self) -> Result<Vec<Target>, (usize, Form)> {
@@ -300,21 +368,41 @@ impl<'a> Walk<'a> {
                 return Err((self.line(top[at]), Form::Inner));
             }
         }
-        let skipped = self.skipped();
+        let (tests, guards) = self.skipped();
+        let (mut test, mut test_end) = (0, 0);
+        let (mut guard, mut guard_end) = (0, None::<(usize, Form)>);
         let mut targets = Vec::new();
         for index in 0..self.tokens.entries().len() {
             let start = self.range(index).start;
-            if skipped.iter().any(|range| range.contains(&start)) {
+            while let Some(range) = tests.get(test).filter(|range| range.start <= start) {
+                test_end = test_end.max(range.end);
+                test += 1;
+            }
+            while let Some((range, form)) =
+                guards.get(guard).filter(|(range, _)| range.start <= start)
+            {
+                if guard_end.is_none_or(|(end, _)| range.end > end) {
+                    guard_end = Some((range.end, *form));
+                }
+                guard += 1;
+            }
+            if start < test_end {
                 continue;
             }
+            let guarded = guard_end
+                .filter(|(end, _)| start < *end)
+                .map(|(_, form)| form);
             if self.is(index, "mod") {
-                targets.extend(self.module(index)?);
-            } else if self.is(index, "include_str") || self.is(index, "include_bytes") {
+                targets.push(self.module(index)?);
+            } else if self.named(index, "include_str") || self.named(index, "include_bytes") {
                 if !self.bang(index) {
                     return Err((self.line(index), Form::Include));
                 }
-                targets.extend(self.include(index)?);
-            } else if self.is(index, "include") {
+                if let Some(form) = guarded {
+                    return Err((self.line(index), form));
+                }
+                targets.push(self.include(index)?);
+            } else if self.named(index, "include") {
                 return Err((self.line(index), Form::Include));
             }
         }
@@ -322,22 +410,22 @@ impl<'a> Walk<'a> {
     }
 
     /// `module` reads the declaration whose `mod` is the entry at `index`, with the attributes and the
-    /// visibility ahead of it, and gives `None` where no name and `;` or braced body follow `mod`.
-    fn module(&self, index: usize) -> Result<Option<Target>, (usize, Form)> {
+    /// visibility ahead of it.
+    fn module(&self, index: usize) -> Result<Target, (usize, Form)> {
         let line = self.line(index);
         let (group, at) = self.around(index);
         let Some(&name) = group
             .get(at + 1)
             .filter(|&&name| matches!(self.kind(name), Kind::Ident { .. }))
         else {
-            return Ok(None);
+            return Err((line, Form::Module));
         };
         match group.get(at + 2) {
             Some(&end) if self.is(end, ";") => {}
             Some(&end) if self.bracket(end) == Some(Bracket::Brace) => {
                 return Err((line, Form::Body));
             }
-            _ => return Ok(None),
+            _ => return Err((line, Form::Module)),
         }
         let mut before = at;
         if before >= 2
@@ -370,7 +458,7 @@ impl<'a> Walk<'a> {
         let directory = parent(self.file);
         let beside = path.is_some();
         let paths = match path {
-            Some(path) => vec![joined(directory, path)],
+            Some(path) => vec![joined(directory, path).ok_or((line, Form::Traversal))?],
             None => {
                 let base = match self.file.strip_suffix("/mod.rs") {
                     Some(_) => directory,
@@ -380,28 +468,25 @@ impl<'a> Walk<'a> {
                 vec![format!("{base}/{name}.rs"), format!("{base}/{name}/mod.rs")]
             }
         };
-        Ok(Some(Target {
+        Ok(Target {
             line,
             paths,
             module: true,
             beside,
-        }))
+        })
     }
 
     fn path(&self, brackets: usize) -> Option<&'a str> {
         match self.inside(brackets) {
-            [name, sign, literal] if self.is(*name, "path") && self.is(*sign, "=") => {
+            [name, sign, literal] if self.named(*name, "path") && self.is(*sign, "=") => {
                 self.string(*literal)
             }
             _ => None,
         }
     }
 
-    fn include(&self, index: usize) -> Result<Option<Target>, (usize, Form)> {
+    fn include(&self, index: usize) -> Result<Target, (usize, Form)> {
         let line = self.line(index);
-        if !self.bang(index) {
-            return Ok(None);
-        }
         let (group, at) = self.around(index);
         let argument = group
             .get(at + 2)
@@ -411,12 +496,12 @@ impl<'a> Walk<'a> {
                 _ => None,
             })
             .ok_or((line, Form::Argument))?;
-        Ok(Some(Target {
+        Ok(Target {
             line,
-            paths: vec![joined(parent(self.file), argument)],
+            paths: vec![joined(parent(self.file), argument).ok_or((line, Form::Traversal))?],
             module: false,
             beside: false,
-        }))
+        })
     }
 }
 
@@ -425,40 +510,67 @@ fn parent(file: &str) -> &str {
 }
 
 /// `joined` skips `.` components of `relative`, and each `..` removes the preceding ordinary component; a
-/// `..` above the package's directory stays in the path. `joined` returns an absolute `relative` unchanged.
-fn joined(directory: &str, relative: &str) -> String {
+/// `..` above the package's directory stays in the path. `joined` returns an absolute `relative` unchanged,
+/// and `None` where a `..` removes a component that begins with `.`, or where the path climbs above the
+/// first two components of `directory` and ends under them.
+fn joined(directory: &str, relative: &str) -> Option<String> {
     if relative.starts_with('/') {
-        return relative.to_owned();
+        return Some(relative.to_owned());
     }
     let mut parts: Vec<&str> = directory
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
+    let root = parts.iter().take(2).copied().collect::<Vec<_>>();
+    let mut climbed = false;
     for part in relative.split('/') {
         match part {
             "" | "." => {}
             ".." if parts.last().is_some_and(|last| *last != "..") => {
-                parts.pop();
+                if parts.pop().is_some_and(|last| last.starts_with('.')) {
+                    return None;
+                }
+                climbed |= parts.len() < root.len();
             }
             _ => parts.push(part),
         }
     }
-    parts.join("/")
+    if climbed && parts.starts_with(&root) {
+        return None;
+    }
+    Some(parts.join("/"))
 }
 
 fn checkout(path: &str) -> Option<Vec<u8>> {
-    match fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)) {
-        Ok(bytes) => Some(bytes),
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(Path::new(env!("CARGO_MANIFEST_DIR")).join(path));
+    let mut file = match opened {
+        Ok(file) => file,
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            None
+            return None;
         }
         Err(error) => panic!("{path}: {error}"),
-    }
+    };
+    let metadata = file
+        .metadata()
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    assert!(
+        metadata.is_file(),
+        "{path}: neither a regular file nor absent, which stops the build script"
+    );
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    Some(bytes)
 }
 
 /// `hashed_by_name` holds for the names the build script hashes ahead of its lists `TEST_ONLY` and
@@ -473,9 +585,16 @@ fn hashed_by_name(path: &str) -> bool {
 }
 
 /// `listed` pushes onto `files` the path under `prefix` of each regular file named `*.rs` or `*.json` of
-/// `directory` at every depth, and onto `others` each entry that is neither a regular file nor a
-/// directory, passing over names that begin with `.` as the build script does.
-fn listed(directory: &Path, prefix: &str, files: &mut Vec<String>, others: &mut Vec<String>) {
+/// `directory` at every depth, and onto `others` a fault for each entry that is neither a regular file nor
+/// a directory and for each file the name rule hashes whose path is no UTF-8, passing over names that
+/// begin with `.` as the build script does. `exact` holds where `prefix` spells the directory's bytes.
+fn listed(
+    directory: &Path,
+    prefix: &str,
+    exact: bool,
+    files: &mut Vec<String>,
+    others: &mut Vec<String>,
+) {
     let entries = fs::read_dir(directory).unwrap_or_else(|error| panic!("{prefix}: {error}"));
     let mut names: Vec<_> = entries
         .map(|entry| {
@@ -500,11 +619,18 @@ fn listed(directory: &Path, prefix: &str, files: &mut Vec<String>, others: &mut 
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => panic!("{path}: {error}"),
         };
+        let exact = exact && name.to_str().is_some();
         if kind.is_dir() {
-            listed(&at, &path, files, others);
+            listed(&at, &path, exact, files, others);
         } else if !kind.is_file() {
-            others.push(path);
-        } else if candidate {
+            others.push(format!(
+                "{path}: neither a regular file nor a directory, which stops the build script"
+            ));
+        } else if !exact && hashed_by_name(&path) {
+            others.push(format!(
+                "{path}: a hashed path of no UTF-8, which stops the build script"
+            ));
+        } else if candidate && exact {
             files.push(path);
         }
     }
@@ -522,20 +648,17 @@ fn faults(
 ) -> Vec<String> {
     let mut faults = Vec::new();
     for path in walked.difference(hashed) {
-        let fix = if !path.starts_with(&format!("src/{judge}/")) {
+        let inside = path.strip_prefix(&format!("src/{judge}/"));
+        let fix = if inside.is_none() {
             "move it into the judge's directory"
-        } else if path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.starts_with('.'))
-        {
-            "rename it without the leading `.`"
+        } else if inside.is_some_and(|inside| inside.split('/').any(|part| part.starts_with('.'))) {
+            "rename each component of its path that begins with `.`"
         } else if !hashed_by_name(path) {
             "put it on PRODUCTION"
         } else if test_only.contains(&path.as_str()) {
             "take it off TEST_ONLY"
         } else {
-            "build again, since the build script hashes it at its next run"
+            "touch the file that declares it and build again, so the build script runs and hashes it"
         };
         faults.push(format!(
             "{path}: the declarations reach it and the build script leaves it out; {fix}"
@@ -571,6 +694,17 @@ fn the_hashed_set_is_the_production_set() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let (mut found, mut every, mut others) = (Vec::new(), Vec::new(), Vec::new());
     for judge in NAMES {
+        let directory = format!("src/{judge}");
+        let real = ["src", directory.as_str()].map(|directory| {
+            fs::symlink_metadata(package.join(directory))
+                .is_ok_and(|metadata| metadata.is_dir())
+                .then_some(())
+                .ok_or_else(|| format!("{directory}: no directory, which stops the build script"))
+        });
+        if let Some(Err(fault)) = real.into_iter().find(Result::is_err) {
+            found.push(fault);
+            continue;
+        }
         let walked = production(judge, &checkout).unwrap_or_else(|refusal| panic!("{refusal}"));
         let hashed: BTreeSet<String> = judges::files(judge)
             .expect("each name of NAMES has files")
@@ -578,21 +712,17 @@ fn the_hashed_set_is_the_production_set() {
             .map(|path| (*path).to_owned())
             .collect();
         let mut files = Vec::new();
-        let directory = format!("src/{judge}");
         listed(
             &package.join(&directory),
             &directory,
+            true,
             &mut files,
             &mut others,
         );
         found.extend(faults(judge, &walked, &hashed, &files, judges::TEST_ONLY));
         every.extend(files);
     }
-    for path in others {
-        found.push(format!(
-            "{path}: neither a regular file nor a directory, which stops the build script"
-        ));
-    }
+    found.extend(others);
     for path in judges::TEST_ONLY {
         if !every.iter().any(|listed| listed == path) {
             found.push(format!(
@@ -610,6 +740,8 @@ fn each_fault_names_the_change_that_puts_it_right() {
     };
     let walked = set(&[
         "src/j/mod.rs",
+        "src/j/.gen/table.rs",
+        "src/j/.gen/table_tests.rs",
         "src/j/.hidden.json",
         "src/j/late.rs",
         "src/j/moved.rs",
@@ -633,13 +765,16 @@ fn each_fault_names_the_change_that_puts_it_right() {
     let test_only = ["src/j/fixture.json", "src/j/moved.rs"];
     let reached = "the declarations reach it and the build script leaves it out";
     let unreached = "the build script hashes it and no production declaration reaches it";
+    let hidden = "rename each component of its path that begins with `.`";
     assert_eq!(
         faults("j", &walked, &hashed, &listed, &test_only),
         [
-            format!("src/j/.hidden.json: {reached}; rename it without the leading `.`"),
+            format!("src/j/.gen/table.rs: {reached}; {hidden}"),
+            format!("src/j/.gen/table_tests.rs: {reached}; {hidden}"),
+            format!("src/j/.hidden.json: {reached}; {hidden}"),
             format!(
-                "src/j/late.rs: {reached}; build again, since the build script hashes it at its \
-                 next run"
+                "src/j/late.rs: {reached}; touch the file that declares it and build again, so the \
+                 build script runs and hashes it"
             ),
             format!("src/j/moved.rs: {reached}; take it off TEST_ONLY"),
             format!("src/j/recorded_rows.json: {reached}; put it on PRODUCTION"),
@@ -714,11 +849,6 @@ fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
             "sizing_worksheet",
         ]
     );
-    assert!(
-        NAMES
-            .windows(2)
-            .all(|pair| pair[0].as_bytes() < pair[1].as_bytes())
-    );
     for judge in NAMES {
         let digest = judges::digest(judge).expect("each name of NAMES has a digest");
         assert!(
@@ -732,6 +862,10 @@ fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
         let prefix = format!("src/{judge}/");
         assert!(
             files.iter().all(|path| path.starts_with(&prefix)),
+            "{judge}: {files:?}"
+        );
+        assert!(
+            files.iter().all(|path| !path.contains(['\\', '\n', '\r'])),
             "{judge}: {files:?}"
         );
         assert!(
@@ -1113,6 +1247,212 @@ const ROWS: &[Row] = &[
         files: &[("mod.rs", b"#![allow(dead_code)]\nmod a;\n"), ("a.rs", b"#![cfg_attr(test, allow(unused))]\n")],
         outcome: Err(("a.rs", 1, Form::Inner)),
         control: Some("an inner allow heads the files"),
+    },
+    Row {
+        name: "one file reached plainly and through #[path] resolves its modules in both places",
+        files: &[
+            ("mod.rs", b"mod g;\n#[path = \"g.rs\"]\nmod h;\n"),
+            ("g.rs", b"mod y;\n"),
+            ("g/y.rs", b""),
+            ("y.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "g.rs", "g/y.rs", "y.rs"]),
+        control: None,
+    },
+    Row {
+        name: "one file reached through #[path] and then plainly resolves its modules in both places",
+        files: &[
+            ("mod.rs", b"#[path = \"g.rs\"]\nmod h;\nmod g;\n"),
+            ("g.rs", b"mod y;\n"),
+            ("g/y.rs", b""),
+            ("y.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "g.rs", "g/y.rs", "y.rs"]),
+        control: None,
+    },
+    Row {
+        name: "struct patterns of an if let, a match arm and a for under cfg(test)",
+        files: &[
+            ("mod.rs", b"fn f(k: K) {\n    #[cfg(test)]\n    if let S { a } = k { include_str!(\"t.json\"); }\n    #[cfg(test)]\n    for S { a } in k { include_str!(\"u.json\"); }\n    match k {\n        #[cfg(test)]\n        K::A { a } => include_str!(\"v.json\").len(),\n        K::B => include_str!(\"p_recorded.json\").len(),\n    };\n    include_str!(\"q_recorded.json\");\n}\n"),
+            ("p_recorded.json", b""),
+            ("q_recorded.json", b""),
+            ("t.json", b""),
+            ("u.json", b""),
+            ("v.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json", "q_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a comparison in a match arm under cfg(test) ends the arm at its comma",
+        files: &[
+            ("mod.rs", b"fn f(k: u8) -> usize {\n    match k {\n        #[cfg(test)]\n        0 if k < 2 => include_str!(\"t.json\").len(),\n        _ => include_str!(\"p_recorded.json\").len(),\n    }\n}\n"),
+            ("p_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "p_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a comma inside angle brackets ends no item under cfg(test)",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn t() -> HashMap<K, V> { include_str!(\"t.json\"); }\nmod a;\n"),
+            ("a.rs", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a const fn under cfg(test) ends at its body",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nconst fn t() -> usize { include_str!(\"t.json\").len() }\nconst A: &str = include_str!(\"a.json\");\n"),
+            ("a.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.json"]),
+        control: None,
+    },
+    Row {
+        name: "an attribute ahead of cfg(test) is passed over with its item",
+        files: &[
+            ("mod.rs", b"#[doc = include_str!(\"t.json\")]\n/// t\n#[cfg(test)]\nfn t() {}\nconst A: &str = include_str!(\"a.json\");\n"),
+            ("a.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.json"]),
+        control: None,
+    },
+    Row {
+        name: "the same attribute without cfg(test) is walked",
+        files: &[
+            ("mod.rs", b"#[doc = include_str!(\"t.json\")]\n/// t\nfn t() {}\nconst A: &str = include_str!(\"a.json\");\n"),
+            ("a.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.json", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "an item under test is passed over with its includes",
+        files: &[
+            ("mod.rs", b"#[test]\nfn t() { include_str!(\"t.json\"); }\nconst A: &str = include_str!(\"a.json\");\n"),
+            ("a.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a.json"]),
+        control: None,
+    },
+    Row {
+        name: "an item under cfg(test) that holds an include",
+        files: &[
+            ("mod.rs", b"#[cfg(test)]\nfn t() { include_str!(\"t.json\"); }\n"),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs"]),
+        control: None,
+    },
+    Row {
+        name: "an item under cfg(all(test, unix)) that holds an include",
+        files: &[
+            ("mod.rs", b"#[cfg(all(test, unix))]\nfn t() { include_str!(\"t.json\"); }\n"),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Cfg)),
+        control: Some("an item under cfg(test) that holds an include"),
+    },
+    Row {
+        name: "an item under cfg(not(test)) that holds an include is walked",
+        files: &[
+            ("mod.rs", b"#[cfg(not(test))]\nfn t() { include_str!(\"t.json\"); }\n"),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "an item under an allow that holds an include",
+        files: &[
+            ("mod.rs", b"#[allow(dead_code)]\nfn t() { include_str!(\"t.json\"); }\n"),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "an item under a cfg_attr that holds an include",
+        files: &[
+            ("mod.rs", b"#[cfg_attr(not(test), allow(dead_code))]\nfn t() { include_str!(\"t.json\"); }\n"),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::CfgAttr)),
+        control: Some("an item under an allow that holds an include"),
+    },
+    Row {
+        name: "raw spellings of an include, a path and cfg(test)",
+        files: &[
+            ("mod.rs", b"const A: &str = r#include_str!(\"a_recorded.json\");\n#[r#path = \"g.rs\"]\nmod x;\n#[r#cfg(r#test)]\nmod t;\n"),
+            ("a_recorded.json", b""),
+            ("g.rs", b""),
+            ("t.rs", b""),
+            ("x.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json", "g.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a raw include!",
+        files: &[("mod.rs", b"const A: &str = r#include!(\"a.rs\");\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 1, Form::Include)),
+        control: Some("include_str of a file"),
+    },
+    Row {
+        name: "a field named include",
+        files: &[("mod.rs", b"struct S {\n    include: u8,\n}\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Include)),
+        control: Some("include_str of a file"),
+    },
+    Row {
+        name: "a module declared in a macro's body",
+        files: &[("mod.rs", b"macro_rules! m {\n    () => {\n        mod a;\n    };\n}\n"), ("a.rs", b"")],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a module named by a macro's variable",
+        files: &[("mod.rs", b"macro_rules! m {\n    ($name:ident) => {\n        mod $name;\n    };\n}\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 3, Form::Module)),
+        control: Some("a module declared in a macro's body"),
+    },
+    Row {
+        name: "a path that steps back through a hidden directory",
+        files: &[("mod.rs", b"#[path = \".hidden/../a.rs\"]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Traversal)),
+        control: Some("a path attribute on a module"),
+    },
+    Row {
+        name: "a path that climbs out of the judge's directory and back",
+        files: &[("mod.rs", b"#[path = \"../../src/j/a.rs\"]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Traversal)),
+        control: Some("a path attribute on a module"),
+    },
+    Row {
+        name: "an include that climbs out of the judge's directory and back",
+        files: &[("mod.rs", b"const A: &str = include_str!(\"../j/a.json\");\n"), ("a.json", b"")],
+        outcome: Err(("mod.rs", 1, Form::Traversal)),
+        control: Some("include_str of a.json"),
+    },
+    Row {
+        name: "an absolute path",
+        files: &[("mod.rs", b"#[path = \"/a.rs\"]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Absent)),
+        control: Some("a path attribute on a module"),
+    },
+    Row {
+        name: "a path that climbs above the package's directory",
+        files: &[("mod.rs", b"#[path = \"../../../../src/j/a.rs\"]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Absent)),
+        control: Some("a path attribute on a module"),
     },
 ];
 
