@@ -82,19 +82,17 @@ fn of_case(case: &str) -> Vec<&'static Object> {
     found
 }
 
-fn shifted(value: &Value, from: &Text, to: &Text) -> Value {
+/// `mapped` applies `change` to every text and every object key of `value`.
+fn mapped(value: &Value, change: &dyn Fn(&Text) -> Text) -> Value {
     match value {
-        Value::String(value) => Value::String(value.replace(from, to)),
-        Value::Array(values) => Value::Array(
-            values
-                .iter()
-                .map(|value| shifted(value, from, to))
-                .collect(),
-        ),
+        Value::String(text) => Value::String(change(text)),
+        Value::Array(values) => {
+            Value::Array(values.iter().map(|value| mapped(value, change)).collect())
+        }
         Value::Object(members) => {
             let mut object = Object::new();
             for (key, value) in members.iter() {
-                object.insert(key.replace(from, to), shifted(value, from, to));
+                object.insert(change(key), mapped(value, change));
             }
             Value::Object(object)
         }
@@ -102,25 +100,17 @@ fn shifted(value: &Value, from: &Text, to: &Text) -> Value {
     }
 }
 
+fn shifted(value: &Value, from: &Text, to: &Text) -> Value {
+    mapped(value, &|text| text.replace(from, to))
+}
+
 /// `swapped` replaces each text or key of `value` that is a key of `to` with its value there, so
 /// a digest the recorder took of a file whose bytes name its own scratch root reads as the digest
 /// of the case's file.
 fn swapped(value: &Value, to: &BTreeMap<Text, Text>) -> Value {
-    let swap = |text: &Text| to.get(text).cloned().unwrap_or_else(|| text.clone());
-    match value {
-        Value::String(text) => Value::String(swap(text)),
-        Value::Array(values) => {
-            Value::Array(values.iter().map(|value| swapped(value, to)).collect())
-        }
-        Value::Object(members) => {
-            let mut object = Object::new();
-            for (key, value) in members.iter() {
-                object.insert(swap(key), swapped(value, to));
-            }
-            Value::Object(object)
-        }
-        other => other.clone(),
-    }
+    mapped(value, &|text| {
+        to.get(text).cloned().unwrap_or_else(|| text.clone())
+    })
 }
 
 fn put(path: &Path, bytes: &[u8]) {
@@ -326,7 +316,7 @@ impl acceptance::Judges for StandIn<'_> {
 }
 
 fn sorted_texts(value: &Value) -> Value {
-    let mut texts = text_list(Some(value));
+    let mut texts = text_list(value);
     texts.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     Value::Array(texts.into_iter().map(Value::String).collect())
 }
@@ -340,29 +330,50 @@ fn texts_of(paths: &std::collections::BTreeSet<PathBuf>) -> Value {
     Value::Array(texts.into_iter().map(Value::String).collect())
 }
 
-/// `entries` lists every path below `at` that a walk can reach, so a case shows the adapters left
-/// the tree as they found it.
-fn entries(at: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(listed) = fs::read_dir(at) else {
+/// `entries` lists, sorted by path, each entry below `at` that [`listed`] reaches, with its kind
+/// and a regular file's bytes, a link's target or a directory's mode. A case compares two such
+/// listings to show the adapters left the tree as they found it.
+fn entries(at: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    listed(at, &mut found);
+    found.sort();
+    found
+}
+
+fn listed(at: &Path, found: &mut Vec<(PathBuf, String)>) {
+    let Ok(listing) = fs::read_dir(at) else {
         return;
     };
-    for entry in listed.flatten() {
+    for entry in listing.flatten() {
         let path = entry.path();
-        found.push(path.clone());
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            entries(&path, found);
+        let (shown, below) = match fs::symlink_metadata(&path) {
+            Ok(status) if status.is_symlink() => {
+                (format!("link {:?}", fs::read_link(&path).ok()), false)
+            }
+            Ok(status) if status.is_file() => (format!("file {:?}", fs::read(&path).ok()), false),
+            Ok(status) if status.is_dir() => {
+                (format!("dir {:o}", status.permissions().mode()), true)
+            }
+            Ok(status) => (format!("special {:?}", status.file_type()), false),
+            Err(error) => (format!("unread {:?}", error.kind()), false),
+        };
+        found.push((path.clone(), shown));
+        if below {
+            listed(&path, found);
         }
     }
 }
 
 /// `judged` holds `got` to the recorded outcome `expected`. With `differs`, a sentence agrees
-/// with the recorded one through the first place `differs` ends in both.
+/// with the recorded one through the first place `differs` ends in both. With `kind_stated`, a
+/// recorded fault stands against the hardware lane's refusal of a malformed manifest.
 fn judged(
     name: &str,
     call: &str,
     got: &Result<Value, Refusal>,
     expected: &Value,
     differs: Option<&Text>,
+    kind_stated: bool,
 ) {
     let expected = members(expected);
     match (
@@ -417,6 +428,20 @@ fn judged(
                 }
             }
         }
+        (Err(refusal), None, None, Some(_)) if kind_stated => {
+            assert_eq!(
+                refusal.kind(),
+                Kind::Refused,
+                "{name}: the stated refusal, not {refusal:?}"
+            );
+            assert!(
+                refusal.sentence().starts_with(&Text::from(
+                    "the hardware lane refuses its manifest: malformed hardware manifest: "
+                )),
+                "{name}: {:?}",
+                refusal.sentence()
+            );
+        }
         (Err(refusal), None, None, Some(_)) => {
             assert_eq!(
                 refusal.kind(),
@@ -434,13 +459,11 @@ fn receipt_member<'v>(receipt: &'v Value, key: &str) -> &'v Value {
         .unwrap_or_else(|| panic!("the receipt holds {key}"))
 }
 
-fn text_list(value: Option<&Value>) -> Vec<Text> {
-    value.map_or_else(Vec::new, |value| {
-        items(value)
-            .iter()
-            .map(|item| string(item).clone())
-            .collect()
-    })
+fn text_list(value: &Value) -> Vec<Text> {
+    items(value)
+        .iter()
+        .map(|item| string(item).clone())
+        .collect()
 }
 
 /// `run` makes the row's entries under its own folder of `root`, calls the adapters the row names
@@ -456,6 +479,14 @@ fn run(
 ) -> Vec<Result<Value, Refusal>> {
     let name = plain(field(row, "name")).to_owned();
     let cwd = std::env::current_dir().expect("the working directory resolves");
+    for (at, spelled) in [(root, "scratch root"), (cwd.as_path(), "working directory")] {
+        let at = Text::from_os(at.as_os_str());
+        assert_eq!(
+            Text::from(at.repr()),
+            text!("'", at, "'"),
+            "{name}: the rows write the {spelled} into quoted sentences as it stands"
+        );
+    }
     let rooted = shifted(
         &Value::Object(row.clone()),
         string(head("root")),
@@ -520,7 +551,7 @@ fn run(
             .pop_front()
             .expect("the script's lane function was asked as often");
         match members(&answer).get("reasons") {
-            Some(reasons) => Ok(text_list(Some(reasons))),
+            Some(reasons) => Ok(text_list(reasons)),
             None => Err(string(
                 members(&answer)
                     .get("error")
@@ -558,8 +589,7 @@ fn run(
     let credit = row.get("credit").cloned();
     let raises = row.get("raises").map(|raises| string(raises).clone());
     let (command, environ): (Vec<OsString>, Environ) = (Vec::new(), Vec::new());
-    let mut before = Vec::new();
-    entries(&here, &mut before);
+    let before = entries(&here);
     let adapters = Adapters::new(&ctx, &lane, owning, HIT_GATE, &command, root, &environ);
     let mut judges = OwningJudges::new(
         adapters,
@@ -577,6 +607,9 @@ fn run(
         &registry,
     );
     let differs = row.get("differs").map(string);
+    let kind_stated = row
+        .get("stated")
+        .is_some_and(|stated| plain(stated) == "kind");
     let mut outcomes = Vec::new();
     for call in items(field(row, "calls")) {
         let call = members(call);
@@ -584,15 +617,21 @@ fn run(
         judges.forget();
         let kind = plain(&at[0]);
         let got = match kind {
-            "fis" => judges.fis(string(&at[1]), &at[2], string(&at[3])),
+            "fis" => Judges::fis(&mut judges, string(&at[1]), &at[2], string(&at[3])),
             "lane" => {
                 let module = match &at[2] {
                     Value::String(module) => Some(module),
                     _ => None,
                 };
-                judges.lane(string(&at[1]), module, string(&at[3]), string(&at[4]))
+                Judges::lane(
+                    &mut judges,
+                    string(&at[1]),
+                    module,
+                    string(&at[3]),
+                    string(&at[4]),
+                )
             }
-            "acceptance" => judges.acceptance(string(&at[1])),
+            "acceptance" => Judges::acceptance(&mut judges, string(&at[1])),
             other => panic!("a call of {other}"),
         };
         if checked {
@@ -602,6 +641,7 @@ fn run(
                 &got,
                 &swapped(field(call, "expected"), &digests),
                 differs,
+                kind_stated,
             );
             assert_eq!(
                 Value::Object(Judges::seen(&judges).clone()),
@@ -614,8 +654,7 @@ fn run(
     if !checked {
         return outcomes;
     }
-    let mut after = Vec::new();
-    entries(&here, &mut after);
+    let after = entries(&here);
     drop(modes);
     assert_eq!(
         before, after,
@@ -664,12 +703,33 @@ fn run(
         let guard = items(guard);
         let output = string(&guard[0]).replace(&Text::from("{here}"), &here_text);
         let got = guard_output(&output, judges.adapters(), &[]).map(|()| Value::Null);
-        judged(&name, "guard_output", &got, &guard[1], None);
+        judged(&name, "guard_output", &got, &guard[1], None, false);
     }
     outcomes
 }
 
+const CASES: [&str; 17] = [
+    "a_fault_injection_episode_binds_to_its_lane_receipt",
+    "a_held_episode_bound_to_its_lane_receipt_verifies_through_the_adapter",
+    "a_held_episode_verifies_only_under_the_fault_window_its_lane_receipt_witnesses",
+    "each_refusal_of_the_episode_and_its_lane_receipt_fires_alone",
+    "each_drift_sentence_fires_alone_and_all_five_in_order",
+    "each_fault_of_the_episode_reading_beside_its_control",
+    "the_episode_is_judged_under_the_pinned_manifest_bytes_the_hardware_lane_checks",
+    "a_lane_receipt_of_another_revision_is_hashed_and_not_credited",
+    "a_lane_receipt_of_the_revision_is_credited_by_the_acceptance_lane_runner_and_keeps_its_revision",
+    "a_lane_tree_with_a_link_or_a_receipt_naming_no_revision_is_refused",
+    "a_lane_path_that_loops_or_a_tree_that_cannot_be_listed_is_refused",
+    "each_refusal_of_the_lane_tree_fires_alone",
+    "the_real_acceptance_and_hit_gate_judges_grade_a_bare_input",
+    "a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built",
+    "an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused",
+    "an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused",
+    "acceptance_inputs_naming_files_off_their_type_reach_the_acceptance_judge",
+];
+
 fn judge_case(case: &str) {
+    assert!(CASES.contains(&case), "{case} stands in CASES");
     let root = Scratch::new("readiness-adapters");
     let owning = owning();
     // SAFETY: `geteuid` reads the process's effective user id and has no precondition.
@@ -783,6 +843,12 @@ fn an_output_naming_a_file_or_a_lane_tree_a_judge_read_is_refused() {
 
 #[test]
 fn an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused() {
+    assert_eq!(
+        acceptance::INPUT_KEYS,
+        ["comparisons", "lanes", "packages", "revision", "sizing"],
+        "a new key of the acceptance inputs can name evidence that OwningJudges::acceptance \
+         records for guard_output"
+    );
     judge_case(
         "an_output_naming_a_committed_input_or_a_file_the_acceptance_inputs_name_is_refused",
     );
@@ -848,27 +914,41 @@ fn the_acceptance_receipt_carries_the_owning_maps_entry_as_its_judge_digest() {
     );
 }
 
+fn unlaned(
+    _: &Value,
+    _: &Text,
+    _: &Value,
+    _: &[Value],
+    _: &Text,
+    _: &Text,
+) -> Result<Vec<Text>, Text> {
+    Err(Text::from("the lane function judges no call of this case"))
+}
+
+fn admits(_: &Value) -> Result<(), hardware_lane::Error> {
+    Ok(())
+}
+
 #[test]
 fn of_two_offending_entries_the_first_by_name_is_named() {
-    let lane = |_: &Value,
-                _: &Text,
-                _: &Value,
-                _: &[Value],
-                _: &Text,
-                _: &Text|
-     -> Result<Vec<Text>, Text> {
-        Err(Text::from("the lane function judges no lane tree"))
-    };
-    let registry = |_: &Value| Ok::<(), hardware_lane::Error>(());
-    for (planted, named_entry) in [
-        (&["b-pipe"][..], "b-pipe"),
-        (&["b-pipe", "a-link"][..], "a-link"),
-        (&["a-link", "b-pipe"][..], "a-link"),
-        (&["c-link", "b-pipe"][..], "b-pipe"),
+    for (folders, planted, named_entry) in [
+        (&[][..], &["b-pipe"][..], "b-pipe"),
+        (&[], &["b-pipe", "a-link"], "a-link"),
+        (&[], &["a-link", "b-pipe"], "a-link"),
+        (&[], &["c-link", "b-pipe"], "b-pipe"),
+        (&["a", "b"], &["b/y-pipe", "a/x-link"], "a/x-link"),
+        (
+            &["a", "a/s", "b"],
+            &["b/y-pipe", "a/s/x-link"],
+            "a/s/x-link",
+        ),
     ] {
         let root = Scratch::new("readiness-adapters");
         let tree = root.0.join("lane");
         folder(&tree);
+        for below in folders {
+            folder(&tree.join(below));
+        }
         for entry in planted {
             if entry.ends_with("link") {
                 place(
@@ -885,11 +965,13 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
         let owning = owning();
         let (command, environ): (Vec<OsString>, Environ) = (Vec::new(), Vec::new());
         let accepted = RefCell::new(Vec::new());
-        let adapters = Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
+        let adapters = Adapters::new(
+            &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
+        );
         let mut judges = OwningJudges::new(
             adapters,
             &ctx,
-            &lane,
+            &unlaned,
             &owning,
             ACCEPTANCE,
             |_, _| {
@@ -899,7 +981,7 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
                     raises: None,
                 })
             },
-            &registry,
+            &admits,
         );
         let evidence = Text::from_os(tree.as_os_str());
         let refused = judges
@@ -929,16 +1011,6 @@ fn of_two_offending_entries_the_first_by_name_is_named() {
 /// record's digest.
 #[test]
 fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
-    let lane = |_: &Value,
-                _: &Text,
-                _: &Value,
-                _: &[Value],
-                _: &Text,
-                _: &Text|
-     -> Result<Vec<Text>, Text> {
-        Err(Text::from("the lane function judges no acceptance input"))
-    };
-    let registry = |_: &Value| Ok::<(), hardware_lane::Error>(());
     let root = Scratch::new("readiness-adapters");
     let inputs = root.0.join("acc.json");
     put(
@@ -965,11 +1037,13 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
     for (at, ctx) in [&first, &second].into_iter().enumerate() {
         let handed = RefCell::new(Vec::new());
         let accepted = RefCell::new(Vec::new());
-        let adapters = Adapters::new(ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
+        let adapters = Adapters::new(
+            ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
+        );
         let mut judges = OwningJudges::new(
             adapters,
             ctx,
-            &lane,
+            &unlaned,
             &owning,
             ACCEPTANCE,
             |context, log| {
@@ -982,7 +1056,7 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
                     raises: None,
                 })
             },
-            &registry,
+            &admits,
         );
         assert_eq!(
             handed.borrow().as_slice(),
@@ -1014,16 +1088,6 @@ fn the_acceptance_judges_are_built_over_the_committed_values_own_context() {
 
 #[test]
 fn the_other_calls_are_the_first_adapters() {
-    let lane = |_: &Value,
-                _: &Text,
-                _: &Value,
-                _: &[Value],
-                _: &Text,
-                _: &Text|
-     -> Result<Vec<Text>, Text> {
-        Err(Text::from("the lane function judges no other call"))
-    };
-    let registry = |_: &Value| Ok::<(), hardware_lane::Error>(());
     let root = Scratch::new("readiness-adapters");
     let record = root.0.join("gd.json");
     put(&record, br#"{"id": "GD-9", "date": "2026-11-20"}"#);
@@ -1035,11 +1099,15 @@ fn the_other_calls_are_the_first_adapters() {
     let owning = owning();
     let (command, environ): (Vec<OsString>, Environ) = (Vec::new(), Vec::new());
     let accepted = RefCell::new(Vec::new());
-    let mut first = Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ);
-    let mut judges = OwningJudges::new(
-        Adapters::new(&ctx, &lane, &owning, HIT_GATE, &command, &root.0, &environ),
+    let mut first = Adapters::new(
+        &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
+    );
+    let mut owning_judges = OwningJudges::new(
+        Adapters::new(
+            &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
+        ),
         &ctx,
-        &lane,
+        &unlaned,
         &owning,
         ACCEPTANCE,
         |_, _| {
@@ -1049,9 +1117,9 @@ fn the_other_calls_are_the_first_adapters() {
                 raises: None,
             })
         },
-        &registry,
+        &admits,
     );
-    let judges: &mut dyn Judges = &mut judges;
+    let judges: &mut dyn Judges = &mut owning_judges;
     let texts = |path: &Path| Text::from_os(path.as_os_str());
     assert_eq!(
         format!("{:?}", judges.gameday(&texts(&record))),
@@ -1074,7 +1142,20 @@ fn the_other_calls_are_the_first_adapters() {
     assert_eq!(judges.seen().len(), 3);
     judges.forget();
     assert!(judges.seen().is_empty());
+    let absent = texts(&root.0.join("absent"));
+    for evidence in [None, Some(&absent)] {
+        assert_eq!(
+            format!("{:?}", judges.rerun(evidence)),
+            format!("{:?}", first.rerun(evidence))
+        );
+    }
     assert!(accepted.borrow().is_empty());
+    assert_eq!(owning_judges.adapters().trees(), first.trees());
+    assert_eq!(
+        owning_judges.adapters().trees().len(),
+        1,
+        "the rerun records the named tree"
+    );
 }
 
 #[test]
@@ -1082,16 +1163,174 @@ fn the_tree_listing_sees_an_entry_added_between_two_reads() {
     let root = Scratch::new("readiness-adapters");
     let tree = root.0.join("lane");
     folder(&tree);
-    let mut before = Vec::new();
-    entries(&root.0, &mut before);
-    let mut again = Vec::new();
-    entries(&root.0, &mut again);
-    assert_eq!(before, again, "two listings of one tree agree");
+    let before = entries(&root.0);
+    assert_eq!(before, entries(&root.0), "two listings of one tree agree");
     put(&tree.join("added.json"), b"{}");
-    let mut after = Vec::new();
-    entries(&root.0, &mut after);
     assert_ne!(
-        before, after,
+        before,
+        entries(&root.0),
         "a listing holds an entry added below the root"
     );
+}
+
+#[test]
+fn the_tree_listing_sees_a_file_rewritten_in_place() {
+    let root = Scratch::new("readiness-adapters");
+    let file = root.0.join("receipt.json");
+    put(&file, b"{}");
+    let before = entries(&root.0);
+    assert_eq!(before, entries(&root.0), "two listings of one tree agree");
+    fs::write(&file, b"[]").expect("the file is rewritten");
+    assert_ne!(before, entries(&root.0), "a listing holds a file's bytes");
+}
+
+#[test]
+fn each_row_belongs_to_a_running_case_and_each_control_gives_another_value() {
+    let mut names = std::collections::BTreeSet::new();
+    for row in rows() {
+        let name = plain(field(row, "name"));
+        assert!(names.insert(name), "the row {name} is named once");
+        assert!(
+            CASES.contains(&plain(field(row, "case"))),
+            "{name}: its case runs"
+        );
+    }
+    for case in CASES {
+        of_case(case);
+    }
+    let last = |row: &Object| {
+        field(
+            members(items(field(row, "calls")).last().expect("a row calls")),
+            "expected",
+        )
+        .clone()
+    };
+    for row in rows() {
+        let Some(control) = row.get("control") else {
+            continue;
+        };
+        let name = plain(field(row, "name"));
+        let theirs = last(named(plain(control)));
+        assert!(
+            members(&theirs).get("value").is_some(),
+            "{name}: its control gives a value"
+        );
+        assert_ne!(
+            theirs,
+            last(row),
+            "{name}: its control gives another outcome"
+        );
+    }
+}
+
+#[test]
+fn the_manifest_is_kept_after_its_first_admission_and_checked_again_after_a_refusal() {
+    let root = Scratch::new("readiness-adapters");
+    let ctx = committed(&root.0, None, None);
+    let owning = owning();
+    let (command, environ): (Vec<OsString>, Environ) = (Vec::new(), Vec::new());
+    let accepted = RefCell::new(Vec::new());
+    let checks = Cell::new(0_usize);
+    let registry = |_: &Value| {
+        checks.set(checks.get() + 1);
+        if checks.get() == 1 {
+            Err(hardware_lane::Error::Refused(Text::from(
+                "the registry differs",
+            )))
+        } else {
+            Ok(())
+        }
+    };
+    let mut judges = OwningJudges::new(
+        Adapters::new(
+            &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
+        ),
+        &ctx,
+        &unlaned,
+        &owning,
+        ACCEPTANCE,
+        |_, _| {
+            Box::new(StandIn {
+                asked: &accepted,
+                credit: None,
+                raises: None,
+            })
+        },
+        &registry,
+    );
+    let refused = judges
+        .manifest()
+        .map(|_| ())
+        .expect_err("the registry refuses");
+    assert_eq!(refused.kind(), Kind::Refused);
+    assert_eq!(
+        refused.sentence(),
+        &Text::from("the hardware lane refuses its manifest: the registry differs")
+    );
+    let document = recovery_packages::parse(
+        &pinned_bytes(&ctx.context, "hardware_profiles_sha256"),
+        &Text::from("hardware manifest"),
+    )
+    .expect("the recorded manifest parses");
+    let platforms = Value::Object(
+        hardware_lane::check_manifest(&document)
+            .expect("the recorded manifest passes")
+            .clone(),
+    );
+    let profiles = members(&document)
+        .get("profiles")
+        .expect("the manifest holds profiles");
+    for call in 0..2 {
+        let (kept_platforms, kept_profiles, sha256) =
+            judges.manifest().expect("the registry admits");
+        assert_eq!(kept_platforms, &platforms, "call {call}: the platform rows");
+        assert_eq!(
+            &Value::Object(kept_profiles.clone()),
+            profiles,
+            "call {call}: the profiles"
+        );
+        assert_eq!(
+            &Value::String(sha256.clone()),
+            head("manifest_sha256"),
+            "call {call}: the manifest's digest"
+        );
+    }
+    assert_eq!(
+        checks.get(),
+        2,
+        "the refused call and the first admitted call check the registry"
+    );
+    assert!(accepted.borrow().is_empty());
+}
+
+#[test]
+fn a_pinned_key_held_twice_is_a_fault() {
+    let owning = owning();
+    for (row, key) in [
+        ("a bare acceptance input", "acceptance_sha256"),
+        (
+            "a manifest the hardware lane admits, judged twice",
+            "hardware_profiles_sha256",
+        ),
+        ("an episode read whole", "fis_profiles_sha256"),
+    ] {
+        let control = Scratch::new("readiness-adapters");
+        for outcome in run(named(row), &control.0, &owning, false, |_| {}) {
+            assert!(outcome.is_ok(), "{row}: the control is judged: {outcome:?}");
+        }
+        for first in [true, false] {
+            let root = Scratch::new("readiness-adapters");
+            let outcomes = run(named(row), &root.0, &owning, false, |ctx| {
+                let slot = (key, Some(b"{}".to_vec()));
+                if first {
+                    ctx.context.files.insert(0, slot);
+                } else {
+                    ctx.context.files.push(slot);
+                }
+            });
+            for outcome in &outcomes {
+                assert_eq!(kind_of(outcome), Kind::Fault, "{row}: {key} held twice");
+            }
+        }
+    }
 }
