@@ -18,7 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, delta_blocks};
+use crate::failover::records::{Layout, NamedCheckpoint, Record, ShardRecord, delta_blocks};
 use crate::failover::retire::Target;
 use crate::oracle::{KeyId, Outcome as Answer, Recorder, Script, Tenure, Verdict, check};
 use crate::storage::checkpoint::{WriteRefused, publish};
@@ -33,10 +33,13 @@ use crate::storage::device::{
 use crate::storage::page_coverage::{Coverage, Fencing};
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::{Outcome as Committed, Store, Write};
 use crate::storage::store_tests::{client, shard, stored};
 use crate::storage::volume_fixture::{RootProbe, RootRefusal, probed_root};
 use crate::storage::warm_sim::warm_device;
-use crate::storage::{AttachError, IO_UNIT, LoadRefusal, MetadataOutcome, Session, Storage};
+use crate::storage::{
+    AttachError, IO_UNIT, LoadRefusal, MetadataOutcome, RecoveryReport, Session, Storage,
+};
 
 use super::warm_loads::{
     Advanced, BODY, CUT, KEPT, KEY_2, KEY_3, LOADED_OPEN, LOOKED_UP, LOST, OWNER_CLOSED,
@@ -53,6 +56,7 @@ const INVALIDATED: &str = "an INVALIDATE of key 1 acknowledged";
 const SECOND_STARTED: &str = "a second capture pass started";
 const OTHER_SLOT: &str = "the second pass staged outside the named slot";
 const FIRST_NAMED: &str = "the record still names the first checkpoint";
+const WHOLE_LOAD: &str = "the load of the first checkpoint left no unit failed or unread";
 const CAPTURED: &str = "the device capture held every event";
 const COVERED: &str = "the successor's coverage excludes key 1";
 const NAMED: &str = "the cut caught the named write before it executed";
@@ -334,6 +338,7 @@ fn cut_unit(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Offer {
     Staged,
+    StagedThenUnnamed,
     Forged,
     ForgedLostReply,
     ForgedAnsweredUnverified,
@@ -378,11 +383,34 @@ fn cut_unit_stage(world: &mut Mixed<'_, '_, '_>, now: u64, offer: Offer) -> u64 
     }
     let answer = cut.map_or(Offered::Unmade, |cut| offered(world, offer, &cut.after));
     abandon_pass(world);
-    if answer == Offered::Accepted || stored_record(world).checkpoint != first {
+    if offer == Offer::StagedThenUnnamed {
+        unname(world);
+    }
+    let stored = stored_record(world).checkpoint;
+    if answer == Offered::Accepted || stored.is_some_and(|_| stored != first) {
         return fail(world, Obligation::Restart, TORN_NAMED);
+    }
+    if stored.is_none() {
+        return premised(world, false, FIRST_NAMED);
     }
     let refused = answer == Offered::Refused(WriteRefused::Unverified);
     premised(world, refused, UNPUBLISHED)
+}
+
+fn unname(world: &mut Mixed<'_, '_, '_>) {
+    let mut store = warm_state(world).records.clone();
+    let (expect, record) = stored(&store);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ..record
+    };
+    let value = unnamed.encode();
+    let written = store.write(&StoreKey::Shard(shard()), &Write::Exact { expect, value });
+    assert!(
+        matches!(written, Committed::Committed(_)),
+        "the store commits the record that names no checkpoint: {written:?}"
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -404,7 +432,7 @@ fn offer_stage(world: &mut Mixed<'_, '_, '_>, offer: Offer, landed: &[u8]) -> Op
     let slot = stage.slot();
     for unit in 0..stage.named().units {
         let mut read = stage.units().get(unit as usize)?.clone();
-        if unit == 0 && offer == Offer::Staged {
+        if unit == 0 && matches!(offer, Offer::Staged | Offer::StagedThenUnnamed) {
             read.get_mut(..landed.len())
                 .filter(|bytes| bytes.len() == IO_UNIT)?
                 .copy_from_slice(landed);
@@ -928,23 +956,45 @@ fn tail_ended(tail: Tail) -> bool {
     !tail.served && !tail.resident && (tail.tails, tail.damage) == (1, 0) && !tail.certified_past
 }
 
+/// Whether one of `ends`, each a `(session, certified end)` a load offered, lies past `block`: an end under the
+/// block's session above the block's LSN, an end under any other session, or any end while `block` is `None`.
+fn certified_past(block: Option<Block>, ends: &[(u64, u64)]) -> bool {
+    let past = |&(session, end): &(u64, u64)| {
+        block.is_none_or(|block| session != block.session || end > block.lsn)
+    };
+    ends.iter().any(past)
+}
+
 fn tail_of(world: &mut Mixed<'_, '_, '_>, reopen: &Reopen) -> Tail {
     let block = world.history.cuts.as_ref().and_then(|cuts| cuts.block);
     let report = world.scene.owner.recovery_report().warm;
     let ends = world.scene.owner.certified().unwrap_or_default();
-    let past = |&(session, end): &(u64, u64)| {
-        block.is_none_or(|block| session == block.session && end > block.lsn)
-    };
     Tail {
         served: reopen.served.contains(&3),
         resident: reopen.resident.contains(&3),
         tails: report.suffix_tails,
         damage: report.suffix_damage,
-        certified_past: ends.iter().any(past),
+        certified_past: certified_past(block, &ends),
     }
 }
 
+/// A whole load decodes and reads every unit of its named slot: its report counts zero failed units and zero unread
+/// units and holds `first_damage: None`.
+fn whole_load(loaded: &RecoveryReport) -> bool {
+    let warm = loaded.warm;
+    (warm.failed_units, warm.unread_units, warm.first_damage) == (0, 0, None)
+}
+
 fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_cut_loaded(world, |report| report)
+}
+
+/// When the history records a first checkpoint, [`whole_load`] checks `read`'s projection of the successor's
+/// recovery report.
+fn judge_cut_loaded(
+    world: &mut Mixed<'_, '_, '_>,
+    read: fn(RecoveryReport) -> RecoveryReport,
+) -> u64 {
     let marks = &world.history.marks;
     let landed = marks.contains(&SUFFIX_LANDED) || marks.contains(&IMAGE_NEW);
     let torn = marks.contains(&IMAGE_TORN) && marks.contains(&KEY_3);
@@ -963,6 +1013,10 @@ fn judge_cut(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if first.is_some() {
         let named = stored_record(world).checkpoint == first;
         if premised(world, named, FIRST_NAMED) == 0 {
+            return 0;
+        }
+        let loaded = read(world.scene.owner.recovery_report());
+        if premised(world, whole_load(&loaded), WHOLE_LOAD) == 0 {
             return 0;
         }
     }
@@ -1124,6 +1178,7 @@ const PC1_UNIT_WITNESSES: &[&str] = &[
     RELAUNCHED,
     LOADED_OPEN,
     FIRST_NAMED,
+    WHOLE_LOAD,
     LOOKED_UP,
     KEY_1_UNSERVED,
     COVERED,
@@ -1391,7 +1446,7 @@ fn differs(history: &History, row: &Row) -> Option<String> {
 mod tests {
     use crate::failover::records::{Ancestry, ShardRecord};
     use crate::oracle::Obligation;
-    use crate::storage::checkpoint::PossiblyNamed;
+    use crate::storage::checkpoint::{PossiblyNamed, UnitDamage};
 
     use super::super::super::{Geometry, LIMITS, mixed_run, sites_for};
     use super::super::tests::{ends_as_declared_at, first_failure};
@@ -1399,14 +1454,15 @@ mod tests {
         Expect, Failure, History, Mixed, Step, every, joined, named, replaced, step,
     };
     use super::{
-        ACKED_CHANGED, Behind, BlockWrite, CAPTURED, COVERED, Fields, HDD_CD02, HIDDEN, IMAGE,
-        IMAGE_TORN, KEY_1_HELD, LOADED_OPEN, LYING, MIXED, MetadataOutcome, OTHER_SLOT, Offer,
-        PC1_BLOCK, PC1_NO_CUT, PC1_ROOT, PC1_UNIT, PC2_HIDDEN, PC3_REPORTED, POWER_CUTS,
-        PROBE_REFUSED, PROBED, PROFILE, RELAUNCHED, REOPENED, Tail, TornSlot, attach_over, bumped,
-        close_first, cut_block, cut_hidden, cut_root_slot, cut_unit_stage, differs, hide_cache,
-        invalidate_1, open_tenure_suffix, pass_ready, preload, premised, probe_settled,
-        probe_uncut_of, probe_uncut_settled, publish_3_halted, relaunchable, shard, start_second,
-        tail_ended, warm_state,
+        ACKED_CHANGED, Behind, Block, BlockWrite, CAPTURED, COVERED, FIRST_NAMED, Fields, HDD_CD02,
+        HIDDEN, IMAGE, IMAGE_TORN, KEY_1_HELD, LOADED_OPEN, LYING, MIXED, MetadataOutcome,
+        OTHER_SLOT, Offer, PC1_BLOCK, PC1_NO_CUT, PC1_ROOT, PC1_UNIT, PC2_HIDDEN, PC3_REPORTED,
+        POWER_CUTS, PROBE_REFUSED, PROBED, PROFILE, RELAUNCHED, REOPENED, Tail, TornSlot,
+        WHOLE_LOAD, attach_over, bumped, certified_past, close_first, cut_block, cut_hidden,
+        cut_root_slot, cut_unit_stage, differs, hide_cache, invalidate_1, judge_cut_loaded,
+        open_tenure_suffix, pass_ready, preload, premised, probe_settled, probe_uncut_of,
+        probe_uncut_settled, publish_3_halted, relaunchable, shard, start_second, tail_ended,
+        warm_state,
     };
 
     /// In `pc1-root`, a cut at root 66 leaves the sealed root slot with both whole old sectors and whole new sectors.
@@ -1785,6 +1841,84 @@ mod tests {
         for (clause, tail) in broken.into_iter().enumerate() {
             assert!(!tail_ended(tail), "clause {clause}");
         }
+    }
+
+    #[test]
+    fn a_certified_end_under_another_session_lies_past_the_torn_block() {
+        let block = Some(Block {
+            session: 7,
+            lsn: 4,
+            byte: 0,
+        });
+        assert!(!certified_past(block, &[]));
+        assert!(!certified_past(block, &[(7, 4)]), "an end at the block");
+        assert!(certified_past(block, &[(7, 5)]), "an end above the block");
+        assert!(certified_past(block, &[(8, 0)]), "another session's end");
+        assert!(certified_past(block, &[(7, 4), (8, 4)]));
+        assert!(certified_past(None, &[(7, 0)]));
+        assert!(!certified_past(None, &[]));
+    }
+
+    fn judge_cut_failed_unit(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+        judge_cut_loaded(world, |mut report| {
+            report.warm.failed_units = 1;
+            report
+        })
+    }
+
+    fn judge_cut_unread_unit(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+        judge_cut_loaded(world, |mut report| {
+            report.warm.unread_units = 1;
+            report
+        })
+    }
+
+    fn judge_cut_first_damage(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+        judge_cut_loaded(world, |mut report| {
+            report.warm.first_damage = Some(UnitDamage::Chunk { unit: 1 });
+            report
+        })
+    }
+
+    const FAILED_UNIT: [Step; 15] = replaced(
+        PC1_UNIT,
+        "judge-cut",
+        step("judge-cut", super::super::always, judge_cut_failed_unit),
+    );
+
+    const UNREAD_UNIT: [Step; 15] = replaced(
+        PC1_UNIT,
+        "judge-cut",
+        step("judge-cut", super::super::always, judge_cut_unread_unit),
+    );
+
+    const FIRST_DAMAGE: [Step; 15] = replaced(
+        PC1_UNIT,
+        "judge-cut",
+        step("judge-cut", super::super::always, judge_cut_first_damage),
+    );
+
+    #[test]
+    fn a_partial_load_of_the_first_checkpoint_ends_unsuccessful() {
+        let end = Failure::Unsuccessful(WHOLE_LOAD);
+        let scripts: [&'static [Step]; 3] = [&FAILED_UNIT, &UNREAD_UNIT, &FIRST_DAMAGE];
+        ends(&scripts, "pc1-unit", &end);
+    }
+
+    fn cut_unit_then_unnamed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        cut_unit_stage(world, now, Offer::StagedThenUnnamed)
+    }
+
+    const UNNAMED_BEHIND: [Step; 15] = replaced(
+        PC1_UNIT,
+        "cut-unit",
+        step("cut-unit", pass_ready, cut_unit_then_unnamed),
+    );
+
+    #[test]
+    fn a_record_that_names_no_checkpoint_behind_the_offer_ends_unsuccessful() {
+        let end = Failure::Unsuccessful(FIRST_NAMED);
+        ends(&[&UNNAMED_BEHIND], "pc1-unit", &end);
     }
 
     #[test]
