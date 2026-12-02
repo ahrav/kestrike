@@ -2377,3 +2377,163 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         assert_eq!((exit, made.get(), units.0), (2, 1, 0));
     }
 }
+
+struct Told(super::binding::Binder, Result<String, String>);
+
+impl super::measure::Reads for Told {
+    fn host(&self) -> &super::binding::Host {
+        self.0.host()
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(super::binding::Recorded, bool)>, String> {
+        super::measure::Reads::held(&self.0, lock, pair)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<super::binding::Resolved, String> {
+        super::measure::Reads::resolved(&self.0, serial)
+    }
+}
+
+impl super::measure::Steps for Told {
+    fn attached(&self, kind: &str) -> Result<(), String> {
+        self.0.attached(kind)
+    }
+
+    fn state_dir(&self) -> &Path {
+        super::measure::Steps::state_dir(&self.0)
+    }
+
+    fn bind(
+        &self,
+        serial: &str,
+        manifest: &super::binding::Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<super::binding::Recorded>, super::binding::Unbound> {
+        super::measure::Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &super::binding::Recorded,
+        boot: &str,
+    ) -> Result<(OwnerLock, crate::native::Environment), super::measure::Untenured> {
+        self.0.bound(state, binding, boot)
+    }
+
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&super::binding::Recorded>,
+    ) -> Result<super::binding::Recorded, String> {
+        super::measure::Steps::release(&self.0, serial, whole)
+    }
+}
+
+impl super::commands::Owner for Told {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&super::binding::Recorded>,
+    ) -> Result<super::binding::Recorded, super::owner::Refused> {
+        self.0.admitted(lock, pair, serial, whole)
+    }
+
+    fn case(&self) -> &'static str {
+        self.0.case()
+    }
+
+    fn passed(&self) -> Vec<(String, String)> {
+        self.0.passed()
+    }
+
+    fn serial_held(&self, _: &super::inputs::Base) -> Result<String, String> {
+        self.1.clone()
+    }
+}
+
+/// The `ebs` binder refuses a mappings record of another serial with exit 2. A kind whose `serial_held` returns a serial reaches `serve` with that serial over the same record.
+#[test]
+fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Kind, Owner, owner_by};
+    const SERIAL: &str = "vol0123456789abcdef0";
+    let host = Host::system();
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(root, euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: the owner's guard needs the host's PID namespace and a private scratch directory (host's \
+             namespace {in_host}, private {premise})"
+        );
+        return;
+    }
+    let workload = root.join("workload.json");
+    std::fs::write(&workload, include_str!("fixtures/workload.json")).unwrap();
+    let mut vars = vars(&state);
+    let workload = workload.to_str().unwrap().to_owned();
+    vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), workload);
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).cloned();
+    let held = super::inputs::Reader(&var).base().unwrap();
+    let identity = super::record::identity(&held, SERIAL, "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&held, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let made = std::cell::Cell::new(0);
+    let run = |kind: Kind<'_>| {
+        let before = tree(root);
+        let mut seen = Vec::new();
+        let exit = owner_by(&var, (euid(), (0, &host)), kind, |_, turn, _| {
+            seen.push((turn.0, turn.1.to_owned()));
+            0
+        });
+        assert_eq!(tree(root), before, "the owner's reads write nothing");
+        (exit, seen)
+    };
+    let ebs = |binder: Binder| -> Result<Box<dyn Owner>, String> {
+        made.set(made.get() + 1);
+        Ok(Box::new(binder))
+    };
+    let told = |serial: Result<&str, &str>| {
+        let serial = serial.map(str::to_owned).map_err(str::to_owned);
+        move |binder: Binder| -> Result<Box<dyn Owner>, String> {
+            Ok(Box::new(Told(binder, serial.clone())))
+        }
+    };
+    let reached = |serial: &str| (0, vec![(1, serial.to_owned())]);
+    assert_eq!(run(&ebs), reached(SERIAL), "no record");
+    Record::sample().write(&state);
+    assert_eq!(run(&ebs), reached(SERIAL), "the volume's own record");
+    assert_eq!(made.get(), 2);
+    let other = Record::sample().swapped("vol0123456789abcdef1", "0000:00:1f.0");
+    let mut others = vec![(other, "a record of another volume")];
+    others.extend(
+        (Record::sample().of_another_kind()).map(|record| (record, "a record of another kind")),
+    );
+    for (record, row) in others {
+        record.write(&state);
+        assert_eq!(run(&ebs), (2, Vec::new()), "{row}");
+        assert_eq!(
+            run(&told(Ok("AWS1F2E3D4C5B6A7980"))),
+            reached("AWS1F2E3D4C5B6A7980"),
+            "{row}"
+        );
+        assert_eq!(run(&told(Err("refused"))), (2, Vec::new()), "{row}");
+    }
+    let refusing =
+        |_: Binder| -> Result<Box<dyn Owner>, String> { Err("a refused kind".to_owned()) };
+    Record::sample().write(&state);
+    assert_eq!(run(&refusing), (2, Vec::new()));
+}
