@@ -254,7 +254,7 @@ const MIXED: &[&str] = &[
     "an abort with a write outstanding unwound",
     "an admitted upload whose write submit unwound claimed no effect",
     "an attach over facts that report a cache was not refused VolatileWriteCache",
-    "an attach refused for a reported cache sent a device command",
+    "an attach refused for a reported cache called the device's driver",
     "an attach wrote a root generation at or below one the root slots held",
     "an eligible peer's GET starved behind a saturated share",
     "an eligible peer's GET starved beside a stalled upload",
