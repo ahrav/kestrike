@@ -388,12 +388,7 @@ fn a_warm_load_over_a_tail_block_of_neither_encoding_keeps_the_rule_for_a_tail_h
 fn a_block_of_the_other_encoding_below_the_certified_end_keeps_the_stale_write_refusal() {
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
         let seen = recovered_as(area, Tail::Other, true);
-        assert_eq!(
-            seen.warm,
-            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
-            "{area:?}: {seen:?}"
-        );
-        assert_eq!(seen.found, 0, "{area:?}: {seen:?}");
+        held_with_nothing_written(&seen, LoadRefusal::StaleWrite, &format!("{area:?}"));
         assert_eq!(
             seen.reason, "LoadRefusal::StaleWrite cause=Limit",
             "{area:?}"

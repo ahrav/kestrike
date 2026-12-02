@@ -1529,11 +1529,17 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
         foreign.session += 1 << 32;
         Record::Insert(foreign)
     };
+    let both = || {
+        let mut both = wide(limits().slot_count, 0, 1);
+        both.session += 1 << 32;
+        Record::Insert(both)
+    };
     let cases = [
         (vec![past()], 1),
         (vec![foreign()], 0),
         (vec![past(), foreign()], 1),
         (vec![foreign(), past()], 0),
+        (vec![both()], 0),
     ];
     for (at, (records, limited)) in cases.into_iter().enumerate() {
         let mut medium = Medium::default();
