@@ -9,7 +9,7 @@ use super::inputs_support::{self, arranged, evidence, passing_context};
 use super::record_support::{CONTEXT, CONTEXT_FILE};
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::edits_support::{apply, string};
+use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python;
 use crate::text::Text;
@@ -232,23 +232,37 @@ pub(crate) fn arguments(value: &Value) -> Arguments {
     }
 }
 
-/// `expected` returns the recorded outcome unchanged when it omits `steps`. Otherwise, `expected`
-/// applies `steps` to the passing cells and returns the result under `value`.
 pub(crate) fn expected(row: &Value) -> Object {
+    recorded_outcome(row).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// `recorded_outcome` returns the recorded outcome unchanged when it is one member `value` or one
+/// nonempty text `fault`, and for a `class_cells` row of one array `steps` it applies `steps` to the
+/// passing cells and returns the result under `value`. Any other outcome is an error naming the row.
+pub(crate) fn recorded_outcome(row: &Value) -> Result<Object, String> {
     let expected = members(
         members(row)
             .get("expected")
             .expect("a row records its outcome"),
     );
-    match expected.get("steps") {
-        Some(steps) => {
+    let only = |key: &str| expected.len() == 1 && expected.get(key).is_some();
+    match (expected.get("steps"), expected.get("fault")) {
+        (Some(steps @ Value::Array(_)), _) if only("steps") && function(row) == "class_cells" => {
             let mut value = Object::new();
             value.insert(
                 "value",
                 Value::Object(stepped(passing_cells(), Some(steps))),
             );
-            value
+            Ok(value)
         }
-        None => expected.clone(),
+        (_, Some(Value::String(class))) if only("fault") && !class.is_empty() => {
+            Ok(expected.clone())
+        }
+        _ if only("value") => Ok(expected.clone()),
+        _ => Err(format!(
+            "{}: the recorded outcome is one of value, fault or steps, not {}",
+            name(row),
+            json::text(&Value::Object(expected.clone()))
+        )),
     }
 }

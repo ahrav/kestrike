@@ -262,13 +262,13 @@ fn the_rows_hold_each_function_s_recorded_count() {
         *counts.entry(function(row)).or_insert(0) += 1;
     }
     let recorded = [
-        ("class_cells", 161),
+        ("class_cells", 178),
         ("date_of", 9),
-        ("day_number", 71),
-        ("lift_contradictions", 121),
-        ("register", 140),
-        ("valid_until", 164),
-        ("verdict", 120),
+        ("day_number", 70),
+        ("lift_contradictions", 129),
+        ("register", 142),
+        ("valid_until", 170),
+        ("verdict", 124),
     ];
     assert_eq!(counts.into_iter().collect::<Vec<_>>(), recorded);
     assert_eq!(judgments().len(), 78);
@@ -482,7 +482,8 @@ fn cell_member(row: &Value, class: &str, kind: &str, key: &str) -> Option<Value>
 
 #[test]
 fn each_form_of_a_cell_fires_beside_its_control() {
-    let text = |found: &str| Some(Value::String(Text::from(found)));
+    let text = |found: &str| Value::String(Text::from(found));
+    let list = |found: &[&str]| Value::Array(found.iter().map(|one| text(one)).collect());
     let forms = [
         (
             "a kind newly excluded",
@@ -510,21 +511,21 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             "census-full",
             "staging",
             "ungraded",
-            None,
+            list(&["gameday:GD-99"]),
         ),
         (
             "a citation's item marked unjudged",
             "census-full",
             "staging",
             "unjudged",
-            None,
+            list(&["census-full-staging"]),
         ),
         (
             "a kind without citations given one",
             "census-full",
             "model",
             "ungraded",
-            None,
+            list(&["gameday:GD-9"]),
         ),
         (
             "an acceptance cell failing",
@@ -552,7 +553,7 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             "census-full",
             "staging",
             "ungraded",
-            None,
+            list(&["gameday:GD-99"]),
         ),
         (
             "an acceptance class failing",
@@ -575,6 +576,27 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             "grade",
             text("MISSING"),
         ),
+        (
+            "two graded citations, the second failing",
+            "census-full",
+            "staging",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "two citations, each of an item marked unjudged, the second by 1",
+            "census-full",
+            "staging",
+            "unjudged",
+            list(&["census-full-staging", "support-model"]),
+        ),
+        (
+            "a lone acceptance kind over a cited column demoted by a structural reason",
+            "host-loss",
+            "model",
+            "grade",
+            text("UNVERIFIED"),
+        ),
     ];
     for (label, class, kind, key, expected) in forms {
         let found = row_named(&format!("class_cells: {label}"));
@@ -582,10 +604,7 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             cell_member(found, class, kind, key),
             cell_member(control_of(found), class, kind, key),
         );
-        assert!(held.is_some(), "{label}");
-        if expected.is_some() {
-            assert_eq!(held, expected, "{label}");
-        }
+        assert_eq!(held, Some(expected), "{label}");
         assert_ne!(held, control, "{label}");
         let (mut cells, mut others) = (value(found), value(control_of(found)));
         for cells in [&mut cells, &mut others] {
@@ -669,10 +688,75 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "lift_contradictions: the fault of an item of a number",
             "an item is no object, so its member 'source' is unread",
         ),
+        (
+            "lift_contradictions: a record without gates ahead of an item of a number source",
+            "a true item source is no text",
+        ),
+        (
+            "class_cells: the fault of a kind's citations of a number",
+            "a class row's citations are a number, a boolean or null, so they are not iterated",
+        ),
+        (
+            "class_cells: the fault of acceptance columns of a number",
+            "an acceptance record's columns are a number, a boolean or null, so they are not iterated",
+        ),
+        (
+            "register: the fault of record items of a number",
+            "the record's items are a number, a boolean or null, so they are not iterated",
+        ),
+        (
+            "class_cells: the fault of excluded kinds of a number",
+            "a class row's excluded kinds are no container",
+        ),
+        (
+            "class_cells: the fault of a kind excluded by a list that holds it",
+            "the excluded kind 'staging' is read from a list or a text",
+        ),
     ];
     for (named, sentence) in faults {
         assert_eq!(fault_of(named), Text::from(sentence), "{named}");
     }
+}
+
+#[test]
+fn a_recorded_outcome_of_another_shape_is_refused() {
+    use crate::readiness::verdict_support::recorded_outcome;
+    let base = members(row_named("class_cells: a citation's item failing")).clone();
+    let steps = members(base.get("expected").expect("the row records its outcome"))
+        .get("steps")
+        .expect("the row records steps")
+        .clone();
+    let shaped = |pairs: Vec<(&str, Value)>| {
+        let mut outcome = Object::new();
+        for (key, value) in pairs {
+            outcome.insert(key, value);
+        }
+        let mut row = base.clone();
+        row.insert("expected", Value::Object(outcome));
+        Value::Object(row)
+    };
+    let fault = Value::String(Text::from("KeyError"));
+    assert!(recorded_outcome(&shaped(vec![("steps", steps.clone())])).is_ok());
+    assert!(recorded_outcome(&shaped(vec![("fault", fault.clone())])).is_ok());
+    for refused in [
+        vec![("fault", Value::Null)],
+        vec![("fault", Value::String(Text::from("")))],
+        vec![("steps", steps.clone()), ("value", Value::Null)],
+        vec![("steps", steps.clone()), ("fault", fault.clone())],
+        vec![("steps", Value::Null)],
+        vec![],
+    ] {
+        let why = recorded_outcome(&shaped(refused)).expect_err("another shape");
+        assert!(
+            why.starts_with("class_cells: a citation's item failing:"),
+            "{why}"
+        );
+    }
+    let mut register = members(row_named("register: an accepted exception")).clone();
+    let mut outcome = Object::new();
+    outcome.insert("steps", steps);
+    register.insert("expected", Value::Object(outcome));
+    assert!(recorded_outcome(&Value::Object(register)).is_err());
 }
 
 fn vocabulary_names(key: &str) -> Vec<Text> {
@@ -785,12 +869,15 @@ fn the_rows_file_refuses_another_inputs_file_or_context() {
     use crate::readiness::record_support::CONTEXT;
     assert!(admitted(ROWS, INPUTS, CONTEXT).is_ok());
     let other_inputs = format!("{INPUTS} ");
-    assert!(admitted(ROWS, &other_inputs, CONTEXT).is_err());
+    let refused = admitted(ROWS, &other_inputs, CONTEXT).expect_err("other inputs");
+    assert!(refused.contains(" inputs_sha256:"), "{refused}");
     let other_context = format!("{CONTEXT} ");
     assert!(admitted(ROWS, INPUTS, &other_context).is_err());
     let digest = |text: &str| crate::python::hexdigest(text.as_bytes());
     let rebound = ROWS.replacen(&digest(CONTEXT), &digest(&other_context), 1);
     assert_ne!(rebound, ROWS);
+    let refused = admitted(&rebound, INPUTS, CONTEXT).expect_err("the rows' context digest");
+    assert!(refused.contains(" context_sha256:"), "{refused}");
     let refused = admitted(&rebound, INPUTS, &other_context).expect_err("the inputs' context");
     assert!(
         refused.contains("the inputs file's rows are refused"),
