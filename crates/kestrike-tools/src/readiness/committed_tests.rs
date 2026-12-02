@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -187,6 +188,12 @@ fn run(row: &Value) -> (Result<Committed, Refusal>, Value) {
         },
         |acceptance, ctx| {
             call(vec![text("checked"), digest(acceptance), judged_value(ctx)]);
+            assert_eq!(
+                format!("{ctx:?}"),
+                format!("{:?}", judged(fields)),
+                "{}: the acceptance context passed to checked",
+                named(row)
+            );
             let checked = items(fields.get("checked").unwrap_or_else(|| head("checked")));
             given(fields, "checked", (lists(&checked[0]), lists(&checked[1])))
         },
@@ -432,6 +439,14 @@ const LIBRARY: &[(&str, &str)] = &[
     ),
     ("the Quint manifest is no JSON", "expected a key at byte 1"),
     (
+        "the record of END holds neither tests nor controls",
+        "the record preserve-p4-retention-proposed holds no tests",
+    ),
+    (
+        "the tests of END are a number and it holds no controls",
+        "the tests of the record preserve-p4-retention-proposed are of type int, which gives no members",
+    ),
+    (
         "the game-day catalog is no JSON and END holds no tests",
         "the record preserve-p4-retention-proposed holds no tests",
     ),
@@ -480,11 +495,16 @@ fn call<'r>(row: &'r Value, name: &str) -> &'r [Value] {
 
 /// `beside_its_control` asserts the row and the control it names, and that their recorded outcomes
 /// differ, so the one input the row changes decides the outcome.
-fn beside_its_control(row: &Value) -> (Result<Committed, Refusal>, &'static Value) {
+fn beside_its_control(
+    row: &Value,
+    checked: &mut BTreeSet<&'static str>,
+) -> (Result<Committed, Refusal>, &'static Value) {
     let name = named(row);
     let control = row_of(members(row).get("control").map(text_of), name);
     let found = holds(row);
-    let _ = holds(control);
+    if checked.insert(named(control)) {
+        let _ = holds(control);
+    }
     assert_ne!(
         members(row).get("expected"),
         members(control).get("expected"),
@@ -507,9 +527,10 @@ fn file(files: &[(&'static str, Option<Vec<u8>>)], key: &str) -> Value {
 }
 
 fn refused_before_the_acceptance_context(case: &str) {
+    let mut checked = BTreeSet::new();
     for row in self::case(case) {
         let name = named(row);
-        let (found, control) = beside_its_control(row);
+        let (found, control) = beside_its_control(row, &mut checked);
         assert!(found.is_err(), "{name}");
         assert!(
             !called(row, "accepted"),
@@ -573,8 +594,13 @@ fn a_blocked_control_of_the_end_obligation_contradicts_the_end_contract_lift() {
 
 #[test]
 fn evidence_other_than_the_judged_bytes_is_refused() {
+    let mut checked = BTreeSet::new();
     for row in case("evidence_other_than_the_judged_bytes_is_refused") {
-        let (found, control) = beside_its_control(row);
+        if members(row).get("control").is_none() {
+            holds(row).unwrap_or_else(|refusal| panic!("{}: {refusal}", named(row)));
+            continue;
+        }
+        let (found, control) = beside_its_control(row, &mut checked);
         assert!(found.is_err(), "{}", named(row));
         assert!(called(control, "accepted"), "{}", named(row));
     }
@@ -603,9 +629,10 @@ fn a_fault_injection_table_without_a_profiles_map_is_refused_before_the_acceptan
 /// The context returns the refusing stand-in's sentence, and that stand-in is the last one called.
 #[test]
 fn a_refusal_of_a_function_the_context_calls_passes_on() {
+    let mut checked = BTreeSet::new();
     for row in case("a_refusal_of_a_function_the_context_calls_passes_on") {
         let name = named(row);
-        let (found, _) = beside_its_control(row);
+        let (found, _) = beside_its_control(row, &mut checked);
         let refusal = found.expect_err(name);
         let (stand_in, _) = name
             .split_once(' ')
@@ -624,7 +651,7 @@ fn a_refusal_of_a_function_the_context_calls_passes_on() {
 #[test]
 fn the_game_day_catalog_is_parsed_behind_the_hit_gate_s_check() {
     let row = row("open refuses and the game-day catalog repeats a key");
-    let (found, control) = beside_its_control(row);
+    let (found, control) = beside_its_control(row, &mut BTreeSet::new());
     let refusal = found.expect_err("open refuses");
     assert_eq!(refusal.sentence().to_str(), Some("open refuses"));
     assert!(called(control, "open"));
@@ -635,8 +662,9 @@ fn the_game_day_catalog_is_parsed_behind_the_hit_gate_s_check() {
 /// step's, and its control, which breaks the later input alone, gives the later step's.
 #[test]
 fn the_steps_ahead_of_the_acceptance_context_come_in_order() {
+    let mut checked = BTreeSet::new();
     for row in case("the_steps_ahead_of_the_acceptance_context_come_in_order") {
-        let (found, control) = beside_its_control(row);
+        let (found, control) = beside_its_control(row, &mut checked);
         found.expect_err(named(row));
         assert_eq!(calls(row).len(), 1, "{}", named(row));
         assert_eq!(calls(control).len(), 1, "{}", named(row));
@@ -645,9 +673,10 @@ fn the_steps_ahead_of_the_acceptance_context_come_in_order() {
 
 #[test]
 fn each_fault_comes_at_its_step() {
+    let mut checked = BTreeSet::new();
     for row in case("each_fault_comes_at_its_step") {
         let name = named(row);
-        let (found, _) = beside_its_control(row);
+        let (found, _) = beside_its_control(row, &mut checked);
         assert_eq!(found.expect_err(name).kind(), Kind::Fault, "{name}");
     }
     let unopened = [
@@ -673,17 +702,18 @@ fn each_fault_comes_at_its_step() {
 
 #[test]
 fn the_end_cases_are_the_tests_then_each_control_s_test() {
+    let mut ordered = 0;
     for row in case("the_end_cases_are_the_tests_then_each_control_s_test") {
-        if let Err(refusal) = holds(row) {
-            panic!("{}: {refusal}", named(row));
-        }
+        let committed = holds(row).unwrap_or_else(|refusal| panic!("{}: {refusal}", named(row)));
+        let cases = match named(row) {
+            "the tests of END are a text" => ["a", "b", "control-a", "control-b"],
+            "the tests of END are an object" => ["case-b", "case-a", "control-a", "control-b"],
+            _ => continue,
+        };
+        assert_eq!(Value::Array(committed.end_cases), texts_of(cases));
+        ordered += 1;
     }
-    let text_tests = holds(row("the tests of END are a text")).expect("a text of tests");
-    let characters = ["a", "b", "control-a", "control-b"];
-    assert_eq!(Value::Array(text_tests.end_cases), texts_of(characters));
-    let object_tests = holds(row("the tests of END are an object")).expect("an object of tests");
-    let keys = ["case-b", "case-a", "control-a", "control-b"];
-    assert_eq!(Value::Array(object_tests.end_cases), texts_of(keys));
+    assert_eq!(ordered, 2);
 }
 
 #[test]
@@ -711,8 +741,9 @@ fn an_absent_game_day_catalog_gives_none() {
 
 #[test]
 fn a_file_changed_between_its_two_reads_is_refused() {
+    let mut checked = BTreeSet::new();
     for row in case("a_file_changed_between_its_two_reads_is_refused") {
-        let (found, _) = beside_its_control(row);
+        let (found, _) = beside_its_control(row, &mut checked);
         let refusal = found.expect_err(named(row));
         assert!(
             refusal
@@ -724,8 +755,9 @@ fn a_file_changed_between_its_two_reads_is_refused() {
 
 #[test]
 fn bytes_that_are_no_json_are_refused() {
+    let mut checked = BTreeSet::new();
     for row in case("bytes_that_are_no_json_are_refused") {
-        let (found, _) = beside_its_control(row);
+        let (found, _) = beside_its_control(row, &mut checked);
         found.expect_err(named(row));
     }
 }
@@ -808,23 +840,32 @@ fn run_with(
 
 fn with_twice(key: &str) -> Vec<(&'static str, Option<Vec<u8>>)> {
     let mut files = base_files();
-    let entry = files
+    let (name, _) = *files
         .iter()
         .find(|(name, _)| *name == key)
-        .cloned()
         .expect("the base files hold the key");
-    files.push(entry);
+    files.push((name, Some(b"{}".to_vec())));
     files
 }
 
 #[test]
 fn pinned_files_that_hold_a_read_key_twice_are_a_fault() {
-    for files in [base_files(), with_twice("runbooks_sha256")] {
-        let (found, calls) = run_with(files, None);
-        assert!(found.is_ok(), "{found:?}");
+    for files in [
+        base_files(),
+        with_twice("runbooks_sha256"),
+        with_twice("alarms_sha256"),
+    ] {
+        let (found, calls) = run_with(files.clone(), None);
+        let committed = found.unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert_eq!(committed.context.files, files);
         assert_eq!(calls, STAND_INS);
     }
-    for (key, reached) in [("acceptance_sha256", 1), ("gamedays_sha256", 4)] {
+    for (key, reached) in [
+        ("fis_profiles_sha256", 1),
+        ("acceptance_sha256", 1),
+        ("hardware_profiles_sha256", 1),
+        ("gamedays_sha256", 4),
+    ] {
         let (found, calls) = run_with(with_twice(key), None);
         let fault = found.expect_err(key);
         assert_eq!(fault.kind(), Kind::Fault);
@@ -850,4 +891,104 @@ fn a_fault_of_a_function_the_context_calls_passes_on_as_a_fault() {
             assert_eq!(calls, STAND_INS[..=at]);
         }
     }
+}
+
+#[test]
+fn each_case_holds_its_recorded_rows() {
+    let counts = [
+        ("the_context_carries_the_evidence_of_the_bytes_it_pins", 2),
+        (
+            "a_blocked_control_of_the_end_obligation_contradicts_the_end_contract_lift",
+            1,
+        ),
+        ("evidence_other_than_the_judged_bytes_is_refused", 8),
+        (
+            "an_absent_always_pinned_file_is_refused_before_the_acceptance_context",
+            4,
+        ),
+        (
+            "a_fault_injection_table_without_a_profiles_map_is_refused_before_the_acceptance_context",
+            7,
+        ),
+        ("a_refusal_of_a_function_the_context_calls_passes_on", 5),
+        (
+            "the_game_day_catalog_is_parsed_behind_the_hit_gate_s_check",
+            1,
+        ),
+        ("the_steps_ahead_of_the_acceptance_context_come_in_order", 5),
+        ("each_fault_comes_at_its_step", 35),
+        ("the_end_cases_are_the_tests_then_each_control_s_test", 8),
+        ("each_optional_file_present_or_absent_gives_the_context", 4),
+        ("a_file_changed_between_its_two_reads_is_refused", 5),
+        ("bytes_that_are_no_json_are_refused", 5),
+    ];
+    for (name, count) in counts {
+        assert_eq!(case(name).len(), count, "{name}");
+    }
+    let total: usize = counts.iter().map(|(_, count)| count).sum();
+    assert_eq!(total, rows().len());
+}
+
+fn with_file(key: &str, data: Option<&[u8]>) -> Vec<(&'static str, Option<Vec<u8>>)> {
+    let mut files = base_files();
+    let (_, held) = files
+        .iter_mut()
+        .find(|(name, _)| *name == key)
+        .expect("the base files hold the key");
+    *held = data.map(<[u8]>::to_vec);
+    files
+}
+
+fn refused_as_no_json(data: &[u8]) {
+    let (found, calls) = run_with(with_file("fis_profiles_sha256", Some(data)), None);
+    let refusal = found.expect_err("the profiles are refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    let sentence = refusal.sentence().to_str().expect("a sentence of UTF-8");
+    assert!(
+        sentence.starts_with("fault-injection profiles is not JSON: "),
+        "{sentence}"
+    );
+    assert_eq!(calls, ["files"]);
+}
+
+fn read(data: &[u8]) {
+    let (found, calls) = run_with(with_file("fis_profiles_sha256", Some(data)), None);
+    assert!(found.is_ok(), "{found:?}");
+    assert_eq!(calls, STAND_INS);
+}
+
+#[test]
+fn bytes_other_than_utf_8_are_refused_as_no_json() {
+    let document = r#"{"profiles": {}}"#;
+    read(document.as_bytes());
+    let wide: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain(document.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    refused_as_no_json(&wide);
+    read(br#"{"profiles": {}, "note": "\ud800"}"#);
+    refused_as_no_json(b"{\"profiles\": {}, \"note\": \"\xed\xa0\x80\"}");
+}
+
+#[test]
+fn nesting_up_to_the_reader_s_limit_is_read() {
+    let nested = |arrays: usize| {
+        format!(
+            r#"{{"profiles": {{}}, "deep": {}{}}}"#,
+            "[".repeat(arrays),
+            "]".repeat(arrays)
+        )
+    };
+    read(nested(json::MAX_DEPTH - 1).as_bytes());
+    refused_as_no_json(nested(json::MAX_DEPTH).as_bytes());
+}
+
+#[test]
+fn a_present_game_day_catalog_of_null_gives_its_parsed_null() {
+    let (found, _) = run_with(with_file("gamedays_sha256", Some(b"null")), None);
+    let committed = found.unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(committed.context.gamedays, Some(Value::Null));
+    let (found, _) = run_with(with_file("gamedays_sha256", None), None);
+    let committed = found.unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(committed.context.gamedays, None);
 }

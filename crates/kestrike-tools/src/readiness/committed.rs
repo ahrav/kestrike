@@ -32,12 +32,13 @@ pub struct Committed {
     pub hit_gate_open: Vec<Text>,
     /// The Quint manifest's member `blocked`.
     pub quint_blocked: Value,
-    /// The members of the `tests` of the catalog's record of [`END`], then the `test` of each of its
-    /// `controls`, in order.
+    /// The members of the `tests` of the catalog's record of [`END`], as [`python::iterated`] gives
+    /// them, then the `test` of each of its `controls`, in order.
     pub end_cases: Vec<Value>,
     /// The acceptance context `accepted` returns.
     pub acceptance_ctx: acceptance::Context,
-    /// The second value `accepted` returns beside the acceptance context.
+    /// The revision log of the measurement records that `accepted` returns beside the acceptance
+    /// context, held as given.
     pub log: Value,
 }
 
@@ -46,7 +47,9 @@ pub struct Committed {
 /// the Quint manifest's bytes, `checked` for the acceptance check over the parsed acceptance record
 /// and the acceptance context, and `open` for the hit gate's check over the acceptance context's
 /// manifest and the ids of its catalog. A refusal of any of the five ends the call with that refusal.
-/// `root` becomes `context.root`.
+/// `root` becomes `context.root`. The caller's five functions read the checkout at `root`, and
+/// `accepted` takes its digests from the bytes it parsed; `context` compares those two digests with
+/// the SHA-256 of the hardware manifest from `files` and of the Quint manifest from `quint`.
 pub fn context(
     root: &Path,
     files: impl FnOnce() -> Result<Vec<(&'static str, Option<Vec<u8>>)>, Refusal>,
@@ -206,15 +209,16 @@ fn end_cases(end: &Value) -> Result<Vec<Value>, Refusal> {
         })
     };
     let mut cases = members("tests")?.into_owned();
+    // The first member of a nonempty text or object is a text, so such `controls` fault here before
+    // any member is copied.
+    if let Some(controls @ (Value::String(_) | Value::Object(_))) = end.get("controls")
+        && python::truthy(controls)
+    {
+        return Err(no_test("str"));
+    }
     for control in members("controls")?.iter() {
         let Value::Object(control) = control else {
-            return Err(Refusal::fault(text!(
-                "a control of the record ",
-                END,
-                " is of type ",
-                python::type_name(control),
-                ", which holds no test"
-            )));
+            return Err(no_test(python::type_name(control)));
         };
         let test = control.get("test").ok_or_else(|| {
             Refusal::fault(text!("a control of the record ", END, " holds no test"))
@@ -222,6 +226,16 @@ fn end_cases(end: &Value) -> Result<Vec<Value>, Refusal> {
         cases.push(test.clone());
     }
     Ok(cases)
+}
+
+fn no_test(kind: &str) -> Refusal {
+    Refusal::fault(text!(
+        "a control of the record ",
+        END,
+        " is of type ",
+        kind,
+        ", which holds no test"
+    ))
 }
 
 #[cfg(test)]
