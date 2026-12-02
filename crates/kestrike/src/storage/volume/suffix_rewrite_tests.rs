@@ -3,7 +3,7 @@
 //! durable prefix, which the tick then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
 //!
 //! `observe` runs a cold tenure on the simulated device with the suffix log covering LSNs
-//! `[0, 16)`, as `storage::volume::warm::suffix_sim_tests::tenure` builds it. One fill is published, which
+//! `[0, 16)`, as `storage::volume::warm::sim_tests::tenure` builds it. One fill is published, which
 //! records an INSERT, and the next delta stage seals the block of LSN 0 and submits its write at the first
 //! unit of the delta region.
 //!
@@ -15,7 +15,8 @@
 //!   The prefix stays 0 while that write is pending and reads 1 after its terminal was delivered, and the
 //!   unit on the media then decodes to the one INSERT.
 //! - `a_suffix_block_whose_write_succeeded_advances_the_prefix_after_one_write`: the control. The same steps
-//!   with no fault: one write, and the prefix reads 1 once its terminal was applied.
+//!   with no fault: one write, the prefix stays 0 while that write is pending, and it reads 1 once the write's
+//!   terminal was applied.
 //! - `reading_the_words_leaves_the_published_due_time_as_it_was`: `words`, which `observe` calls between
 //!   ticks, leaves the pool's published due time unchanged, so the second write follows a due time the delta
 //!   stage published.
@@ -23,47 +24,32 @@
 //! `observe` reads every value before the fixtures drop and asserts nothing about the property, so a failed
 //! expectation ends the test with a result line. Its own `expect`s cover only the steps before the fault.
 //!
-//! `tenure`, `tick` and `fail_first_write` of `warm::suffix_sim_tests` and `warm::tests` are private to
-//! `warm`, so the steps are written here from `storage::volume_fixture` and `bootstrap_tests`.
+//! The tenure is `warm::sim_tests::tenure` and the ticks are `bootstrap_tests::tick`. `observe` faults the first
+//! write itself, after it read the write's bytes: `fail_first_write` of `warm::suffix_sim_tests` is private to
+//! that module and hands back neither the token nor the bytes.
 
 use std::sync::atomic::Ordering;
 
-use super::super::checkpoint::SuffixLimits;
-use super::super::device::sim::{Captured, Fault, SimControl, media};
-use super::super::device::{BufferArena, DeviceStatus, Operation};
+use super::super::device::sim::{Captured, Fault, SimControl};
+use super::super::device::{DeviceStatus, Operation};
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
 use super::super::record::Crc32c;
 use super::super::recovery::delta::{Assembler, Block, Record, decode};
 use super::super::recovery::delta_tests::fed;
-use super::super::recovery::session_at;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{Device, MEDIA, arena_with, attach_under, bootstrap};
+use super::super::volume_fixture::{Device, arena_with};
 use super::super::{CommandToken, IO_UNIT, Storage};
 use super::bootstrap_tests::{submitted, tick};
 use super::metadata::{JOURNAL, Target};
-use super::warm::sim_tests::{PREFIX, layout, storage};
-use crate::failover::records::Suffix;
-
-/// A block seals at the next delta stage, and under the fixture's one-sample clock no record stalls.
-const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 0,
-    queue_blocks: 8,
-    oldest_ns: 1 << 40,
-    uncertified: 16,
-};
+use super::warm::sim_tests::{PREFIX, predecessor_session, storage, tenure};
 
 /// The first prefix unit of `layout`'s delta region, `9 + K * S`, which holds the block of LSN 0.
 const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
 
 /// The LSN of the tenure's first block.
 const LSN: u64 = 0;
-
-/// The tenure's session.
-fn session() -> crate::storage::Session {
-    session_at(3, 3)
-}
 
 /// The durable prefix, the journal words' prefix word, and whether the log still holds a record.
 type Words = (u64, u64, bool);
@@ -92,6 +78,11 @@ fn delivered(control: &SimControl, token: CommandToken) -> bool {
         .any(|event| matches!(*event, Captured::Delivered { token: ended, .. } if ended == token))
 }
 
+/// Whether `words` hold a durable prefix or a prefix word above 0 while the terminal of `token` is undelivered.
+fn early((durable, prefix, _): Words, control: &SimControl, token: CommandToken) -> bool {
+    (durable > 0 || prefix > 0) && !delivered(control, token)
+}
+
 /// The bytes of the block's unit as the media holds them.
 fn unit_on_media(control: &SimControl) -> Vec<u8> {
     let media = control.shared_media();
@@ -104,7 +95,7 @@ fn unit_on_media(control: &SimControl) -> Vec<u8> {
 fn records(unit: &[u8]) -> Option<Vec<Record>> {
     let expected = Block {
         shard: shard(),
-        session: session().get(),
+        session: predecessor_session().get(),
         lsn: LSN,
     };
     let parts = decode(
@@ -138,8 +129,8 @@ struct Observed {
     after_first: (Words, Vec<u8>),
     /// The second write's unit, its bytes while it was pending, and the words read beside them.
     second: Option<(u64, Option<Vec<u8>>, Words)>,
-    /// Whether the durable prefix or the prefix word was above 0 at a tick before the last write's terminal was
-    /// delivered.
+    /// Whether the durable prefix or the prefix word was above 0 at a tick before the first write's terminal or
+    /// the last write's terminal was delivered.
     advanced_early: bool,
     /// Whether the log drained inside the test's tick bound.
     drained: bool,
@@ -147,32 +138,11 @@ struct Observed {
     end: (Vec<u64>, Words, Vec<u8>),
 }
 
-/// A cold tenure of [`session`] over fresh media whose suffix log is open over `[0, 16)`.
-fn tenure<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a BufferArena<TestPlatform>,
-) -> Device<'s, 'a> {
-    let store = media(MEDIA);
-    let authority = crate::storage::ServingAuthority::fixture_under(session());
-    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
-    bootstrap(&mut volume, &control);
-    let own = Suffix {
-        session: session().get(),
-        start: 0,
-        certified: 0,
-        end: 16,
-    };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
-    assert_eq!(opened, Ok(true), "the tenure's suffix log opens");
-    Device { volume, control }
-}
-
 /// Runs the tenure through one sealed block; with `fault`, the block's first write completes with a device error.
 fn observe(fault: bool) -> Observed {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
     let opened = words(&storage, &dev);
 
     // The membership change: one published fill records an INSERT in the open block.
@@ -195,9 +165,12 @@ fn observe(fault: bool) -> Observed {
         (dev.control).fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
     }
 
-    // The first write's terminal, then the delta stage that takes its result.
+    // The first write's terminal, then the delta stage that takes its result. The words are read before each
+    // tick, the first time while the write is pending.
+    let mut advanced_early = false;
     let mut first_applied = false;
     for _ in 0..8 {
+        advanced_early |= early(words(&storage, &dev), &dev.control, first);
         tick(&mut dev.volume, &dev.control);
         if delivered(&dev.control, first) && dev.volume.metadata.delta.is_none() {
             first_applied = true;
@@ -222,10 +195,10 @@ fn observe(fault: bool) -> Observed {
     let last = second.as_ref().map_or(first, |(token, ..)| *token);
 
     // Ticks until the log drained, watching for a prefix that moves before the last write's terminal.
-    let (mut advanced_early, mut drained) = (false, false);
+    let mut drained = false;
     for _ in 0..64 {
-        let (durable, prefix, queued) = words(&storage, &dev);
-        advanced_early |= (durable > 0 || prefix > 0) && !delivered(&dev.control, last);
+        let read @ (_, _, queued) = words(&storage, &dev);
+        advanced_early |= early(read, &dev.control, last);
         if !queued && dev.volume.metadata.delta.is_none() {
             drained = true;
             break;
@@ -259,7 +232,7 @@ fn holds_the_insert(unit: &[u8]) -> bool {
 fn reading_the_words_leaves_the_published_due_time_as_it_was() {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     let pool = storage.pool();
     let due = (pool.capture_lock())
@@ -331,7 +304,7 @@ fn a_suffix_block_whose_write_failed_stays_queued_and_is_written_again_with_the_
     );
     assert!(
         !seen.advanced_early,
-        "the prefix moved before the second write's terminal was delivered"
+        "the prefix moved before the first write's terminal or the second write's terminal was delivered"
     );
     assert!(seen.drained, "the log drains once the block persisted");
     let (units, words_end, media_end) = seen.end;

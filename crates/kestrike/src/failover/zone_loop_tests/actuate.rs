@@ -94,8 +94,7 @@ pub(super) enum Site {
 
 #[derive(Default)]
 pub(super) struct Crash {
-    pub(super) effects: usize,
-    /// The site of each counted effect, by its index.
+    /// The site of each counted effect, by its index. Its length is the effect count.
     pub(super) sites: Vec<Site>,
     pub(super) at: Option<(usize, Arm)>,
     pub(super) dead: bool,
@@ -104,9 +103,12 @@ pub(super) struct Crash {
 }
 
 impl Crash {
+    pub(super) fn effects(&self) -> usize {
+        self.sites.len()
+    }
+
     fn effect(&mut self, site: Site) -> Option<Arm> {
-        let seen = self.effects;
-        self.effects += 1;
+        let seen = self.sites.len();
         self.sites.push(site);
         match self.at {
             Some((at, arm)) if at == seen => {
@@ -646,7 +648,7 @@ impl Cell {
     pub(super) fn fault_next(&mut self, arm: Arm) {
         let mut faults = self.faults.borrow_mut();
         faults.survives = true;
-        faults.at = Some((faults.effects, arm));
+        faults.at = Some((faults.effects(), arm));
     }
 
     /// Marks `host` draining in the directory the next survey reads.
@@ -1251,7 +1253,7 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
         baseline.tick();
     }
     converged(&baseline, &commits).unwrap();
-    let effects = baseline.faults.borrow().effects;
+    let effects = baseline.faults.borrow().effects();
     assert!(effects >= 10, "{effects} effects");
     let arms = [
         Arm::Pass,
@@ -2224,23 +2226,11 @@ fn an_entry_bound_to_another_instance_or_none_takes_no_attach_request() {
             .find(|step| attaching(step))
             .unwrap();
         survey.plan.steps.push(step);
-        let mut store = cell.store().clone();
-        let item = store
-            .0
-            .borrow()
-            .current(&Key::Volume(volume(1)))
-            .cloned()
-            .unwrap();
-        let mut rebound: VolumeRecord = stored(&store, Key::Volume(volume(1)));
-        let seq = rebound.live(candidate).unwrap();
-        let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
-        entry.unwrap().instance = other;
-        let write = Write::Exact {
-            expect: item.version,
-            value: rebound.encoded(&Key::Volume(volume(1))).unwrap(),
-        };
-        let written = store.write(&Key::Volume(volume(1)), &write);
-        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+        plant_volume(&cell, 1, |rebound| {
+            let seq = rebound.live(candidate).unwrap();
+            let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = other;
+        });
         let events = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
         let outcome = attach_outcome(&outcomes);
@@ -2271,27 +2261,18 @@ fn a_record_whose_other_bindings_fail_takes_no_attach_request() {
         let mut cell = Cell::new(6, 1);
         let survey = cell.planned(attaching);
         let candidate = candidate_of(&survey);
-        let mut store = cell.store().clone();
-        let item = store
-            .0
-            .borrow()
-            .current(&Key::Volume(volume(1)))
-            .cloned()
-            .unwrap();
-        let mut rebound: VolumeRecord = stored(&store, Key::Volume(volume(1)));
-        let own = rebound.live(candidate).unwrap();
-        let own = rebound.event(own).and_then(|event| event.instance);
-        let (seq, _) = (rebound.live_attaches())
-            .find(|&(_, live)| live != candidate)
-            .unwrap();
-        let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
-        entry.unwrap().instance = own.filter(|_| duplicate);
-        let write = Write::Exact {
-            expect: item.version,
-            value: rebound.encoded(&Key::Volume(volume(1))).unwrap(),
-        };
-        let written = store.write(&Key::Volume(volume(1)), &write);
-        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+        plant_volume(&cell, 1, |rebound| {
+            let own = rebound.live(candidate).unwrap();
+            let own = rebound
+                .event(own)
+                .and_then(|event| event.instance)
+                .expect("the candidate's entry binds its instance");
+            let (seq, _) = (rebound.live_attaches())
+                .find(|&(_, live)| live != candidate)
+                .unwrap();
+            let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = duplicate.then_some(own);
+        });
         let outcomes = cell.actuate(&survey);
         let outcome = attach_outcome(&outcomes);
         assert_eq!(

@@ -48,6 +48,11 @@ const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
+/// The root of the links tool, whose presence at a tip with no comparison base and no registry runs the
+/// links check.
+const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
+/// The module of the links tool's cases, whose presence at a tip without a base runs the links cases.
+const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// The checks in run order; the row of `check` stands at index `check as usize`.
 pub const ORDER: [Row; 10] = [
@@ -74,16 +79,27 @@ pub const ORDER: [Row; 10] = [
     },
     Row {
         check: Check::Links,
-        argv: &["python3", "scripts/model-links.py", "check"],
-        held: Some("scripts/model-links.py"),
+        argv: &["bash", "scripts/tool.sh", "model-links", "check"],
+        held: Some(LINKS_TOOL),
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::LinksSelfTest,
-        argv: &["python3", "scripts/test-model-links.py"],
-        held: None,
-        tools_target: false,
+        argv: &[
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "links::",
+            "model_links::",
+        ],
+        held: Some(LINKS_CASES),
+        tools_target: true,
         image: false,
     },
     Row {
@@ -212,13 +228,28 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The scripts the links check loads, beside the files its registry names.
-pub(super) const LINKS_SCRIPTS: [&str; 5] = [
-    "scripts/model-links.py",
-    "scripts/test-model-links.py",
+pub(super) const LINKS_SCRIPTS: [&str; 3] = [
     "tla/check.py",
     "scripts/judge-verus.py",
     "scripts/judge-rc11.py",
 ];
+
+/// The directories of the links module, its tool root and their cases, a change at or under which runs
+/// the links cases at any tip, beside [`LINKS_UNIT_CASES`].
+const LINKS_OWN: [&str; 5] = [
+    "crates/kestrike-tools/src/links/",
+    "crates/kestrike-tools/src/tools/model_links/",
+    "crates/kestrike-tools/tests/links/",
+    "crates/kestrike-tools/tests/model_links/",
+    "crates/kestrike-tools/tests/process_support/",
+];
+
+/// The file of the links module's unit cases, which the links cases' row runs with `--lib`.
+const LINKS_UNIT_CASES: &str = "crates/kestrike-tools/src/links_tests.rs";
+
+/// The directory of the tools crate's library sources, which holds the links module, its tool root and
+/// every crate module they call. A change at or under it runs the links check on the tip's tree.
+const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
 const JUDGES_DIRS: [&str; 5] = [
@@ -288,6 +319,11 @@ pub(super) fn host_stop_own(path: &str) -> bool {
     at_or_under(&HOST_STOP_OWN, path)
 }
 
+/// A change to a path for which `links_own` holds runs the links cases at any tip.
+fn links_own(path: &str) -> bool {
+    at_or_under(&LINKS_OWN, path) || path == LINKS_UNIT_CASES
+}
+
 /// `at_or_under` holds for `path` where it names one of `dirs`, each written with its final `/`, or an
 /// entry under one.
 fn at_or_under(dirs: &[&str], path: &str) -> bool {
@@ -341,6 +377,8 @@ impl Default for Held {
 /// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
+/// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
+/// path at or under the directory of [`LINKS_RULES`] selects `Check::Links`.
 pub fn checks_for<S: AsRef<str>>(
     paths: &[S],
     sources: Option<&Members>,
@@ -365,11 +403,13 @@ pub fn checks_for<S: AsRef<str>>(
     {
         checks.push(Check::Reconcile);
     }
-    if (!paths.is_empty() && links.is_none()) || any(&|path| named(links, path)) {
+    if (!paths.is_empty() && links.is_none())
+        || any(&|path| named(links, path) || at_or_under(&LINKS_RULES, path))
+    {
         checks.push(Check::Links);
-        if any(&|path| LINKS_SCRIPTS.contains(&path)) {
-            checks.push(Check::LinksSelfTest);
-        }
+    }
+    if any(&links_own) {
+        checks.push(Check::LinksSelfTest);
     }
     let chaos = chaos_change(paths);
     if chaos {
