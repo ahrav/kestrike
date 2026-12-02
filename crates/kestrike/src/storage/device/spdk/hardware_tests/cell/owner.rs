@@ -625,6 +625,19 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     attach()?;
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
+    let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
+        let outcome = volume.metadata_outcome();
+        let warm = volume.recovery_report().warm;
+        if outcome != MetadataOutcome::Open {
+            Some(label(&outcome))
+        } else if warm.first_damage.is_some() {
+            Some("Damage".to_owned())
+        } else if warm.installed != entries as u64 {
+            Some("Installed".to_owned())
+        } else {
+            None
+        }
+    };
     let opened = waited::<R, _>(|| {
         if let Some(failure) = rig.read_failure() {
             return Some(Replayed::Terminal(failure));
@@ -633,16 +646,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             idle(rig, &mut volume, &mut out);
             return None;
         }
-        let outcome = volume.metadata_outcome();
-        let warm = volume.recovery_report().warm;
-        if outcome != MetadataOutcome::Open {
-            Some(Replayed::Refused(label(&outcome)))
-        } else if warm.first_damage.is_some() {
-            Some(Replayed::Refused("Damage".to_owned()))
-        } else if warm.installed != entries as u64 {
-            Some(Replayed::Refused("Installed".to_owned()))
-        } else {
-            replayed(rig, &mut volume, &mut out)
+        match refused(&volume) {
+            Some(code) => Some(Replayed::Refused(code)),
+            None => replayed(rig, &mut volume, &mut out),
         }
     });
     if let Some(failure) = rig.read_failure() {
@@ -655,7 +661,10 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         }
         Some(Replayed::Refused(code)) => code,
         None if volume.readiness().initializing() => "Bootstrapping".to_owned(),
-        None => return Err(Refused::new("Replay").behind(shut(rig, volume))),
+        None => match refused(&volume) {
+            Some(code) => code,
+            None => return Err(Refused::new("Replay").behind(shut(rig, volume))),
+        },
     };
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),

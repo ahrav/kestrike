@@ -3757,3 +3757,39 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
     );
     clean_stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
+    const LOAD_POLLS: usize = 13;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut sim, tenure).unwrap();
+    let layout = shape().layout().unwrap();
+    let unit = layout.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
+    sim.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
+    let mut rig = Tight::<LOAD_POLLS> {
+        sim,
+        steps: 0,
+        fail_at: None,
+    };
+    let storages = Storages::default();
+    let (second, _tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert!(
+        second.fallback,
+        "the damaged load takes the fallback: {second:?}"
+    );
+    assert_ne!(second.reason_code, "Replay", "{second:?}");
+}
