@@ -26,13 +26,14 @@ use crate::index::Key;
 use crate::net::ownership::Shard;
 
 use super::super::allocation::AllocationId;
+use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, decode, identity_of, room, span,
+    blocks, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -65,17 +66,21 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
+    /// The LSNs at or above their suffix's certified end whose block passes the other block-write encoding's checks
+    /// of its length, record header and chunk checksum and, for the sealed encoding, its sector stamps
+    /// (`delta::verifies`); the check parses no part.
+    pub other: Vec<u64>,
 }
 
 impl SuffixReport {
-    /// Whether the replay's entries meet its condition for installing: no LSN is unread and no suffix has a damage
-    /// hole. The warm install also refuses a load that withheld a slot or suffix entry. An unread
+    /// The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty.
+    /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
     /// REMOVE the hole held. Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's
     /// outcome and leave the report installable; the warm install still refuses a load with a withheld entry.
     pub fn installable(&self) -> bool {
-        self.unread.is_empty() && self.damage.is_empty()
+        self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
 }
 
@@ -415,8 +420,15 @@ pub fn replay(
     let ranged = ranged(limits, reader.2)?;
     let unfit = entries.extract_if(.., |entry| !(super::delta::shaped(entry) && ranged(entry)));
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
-    let (entries, levels, mut report) =
-        records(reader, (layout, limits), entries, cut, ancestry, read)?;
+    let (entries, levels, mut report) = records(
+        BlockWrite::Atomic,
+        reader,
+        (layout, limits),
+        entries,
+        cut,
+        ancestry,
+        read,
+    )?;
     report.withheld.splice(0..0, unfit);
     let fate = keys(&entries, &report.excluded);
     let entries = resolve(entries, fate, &levels, &mut report);
@@ -430,14 +442,22 @@ pub fn replay(
 ///
 /// `Limits` when `limits` are invalid.
 pub fn patch(
+    write: BlockWrite,
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch), LoadRefusal> {
-    let (entries, levels, mut report) =
-        records(reader, (layout, limits), Vec::new(), cut, ancestry, read)?;
+    let (entries, levels, mut report) = records(
+        write,
+        reader,
+        (layout, limits),
+        Vec::new(),
+        cut,
+        ancestry,
+        read,
+    )?;
     let fate = keys(&entries, &report.excluded);
     let unexcluded = entries
         .iter()
@@ -492,6 +512,7 @@ pub fn bytes(blocks: u64) -> Option<usize> {
 ///
 /// `Limits` when `limits` are invalid.
 fn records(
+    write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
@@ -514,7 +535,14 @@ fn records(
                 lsn,
             };
             let decoded = if read(lsn, &mut unit) {
-                decode(crc, block, reader, &unit[..], spare)
+                let other = match write {
+                    BlockWrite::Atomic => BlockWrite::Sealed,
+                    BlockWrite::Sealed => BlockWrite::Atomic,
+                };
+                let crossed =
+                    lsn >= suffix.certified && verifies(crc, other, block, reader, &unit[..]);
+                load.other.extend(crossed.then_some(lsn));
+                open(crc, write, block, reader, &mut unit[..], spare)
             } else {
                 Err(BlockHole::Unread)
             };
