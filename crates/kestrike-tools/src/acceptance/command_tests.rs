@@ -10,12 +10,12 @@
 //! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
 //! refusal row, plus the usage and help texts.
 
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::{self, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -305,7 +305,8 @@ fn arguments(row: &Object, at: &str) -> Vec<String> {
 }
 
 /// `listing` holds each entry under `root`, links unfollowed, by its path relative to `root`, its kind
-/// and a link's target or a file's bytes.
+/// and a link's target or a regular file's bytes. It opens regular files alone and holds an entry of
+/// any other kind by that kind's name.
 fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -325,13 +326,44 @@ fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Vec<u8>)> {
             } else if kind.is_dir() {
                 found.push((relative, "dir", Vec::new()));
                 pending.push(path);
-            } else {
+            } else if kind.is_file() {
                 found.push((relative, "file", fs::read(&path).expect("the file reads")));
+            } else {
+                let special = if kind.is_fifo() {
+                    "fifo"
+                } else if kind.is_socket() {
+                    "socket"
+                } else if kind.is_block_device() {
+                    "block device"
+                } else {
+                    "character device"
+                };
+                found.push((relative, special, Vec::new()));
             }
         }
     }
     found.sort();
     found
+}
+
+/// `held` runs the recorded `row` through [`command`] over a fresh layout, whose path stands for each
+/// `{dir}` of the row's arguments and is the call's working directory where `inside` is true. It lists
+/// the layout ahead of the call and behind it, and asserts that the two listings are equal and that the
+/// row's recorded `changed` is false. It returns the run and the layout's path.
+fn held(twin: &Twin, sources: &mut Sources, row: &Object, inside: bool) -> (Ran, String) {
+    let name = word(row.get("name").expect("a row holds its name"));
+    let scratch = laid_out();
+    let at = path_text(&scratch.0).to_owned();
+    let args = arguments(row, &at);
+    let before = listing(&scratch.0);
+    let found = if inside {
+        within(&scratch.0, || ran(twin.root(), &args, sources))
+    } else {
+        ran(twin.root(), &args, sources)
+    };
+    assert_eq!(row.get("changed"), Some(&Value::Bool(false)), "{name}");
+    assert_eq!(listing(&scratch.0), before, "{name}");
+    (found, at)
 }
 
 fn recorded_exit(row: &Object) -> u8 {
@@ -351,20 +383,12 @@ fn each_recorded_row_gives_the_script_s_exit_and_streams() {
         if differs(name) {
             continue;
         }
-        let scratch = laid_out();
-        let at = path_text(&scratch.0);
+        let (found, at) = held(&twin, &mut sources, row, false);
         let placed = |member: &str| {
-            edited_text(word(row.get(member).expect("a row holds its streams"))).replace(TOKEN, at)
+            edited_text(word(row.get(member).expect("a row holds its streams"))).replace(TOKEN, &at)
         };
         let expected = expect(recorded_exit(row), placed("stdout"), placed("stderr"));
-        let before = listing(&scratch.0);
-        assert_eq!(
-            ran(twin.root(), &arguments(row, at), &mut sources),
-            expected,
-            "{name}"
-        );
-        assert_eq!(row.get("changed"), Some(&Value::Bool(false)), "{name}");
-        assert_eq!(listing(&scratch.0), before, "{name}");
+        assert_eq!(found, expected, "{name}");
         compared += 1;
     }
     assert_eq!(compared, items(recorded("rows")).len() - 8);
@@ -385,21 +409,19 @@ fn the_usage_and_help_texts_are_the_recorded_ones_under_the_edit() {
 }
 
 /// The script's parser under Python 3.9 takes an attached `--` as no value, so its rows refuse the read
-/// of an empty list; the entry reads `--` as the path, relative to the working directory.
+/// of an empty list; the entry reads `--` as the path, relative to the working directory, which is each
+/// row's fresh layout.
 #[test]
 fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
     let twin = Twin::new();
     let mut sources = twin.sources(Summary::Unset);
-    let private = Scratch::new("acceptance-dashes");
     for (name, what) in [
         ("an inputs path of two dashes attached", "inputs file"),
         ("a record path of two dashes attached", "acceptance record"),
     ] {
         assert!(differs(name), "{name}");
         let row = row(name);
-        let found = within(&private.0, || {
-            ran(twin.root(), &arguments(row, TOKEN), &mut sources)
-        });
+        let (found, _) = held(&twin, &mut sources, row, true);
         let line =
             format!("acceptance: refused: {what} '--' is unreadable: No such file or directory\n");
         assert_eq!(
@@ -411,7 +433,6 @@ fn an_attached_value_of_two_dashes_is_the_path_of_two_dashes() {
             found.err,
             word(row.get("stderr").expect("a row holds stderr"))
         );
-        assert!(crate::paths::tests::names_in(&private.0).is_empty());
     }
 }
 
@@ -437,8 +458,6 @@ fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
 fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_subject() {
     let twin = Twin::new();
     let mut sources = twin.sources(Summary::Unset);
-    let scratch = laid_out();
-    let at = path_text(&scratch.0).to_owned();
     let parsed = |what: &str| {
         let refusal = hit_gate::parse(b"{", &Text::from(what)).expect_err("`{` is no JSON");
         format!("acceptance: refused: {refusal}\n")
@@ -458,8 +477,9 @@ fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_
         assert!(differs(name), "{name}");
         let row = row(name);
         let line = parsed(what);
+        let (found, _) = held(&twin, &mut sources, row, false);
         assert_eq!(
-            ran(twin.root(), &arguments(row, &at), &mut sources),
+            found,
             expect(recorded_exit(row), "", line.clone()),
             "{name}"
         );
@@ -471,6 +491,8 @@ fn a_record_or_inputs_file_that_is_no_json_gives_the_reader_s_refusal_under_its_
         );
         assert_ne!(line, script, "{name}");
     }
+    let scratch = laid_out();
+    let at = path_text(&scratch.0);
     let control = owned(&[
         "judge",
         "--inputs",
@@ -504,11 +526,8 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
     ] {
         assert!(differs(name), "{name}");
         let row = row(name);
-        let scratch = laid_out();
-        let at = path_text(&scratch.0);
-        let before = listing(&scratch.0);
-        let found = ran(twin.root(), &arguments(row, at), &mut sources);
-        assert_eq!(found, expect(2, "", line.replace(TOKEN, at)), "{name}");
+        let (found, at) = held(&twin, &mut sources, row, false);
+        assert_eq!(found, expect(2, "", line.replace(TOKEN, &at)), "{name}");
         assert_eq!(recorded_exit(row), 2, "{name}");
         let recorded = word(row.get("stderr").expect("a row holds stderr"));
         assert!(
@@ -516,7 +535,6 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
             "{name}: {recorded}"
         );
         assert_ne!(line, recorded, "{name}");
-        assert_eq!(listing(&scratch.0), before, "{name}");
     }
     let scratch = laid_out();
     let at = path_text(&scratch.0);
@@ -527,7 +545,15 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
     assert_ne!(listing(&scratch.0), before);
     let written = listing(&scratch.0);
     fs::write(scratch.0.join("in.json"), b"{}").expect("the inputs file is rewritten");
-    assert_ne!(listing(&scratch.0), written);
+    let rewritten = listing(&scratch.0);
+    assert_ne!(rewritten, written);
+    let pipe = CString::new(scratch.0.join("pipe").into_os_string().into_vec())
+        .expect("a path without NUL");
+    // SAFETY: `pipe` is a NUL-terminated path that outlives the call, which reads it alone.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let piped = listing(&scratch.0);
+    assert_ne!(piped, rewritten);
+    assert!(piped.contains(&(PathBuf::from("pipe"), "fifo", Vec::new())));
 }
 
 #[test]
