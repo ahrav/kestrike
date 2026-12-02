@@ -642,6 +642,15 @@ fn the_stated_differences_give_the_entrys_own_outcome() {
         " is unreadable: ",
         &refused(&format!("manifest '-\u{665}' {UNREADABLE}")),
     );
+    let (_, word) = own(
+        "negative_digits_ahead_of_the_word",
+        2,
+        "",
+        &format!(
+            "{USAGE}\nrecovery-packages: error: the following arguments are required: command\n"
+        ),
+    );
+    assert!(word.err.contains("invalid choice: '-\u{665}'"));
     for (name, what) in [
         ("manifest_dashes", "manifest"),
         ("campaign_dashes", "campaign"),
