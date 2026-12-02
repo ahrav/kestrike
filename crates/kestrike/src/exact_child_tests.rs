@@ -89,7 +89,10 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 /// one, the kill of the running child, so a drop after a failed wait adds
 /// none. The case asserts the release after `finish` has polled the child,
 /// so a release that misses the deadline drops a supervisor that has
-/// already waited for its child.
+/// already attempted to wait for its child. When the `pass` child that
+/// `stalling` starts reports `passing` and ends, `stalling` panics after its
+/// `finish` call fails with `ECHILD`, and the count for that failed setup
+/// reads zero.
 fn signals_behind_a_failed_wait() {
     // SAFETY: `SIG_IGN` selects the kernel's ignore disposition for
     // `SIGCHLD`. It holds for this process, which runs only this case, and
@@ -110,11 +113,16 @@ fn signals_behind_a_failed_wait() {
     };
     let (polled, poll) = attempts(|| child.finish(until));
     assert!(released, "the kernel kept child {pid} past {DEADLINE:?}");
-    let killed = stalling(until);
+    let killed = stalling("stall", until);
     let killed_pid = killed.id();
     let (killed, kill) = attempts(|| killed.kill());
-    let stalled = stalling(until);
+    let stalled = stalling("stall", until);
     let (stalled, deadline) = attempts(|| stalled.finish(Instant::now() + STALL));
+    let (unready, setup) = attempts(|| stalling("pass", until));
+    assert!(
+        ignores_sigchld(),
+        "SIGCHLD stays ignored through the waits of every leg"
+    );
     // SAFETY: the successful first `signal` call returned `previous` as the
     // prior `SIGCHLD` handler or disposition.
     let restored = unsafe { libc::signal(libc::SIGCHLD, previous) };
@@ -124,6 +132,7 @@ fn signals_behind_a_failed_wait() {
     exact_child::report(&format!(
         "signals behind a failed wait at the deadline {deadline}"
     ));
+    exact_child::report(&format!("signals behind a failed setup {setup}"));
     let echild = std::io::Error::from_raw_os_error(libc::ECHILD);
     let polled = polled.expect_err("the poll of a released child fails");
     assert_eq!(
@@ -137,9 +146,17 @@ fn signals_behind_a_failed_wait() {
     );
     let stalled = stalled.expect("a failed wait at the deadline returns");
     assert!(matches!(stalled, Outcome::Stalled { .. }), "{stalled:?}");
+    let Err(unready) = unready else {
+        panic!("a child that reports `passing` reads as stalling");
+    };
+    let unready = panic_text(&*unready);
+    assert!(
+        unready.contains("Some(\"passing\")") && unready.contains(&echild.to_string()),
+        "{unready}"
+    );
     assert_eq!(
-        (poll, kill, deadline),
-        (0, 1, 1),
+        (poll, kill, deadline, setup),
+        (0, 1, 1, 0),
         "the supervisor signalled a child behind a failed wait"
     );
 }
@@ -151,17 +168,64 @@ fn attempts<T>(run: impl FnOnce() -> T) -> (std::thread::Result<T>, u64) {
     (result, exact_child::signals_sent().saturating_sub(before))
 }
 
+/// Bit `n - 1` of the `SigIgn` mask in a process's `/proc` status is set
+/// while the process ignores signal `n`.
+fn ignores_sigchld() -> bool {
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .unwrap();
+    let mask = u64::from_str_radix(mask.trim(), 16).unwrap();
+    mask & (1 << (libc::SIGCHLD - 1)) != 0
+}
+
 /// On a report mismatch, `stalling` calls `finish` before panicking so
 /// `Drop` runs after the wait attempt.
-fn stalling(until: Instant) -> ExactChild {
-    let mut child = control("stall");
+fn stalling(scenario: &str, until: Instant) -> ExactChild {
+    let mut child = control(scenario);
     let reports = [child.next_report(until), child.next_report(until)];
     if reports != [Some(entered(CONTROL)), Some("stalling".into())] {
-        let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(Instant::now() + STALL)))
+        let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)))
             .map_err(|payload| panic_text(&*payload).to_owned());
         panic!("a stall child reported {reports:?} and ended {end:?}");
     }
     child
+}
+
+/// With the default `SIGCHLD` disposition each wait returns the child's
+/// status. A child that ends by itself draws no signal. `kill`, the
+/// deadline's reap and the drop of a running child each count one signal,
+/// sent before the wait, so a count of one after a failed wait of `kill` is
+/// that same signal.
+#[test]
+fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
+    let until = Instant::now() + DEADLINE;
+    let (ended, own_end) = attempts(|| control("pass").finish(until));
+    let (killed, kill) = attempts(|| stalling("stall", until).kill());
+    let (stalled, deadline) = attempts(|| stalling("stall", until).finish(Instant::now() + STALL));
+    let (started, dropped) = attempts(|| drop(stalling("stall", until)));
+    started.expect("a stall child starts and is dropped");
+    assert!(matches!(ended, Ok(Outcome::Completed { .. })), "{ended:?}");
+    assert!(
+        matches!(
+            killed,
+            Ok(Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            })
+        ),
+        "{killed:?}"
+    );
+    assert!(
+        matches!(stalled, Ok(Outcome::Stalled { .. })),
+        "{stalled:?}"
+    );
+    assert_eq!(
+        (own_end, kill, deadline, dropped),
+        (0, 1, 1, 1),
+        "the supervisor's signals to a child whose waits return its status"
+    );
 }
 
 #[test]
@@ -359,6 +423,7 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
             "signals behind a failed poll 0".into(),
             "signals behind a failed wait of kill 1".into(),
             "signals behind a failed wait at the deadline 1".into(),
+            "signals behind a failed setup 0".into(),
         ],
         "{outcome:?}"
     );
