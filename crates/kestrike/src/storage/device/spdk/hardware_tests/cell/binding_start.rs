@@ -329,6 +329,93 @@ pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
     bind::prepare_state_dir(state, owner)
 }
 
+/// `format_3_serial` requires the seven volume keys, `FORMAT_3_KEYS[7..14]`, together.
+const FORMAT_3_KEYS: [&str; 30] = [
+    "format",
+    "instance",
+    "boot",
+    "wc.kernel",
+    "wc.config_sha256",
+    "wc.patch",
+    "wc.modules",
+    "nvme.volume",
+    "nvme.bdf",
+    "nvme.nsid",
+    "nvme.sector_size",
+    "nvme.capacity",
+    "nvme.original_driver",
+    "nvme.original_override",
+    "eni.id",
+    "eni.mac",
+    "eni.ipv4",
+    "eni.subnet",
+    "eni.cidr",
+    "eni.device_number",
+    "eni.network_card",
+    "eni.netdev",
+    "eni.bdf",
+    "eni.original_driver",
+    "eni.original_override",
+    "eni.mtu",
+    "eni.up",
+    "eni.addresses",
+    "eni.routes",
+    "eni.next_hops",
+];
+
+/// The byte bound of a mappings record of format 3: 34 bytes per peer's next hop and 1 MiB for the other lines.
+const FORMAT_3_BYTES: u64 = crate::net::MAX_PEERS as u64 * 34 + (1 << 20);
+
+/// Each format 3 line contains `=` and uses a unique key from `FORMAT_3_KEYS`; the `format` line reads 3 and every
+/// volume key must appear. `format_3_serial` returns the serial of `nvme.volume`.
+fn format_3_serial(text: &str) -> Result<String, String> {
+    let refused = |why: String| format!("the mappings record of format 3: {why}");
+    let mut seen: Vec<&str> = Vec::with_capacity(FORMAT_3_KEYS.len());
+    let mut volume = None;
+    for line in text.lines() {
+        let (key, value) =
+            (line.split_once('=')).ok_or_else(|| refused("a line with no key".to_owned()))?;
+        if !FORMAT_3_KEYS.contains(&key) {
+            return Err(refused(format!("the key {key}")));
+        }
+        if seen.contains(&key) {
+            return Err(refused(format!("a second {key}")));
+        }
+        seen.push(key);
+        match key {
+            "format" if value != "3" => return Err(refused(format!("format={value}"))),
+            "nvme.volume" => volume = Some(value),
+            _ => {}
+        }
+    }
+    if !seen.contains(&"format") {
+        return Err(refused("no format line".to_owned()));
+    }
+    if let Some(missing) = FORMAT_3_KEYS[7..14].iter().find(|key| !seen.contains(key)) {
+        return Err(refused(format!("no {missing}")));
+    }
+    (volume.and_then(serial_of)).ok_or_else(|| refused("the volume ID".to_owned()))
+}
+
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// valid format 3 record with a volume serial. `recorded_serial` returns `Err` for all other records.
+pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+    let path = bind::mappings_path(state);
+    match Mappings::read_regular(&path) {
+        Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(MappingsError::Version) => {
+            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+                .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
+            let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
+            format_3_serial(&text).map(Some)
+        }
+        Err(error) => Err(format!("the mappings record: {error:?}")),
+        Ok(mappings) => (mappings.nvme.and_then(|nvme| serial_of(&nvme.volume)))
+            .map(Some)
+            .ok_or_else(|| "the mappings record records no volume".to_owned()),
+    }
+}
+
 pub(crate) fn read_bytes(
     path: &Path,
     bound: u64,

@@ -952,7 +952,7 @@ fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_thr
 
 #[test]
 fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row() {
-    let _live = crate::bind::fixture::Live::enter();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let foreign = format!("{}\n", told(0, 9, "foreign")).into_bytes();
     let peer = peer(scratch.path(), vec![foreign]);

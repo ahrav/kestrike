@@ -21,7 +21,6 @@ use super::rules::{Event, Opening, filled, superseded, unjudged};
 use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
-use crate::bind::fixture::Live;
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -94,11 +93,18 @@ struct Cycle {
     base: Base,
     clock: Rc<Cell<u64>>,
     pattern: super::pattern::Pattern,
-    _live: Live,
+    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
 
 impl Cycle {
     fn new() -> Self {
+        Self {
+            _quiet: Some(super::binding::spawn_quiet()),
+            ..Self::beside()
+        }
+    }
+
+    fn beside() -> Self {
         let scratch = Scratch::new();
         let base = base(scratch.path());
         let line = super::record::identity(&base, super::sim::SERIAL, "nvme1n1");
@@ -108,14 +114,14 @@ impl Cycle {
             base,
             clock: Rc::new(Cell::new(1_000_000)),
             pattern: pattern(),
-            _live: Live::enter(),
+            _quiet: None,
         }
     }
 
     fn based(base: u64) -> Self {
         Self {
             pattern: pattern().starting_at(base).unwrap(),
-            ..Self::new()
+            ..Self::beside()
         }
     }
 
@@ -707,7 +713,7 @@ fn a_successor_reads_check_6_while_check_passes_no_takeover_boundary() {
         (false, "check:6".to_owned()),
         "rule 6 fails without the takeover boundary"
     );
-    let repeated = Cycle::new();
+    let repeated = Cycle::beside();
     let mut again = rig(&second);
     again.attempts = 80;
     repeated.filled(&mut again, End::Clean);
@@ -722,7 +728,7 @@ fn a_successor_reads_check_6_while_check_passes_no_takeover_boundary() {
     assert_eq!(verdict(&result), (false, "check:6".to_owned()));
     let (_, result) = former.checked(&mut old, Event::Successor, None, plain);
     assert_eq!(verdict(&result), (false, "check:6".to_owned()));
-    let twin = Cycle::new();
+    let twin = Cycle::beside();
     let third = arena();
     let mut same = rig(&third);
     same.attempts = 40;
@@ -857,17 +863,18 @@ fn the_host_time_namespace_is_known_by_its_fixed_inode() {
 fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
-    let mappings = crate::bind::mappings_tests::sample(None);
-    let path = crate::bind::mappings_path(dir);
-    mappings.write(&path).unwrap();
+    let mappings = super::binding::Record::sample();
+    let path = super::binding::mappings_path(dir);
+    mappings.write(dir);
     assert!(
         serial_held(dir, base).unwrap_err().contains("mappings"),
         "the identity record's serial is another device's"
     );
-    let serial = &mappings.nvme.as_ref().unwrap().serial;
+    let (recorded, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    let serial = recorded.serial();
     let line = super::record::identity(base, serial, "nvme1n1");
     state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
-    assert_eq!(serial_held(dir, base).as_deref(), Ok(serial.as_str()));
+    assert_eq!(serial_held(dir, base).as_deref(), Ok(serial));
     std::fs::write(&path, "format=4\n").unwrap();
     assert!(serial_held(dir, base).is_err(), "an unreadable record");
 }
@@ -2151,7 +2158,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
     new.attempts = 40;
     let before = former.filled(&mut old, End::Clean);
     let (theirs, _) = former.ledger();
-    let successor = Cycle::new();
+    let successor = Cycle::beside();
     let (after, based) = successor.tenure(&mut new, End::Clean, |call| {
         let dir = successor.dir();
         let last = last_start(dir).unwrap();

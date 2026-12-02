@@ -280,7 +280,7 @@ const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
 
 /// The replacements that turn `binding.rs` into `binding_start.rs`, in the files' order: the word of the difference, the head form's text and the start form's. `adapter` is the start commit's `bind` module seen through the file, `attach` the driver's attach, and `forward` the capped driver's single-reach forward with its case. Each head text holds whole lines and at least one.
-const REPLACEMENTS: [(&str, &str, &str); 25] = [
+const REPLACEMENTS: [(&str, &str, &str); 27] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -290,7 +290,7 @@ const REPLACEMENTS: [(&str, &str, &str); 25] = [
         ADAPTER,
         concat!(
             "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Mappings, MappingsError,\n",
-            "    NvmeBinding, SysfsKernel, VfioPosture, WcManifest,\n",
+            "    NvmeBinding, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
         concat!(
             "    self, BindError, BindRequest, Controller, Mappings, MappingsError, NvmeBinding, SysfsKernel,\n",
@@ -381,6 +381,16 @@ const REPLACEMENTS: [(&str, &str, &str); 25] = [
             "        Ok(()) => Ok((recorded, true)),\n",
             "        Err(MappingsError::Boot) => Ok((recorded, false)),\n",
         ),
+    ),
+    (
+        ADAPTER,
+        "/// valid format 4 or format 3 record with a volume serial. `recorded_serial` returns `Err` for all other records.\n",
+        "/// valid format 3 record with a volume serial. `recorded_serial` returns `Err` for all other records.\n",
+    ),
+    (
+        ADAPTER,
+        "        Ok(mappings) => (mappings.nvme.map(|nvme| nvme.serial))\n",
+        "        Ok(mappings) => (mappings.nvme.and_then(|nvme| serial_of(&nvme.volume)))\n",
     ),
     (
         ADAPTER,
@@ -1524,6 +1534,55 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     );
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     drop(locked(&bound.state));
+}
+
+#[test]
+fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refuses_a_broken_one() {
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let read = || super::binding::recorded_serial(state);
+    assert_eq!(read(), Ok(None));
+    Record::sample().write(state);
+    assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
+    let format_3 = [
+        "format=3",
+        "instance=i-0123456789abcdef0",
+        "boot=6f2a9a1c-0000-4000-8000-000000000001",
+        "wc.kernel=6.1.0-wc",
+        &format!("wc.config_sha256={}", "aa".repeat(32)),
+        "wc.patch=wc-1",
+        &format!(
+            "wc.modules=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1",
+            "bb".repeat(32)
+        ),
+        "nvme.volume=vol-0123456789abcdef0",
+        "nvme.bdf=0000:00:1f.0",
+        "nvme.nsid=1",
+        "nvme.sector_size=512",
+        "nvme.capacity=68719476736",
+        "nvme.original_driver=nvme",
+        "nvme.original_override=",
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let path = mappings_path(state);
+    std::fs::write(&path, &format_3).unwrap();
+    assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
+    let broken = [
+        format!("{format_3}nvme.bdf=0000:00:1e.0\n"),
+        format!("{format_3}nvme.serial={SERIAL}\n"),
+        format_3.replace("nvme.capacity=68719476736\n", ""),
+        format_3.replace("vol-0123456789abcdef0", "vol-x"),
+    ];
+    for text in broken {
+        std::fs::write(&path, &text).unwrap();
+        assert!(read().is_err(), "{text}");
+    }
+    Record::sample().with_eni().without_volume().write(state);
+    assert!(read().is_err(), "a record with no volume");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(read().is_err(), "a directory at the record's path");
 }
 
 #[test]
