@@ -58,6 +58,9 @@
 - **Timeout:** none.
 - **Deviation:** no standby, or the target's entry reads ended or unenrolled: the owner would resume `standby`;
   wait for enrollment and stop.
+  A shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach this read did
+  not show: stop here, before any later step of this guide, and escalate to `{escalation_owner}` with the shard
+  row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -279,6 +282,9 @@
      for that handoff's release and start again at check 2.
   5. Under the lock, read the zone's shard records ([reading a store record](README.md#reading-a-store-record)) and
      record which name the host owner and which name it standby.
+     Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its reach is
+     unread, make no edit: release `{directory_lock}`, keep the records as evidence and escalate to
+     `{escalation_owner}`; such a shard has no standby to take its tenure.
 
   The order is part of the proof. A handoff by steps 1 and 2 holds `{directory_lock}` from step 1's read of
   `{directory_file}` until step 2's decision is recorded, so the reads under the lock see every handoff admitted on
