@@ -15,7 +15,7 @@ mod arithmetic;
 mod claim_fuzz_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_session_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod context_crc_cover_tests;
 mod crc32c;
 #[cfg(test)]
@@ -33,7 +33,7 @@ mod geometry_fuzz_tests;
 mod header;
 #[cfg(test)]
 mod header_check_order_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod header_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod inspect;
