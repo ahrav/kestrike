@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -1000,13 +1000,18 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   the fresh acquisition's admission refused the SPDK configuration before its bump (`SpdkAttachError::Config`),
   and a coverage refusal of the classes that [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No
   retirement request stands behind a park: escalate to `{escalation_owner}` with the entry, the shard record and
-  the volume record's layout, which bounds a named checkpoint's slot and unit count. A parked `confirm` reads one of two store classes.
+  the volume record's layout, which bounds a named checkpoint's slot and unit count. A `named` park behind a
+  bump is decided before the record's other fields are compared with the acquisition's bump, so the record may
+  also differ from that bump in its page count, page cap, namespace, binding, label, standby or reach: name
+  each such field in the escalation, since the restart that follows reads the record as it stands. A parked `confirm` reads one of two store classes.
   With a read failure (`unavailable`, for example) the record is unread. With `successor` the read succeeded and
   found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
   Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
   it names a checkpoint or journal ancestry. The same-host restart loads a checkpoint the record names only
   where its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
-  above zero, and a slot and a unit count inside the volume record's layout. The fresh acquisition reads the
+  above zero, a slot and a unit count inside the volume record's layout, and a byte range that fits: the layout
+  passes its floor, and the end of the named units and the layout's end each leave one read window inside
+  64 bits. The fresh acquisition reads the
   record once with no retry, so one failed read (`unavailable`) on an otherwise healthy store parks the first
   acquisition, and that class leaves the store client usable: the park then holds until a stop or a changed
   role. To end it, read the shard record, and where it is as the acquisition's bump left it, stop the owner

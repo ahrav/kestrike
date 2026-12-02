@@ -1681,7 +1681,9 @@ enum Raced {
     Tenure,
     Binding,
     BindingAndCheckpoint,
+    BindingAndSuffix,
     Pages,
+    PagesAndCheckpoint,
     PageCap,
     LaterAttemptAndPages,
 }
@@ -1749,8 +1751,30 @@ fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
                 cut: 5,
                 ..held
             },
+            Raced::BindingAndSuffix => ShardRecord {
+                binding: Some(TenureBinding {
+                    instance: fresh_fixture::holder().instance,
+                    execution: Execution::new(*b"another!"),
+                }),
+                ancestry: crate::failover::records::Ancestry::new(&[
+                    crate::failover::records::Suffix {
+                        session: crate::net::ownership::session_of(held.generation.get() as u32, 2),
+                        start: 0,
+                        certified: 3,
+                        end: 3,
+                    },
+                ])
+                .unwrap(),
+                ..held
+            },
             Raced::Pages => ShardRecord {
                 pages: held.pages.checked_add(1).unwrap(),
+                ..held
+            },
+            Raced::PagesAndCheckpoint => ShardRecord {
+                pages: held.pages.checked_add(1).unwrap(),
+                checkpoint: Some(named_checkpoint()),
+                cut: 5,
                 ..held
             },
             Raced::PageCap => ShardRecord {
@@ -1867,6 +1891,16 @@ fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_ten
         ),
         (
             Raced::BindingAndCheckpoint,
+            Some(SingleReachCheck::Named),
+            Some(SingleReachCheck::Named),
+        ),
+        (
+            Raced::BindingAndSuffix,
+            Some(SingleReachCheck::Superseded),
+            Some(SingleReachCheck::Superseded),
+        ),
+        (
+            Raced::PagesAndCheckpoint,
             Some(SingleReachCheck::Named),
             Some(SingleReachCheck::Named),
         ),
