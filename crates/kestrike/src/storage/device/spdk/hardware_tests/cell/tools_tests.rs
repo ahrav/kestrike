@@ -255,19 +255,17 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
     assert_eq!(turn(named, Ok(Output::Quiet), exited(), true), Ok(None));
     assert_eq!(turn(named, Ok(Output::Ended), Ok(None), true), Ok(None));
 
-    let scripted = |outputs: &[Output]| {
-        let mut outputs = outputs.to_vec().into_iter();
-        move || Ok(outputs.next().expect("an output for each turn"))
-    };
     let mut child = Scripted::new([Ok(None), exited(), exited(), exited(), exited()]);
-    let turns = [
+    let mut turns = [
         Output::Quiet,
         Output::Quiet,
         Output::Staged,
         Output::Quiet,
         Output::Ended,
-    ];
-    let ended = watched(named, &mut child, scripted(&turns), || true);
+    ]
+    .into_iter();
+    let output = || Ok(turns.next().expect("an output for each turn"));
+    let ended = watched(named, &mut child, output, || true);
     assert_eq!(ended, Ok(3));
     assert_eq!(child.calls, ["try_wait"; 5]);
     let mut child = Scripted::new([exited(), exited(), exited()]);
