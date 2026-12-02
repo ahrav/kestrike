@@ -517,7 +517,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let (nvme, reach, opened) = store_opened(&Host::system(), &mut lock, reservations.is_some())?;
+    let (nvme, reach, opened) = store_opened(&Host::system(), &mut lock, reservations)?;
     let Opened {
         session,
         mut client,
@@ -594,11 +594,12 @@ pub fn soak_bound<W: Write>(
 pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
-    reserving: bool,
+    reservations: Option<ReservationLimits>,
 ) -> Result<(NvmeBinding, Reach, Opened), String> {
     let Recorded { nvme, .. } = recorded(host, lock)?;
     let reach = super::store::reach(&nvme);
-    if !reserving && reach == Reach::Shared {
+    let reserves = exclusion(nvme.kind.name(), nvme.pci) == Some(Exclusion::Reservations);
+    if reservations.is_none() && reserves {
         let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
         return Err(format!(
             "the mappings record kind {} of {reach:?} reach, read as single reach outside the owner lock: {code}",

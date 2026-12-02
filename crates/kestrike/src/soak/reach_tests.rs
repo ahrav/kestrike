@@ -617,7 +617,7 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
         "the first read names a single-reach kind"
     );
     shared.write(&path).unwrap();
-    let refused = store_opened(&host, &mut setup.lock, false)
+    let refused = store_opened(&host, &mut setup.lock, None)
         .map(drop)
         .unwrap_err();
     assert!(
@@ -631,9 +631,21 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
         "the same inputs over the ebs file end with the baseline's refusal"
     );
     single.write(&path).unwrap();
-    let (nvme, reach, opened) = store_opened(&host, &mut setup.lock, false).unwrap();
+    let (nvme, reach, opened) = store_opened(&host, &mut setup.lock, None).unwrap();
     assert_eq!((nvme.kind, reach), (DeviceKind::Nvme, Reach::Instance));
     assert_eq!(opened.read.value().reach, Reach::Instance);
+    let mut unowned = single.clone();
+    unowned.nvme = single.nvme.clone().map(|nvme| NvmeBinding {
+        kind: DeviceKind::Hdd,
+        pci: (0x1d0f, 0x8061),
+        ..nvme
+    });
+    unowned.write(&path).unwrap();
+    let refused = store_opened(&host, &mut setup.lock, None)
+        .map(drop)
+        .unwrap_err();
+    assert!(refused.contains("does not attach"), "{refused}");
+    assert!(!refused.contains("Shared"), "{refused}");
     std::fs::write(&path, b"no mappings file").unwrap();
     assert_eq!(
         operator_inputs(given, || recorded_exclusion(&path)),
