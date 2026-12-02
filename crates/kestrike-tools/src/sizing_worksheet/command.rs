@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
-use crate::json::{self, Object, Value};
+use crate::json::{Object, Value};
 use crate::judges;
 use crate::measurement_frame::{self, RECORDS_PATH, Sources, checkout_sources};
 use crate::python::hexdigest;
@@ -98,7 +98,10 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// `run` builds the `Sources` of the checkout at `top` from the process's environment and runs
 /// [`command`] for `args`, the arguments behind the program's name, on the resolved top, with the
 /// process's standard output and standard error. Where `top` does not resolve, `run` writes the refusal
-/// line to standard error and returns 2. `run` returns 120 for any failed write.
+/// line to standard error and returns 2 where that write succeeds. `run` returns 120 when a write to
+/// a standard stream returns an error. A write past the soft file size limit returns `EFBIG` where the
+/// process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under
+/// SIGXFSZ's default action that write ends the process.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Standard(stdout.as_fd()), Standard(stderr.as_fd()));
@@ -179,13 +182,11 @@ fn command(
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
         Parsed::Run((word, values)) => match commanded(top, words[word].word, &values, sources) {
-            Ok(printed) => printed,
+            Ok(Some(printed)) => printed,
+            Ok(None) => return 0,
             Err(refusal) => return refused(err, &refusal),
         },
     };
-    if printed.is_empty() {
-        return 0;
-    }
     match written(out, &printed) {
         Ok(()) => 0,
         Err(error) => {
@@ -199,13 +200,13 @@ fn command(
 /// `commanded` reads the inputs file for `evaluate`, the worksheet, the records and the manifest, and
 /// discards the open items of `measurement_frame::check`. For `check` it returns the worksheet's open
 /// items under `open` as JSON with a line feed. For `evaluate` it returns the rendered output, or writes
-/// it to a non-empty `--output` and returns an empty text. The worksheet's rules share one `Constants`.
+/// it to a non-empty `--output` and returns `None`. The worksheet's rules share one `Constants`.
 fn commanded(
     top: &Path,
     word: &str,
     values: &Values,
     sources: &mut Sources,
-) -> Result<String, Refusal> {
+) -> Result<Option<String>, Refusal> {
     let path = |name: &str, default: &str| {
         values
             .get(name)
@@ -214,11 +215,16 @@ fn commanded(
     let inputs = match word {
         "evaluate" => {
             let what = Text::from("inputs file");
-            let raw = hit_gate::read_file(&path("--inputs", ""), Form::Text, &what, None)?;
+            let given = values
+                .get("--inputs")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let raw = hit_gate::read_file(&given, Form::Text, &what, None)?;
             let document = hit_gate::parse(&raw, &what)?;
             Some((raw, document))
         }
-        _ => None,
+        "check" => None,
+        other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     };
     let what = Text::from("sizing worksheet");
     let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
@@ -240,10 +246,7 @@ fn commanded(
             "open",
             Value::Array(open.into_iter().map(Value::String).collect()),
         );
-        return Ok(format!(
-            "{}\n",
-            json::indented_by_nonfinite(&Value::Object(printed), 1)
-        ));
+        return Ok(Some(hit_gate::render(&Value::Object(printed))));
     };
     let (frame, judge) = (digest("measurement_frame")?, digest("sizing_worksheet")?);
     let out = evaluate(
@@ -265,9 +268,9 @@ fn commanded(
     match values.get("--output") {
         Some(output) if !output.is_empty() => {
             hit_gate::write_receipt(Path::new(output), &text)?;
-            Ok(String::new())
+            Ok(None)
         }
-        _ => Ok(text),
+        _ => Ok(Some(text)),
     }
 }
 

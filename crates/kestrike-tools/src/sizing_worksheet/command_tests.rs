@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use super::{CHECK_HELP, CHECK_USAGE, EVALUATE_HELP, EVALUATE_USAGE, HELP, USAGE, command};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
+use crate::hit_gate::run_support::IDS;
 use crate::hit_gate::{Form, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -176,6 +177,7 @@ struct OneTree {
     root: PathBuf,
     stand_ins: Replayed,
     replied: Vec<String>,
+    framed: Vec<String>,
 }
 
 fn one_tree() -> OneTree {
@@ -192,6 +194,7 @@ fn one_tree() -> OneTree {
         .map(|(digest, reply)| (digest.to_string(), word(reply).to_owned()))
         .collect();
     let mut python = BTreeMap::new();
+    let mut framed = Vec::new();
     let held = |files: &[(String, String)], path: &Path| {
         files.iter().any(|(known, _)| Path::new(known) == path)
     };
@@ -217,6 +220,7 @@ fn one_tree() -> OneTree {
             .remove(&hexdigest(before.as_bytes()))
             .expect("the parent module has its recorded reply");
         let after = format!("{before}{line};\n");
+        framed.push(hexdigest(after.as_bytes()));
         rust.insert(
             hexdigest(after.as_bytes()),
             format!("{rows}production\tmodule\t{line}\n"),
@@ -226,6 +230,7 @@ fn one_tree() -> OneTree {
     let mut manifests = Vec::new();
     for (path, symbols) in anchors(&frame) {
         if let Some((_, text)) = files.iter().find(|(known, _)| *known == path) {
+            framed.push(hexdigest(text.as_bytes()));
             let rows = rust
                 .get_mut(&hexdigest(text.as_bytes()))
                 .expect("the recorded tree's file has its reply");
@@ -245,6 +250,7 @@ fn one_tree() -> OneTree {
             content.push('\n');
         }
         let digest = hexdigest(content.as_bytes());
+        framed.push(digest.clone());
         if path.ends_with(".py") {
             let mut rows = String::from("declared\n");
             for symbol in &symbols {
@@ -311,6 +317,7 @@ fn one_tree() -> OneTree {
         root,
         stand_ins,
         replied,
+        framed,
     }
 }
 
@@ -467,11 +474,21 @@ struct Ran {
     written: Option<String>,
 }
 
-fn ran(args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
+fn invoked(
+    top: &Path,
+    args: &[String],
+    sources: &mut Sources,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    command(top, &args, sources, out, err)
+}
+
+fn ran(args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let top = sources.root().to_path_buf();
-    let exit = command(&top, &args, sources, &mut out, &mut err);
+    let exit = invoked(&top, args, sources, &mut out, &mut err);
     let written = match std::fs::read_to_string(inputs.scratch.0.join("out.json")) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -536,8 +553,18 @@ fn the_frame_s_check_passes_over_the_one_tree() {
     let tree = one_tree();
     let inputs = Inputs::of(row("check"), Receipt::Admitted);
     let (records, log, qualification) = loaded(&inputs);
+    let unread = tree.unread();
+    assert!(tree.framed.iter().all(|digest| unread.contains(digest)));
     crate::measurement_frame::check(&mut tree.sources(), &records, &log, &qualification, None)
         .unwrap_or_else(|refusal| panic!("the frame's check passes over the one tree: {refusal}"));
+    let unread = tree.unread();
+    assert_eq!(
+        tree.framed
+            .iter()
+            .filter(|digest| unread.contains(digest))
+            .collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
 }
 
 #[test]
@@ -646,7 +673,13 @@ fn idle(rows: &[&str], control: &str) {
     }
     replayed_row(control, &mut sources);
     assert_eq!(tree.unread(), Vec::<String>::new(), "{control}");
-    assert!(!starts.lines().is_empty(), "{control}");
+    let lines = starts.lines();
+    assert!(!lines.is_empty(), "{control}");
+    assert_eq!(
+        lines.iter().filter(|line| *line == "git").count(),
+        1,
+        "{control}: {lines:?}"
+    );
 }
 
 #[test]
@@ -837,6 +870,12 @@ fn a_refused_inputs_file_comes_ahead_of_a_refused_worksheet() {
         "sizing-worksheet: refused: inputs file is not JSON: expected a key at byte 1\n",
     );
     own(
+        "inputs that are no JSON ahead of an unreadable worksheet",
+        &mut sources,
+        "is not JSON: ",
+        "sizing-worksheet: refused: inputs file is not JSON: expected a value at byte 0\n",
+    );
+    own(
         "a worksheet that is no JSON",
         &mut sources,
         "is not JSON: ",
@@ -861,20 +900,44 @@ fn a_refused_worksheet_record_and_manifest_each_come_through_as_the_first_refusa
         "is not JSON: ",
         "sizing-worksheet: refused: manifest {dir}/manifest.json is not JSON: expected a value at byte 1\n",
     );
+    own(
+        "a manifest with no qualification",
+        &mut sources,
+        "refused: ",
+        "sizing-worksheet: refused: the manifest holds no qualification\n",
+    );
+    assert_eq!(replayed_row("check", &mut sources).exit, 0);
 }
 
 #[test]
 fn a_manifest_the_hit_gate_refuses_is_refused_by_the_frame_s_check() {
     let tree = one_tree();
     let mut sources = tree.sources();
+    let edited = Inputs::of(
+        row("a manifest the hit gate refuses under check"),
+        Receipt::Admitted,
+    );
+    let (manifest, _) = read_document(&edited.scratch.0.join("manifest.json"), Form::Text)
+        .expect("the edited manifest reads");
+    assert!(crate::hit_gate::check(&manifest, &IDS).is_err());
     for name in [
         "a manifest the hit gate refuses under check",
         "a manifest the hit gate refuses under evaluate",
+        "a manifest the hit gate refuses over a value off its kind",
     ] {
         let found = replayed_row(name, &mut sources);
         assert_eq!(found.exit, 2, "{name}");
+        assert!(
+            found.err.contains("the frame pins another hit gate"),
+            "{name}"
+        );
     }
-    replayed_row("check", &mut sources);
+    assert_eq!(replayed_row("check", &mut sources).exit, 0);
+    assert!(
+        replayed_row("a value off its kind", &mut sources)
+            .err
+            .contains("volume_bandwidth, which is no measured input")
+    );
 }
 
 #[test]
@@ -885,9 +948,23 @@ fn the_write_s_refusals_and_faults_come_through_the_refusal_line_and_leave_no_fi
         "an output with a parent step",
         "an output that names a directory",
         "an output in a linked directory",
+        "evaluate to a file",
     ] {
-        let found = replayed_row(name, &mut sources);
-        assert_eq!((found.exit, found.written), (2, None), "{name}");
+        let row = row(name);
+        let inputs = Inputs::of(row, Receipt::Admitted);
+        let before = listing(&inputs);
+        let found = ran(&recorded_args(row, &inputs), &mut sources, &inputs);
+        assert_eq!(found, expected(row, &inputs), "{name}");
+        let after = listing(&inputs);
+        if name == "evaluate to a file" {
+            let added: Vec<&String> = after
+                .iter()
+                .filter(|entry| !before.contains(entry))
+                .collect();
+            assert_eq!(added, ["out.json"], "{name}");
+        } else {
+            assert_eq!((found.exit, &after), (2, &before), "{name}");
+        }
     }
     let row = row("an output under an absent directory");
     let fault = members(row.get("fault").expect("the row records its fault"));
@@ -912,9 +989,21 @@ fn the_write_s_refusals_and_faults_come_through_the_refusal_line_and_leave_no_fi
         }
     );
     assert!(!inputs.scratch.0.join("absent").exists());
-    let written = replayed_row("evaluate to a file", &mut sources);
-    assert_eq!(written.exit, 0);
-    assert!(written.written.is_some());
+}
+
+fn listing(inputs: &Inputs) -> Vec<String> {
+    let mut entries = Vec::new();
+    for (prefix, directory) in [
+        ("", inputs.scratch.0.clone()),
+        ("records/", inputs.scratch.0.join("records")),
+    ] {
+        for entry in std::fs::read_dir(&directory).expect("the directory lists") {
+            let name = entry.expect("an entry reads").file_name();
+            entries.push(format!("{prefix}{}", name.to_string_lossy()));
+        }
+    }
+    entries.sort();
+    entries
 }
 
 #[test]
@@ -923,9 +1012,9 @@ fn the_default_paths_stand_under_the_top() {
     let mut sources = tree.sources();
     let top = Scratch::new("sizing-command-top");
     let run = |sources: &mut Sources, args: &[&str]| {
-        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let exit = command(&top.0, &args, sources, &mut out, &mut err);
+        let exit = invoked(&top.0, &args, sources, &mut out, &mut err);
         (
             exit,
             String::from_utf8(out).expect("the output is UTF-8"),
@@ -989,12 +1078,8 @@ impl Write for Unflushed {
 fn through(name: &str, sources: &mut Sources, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let row = row(name);
     let inputs = Inputs::of(row, Receipt::Admitted);
-    let args: Vec<OsString> = recorded_args(row, &inputs)
-        .into_iter()
-        .map(OsString::from)
-        .collect();
     let top = sources.root().to_path_buf();
-    command(&top, &args, sources, out, err)
+    invoked(&top, &recorded_args(row, &inputs), sources, out, err)
 }
 
 #[test]
@@ -1077,6 +1162,42 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
                 exit: 2,
                 out: String::new(),
                 err: line,
+                written: None,
+            },
+            "{name}"
+        );
+    }
+    for (name, usage, prefix) in [
+        (
+            "an empty attachment to the short help",
+            USAGE,
+            "sizing-worksheet",
+        ),
+        (
+            "an empty attachment to the short help of check",
+            CHECK_USAGE,
+            "sizing-worksheet check",
+        ),
+    ] {
+        let row = row(name);
+        assert_eq!(
+            (
+                row.get("raised").map(word),
+                expected(row, &Inputs::of(row, Receipt::Admitted)).exit
+            ),
+            (Some("IndexError"), 1),
+            "{name}"
+        );
+        let inputs = Inputs::of(row, Receipt::Admitted);
+        let found = ran(&recorded_args(row, &inputs), &mut sources, &inputs);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!(
+                    "{usage}\n{prefix}: error: argument -h/--help: ignored explicit argument ''\n"
+                ),
                 written: None,
             },
             "{name}"
