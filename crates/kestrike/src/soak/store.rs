@@ -372,7 +372,7 @@ fn open_in(dir: PathBuf, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
             .create_shard(ShardRecord {
                 shard,
                 generation: ShardGeneration::new(1).expect("generation 1"),
-                active: volume.clone(),
+                active: *volume,
                 owner: host,
                 attempts: 0,
                 spare: None,
