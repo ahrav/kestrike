@@ -131,7 +131,7 @@ judged() {
   local -n lines=$1
   local reason
   shift
-  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "${*:2:3} refused: $reason"
+  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
   mapfile -t lines < "$EVIDENCE/judged.txt"
   rm -f "$EVIDENCE/judged.txt"
@@ -1111,6 +1111,10 @@ kani() {
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
     judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    # The judge prints the whole seconds the total leaves and the seconds since `begin`, with three decimals. The
+    # first is the batch's limit and the second its recorded start, so any other answer fails the lane here,
+    # before a batch's argv is written.
+    [[ "${left[0]:-}" =~ ^[0-9]+\ [0-9]+\.[0-9]+$ ]] || fail "record remaining printed no deadline: ${left[0]:-}"
     read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
       python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
