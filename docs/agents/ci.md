@@ -26,7 +26,34 @@ Pull requests and pushes to `main` run, in dependency order:
    memory in `peak-rss.txt` in the evidence; the lane fails when the
    library's test process, `kestrike-<hash>`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), and the message names the figure.
+   threads), and the message names the figure. Where
+   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   the lane has the runner start each test binary in a Landlock domain
+   in which no process opens a file under `EVIDENCE` to change it or
+   changes a name there or on its path, and the summary says so. One
+   file there stays the test processes' to change: `run.txt` is the
+   standard output and error each test binary inherits, and a held
+   process writes and truncates it through those streams. The files
+   outside `EVIDENCE` stay the suite's to write, among them the scripts
+   the lane runs after it, `scripts/peak-rss.py` and
+   `scripts/select-tests.py`. A held process mounts nothing, not in a
+   user namespace of its own either, so the one case of the suite that
+   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
+   its body. The lane therefore runs that case outside the hold in every
+   run, held or not, ahead of the suite and so ahead of the suite's
+   evidence, fails where that run changed `list.txt`, `ignored.txt` or
+   `selection.json`, and requires the case's passing line in
+   `unheld.txt`; the workspace receipt requires that file of every
+   completed lane, and `scripts/verify-receipts.py credit` reads the
+   line again. Where the probe does not exit 0 in that time, the suite
+   runs unheld and the reason goes to the lane's standard error. A
+   runner offers the hold with Linux 6.2 or later and `landlock` in
+   `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
+   path. A held test binary makes no entry directly in a directory above
+   `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
+   or a home directory that is `EVIDENCE` or below it, and a held lane
+   makes `~/.tmp` before the suite, under which the bind, SPDK connect
+   and soak tests keep their state.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
