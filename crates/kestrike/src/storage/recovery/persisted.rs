@@ -18,7 +18,7 @@ pub(crate) struct Area {
     block_write: BlockWrite,
 }
 
-/// The reason [`Area::new`] refuses a metadata prefix.
+/// The reason `Area::new` refuses a metadata prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AreaRefusal {
     /// The metadata prefix fails [`tile`]'s check at block length `unit` bytes.
