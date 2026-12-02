@@ -76,7 +76,7 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
     for (row, kind) in LOCAL {
         let bdf = format!("0000:5d:1a.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
-        let _assumed = (kind == DeviceKind::Hdd).then(|| assume_supplies(kind));
+        let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -119,6 +119,7 @@ fn nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the
     use crate::storage::device::{LossReading, LossState};
     let bdf = "0000:5d:1a.7";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = attach(&setup, &setup.lock, &mut registration).expect("the first attach");
@@ -195,6 +196,7 @@ fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_recor
 fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone() {
     let bdf = "0000:5d:1b.0";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -290,8 +292,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
     for (row, kind, other_serial) in rows {
         for (index, end) in ends.into_iter().enumerate() {
             let local = kind != DeviceKind::Ebs;
-            let attached = kind == DeviceKind::Hdd && other_serial.starts_with("vol");
-            if !attached && end == ConnectEnd::Unsupplied {
+            if !local && end == ConnectEnd::Unsupplied {
                 continue;
             }
             let bdf = format!("0000:5e:0{row}.{index}");
@@ -300,7 +301,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
                 ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
             };
             let setup = recorded_attach(row, live, &bdf);
-            let _assumed = (attached && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let mut registration = registration_tests::ready(&env, &arena);
             let result = if local {
@@ -346,7 +347,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(connects, 9, "every case reached its connect");
+    assert_eq!(connects, 11, "every case reached its connect");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,6 +402,7 @@ fn gate_over(falsified: Falsified, index: usize) -> Gated {
     use crate::storage::{ServingAuthority, Volume};
     let bdf = format!("0000:5d:1c.{index}");
     let setup = recorded_attach(1, Live::Recorded, &bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let _gated = crate::storage::volume::gated();
     let (env, arena) = (Environment::detached(), gate_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -548,6 +550,7 @@ fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_com
     }
     let bdf = "0000:5d:1c.6";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -585,6 +588,7 @@ fn a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statem
     }
     let bdf = "0000:5d:1e.3";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -625,6 +629,7 @@ fn an_attach_whose_identity_kernel_driver_or_device_lock_fails_leaves_no_driver_
             _ => Live::Recorded,
         };
         let setup = recorded_attach(1, live, &bdf);
+        let _assumed = assume_supplies(DeviceKind::Nvme);
         let host = setup.host();
         let held = match index {
             1 => {
@@ -656,6 +661,7 @@ fn an_attach_whose_identity_kernel_driver_or_device_lock_fails_leaves_no_driver_
 
 fn second_open(bdf: &str, planted: bool) {
     let owner = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = attach(&owner, &owner.lock, &mut registration).unwrap();
@@ -760,6 +766,7 @@ fn each_single_reach_restart_s_first_native_call_is_the_connect_and_the_ready_re
     use crate::failover::single_reach::tests::{instance, restart_store, single};
     let bdf = "0000:5d:17.0";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let store = restart_store(single(
         crate::failover::restart::tests::shard_record(3),
         instance(),
@@ -805,6 +812,7 @@ fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
     use crate::failover::single_reach::tests::{instance, restart_store, single};
     let bdf = "0000:5d:17.1";
     let owner = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let held = attach(&owner, &owner.lock, &mut registration).unwrap();
@@ -865,6 +873,7 @@ fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_a
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().capacity += 4096;
     mappings.write(&path).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let refused = attach(&setup, &setup.lock, &mut registration).map(drop);
@@ -898,6 +907,7 @@ fn probe_at_the_next_detach(setup: &Setup, bdf: &str) -> Probe {
 fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     let bdf = "0000:5d:1f.3";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -971,6 +981,7 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
 fn the_statement_follows_each_ready_read_of_a_running_driver() {
     let bdf = "0000:5d:1f.7";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
@@ -990,6 +1001,7 @@ fn the_statement_follows_each_ready_read_of_a_running_driver() {
 fn an_inspection_s_driver_states_no_single_reach_under_an_accepted_single_reach_record() {
     let bdf = "0000:5d:1e.2";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let mappings = setup.lock.mappings().unwrap();
     let provenance = crate::storage::Provenance {
         instance: &mappings.instance,
@@ -1065,6 +1077,7 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
 fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() {
     let bdf = "0000:5d:1f.0";
     let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();

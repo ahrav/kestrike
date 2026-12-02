@@ -2259,7 +2259,7 @@ const ATTACHED: [(super::DeviceKind, (u16, u16)); 2] = [
 #[test]
 fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write_and_bump()
  {
-    for (kind, pci) in UNATTACHED {
+    for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
         let mut setup = mapped_as(kind, pci);
         let before = snapshot(&setup);
         let (result, order, steps) = setup.fresh(0);
@@ -2272,6 +2272,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
         assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
     }
     for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let mut setup = mapped_as(kind, pci);
         let (result, order, _) = setup.fresh(0);
         assert_eq!(result, Ok(()), "{kind} on {pci:04x?}");
@@ -2281,7 +2282,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
 
 #[test]
 fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
-    for (kind, pci) in UNATTACHED {
+    for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
         let setup = mapped_as(kind, pci);
         let before = snapshot(&setup);
         let steps = reached(|| {
@@ -2295,6 +2296,7 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
         assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
     }
     for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let setup = mapped_as(kind, pci);
         let persisted =
             (setup.lock).persist_standby(&setup.host.host, &Placement, record().pair().key);
@@ -2306,7 +2308,7 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
 fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
-    for (kind, pci) in UNATTACHED {
+    for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
         let setup = mapped_as(kind, pci);
         let before = snapshot(&setup);
         let steps = reached(|| {
@@ -2320,6 +2322,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
         assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
     }
     for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let setup = mapped_as(kind, pci);
         let persisted = fresh_records(&setup).persist(&holder(), 0, record().pair().key);
         assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
