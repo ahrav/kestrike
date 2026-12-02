@@ -115,11 +115,26 @@ fn releasing(
     }
 }
 
+fn held<'f, E>(
+    stepped: &Stepped,
+    finish: impl FnOnce(&Watchdog) -> Result<(), E> + 'f,
+) -> impl FnOnce(&Watchdog) -> Result<(), E> + 'f {
+    let returned = stepped.watchdog.shared();
+    move |given| {
+        assert!(
+            Arc::ptr_eq(&given.shared(), &returned),
+            "the finish ran under another watchdog than the step returned"
+        );
+        finish(given)
+    }
+}
+
 fn ended(env: Environment, arena: BufferArena<TestPlatform>, stepped: Stepped) -> Ended {
     let log = RefCell::new(Vec::new());
     let (judged, armed) = (stepped.judged, stepped.watchdog.running());
     let printed = stepped.printed.clone();
-    let outcome = concluded(stepped, finishing(env, &log), releasing(arena, &log));
+    let finish = held(&stepped, finishing(env, &log));
+    let outcome = concluded(stepped, finish, releasing(arena, &log));
     Ended {
         judged,
         armed,
@@ -1074,6 +1089,7 @@ fn concluding(
         watchdog,
         printed,
     };
+    let finish = held(&stepped, finish);
     concluded(stepped, finish, release)
 }
 
