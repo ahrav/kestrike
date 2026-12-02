@@ -1428,16 +1428,16 @@ fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let refusal = copied(&text, &(0..usize::MAX), "the bytes").expect_err("no such allocation");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
-}
-
-#[test]
-fn six_more_bytes_of_a_line_ask_for_six_more_bytes_of_complete_lines() {
     let (short, long) = (Text::from("abc\n"), Text::from("abcdefghi\n"));
     let (lines, few) = asked(|| complete_lines(&short));
     assert_eq!(lines, [Text::from("abc")]);
     let (lines, many) = asked(|| complete_lines(&long));
     assert_eq!(lines, [Text::from("abcdefghi")]);
-    assert_eq!(few + 6, many);
+    assert_eq!(
+        few + 6,
+        many,
+        "a line of complete_lines takes its own bytes"
+    );
 }
 
 fn lines_input(name: &str) -> (Object, Text, Text) {
