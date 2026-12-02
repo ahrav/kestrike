@@ -95,6 +95,15 @@ fn scratch() -> PathBuf {
         .expect("the scratch directory is made")
 }
 
+fn planted(path: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .expect("the file is made");
+    std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -785,11 +794,14 @@ fn a_usage_fault_exits_2_with_no_output() {
     ] {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
-    let joined = text.replace('\n', " ");
-    let device = "fio runs the job file on DEVICE as   fio --filename=DEVICE --size=BYTES \
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let device = "The job file writes the whole span of DEVICE, the prefill first; its data is lost. \
+                  fio runs the job file on DEVICE as fio --filename=DEVICE --size=BYTES \
                   --output-format=json --output=OUTPUT JOBFILE where BYTES is sizes.volume_gib * \
                   2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
-                  the fio-job text. DEVICE and every \
+                  the fio-job text. fio truncates the file it is given under --output. \
+                  measure-judge fio judges the output of fio 3.32 alone: its fio version reads \
+                  exactly fio-3.32. DEVICE and every \
                   directory of its path exist before fio starts: fio makes the missing directories \
                   of the path, with mode 0700, before it fails on an absent file, and no option of \
                   the job file prevents that.";
@@ -1455,14 +1467,7 @@ fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
     let dir = scratch();
     let src = dir.join("src");
     fs::create_dir(&src).expect("the directory is made");
-    let made = |name: &str| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(src.join(name))
-            .expect("the file is made");
-        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
-    };
+    let made = |name: &str| planted(&src.join(name), "impl Workload {}\n");
     made("elsewhere.inc");
     let unread = impls_outside(&dir, &[], &types);
     made("plain.rs");
@@ -1496,12 +1501,7 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
     let dir = scratch();
     let made = |inside: &str, name: &str| {
         fs::create_dir_all(dir.join(inside)).expect("the directory is made");
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dir.join(inside).join(name))
-            .expect("the file is made");
-        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
+        planted(&dir.join(inside).join(name), "impl Workload {}\n");
     };
     fs::create_dir(dir.join("src")).expect("the directory is made");
     made("tests", "impl.rs");
@@ -1510,13 +1510,13 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
     let target = impls_outside(&dir, &[], &types);
     made("", "build.rs");
     let build = impls_outside(&dir, &[], &types);
-    made("src", "plain.rs");
+    made("src/tools", "plain.rs");
     let src = impls_outside(&dir, &[], &types);
     for path in [
         "tests/impl.rs",
         "target/debug/build/out.rs",
         "build.rs",
-        "src/plain.rs",
+        "src/tools/plain.rs",
     ] {
         fs::remove_file(dir.join(path)).expect("the file is removed");
     }
@@ -1525,6 +1525,7 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
         "target/debug/build",
         "target/debug",
         "target",
+        "src/tools",
         "src",
         "",
     ] {
@@ -1533,7 +1534,7 @@ fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
     assert_eq!(tests, Ok(0), "an impl under tests/");
     assert_eq!(target, Ok(0), "an impl under the build's output directory");
     assert_eq!(build, Ok(0), "an impl in the package's build script");
-    let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
+    let refusal = "crates/kestrike-tools/src/tools/plain.rs: line 1: an impl of Workload";
     assert_eq!(src, Err(refusal.to_owned()));
 }
 
@@ -1666,14 +1667,7 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
 #[test]
 fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
     let dir = scratch();
-    let made = |path: &Path, text: &str| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .expect("the file is made");
-        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
-    };
+    let made = planted;
     let measure = dir.join("measure");
     let elsewhere = dir.join("elsewhere");
     fs::create_dir(&measure).expect("the directory is made");
