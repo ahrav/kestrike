@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -57,7 +57,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   stood (`failover/report/alarms.json`), so the alarm has not ended. A tick whose `complete.volumes` reads false
   holds no whole volume listing and judges no volume's health (`VolumeMemory::health` in
   `failover/zone_loop/evidence.rs`), so it counts none as lost while the volume stands as it was. With both
-  true and no volume in state `error` in the listing, record the condition as ended. With both true, a volume in
+  true and no volume in state `error` in the listing, record the condition as ended. With both true, the
+  alarm's count above 0 and a volume in state `error`, a row that reads `Protected` does not show the end
+  either: the survey reads a shard of `Instance` or `Attached` reach `Protected` past `E = 0`
+  (`Zone::protected` in `failover/zone_loop/plan.rs`), with a blocker only where the owner's side gives one,
+  and a confirmed loss of its active volume leaves the row so while `zones.volumes.lost` counts that volume.
+  So keep the page open, record the volume-to-shard match as unread and go on to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. With both true, a volume in
   state `error` and no such row, a status does not show the end where a row reads `Unobserved` or
   `VolumeImpaired`: keep the page open and read the next status. A shard whose records the tick did not read
   has a row that reads `Unobserved` (`plan` in `failover/zone_loop/plan.rs`), and the count leaves its active

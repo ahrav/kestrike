@@ -7902,6 +7902,22 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("the guard the step states"):
             self.assertEqual(row["guard"], [{"field": "zones.flags.store", "in": [False]}])
 
+    def test_the_committed_device_guide_keeps_a_lost_volume_page_open_behind_a_protected_single_reach_row(self):
+        ended = step_field(committed(f"{rd.RUNBOOKS}RB-route-device.md"), "G1", "Deviation")
+        flat = " ".join(ended.split())
+        protected = ("With both true, the alarm's count above 0 and a volume in state `error`, a row that reads "
+                     "`Protected` does not show the end either")
+        for mark in (protected, "`Instance` or `Attached` reach `Protected` past `E = 0`",
+                     "`Zone::protected` in `failover/zone_loop/plan.rs`",
+                     "while `zones.volumes.lost` counts that volume",
+                     "So keep the page open, record the volume-to-shard match as unread",
+                     "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies."):
+            with self.subTest(mark=mark):
+                self.assertIn(mark, flat)
+        with self.subTest("the Protected row ahead of the last end"):
+            self.assertLess(flat.find(protected),
+                            flat.find("On a status that reads none of these, record the condition as ended."))
+
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
         # poll that deposes the holder first, a successor observation and a planned exit each leave the label beside
