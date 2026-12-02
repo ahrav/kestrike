@@ -496,6 +496,9 @@ fn each_latency_job_holds_its_three_percentiles_in_order() {
         let level = set("50.000000", p90);
         let judged = judge(&made(), level.as_bytes());
         assert!(judged.is_ok(), "{job}: equal percentiles: {judged:?}");
+        let upper = set("99.000000", p90);
+        let judged = judge(&made(), upper.as_bytes());
+        assert!(judged.is_ok(), "{job}: p99 equal to p90: {judged:?}");
         for key in ["50.000000", "90.000000", "99.000000"] {
             let renamed = percentile(OUTPUT, job, side, key, "\"1.000000\" : 1");
             assert_eq!(
@@ -2023,9 +2026,23 @@ fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged(
         hundred = member(&hundred, job, side, "runtime", 100_001);
         hundred = moved(&hundred, job, side, bound, bound * MIB);
     }
+    let one = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 1")]);
+    let mut second = output_of(&one);
+    for (job, side, least) in [
+        ("read", "read", 2),
+        ("read-large", "read", 2),
+        ("write", "write", 2),
+    ] {
+        second = whole(&second, job, "job_runtime", 999);
+        second = member(&second, job, side, "runtime", 999);
+        second = moved(&second, job, side, least, least * MIB);
+    }
     let short = (made(), OUTPUT.to_owned());
     let long = (long, hundred);
+    let one = (one, second);
     let cases = [
+        (&one, 1, "read", "read", "bytes", MIB, 2, 2_065_695),
+        (&one, 1, "read-large", "read", "requests", 1, 2, 2),
         (&short, 2, "read", "read", "bytes", MIB, 5, 5_179_966),
         (&short, 2, "read-large", "read", "requests", 1, 5, 5),
         (&long, 100, "read", "read", "bytes", MIB, 296, 296 * MIB),
@@ -2050,10 +2067,28 @@ fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged(
         assert_eq!(refusal.to_string(), text);
         assert_eq!(judge(workload, below.as_bytes()), Err(refusal), "{job}");
     }
-    assert_eq!(
-        Refusal::UnderRate("read-large", 0, 1, 1, "requests").to_string(),
-        "job read-large: 0 requests in 1 s are below 1, its rate less 1 percent and its slack"
-    );
+}
+
+#[test]
+fn the_percentiles_of_one_latency_sample_are_one_value_in_each_rate_job() {
+    for (job, side, p99) in [
+        ("read-rate", "read", 4_423_680u128),
+        ("write-rate", "write", 3_489_792),
+    ] {
+        let one = moved(OUTPUT, job, side, 1, 1 << 20);
+        let judged = judge(&made(), one.as_bytes());
+        assert_eq!(
+            judged,
+            Err(Refusal::Order(job)),
+            "{job}: one sample of three values"
+        );
+        let mut level = one.clone();
+        for key in ["50.000000", "90.000000"] {
+            level = percentile(&level, job, side, key, &format!("\"{key}\" : {p99}"));
+        }
+        let judged = judge(&made(), level.as_bytes());
+        assert!(judged.is_ok(), "{job}: one sample of one value: {judged:?}");
+    }
 }
 
 #[test]
