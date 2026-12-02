@@ -175,9 +175,12 @@ impl Wide {
         Self {
             fold: None,
             next: block,
-            expect: block
-                .checked_mul(u64::from(area.layout().unit))
-                .map(|unit| u32::try_from(unit).unwrap_or(u32::MAX)),
+            expect: Some(
+                block
+                    .checked_mul(u64::from(area.layout().unit))
+                    .and_then(|unit| u32::try_from(unit).ok())
+                    .unwrap_or(u32::MAX),
+            ),
         }
     }
 
