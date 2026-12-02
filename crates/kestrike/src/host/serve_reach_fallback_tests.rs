@@ -568,3 +568,85 @@ fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of
     let held = Fallback::Held(fallback::Held::Cause);
     assert_eq!((over_clocked, kept), (held, false));
 }
+
+#[derive(Clone)]
+struct Moving {
+    inner: Shared,
+    reads: Rc<std::cell::Cell<usize>>,
+    at: usize,
+}
+
+impl crate::storage::store::Store for Moving {
+    fn read(
+        &mut self,
+        at: &crate::storage::store::Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        if matches!(at, crate::storage::store::Key::Shard(_)) {
+            self.reads.set(self.reads.get() + 1);
+            if self.reads.get() == self.at {
+                crate::failover::takeover::tests::rewrite(&self.inner, |record| record);
+            }
+        }
+        self.inner.read(at)
+    }
+
+    fn write(
+        &mut self,
+        at: &crate::storage::store::Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.inner.write(at, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+#[test]
+fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
+    use crate::failover::restart::tests as restart_tests;
+    use crate::failover::takeover::tests as takeover_tests;
+    use crate::host::recover_tests::{Identity, driver, reached_over, restarted_over};
+    let run = |at: usize| {
+        let store = restart_tests::store(restart_tests::shard_record(4), takeover_tests::with_c());
+        let registry = crate::host::fencer_tests::shared_table(vec![
+            crate::failover::fresh::tests::registrant(restart_tests::own(), 1, false),
+            crate::failover::fresh::tests::registrant(takeover_tests::c_pair(), 2, true),
+        ]);
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+        let reads = Rc::new(std::cell::Cell::new(0));
+        let moving = Moving {
+            inner: store.clone(),
+            reads: Rc::clone(&reads),
+            at,
+        };
+        let recovery = restarted_over(
+            Identity::owner(),
+            (moving, reached_over(&store)),
+            (driver(&registry).0, &arena, &clock),
+            Box::new(crate::storage::gate_fixture::ZeroClock),
+        );
+        let tenure = crate::host::recover_tests::tenure(recovery);
+        assert!(tenure.lineage(), "at {at}");
+        let named = tenure.named().cloned().expect("the restart's read");
+        let carried = (named.version(), *named.value());
+        (reads.get(), carried, shard_now(&store), commits(&store))
+    };
+    let (reads, carried, stored, plain) = run(0);
+    assert_eq!(carried, stored);
+    let (again, carried, stored, moved) = run(reads);
+    assert_eq!((again, moved), (reads, plain + 1));
+    assert_eq!(
+        carried, stored,
+        "the tenure carries the read behind the move, one version past the bump's commit"
+    );
+    let planted = restart_tests::with_plant(restart_tests::Plant::NoFinalReread, || run(reads - 1));
+    let (_, carried, stored, _) = planted;
+    assert_eq!(
+        (carried.1, carried.0.next()),
+        (stored.1, Some(stored.0)),
+        "negative control: a lineage arm with no final read carries the bump's read, one version behind"
+    );
+}
