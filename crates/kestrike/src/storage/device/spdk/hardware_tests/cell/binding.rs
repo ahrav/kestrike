@@ -535,3 +535,21 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         pci: held.pci,
     })
 }
+
+pub(crate) use crate::failover::records::Reach;
+pub(crate) use crate::soak::{
+    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
+};
+
+pub(crate) fn staged_checksum<P: crate::storage::Platform>(
+    storage: &crate::storage::Storage<P>,
+) -> Option<(crate::storage::Crc32c, crate::storage::device::BlockWrite)> {
+    Some((crate::storage::Crc32c::detect(), storage.block_write()?))
+}
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {
+        $($tokens)*
+    };
+}
+pub(crate) use head_form;

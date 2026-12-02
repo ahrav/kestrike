@@ -149,7 +149,7 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
 }
 
 impl<'a> CellRig<'a> for Watched<'a, '_> {
-    fn records(&mut self) -> Option<&mut crate::soak::Records> {
+    fn records(&mut self) -> Option<&mut super::binding::Records> {
         self.sim.records()
     }
 

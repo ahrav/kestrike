@@ -239,6 +239,55 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
     }
 }
 
+/// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
+#[test]
+fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
+    const ROWS: [&str; 11] = [
+        "Draw",
+        "draw",
+        "Tenancy",
+        "Records",
+        "Reach",
+        "read_step",
+        "format",
+        "begin_replay",
+        "window_open",
+        "staged_checksum",
+        "head_form",
+    ];
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut named = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(&cell).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let form = ["binding.rs", "binding_start.rs", "owner_reach_tests.rs"];
+        if !name.ends_with(".rs") || form.contains(&name.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (at, _) in text.match_indices("crate::soak::") {
+            let item: String = text[at + "crate::soak::".len()..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !item.is_empty() {
+                named.insert(item);
+            }
+        }
+    }
+    let held: std::collections::BTreeSet<String> =
+        ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
+    assert!(named.is_subset(&held), "{named:?}");
+    let recipe = include_str!("start-commit-recipe.md");
+    for row in ROWS {
+        for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+            assert!(source.contains(row), "{row}");
+        }
+        assert!(recipe.contains(&format!("`{row}")), "{row}");
+    }
+}
+
 #[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));

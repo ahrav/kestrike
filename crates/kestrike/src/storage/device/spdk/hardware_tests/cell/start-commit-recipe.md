@@ -16,6 +16,26 @@ lock, the host's roots, the mappings record, the controller, the bind request, t
 `cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
 names it, so the tree of this commit compiles `cell/binding.rs` and leaves `cell/binding_start.rs` as text.
 
+The binding file is also the one file of the executor that names an item of the soak module which the start
+commit lacks, and the rigs' other files call each of them through it. The two forms differ in these rows:
+
+| Item | `binding.rs` | `binding_start.rs` |
+| --- | --- | --- |
+| `Draw`, `draw`, `Draw::take` | the soak's draw of a tenancy under the owner lock | a tenancy of `soak::tenure_authority`'s fixture authority, with no store handle |
+| `Tenancy` | the soak's tenancy: an authority and the store handle of a single-reach tenure | an authority and an empty handle |
+| `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
+| `Reach` | the shard record's reach | a type with no value |
+| `read_step` | the soak's read step, run where the rig holds a handle | never called, since no handle exists |
+| `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
+| `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
+| `window_open` | the soak's record-window check | `true` |
+| `staged_checksum` | the checksum with the storage's block-write verdict | the checksum alone |
+| `head_form!` | expands its tokens | expands to nothing |
+
+`head_form!` holds what the start commit's crate cannot express: the capped driver's forward of the
+single-reach statement (`cell/cap.rs`), the simulated rig's statement of single reach (`cell/sim.rs`) and the
+module of the owner's single-reach cases (`cell/owner_reach_tests.rs`, which the start tree keeps as text).
+
 ## Commands
 
 Run them from the root of a checkout of the commit that holds this file. `head` is that commit.
@@ -35,7 +55,7 @@ git diff "$start" "$head" -- crates/kestrike/src/storage/volume/warm_cycle_tests
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' \
   "$tree/crates/kestrike/src/storage/device/spdk/hardware_tests.rs"
 git -C "$tree" diff --stat
-test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 7+0 "
+test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 12+1 "
 cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 cd "$tree"
 
@@ -53,10 +73,13 @@ cargo test -p kestrike --lib --release -- storage::device::spdk::hardware_tests:
 ## What each step holds
 
 - The function `warmed` with its comment reaches the start checkout as the `git diff` of
-  `storage/volume/warm_cycle_tests.rs` between the start commit and this commit: seven added lines. The line
+  `storage/volume/warm_cycle_tests.rs` between the start commit and this commit: seven added lines for
+  `warmed`, four for the default `Rig::read_failure` that the cell's rigs override, and one replaced line
+  that hands the staged checkpoint of `before` the block-write verdict. The line
   `mod cell;` is added ahead of `mod warm_cycle;` by the `sed` command (GNU sed), since the base branch changed
   a second place of `hardware_tests.rs` (the name of the driver's attach for a test build), which the baseline
-  does not take. `git -C "$tree" diff --stat` then reads one added line and seven added lines for the two
+  does not take. `git -C "$tree" diff --stat` then reads one added line, and twelve added lines and one
+  removed line, for the two
   files, and the `test` command behind it fails where the start tree's diff reads anything else: a line the
   `sed` did not add, or a later change that reached one of the two files. The recipe ends there, and the line
   and the function are then taken by hand.

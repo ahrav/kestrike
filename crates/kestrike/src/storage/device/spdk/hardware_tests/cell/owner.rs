@@ -21,7 +21,7 @@ use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
-    BufferArena, Crc32c, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
+    BufferArena, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
     QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
     WarmSource,
 };
@@ -311,7 +311,7 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused>;
 
-    fn records(&mut self) -> Option<&mut crate::soak::Records>;
+    fn records(&mut self) -> Option<&mut super::binding::Records>;
 
     /// Attaches `storage`'s volume over a fresh driver under `authority`. A refused attach stops that driver before it returns.
     fn try_attach<'s>(
@@ -544,7 +544,7 @@ fn replayed<'a, R: CellRig<'a>>(
     let refused = || Some(Replayed::Refused("Replay".to_owned()));
     match volume.readiness() {
         Readiness::Live => Some(Replayed::Live),
-        Readiness::Loaded => match crate::soak::begin_replay(volume, rig.records()) {
+        Readiness::Loaded => match super::binding::begin_replay(volume, rig.records()) {
             Err(failure) => Some(Replayed::Terminal(format!("{failure:?}"))),
             Ok(Some(true)) => replayed(rig, volume, out),
             Ok(Some(false)) => refused(),
@@ -553,7 +553,7 @@ fn replayed<'a, R: CellRig<'a>>(
                 None
             }
         },
-        Readiness::Replaying if crate::soak::window_open(volume) => {
+        Readiness::Replaying if super::binding::window_open(volume) => {
             match volume.complete_replay() {
                 Ok(Readiness::Live) => Some(Replayed::Live),
                 _ => refused(),
@@ -582,7 +582,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
             return Some(Err(failure));
         }
         if volume.metadata_outcome() == MetadataOutcome::Unformatted
-            && let Err(failure) = crate::soak::format(&mut volume, rig.records())
+            && let Err(failure) = super::binding::format(&mut volume, rig.records())
         {
             return Some(Err(match failure {
                 crate::soak::SoakFailure::Metadata { outcome } => label(&outcome),
@@ -859,9 +859,10 @@ fn checkpoint<'a, R: CellRig<'a>>(
         session,
         capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
-    let block_write = (storage.block_write()).ok_or_else(|| Cut::new("checkpoint block-write"))?;
+    let checksum = super::binding::staged_checksum(storage)
+        .ok_or_else(|| Cut::new("checkpoint block-write"))?;
     let mut stage = StagedCheckpoint::new(
-        (Crc32c::detect(), block_write),
+        checksum,
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),

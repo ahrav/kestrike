@@ -116,11 +116,11 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
 pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
-) -> VecDeque<Result<crate::soak::Draw, Refused>> {
+) -> VecDeque<Result<super::binding::Draw, Refused>> {
     (0..count)
         .map(|_| {
             let pair = crate::storage::gate_fixture::own();
-            catch_unwind(AssertUnwindSafe(|| crate::soak::draw(&mut lock.0, pair)))
+            catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
                 .map_err(|_| Refused::new("store"))
         })
         .collect()
@@ -149,8 +149,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
-    pub(crate) authorities: VecDeque<Result<crate::soak::Draw, Refused>>,
-    pub(crate) records: Option<crate::soak::Records>,
+    pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+    pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
@@ -274,7 +274,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         if self.failed.is_none()
             && let Some(records) = &mut self.records
-            && let Err(failure) = crate::soak::read_step(volume, records)
+            && let Err(failure) = super::binding::read_step(volume, records)
         {
             noted("read-step", &failure);
             self.failed = Some(format!("{failure:?}"));
@@ -320,7 +320,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         Ok(drawn.authority)
     }
 
-    fn records(&mut self) -> Option<&mut crate::soak::Records> {
+    fn records(&mut self) -> Option<&mut super::binding::Records> {
         self.records.as_mut()
     }
 

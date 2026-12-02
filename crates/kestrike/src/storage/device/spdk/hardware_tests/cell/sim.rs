@@ -45,16 +45,17 @@ pub(crate) struct Sim<'a> {
 }
 
 pub(crate) struct SingleReach<'a> {
-    pub(crate) draw: Box<dyn FnMut() -> crate::soak::Tenancy + 'a>,
+    pub(crate) draw: Box<dyn FnMut() -> super::binding::Tenancy + 'a>,
     pub(crate) pair: crate::failover::evidence::Pair,
-    pub(crate) reach: crate::failover::records::Reach,
-    pub(crate) records: Option<crate::soak::Records>,
+    pub(crate) reach: super::binding::Reach,
+    pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
     pub(crate) turn: Option<Turn<'a>>,
 }
 
-pub(crate) type Turn<'a> =
-    Box<dyn for<'s> FnMut(&mut RigVolume<'s, 'a, Capped<SimDisk>>, &mut crate::soak::Records) + 'a>;
+pub(crate) type Turn<'a> = Box<
+    dyn for<'s> FnMut(&mut RigVolume<'s, 'a, Capped<SimDisk>>, &mut super::binding::Records) + 'a,
+>;
 
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
@@ -133,7 +134,7 @@ impl<'a> Rig<'a> for Sim<'a> {
         if let Some(reach) = &mut self.reach
             && reach.failed.is_none()
             && let Some(records) = &mut reach.records
-            && let Err(failure) = crate::soak::read_step(volume, records)
+            && let Err(failure) = super::binding::read_step(volume, records)
         {
             reach.failed = Some(format!("{failure:?}"));
         }
@@ -194,7 +195,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         )))
     }
 
-    fn records(&mut self) -> Option<&mut crate::soak::Records> {
+    fn records(&mut self) -> Option<&mut super::binding::Records> {
         self.reach.as_mut().and_then(|reach| reach.records.as_mut())
     }
 
@@ -204,8 +205,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
-        if let (Some(reach), Some(control)) = (&self.reach, &self.control) {
-            control.state_single_reach(reach.pair, reach.reach);
+        super::binding::head_form! {
+            if let (Some(reach), Some(control)) = (&self.reach, &self.control) {
+                control.state_single_reach(reach.pair, reach.reach);
+            }
         }
         let attached = Volume::attach(
             storage,
