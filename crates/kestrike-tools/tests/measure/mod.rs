@@ -795,20 +795,30 @@ fn a_usage_fault_exits_2_with_no_output() {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let device = "The job file writes the whole span of DEVICE, the prefill first; its data is lost. \
-                  fio truncates the file it is given under --output. \
-                  fio runs the job file on DEVICE as fio --filename=DEVICE --size=BYTES \
-                  --output-format=json --output=OUTPUT JOBFILE where BYTES is sizes.volume_gib * \
-                  2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
-                  the fio-job text. DEVICE is one path: no colon unless a backslash stands right \
-                  before it, no ';', '#' or control byte, no white space at either end, and not \
-                  '-'; measure-judge fio refuses an output that names another. \
-                  measure-judge fio judges the output of fio 3.32 alone: its fio version reads \
-                  exactly fio-3.32. DEVICE and every \
-                  directory of its path exist before fio starts: fio makes the missing directories \
-                  of the path, with mode 0700, before it fails on an absent file, and no option of \
-                  the job file prevents that.";
-    assert!(joined.contains(device), "{text}");
+    let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='OUTPUT' \
+                   'JOBFILE'";
+    let device = format!(
+        "The job file writes the whole span of DEVICE, the prefill first; its data is lost. \
+         fio truncates the file it is given under --output. \
+         fio runs the job file on DEVICE as {command} where BYTES is sizes.volume_gib * \
+         2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
+         the fio-job text. The quotes are a shell's single quotes: fio receives each quoted word \
+         byte for byte, a backslash of DEVICE included, and a word that holds a single quote \
+         takes another quoting of the shell's. DEVICE is one path: no colon unless a backslash \
+         stands right before it, no ';', '#' or control byte, no white space at either end, and \
+         not '-'; measure-judge fio refuses an output that names another. It checks that one \
+         name alone and no identity of the device behind it. DEVICE is a block device or an \
+         existing regular file: the job file makes no file at an absent path, and the prefill \
+         extends a regular file that is shorter than the span. \
+         measure-judge fio judges the output of fio 3.32 alone: its fio version reads \
+         exactly fio-3.32. DEVICE and every \
+         directory of its path exist before fio starts: fio makes the missing directories \
+         of the path, with mode 0700, before it fails on an absent file, and no option of \
+         the job file prevents that."
+    );
+    assert!(joined.contains(&device), "{text}");
+    let whole = |line: &str| line.split_whitespace().eq(command.split_whitespace());
+    assert!(text.lines().any(whole), "one line holds {command}: {text}");
     let run = tool(&["fio", "--workload", workload]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("unknown word \"fio\""), "{text}");
@@ -1620,23 +1630,14 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
 #[test]
 fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let dir = scratch();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dir.join("tape.rs"))
-        .expect("the file is made");
-    for name in [".tape.rs.swp", "tape.rs~", "notes.txt"] {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dir.join(name))
-            .expect("the file is made");
+    for name in ["tape.rs", ".tape.rs.swp", "tape.rs~", "notes.txt"] {
+        planted(&dir.join(name), "");
     }
     let mut listings = Vec::new();
-    for planted in ["helper", "helper.rs"] {
-        fs::create_dir(dir.join(planted)).expect("the directory is made");
+    for beside in ["helper", "helper.rs"] {
+        fs::create_dir(dir.join(beside)).expect("the directory is made");
         listings.push(sealed_in(&dir));
-        fs::remove_dir(dir.join(planted)).expect("the directory is removed");
+        fs::remove_dir(dir.join(beside)).expect("the directory is removed");
     }
     std::os::unix::fs::symlink(dir.join("tape.rs"), dir.join("alias.rs"))
         .expect("the link is made");
@@ -1670,13 +1671,12 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
 #[test]
 fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
     let dir = scratch();
-    let made = planted;
     let measure = dir.join("measure");
     let elsewhere = dir.join("elsewhere");
     fs::create_dir(&measure).expect("the directory is made");
     fs::create_dir(&elsewhere).expect("the directory is made");
-    made(&measure.join("tape.rs"), "pub struct Tape;\n");
-    made(&elsewhere.join("other.rs"), "impl Workload {}\n");
+    planted(&measure.join("tape.rs"), "pub struct Tape;\n");
+    planted(&elsewhere.join("other.rs"), "impl Workload {}\n");
     assert!(sealed_in(&measure).is_ok());
     std::os::unix::fs::symlink(elsewhere.join("other.rs"), measure.join("linked.rs"))
         .expect("the file link is made");

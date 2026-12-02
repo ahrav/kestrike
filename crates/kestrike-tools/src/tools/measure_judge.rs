@@ -81,8 +81,10 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 The fio output is the file that fio writes under --output in
-  fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
-where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. JSON from
+  fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
+where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. The quotes
+are a shell's single quotes: fio receives each quoted word byte for byte, a backslash of DEVICE
+included, and a word that holds a single quote takes another quoting of the shell's. JSON from
 fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. Where a
 size of the split is no multiple of its least size, the four split sections of the job file hold
 bs_unaligned=1, and fio writes the line 'fio: bs_unaligned may not work with raw io' into that file

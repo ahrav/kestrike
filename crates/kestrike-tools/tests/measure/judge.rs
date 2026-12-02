@@ -516,7 +516,11 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a rate job whose side holds no bandwidth sample",
             "less than its rate less 1 percent and its slack",
             "below its job_runtime by",
-            "the file that fio writes under --output",
+            "the file that fio writes under --output in fio --filename='DEVICE' --size=BYTES \
+             --output-format=json --output='FILE' 'JOBFILE' where",
+            "The quotes are a shell's single quotes: fio receives each quoted word byte for byte, \
+             a backslash of DEVICE included, and a word that holds a single quote takes another \
+             quoting of the shell's.",
             "no identity of the device behind it",
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
