@@ -58,10 +58,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   holds no whole volume listing and judges no volume's health (`VolumeMemory::health` in
   `failover/zone_loop/evidence.rs`), so it counts none as lost while the volume stands as it was. With both
   true and no volume in state `error` in the listing, record the condition as ended. With both true, the
-  alarm's count above 0 and a volume in state `error`, a row that reads `Protected` does not show the end
-  either: the survey reads a shard of `Instance` or `Attached` reach `Protected` past `E = 0`
+  alarm's count above 0 and a volume in state `error`, a row that reads `Protected`, or `Initial`, does not show
+  the end either: the survey reads a shard of `Instance` or `Attached` reach `Protected` past `E = 0`
   (`Zone::protected` in `failover/zone_loop/plan.rs`), with a blocker only where the owner's side gives one,
-  and a confirmed loss of its active volume leaves the row so while `zones.volumes.lost` counts that volume.
+  and `Initial` at `E = 0`, and a confirmed loss of its active volume leaves the row so while
+  `zones.volumes.lost` counts that volume.
   So keep the page open, record the volume-to-shard match as unread and go on to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. With both true, a volume in
   state `error` and no such row, a status does not show the end where a row reads `Unobserved` or

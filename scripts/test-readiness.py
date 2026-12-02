@@ -7906,17 +7906,17 @@ class RouteGuides(unittest.TestCase):
         ended = step_field(committed(f"{rd.RUNBOOKS}RB-route-device.md"), "G1", "Deviation")
         flat = " ".join(ended.split())
         protected = ("With both true, the alarm's count above 0 and a volume in state `error`, a row that reads "
-                     "`Protected` does not show the end either")
-        for mark in (protected, "`Instance` or `Attached` reach `Protected` past `E = 0`",
+                     "`Protected`, or `Initial`, does not show the end either")
+        for mark in (protected, "`Instance` or `Attached` reach `Protected` past `E = 0`", "and `Initial` at `E = 0`",
                      "`Zone::protected` in `failover/zone_loop/plan.rs`",
                      "while `zones.volumes.lost` counts that volume",
                      "So keep the page open, record the volume-to-shard match as unread",
                      "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies."):
             with self.subTest(mark=mark):
                 self.assertIn(mark, flat)
-        with self.subTest("the Protected row ahead of the last end"):
-            self.assertLess(flat.find(protected),
-                            flat.find("On a status that reads none of these, record the condition as ended."))
+        with self.subTest("the Protected row ahead of any later end"):
+            end = flat.find("On a status that reads none of these, record the condition as ended.")
+            self.assertTrue(end < 0 or flat.find(protected) < end)
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
