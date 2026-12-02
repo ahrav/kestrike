@@ -2774,12 +2774,8 @@ fn judge_pressured_outcome(
             "a pressured request outlived its one deadline",
         );
     }
-    if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
-        return fail(
-            world,
-            Obligation::Resources,
-            "a GET past the share ended without a typed pressure outcome",
-        );
+    if pressured_outcome_untyped(world, outcome) {
+        return 0;
     }
     let _ = world.scene.clients[1].retire(id);
     world.history.ids.truncate(2);
@@ -2787,6 +2783,23 @@ fn judge_pressured_outcome(
         world,
         "the GET past the share ended typed within its deadline",
     )
+}
+
+/// Fails a GET past the share whose `outcome` is other than the refusal typed
+/// `Status::RequestPressure`. Whether it failed.
+pub(super) fn pressured_outcome_untyped(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<Outcome>,
+) -> bool {
+    if outcome == Some(Outcome::Pressure(Status::RequestPressure)) {
+        return false;
+    }
+    fail(
+        world,
+        Obligation::Resources,
+        "a GET past the share ended without a typed pressure outcome",
+    );
+    true
 }
 
 const I4_GET_SHARE: [Step; 13] = [
@@ -7600,7 +7613,8 @@ const I11: &[Obligation] = &[Obligation::Progress];
 /// readings with the session left as it is. A premise that does not form
 /// ends the run unsuccessful under its name. `i14-known-result-changed` is a
 /// control: the first history's steps, with the second reading judged as
-/// `Failed(TimedOut)`.
+/// `Failed(TimedOut)`. `i14-known-result-dropped` is a second control: the
+/// same steps, with the second reading judged as absent.
 const I14_FIRST_PUBLISHED: &str = "the first reading was Published";
 const I14_OPENED: &str = "a fresh session opened";
 const I14_REPLACED: &str = "the session was replaced";

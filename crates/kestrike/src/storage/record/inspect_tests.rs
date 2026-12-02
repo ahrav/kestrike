@@ -790,6 +790,7 @@ fn published_records_are_reported_as_diagnostic_findings_and_the_report_states_b
     assert_eq!(scan.findings.len(), published.len(), "{:#?}", scan.findings);
     for ((n, lease, fixture), finding) in published.iter().zip(&scan.findings) {
         let id = lease.id();
+        assert_ne!(id.incarnation(), 0, "a claimed slot's incarnation");
         let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
         let offset = super::super::volume_fixture::device_byte(&storage, locator) as u64;
         let at = offset as usize;
@@ -845,6 +846,7 @@ fn a_replaced_record_left_on_the_device_is_reported_as_valid_bytes_with_its_old_
             .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
             .unwrap();
         let id = lease.id();
+        assert_ne!(id.incarnation(), 0, "a claimed slot's incarnation");
         let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
         let offset = super::super::volume_fixture::device_byte(&storage, locator) as u64;
         let allocation = (id.slot_index() as u64) << 32 | u64::from(id.incarnation());
@@ -855,8 +857,15 @@ fn a_replaced_record_left_on_the_device_is_reported_as_valid_bytes_with_its_old_
         published[0].0, published[1].0,
         "the replacement lies elsewhere"
     );
+    assert_ne!(
+        published[0].1, published[1].1,
+        "the replacement has another allocation word"
+    );
     let bytes = device.control.device(0, capacity);
     let scan = scan(&bytes, 0, capacity as u64);
+    // The replaced record and its replacement are the device's two
+    // candidates, each counted once.
+    assert_eq!((scan.report.candidates, scan.report.valid), (2, 2));
     for (offset, allocation, fixture) in &published {
         let finding = scan
             .findings
