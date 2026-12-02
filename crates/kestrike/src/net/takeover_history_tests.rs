@@ -1366,7 +1366,7 @@ impl<'w> Serving<'w> {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, || now);
+                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
                 if risen != crate::host::serve::Rising::Initializing {
                     (self.rising, self.risen) = (None, Some(risen));
                 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-power-cut-loses-only-writes-no-flush-covered",
+  "kind": "contract-change",
+  "changed": "The record a-power-cut-loses-only-writes-no-flush-covered of verification/obligations.json is new with the simulated disk's volatile write cache, flush step and power cut, and its invariant changed twice behind its first form. Its clause on the delivery of a write's success said the covering step ends at cost 0 on the next turn and at a positive cost once the clock passes it. It now says a step ends on the first turn or clock advance of a running device, or resume from a halt, at which the device clock has reached the step's start plus its cost, which is where Core::turn, SimControl::advance_to and SimControl::set_halted settle the step. Its first clause said that after every cut each sector of a covered or written-back write holds its bytes. It now names the handle that is cut and the bound the sweep case asserts: each sector of a write that handle covered or wrote back holds its bytes outside every uncovered or waiting write of that handle, since a write still in flight at the cut may land over a sector that a later accepted write made durable, and a second handle over the same media keeps a journal of its own.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-power-cut-loses-only-writes-no-flush-covered",
+    "reason": "The record states the contract: its transition names the four device configurations and the states a write is in at the cut, its invariant names the handle's bound, the step's end on each clock path, the gate of a reporting device and the cut's tag, its tests are the device cases of storage::device::power_cut_tests, and its two controls run the early setting, under which the gate check fails."
+  }
+}

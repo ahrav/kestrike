@@ -27,7 +27,9 @@ fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
 }
 
-fn known(used: u64, limit: u64) -> Gauge {
+/// `used` of `limit` as a `Gauge::Known` built from its fields alone, so an expected gauge stated with it holds the
+/// stated counts whatever `Gauge::known` returns for the pair. Panics when `limit` is 0.
+pub(crate) fn known(used: u64, limit: u64) -> Gauge {
     Gauge::Known {
         used,
         limit: NonZeroU64::new(limit).unwrap(),
@@ -4045,6 +4047,7 @@ pub(crate) fn authority(
             ActivatedEpoch::new(epoch).unwrap(),
         ),
         report_age_us: None,
+        basis: Some(crate::storage::Basis::Report),
         freshness_age_us: None,
         withdrawal,
         flip: None,

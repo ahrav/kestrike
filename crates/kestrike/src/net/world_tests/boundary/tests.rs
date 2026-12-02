@@ -13,6 +13,7 @@ use super::super::super::fetch::Outcome;
 use super::super::super::frame::Status;
 use super::super::super::observe::Failure;
 use super::super::super::owner_tests::{OWNER, client_config};
+use super::super::super::rules::Bound;
 use super::super::super::upload::UploadOutcome;
 use super::super::bundle::{
     ACT, AUDIT, PUT, PutRecord, RULE, STOP, UPLOAD, UploadState, WITNESS, admit, failure_code,
@@ -20,7 +21,7 @@ use super::super::bundle::{
 };
 use super::super::nic_return_link;
 use super::super::replay::{Edit, Replayed, Stop, premise, reduce, replay};
-use super::super::{Plant, Ran, mixed, upload_code};
+use super::super::{LIMITS, Plant, Ran, mixed, mixed_run, sites_for, upload_code};
 use super::{LARGE_LEN, collision_plan, mixed_size_plan};
 
 /// The root every sample manifest names, so a direct run and a bundle of
@@ -185,17 +186,131 @@ fn withheld_transmits_return_on_their_nic_events() {
     );
 }
 
-/// Whether the GET client's read of a key nothing was published under met
-/// a fingerprint collision: the owner's false-positive count crossed from
-/// zero to one between two turns and stayed there, and the read ended
-/// `Missing` with no byte.
-fn collided(ran: &Ran) -> bool {
-    let crossed = ran
-        .seen
-        .windows(2)
-        .any(|pair| pair[0].false_positives == 0 && pair[1].false_positives == 1);
-    let last = ran.seen.last().map(|seen| seen.false_positives);
-    crossed && last == Some(1) && ran.get == Some((Some(Outcome::Missing), true))
+/// The owner's false-positive count at each turn of `ran`.
+fn false_positives(ran: &Ran) -> Vec<u64> {
+    ran.seen.iter().map(|seen| seen.false_positives).collect()
+}
+
+/// The first turn whose count is one, where `counts` holds one or more
+/// zeros followed by one or more ones.
+fn collision_turn(counts: &[u64]) -> Option<usize> {
+    let rise = counts.iter().position(|&count| count != 0)?;
+    (rise > 0 && counts[rise..].iter().all(|&count| count == 1)).then_some(rise)
+}
+
+fn uncounted(ran: &Ran) -> bool {
+    !ran.seen.is_empty() && ran.seen.iter().all(|seen| seen.false_positives == 0)
+}
+
+fn collision_ran(root: u64, plan: Option<super::super::Plan>) -> Option<(Ran, Option<Failure>)> {
+    let (profile, own, goal) = named("boundary-collision", root)?;
+    let plan = plan.unwrap_or(own);
+    let chooser = profile.recorder(&sites_for(&plan));
+    let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
+    Some((ran, first))
+}
+
+fn tabled(ran: Ran, first: Option<&Failure>, label: &str) -> Result<Ran, String> {
+    if let Some(first) = first {
+        return Err(format!("{label}: first failure {first:?}"));
+    }
+    if ran.report.end != End::Done {
+        return Err(format!(
+            "{label}: the scenario reached no goal: the run ended {:?}",
+            ran.report.end
+        ));
+    }
+    if ran.get != Some((Some(Outcome::Missing), true)) {
+        return Err(format!(
+            "{label}: the read of the stranger key ended {:?}",
+            ran.get
+        ));
+    }
+    if ran.audit != Verdict::Pass {
+        return Err(format!("{label}: the audit judged {:?}", ran.audit));
+    }
+    Ok(ran)
+}
+
+/// Each error begins with `{label}: `.
+fn collision_run(root: u64, plan: Option<super::super::Plan>, label: &str) -> Result<Ran, String> {
+    let (ran, first) = collision_ran(root, plan)
+        .ok_or_else(|| format!("{label}: the catalog lacks the scenario"))?;
+    tabled(ran, first.as_ref(), label)
+}
+
+/// `ran` witnesses a fingerprint collision when the publication was
+/// collected before the read of the stranger key was issued and the
+/// false-positive count rose from zero to one ([`collision_turn`]) at or
+/// after that issue.
+///
+/// # Errors
+///
+/// Each error begins with `{label}: `.
+fn witnessed(ran: &Ran, label: &str) -> Result<(), String> {
+    let counts = false_positives(ran);
+    let Some(counted) = collision_turn(&counts) else {
+        return Err(format!(
+            "{label}: no collision formed: false positives {:?} to {:?}, at most {:?}",
+            counts.first(),
+            counts.last(),
+            counts.iter().max()
+        ));
+    };
+    let published = upload_code(UploadOutcome::Published);
+    let collected = ran.first(ActionKind::PutOutcome, |outcome| outcome == published);
+    let issued = ran.first(ActionKind::Get, |outcome| outcome > 0);
+    if !matches!((collected, issued), (Some(collected), Some(issued)) if collected < issued) {
+        return Err(format!(
+            "{label}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
+        ));
+    }
+    if !matches!(issued, Some(issued) if issued <= counted) {
+        return Err(format!(
+            "{label}: the false positive was counted at turn {counted}, the read issued at turn {issued:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn root_line(root: u64, plan: Option<super::super::Plan>) -> Result<String, String> {
+    let label = format!("root {root}");
+    let ran = collision_run(root, plan, &label)?;
+    witnessed(&ran, &label)?;
+    Ok(format!(
+        "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+    ))
+}
+
+fn apart_line(roots: usize, plan: super::super::Plan) -> Result<String, String> {
+    const APART: &str = "root 1 with the keys apart";
+    let apart = collision_run(1, Some(plan), APART)?;
+    if apart.seen.is_empty() {
+        return Err(format!("{APART}: the run recorded no turn"));
+    }
+    if apart.seen.iter().any(|seen| seen.false_positives != 0) {
+        return Err(format!("{APART}: a false positive was counted"));
+    }
+    Ok(format!(
+        "boundary: collision: {roots} roots; root 1 with the keys apart ended Missing with no false positive"
+    ))
+}
+
+/// A read of an unpublished key on the resident object's fingerprint ends
+/// `Missing` with no byte on roots 1 to 16, and root 1 with the keys hashed
+/// apart keeps the false-positive count at zero.
+///
+/// # Errors
+///
+/// Errors of the keys-apart run begin with `root 1 with the keys apart`;
+/// every other error begins with `root {root}: `.
+pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
+    const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
+    let mut lines = ROOTS
+        .map(|root| root_line(root, None))
+        .collect::<Result<Vec<_>, _>>()?;
+    lines.push(apart_line(lines.len(), collision_plan(false))?);
+    Ok(lines)
 }
 
 /// The stranger key hashes to the resident object's word, so the GET
@@ -206,20 +321,218 @@ fn collided(ran: &Ran) -> bool {
 /// witness.
 #[test]
 fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
-    let ran = run("boundary-collision");
-    assert!(collided(&ran), "{:?}", ran.get);
+    let label = format!("root {ROOT}");
+    let ran = collision_run(ROOT, None, &label).unwrap();
+    assert_eq!(witnessed(&ran, &label), Ok(()));
     assert!(accepted(&ran, super::super::bundle::FRAGMENTS));
+    let label = format!("root {ROOT} with the keys apart");
+    let apart = collision_run(ROOT, Some(collision_plan(false)), &label).unwrap();
+    assert!(uncounted(&apart), "{:?}", false_positives(&apart));
+    let refused = witnessed(&apart, &label).unwrap_err();
+    assert!(
+        refused.starts_with(&format!("{label}: no collision formed")),
+        "{refused}"
+    );
+}
+
+/// A collision requires at least one zero before the first one, and a
+/// count of one on every later turn.
+#[test]
+fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
+    assert_eq!(collision_turn(&[0, 0, 0, 1, 1, 1]), Some(3));
+    assert_eq!(collision_turn(&[0, 1]), Some(1));
+    for counts in [
+        &[0, 0, 0, 1, 0, 1][..],
+        &[0, 2, 0, 1],
+        &[0, 1, 2, 1],
+        &[0, 1, 2],
+        &[0, 2],
+        &[1, 1],
+        &[0, 0],
+        &[],
+    ] {
+        assert_eq!(collision_turn(counts), None, "{counts:?}");
+    }
+}
+
+#[test]
+fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule() {
+    let rule = Failure::Violation(
+        Obligation::History,
+        "a hit of a version no linearized fill published",
+    );
+    let planted = super::super::Plan {
+        plant: Plant::UnpublishedHit,
+        ..collision_plan(true)
+    };
+    for root in [1, ROOT] {
+        assert_eq!(
+            root_line(root, Some(planted)),
+            Err(format!("root {root}: first failure {rule:?}"))
+        );
+    }
+}
+
+#[test]
+fn a_root_outside_the_collision_table_earns_no_line() {
+    assert_eq!(
+        root_line(ROOT, None),
+        Ok(format!(
+            "boundary: collision: root {ROOT}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+        ))
+    );
+    let resident = super::super::Plan {
+        read_stranger: false,
+        read_resident: true,
+        ..collision_plan(true)
+    };
+    assert_eq!(
+        root_line(ROOT, Some(resident)),
+        Err(format!(
+            "root {ROOT}: the read of the stranger key ended {:?}",
+            Some((Some(Outcome::Complete), true))
+        ))
+    );
+    assert_eq!(
+        root_line(ROOT, Some(collision_plan(false))),
+        Err(format!(
+            "root {ROOT}: no collision formed: false positives Some(0) to Some(0), at most Some(0)"
+        ))
+    );
+    let unordered = super::super::Plan {
+        read_after_publish: false,
+        ..collision_plan(true)
+    };
+    let early = root_line(ROOT, Some(unordered)).unwrap_err();
+    assert!(
+        early.starts_with(&format!(
+            "root {ROOT}: the publication was collected at turn"
+        )),
+        "{early}"
+    );
+    assert_eq!(
+        apart_line(16, collision_plan(true)),
+        Err("root 1 with the keys apart: a false positive was counted".into())
+    );
+}
+
+#[test]
+fn a_run_edited_out_of_the_collision_table_is_refused_by_the_state_it_left() {
+    let label = format!("root {ROOT}");
+    type Edit = fn(&mut Ran);
+    let judged = |edit: Edit, first: Option<Failure>| {
+        let (mut ran, observed) = collision_ran(ROOT, None).unwrap();
+        assert_eq!(observed, None);
+        edit(&mut ran);
+        tabled(ran, first.as_ref(), &label).map(|_| ())
+    };
+    assert_eq!(judged(|_| (), None), Ok(()));
+    let edits: [(Edit, Option<Failure>, &str); 6] = [
+        (
+            |_| (),
+            Some(Failure::Unsuccessful("a premise")),
+            "first failure Unsuccessful(\"a premise\")",
+        ),
+        (
+            |ran| ran.report.end = End::Halted,
+            None,
+            "the scenario reached no goal: the run ended Halted",
+        ),
+        (
+            |ran| ran.get = Some((None, true)),
+            None,
+            "the read of the stranger key ended Some((None, true))",
+        ),
+        (
+            |ran| ran.get = Some((Some(Outcome::Complete), true)),
+            None,
+            "the read of the stranger key ended Some((Some(Complete), true))",
+        ),
+        (
+            |ran| ran.get = Some((Some(Outcome::Missing), false)),
+            None,
+            "the read of the stranger key ended Some((Some(Missing), false))",
+        ),
+        (
+            |ran| ran.audit = Verdict::Inconclusive(Bound::Records),
+            None,
+            "the audit judged Inconclusive(Records)",
+        ),
+    ];
+    for (edit, first, text) in edits {
+        assert_eq!(judged(edit, first), Err(format!("{label}: {text}")));
+    }
+}
+
+#[test]
+fn a_run_edited_out_of_the_collision_turn_order_fails_the_witness() {
+    let label = format!("root {ROOT}");
     let published = upload_code(UploadOutcome::Published);
+    let ran = collision_run(ROOT, None, &label).unwrap();
     let collected = turn(&ran, ActionKind::PutOutcome, |outcome| outcome == published);
     let issued = turn(&ran, ActionKind::Get, |outcome| outcome > 0);
-    assert!(collected < issued, "the read follows the publication");
-    let apart = run_as("boundary-collision", collision_plan(false));
-    assert_eq!(apart.report.end, End::Done);
-    assert_eq!(apart.get, Some((Some(Outcome::Missing), true)));
-    assert!(
-        !collided(&apart),
-        "a run with no collision fails the witness"
+    assert!(1 < issued, "a turn with a zero count precedes the edit");
+    let judged = |edit: &dyn Fn(&mut Ran)| {
+        let mut ran = collision_run(ROOT, None, &label).unwrap();
+        edit(&mut ran);
+        witnessed(&ran, &label)
+    };
+    assert_eq!(judged(&|_| ()), Ok(()));
+    let order = |collected: Option<usize>, issued: Option<usize>| {
+        Err(format!(
+            "{label}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
+        ))
+    };
+    let collected_at = |at: usize| {
+        move |ran: &mut Ran| {
+            for act in &mut ran.acts {
+                if act.kind == ActionKind::PutOutcome {
+                    act.turn = at;
+                }
+            }
+        }
+    };
+    assert_eq!(judged(&collected_at(issued - 1)), Ok(()));
+    assert_eq!(
+        judged(&collected_at(issued)),
+        order(Some(issued), Some(issued))
     );
+    let uncollected = |ran: &mut Ran| ran.acts.retain(|act| act.kind != ActionKind::PutOutcome);
+    assert_eq!(judged(&uncollected), order(None, Some(issued)));
+    let unissued = |ran: &mut Ran| ran.acts.retain(|act| act.kind != ActionKind::Get);
+    assert_eq!(judged(&unissued), order(Some(collected), None));
+    let counted_from = |from: usize| {
+        move |ran: &mut Ran| {
+            for seen in &mut ran.seen[from..] {
+                seen.false_positives = 1;
+            }
+        }
+    };
+    assert_eq!(judged(&counted_from(issued)), Ok(()));
+    assert_eq!(
+        judged(&counted_from(issued - 1)),
+        Err(format!(
+            "{label}: the false positive was counted at turn {}, the read issued at turn {:?}",
+            issued - 1,
+            Some(issued)
+        ))
+    );
+}
+
+#[test]
+fn the_collision_lines_are_one_line_a_root_from_1_to_16_then_the_keys_apart_line() {
+    let mut lines: Vec<_> = (1..=16)
+        .map(|root| {
+            format!(
+                "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+            )
+        })
+        .collect();
+    lines.push(
+        "boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive"
+            .into(),
+    );
+    assert_eq!(collision_lines(), Ok(lines));
 }
 
 fn fills_reuse_the_hole(extents: &super::super::Extents) -> Result<(), String> {

@@ -13,8 +13,8 @@
 //! - the own pair holding beside recorded non-holding registrants passes (the same Report with the holder bit
 //!   moved to a recorded pair's entry must refuse, as every refusal below shows);
 //! - a holder bit on an entry of a recorded pair refuses `ForeignHolder`, when the own entry also holds and when it
-//!   does not, for every size of the recorded set and every recorded pair that could hold, exactly as an unrecorded
-//!   holder does, under a read record and under an unread one;
+//!   does not, for every size of the recorded set up to `MAX_REGISTRANTS` and every recorded pair the Report lists,
+//!   exactly as an unrecorded holder does, under a read record and under an unread one;
 //! - an unrecorded non-holding registrant refuses `ForeignRegistrant` under a read record and `Unreadable` under an
 //!   unread one;
 //! - an over-bound count is `Excess` or `Unreadable` by the rule of `Bounds::covers_recorded_pairs`;
@@ -156,7 +156,14 @@ fn judged(cases: &[Case]) -> Vec<String> {
 
 /// The premises the cases rest on: the pairs are distinct, and the bounds mean what the cases take them to mean.
 fn premises() {
-    let named = [own(), recorded(0), recorded(1), recorded(6), unrecorded()];
+    let named = [
+        own(),
+        recorded(0),
+        recorded(1),
+        recorded(6),
+        recorded(7),
+        unrecorded(),
+    ];
     for (at, one) in named.iter().enumerate() {
         for other in &named[at + 1..] {
             assert_ne!(one, other, "premise: the scenario's pairs are distinct");
@@ -302,9 +309,13 @@ fn a_recorded_pair_that_holds_refuses_foreign_holder_as_an_unrecorded_holder_doe
 fn every_recorded_pair_of_every_record_size_refuses_as_the_holder() {
     premises();
     let mut refused = Vec::new();
-    // A record of `size` pairs, the own entry and every recorded pair registered, `MAX_REGISTRANTS` entries at most.
-    for size in 1..MAX_REGISTRANTS as u8 {
+    // A record of `size` pairs, up to the `MAX_REGISTRANTS` a volume record holds. The Report lists the own entry
+    // and the last `MAX_REGISTRANTS - 1` recorded pairs at most, `MAX_REGISTRANTS` entries, so it stays within
+    // `N_reg`: every recorded pair below the full record, and the second to the eighth pair of the full one.
+    for size in 1..=MAX_REGISTRANTS as u8 {
         let pairs: Vec<Pair> = (0..size).map(recorded).collect();
+        let unlisted = pairs.len().saturating_sub(MAX_REGISTRANTS - 1);
+        let listed = &pairs[unlisted..];
         for own_holds in [true, false] {
             let own_entry = if own_holds {
                 holds(own())
@@ -314,19 +325,24 @@ fn every_recorded_pair_of_every_record_size_refuses_as_the_holder() {
             // Without the fault: no recorded pair holds. It passes when the own entry holds and
             // refuses `NotHolder` when it does not.
             let mut entries = vec![own_entry];
-            entries.extend(pairs.iter().copied().map(registered));
+            entries.extend(listed.iter().copied().map(registered));
             let unfaulted = if own_holds {
                 Ok(())
             } else {
                 Err(NotSole::NotHolder)
             };
-            refused.extend(judged(&[Case::counted(
+            let lines = judged(&[Case::counted(
                 "no recorded pair holds",
                 &entries,
                 Some(&pairs),
                 unfaulted,
-            )]));
-            for holder in 0..usize::from(size) {
+            )]);
+            refused.extend(
+                lines
+                    .into_iter()
+                    .map(|line| format!("{line} (record of {size} pairs, own holds: {own_holds})")),
+            );
+            for holder in 0..listed.len() {
                 let mut entries = entries.clone();
                 entries[1 + holder].holder = true;
                 let lines = judged(&[Case::counted(
@@ -336,7 +352,10 @@ fn every_recorded_pair_of_every_record_size_refuses_as_the_holder() {
                     Err(NotSole::ForeignHolder),
                 )]);
                 refused.extend(lines.into_iter().map(|line| {
-                    format!("{line} (record of {size} pairs, pair {holder} holds, own holds: {own_holds})")
+                    format!(
+                        "{line} (record of {size} pairs, pair {} holds, own holds: {own_holds})",
+                        unlisted + holder
+                    )
                 }));
             }
         }

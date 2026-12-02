@@ -655,10 +655,22 @@ pub(super) mod tests {
             },
             depth: 1,
             batch_max: 4,
-            fills: &[0; 8][..limits.len()],
+            fills: &vec![0; limits.len()],
         }
         .validate(&storage)
         .unwrap()
+    }
+
+    /// [`geometry`] gives each of nine limits its shard: the list builds nine
+    /// shards, each enabled exactly when its limit is nonzero.
+    #[test]
+    fn a_list_of_nine_limits_builds_nine_shards_with_its_zero_limits_disabled() {
+        let limits = [16usize, 0, 16, 16, 0, 16, 16, 16, 16];
+        let index = geometry(&limits);
+        let enabled: Vec<bool> = (index.shards().iter())
+            .map(|shard| shard.is_enabled())
+            .collect();
+        assert_eq!(enabled, limits.map(|limit| limit != 0));
     }
 
     fn budget() -> WorkBudget {
@@ -1042,15 +1054,15 @@ pub(super) mod tests {
                 assert_eq!(hasher.reroute_unpaid(word, &index), Some(route));
             }
         }
-        let index = geometry(&[16]);
-        let keys: [Key; LANES] = std::array::from_fn(|lane| {
+        let one_shard = geometry(&[16]);
+        let distinct: [Key; LANES] = std::array::from_fn(|lane| {
             let mut key = [0u8; 32];
             key[lane * 3] = 1 + lane as u8;
             key[31 - lane] = 0x80 | lane as u8;
             key
         });
         assert!(
-            (0..LANES).all(|a| (0..a).all(|b| keys[a] != keys[b])),
+            (0..LANES).all(|a| (0..a).all(|b| distinct[a] != distinct[b])),
             "premise: the eight keys are distinct"
         );
         // The word the caller leaves at output position `at`: a different one per position.
@@ -1063,9 +1075,9 @@ pub(super) mod tests {
             ] {
                 let hasher = KeyHasher::with_key_pair(k0, k1).with_lanes(lanes);
                 // Each key's own fingerprint, derived one key at a time.
-                let own = keys.map(|key| {
+                let own = distinct.map(|key| {
                     hasher
-                        .route_unpaid(&key, &index, Prefetch::NONE)
+                        .route_unpaid(&key, &one_shard, Prefetch::NONE)
                         .unwrap()
                         .fingerprint()
                 });
@@ -1078,7 +1090,7 @@ pub(super) mod tests {
                     let case = format!("{lanes:?}, key pair ({k0:#x}, {k1:#x}), {len} keys");
                     let mut words: [u64; LANES] = std::array::from_fn(marker);
                     let (scalar_before, vector_before) = passes();
-                    hasher.fingerprints(&keys[..len], &mut words);
+                    hasher.fingerprints(&distinct[..len], &mut words);
                     let (scalar_after, vector_after) = passes();
                     let full = lanes.width() == LANES && len == LANES;
                     assert_eq!(words[..len], own[..len], "{case}");
@@ -1100,6 +1112,10 @@ pub(super) mod tests {
                 }
             }
         }
+        assert!(
+            (0..8).all(|at| keys[..3].iter().any(|key| key[at] != 0)),
+            "premise: each byte of the seam's word is nonzero in one of the three keys"
+        );
         let seamed = KeyHasher::with_seam(counting);
         let mut words = [0; LANES];
         PASSES.with(|passes| passes.set(0));

@@ -1905,14 +1905,20 @@ fn control_an_attach_of_an_ended_host_on_a_full_history_fails_containment() {
     assert!(report.safety.passed(), "{}", report.summary());
 }
 
-/// A no-effect-preempt run turns the listed-drop defect off at its reclaim step, whatever an earlier history on the
-/// thread left armed.
+/// A no-effect-preempt run turns the listed-drop defect off on entry to its reclaim step, whatever an earlier
+/// history on the thread left armed. The plant falls at cycle 0, the run's first reclaim call, so no earlier call's
+/// `Defect` has dropped and turned the defect off. Under a defect still armed there, the owner counts the no-effect
+/// status as the receipt that the key left and returns the pair while its poll's Report lists the key, which fails
+/// containment at cycle 0.
 #[test]
 fn an_unplanted_reclaim_turns_off_a_defect_the_thread_left_armed() {
-    crate::storage::reclaim_plant::arm(true);
-    let report = slot_planted(Plant::NoEffectPreempt, 3);
+    let _armed = Defect::set(true);
+    let report = slot_planted_at(Plant::NoEffectPreempt, (SLOT_SEEDS[0], 0), 2);
     assert!(
-        report.containment.passed() && report.progress.passed(),
+        report.safety.passed()
+            && report.retention.passed()
+            && report.containment.passed()
+            && report.progress.passed(),
         "{}",
         report.summary()
     );

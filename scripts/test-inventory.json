@@ -389,6 +389,12 @@
             "net::world_tests::boundary::tests::a_one_command_turn_quota_holds_received_data_until_the_next_turn",
             "net::world_tests::boundary::tests::the_uploaders_get_is_admitted_inside_its_reserve_and_a_full_share_refuses_the_next",
             "net::world_tests::boundary::tests::a_shared_fingerprint_is_counted_once_and_answers_missing",
+            "net::world_tests::boundary::tests::a_false_positive_count_collides_only_by_one_rise_from_zero_to_one",
+            "net::world_tests::boundary::tests::control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule",
+            "net::world_tests::boundary::tests::a_root_outside_the_collision_table_earns_no_line",
+            "net::world_tests::boundary::tests::a_run_edited_out_of_the_collision_table_is_refused_by_the_state_it_left",
+            "net::world_tests::boundary::tests::a_run_edited_out_of_the_collision_turn_order_fails_the_witness",
+            "net::world_tests::boundary::tests::the_collision_lines_are_one_line_a_root_from_1_to_16_then_the_keys_apart_line",
             "net::world_tests::boundary::tests::a_six_fragment_upload_crosses_its_source_slots_and_window",
             "net::world_tests::boundary::tests::begin_resends_count_to_their_limit_and_the_upload_ends_unknown",
             "net::world_tests::boundary::tests::boundary_frames_and_records_keep_reserved_fields_zero",
@@ -3584,6 +3590,35 @@
           ],
           "witnesses": [
             "^handoff: 16 seeds of 8 planned exits; transfers [1-9][0-9]*; restarts [1-9][0-9]*; fills [1-9][0-9]*; removals [1-9][0-9]*; checks 1728$"
+          ]
+        },
+        {
+          "id": "collision-roots",
+          "kind": "campaign",
+          "tests": [
+            "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16"
+          ],
+          "member": "^boundary: collision: (root [0-9]+): the read of the stranger key ended Missing with no byte; false positives 0 to 1$",
+          "members": [
+            "root 1",
+            "root 2",
+            "root 3",
+            "root 4",
+            "root 5",
+            "root 6",
+            "root 7",
+            "root 8",
+            "root 9",
+            "root 10",
+            "root 11",
+            "root 12",
+            "root 13",
+            "root 14",
+            "root 15",
+            "root 16"
+          ],
+          "witnesses": [
+            "^boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive$"
           ]
         },
         {
