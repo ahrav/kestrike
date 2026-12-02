@@ -1024,7 +1024,8 @@ pub(crate) fn single_exit(
         | C::Reread(_)
         | C::Unsupplied
         | C::Attach(crate::storage::SpdkAttachError::Config)
-        | C::Named => parked(),
+        | C::Named
+        | C::Unconfirmed => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1035,7 +1036,9 @@ pub(crate) fn single_exit(
         | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
-        | C::Confirm(_) => rerun,
+        | C::Confirm(_)
+        | C::Hold(_)
+        | C::Release(_) => rerun,
     };
     let next = match (&exit, &refused.check) {
         (Exit::Held { .. }, _) => RecoveryNext::Hold,

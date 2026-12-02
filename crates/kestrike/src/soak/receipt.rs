@@ -1,7 +1,8 @@
 //! A receipt file is distinct from every state record before the soak truncates or writes it.
 //!
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
-//!   refusal record, their staging files or a soak-store entry before it truncates or writes the receipt.
+//!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
+//!   writes the receipt.
 //! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
 //!   the receipt path changes.
 
@@ -14,7 +15,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::store::STORE_DIR;
-use crate::bind::REFUSAL_PREFIX;
+use crate::bind::{REFUSAL_PREFIX, UNCONFIRMED_PREFIX};
 
 /// `state` must be the locked state directory.
 ///
@@ -159,13 +160,17 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
             }
         }
     }
-    // A retained refusal record and its staging file carry a digest in their names, so a prefix finds them.
+    // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
+    // finds them.
     let records = std::fs::read_dir(state)
         .map_err(|error| format!("receipt: the state directory: {error}"))?;
     for entry in records {
         let entry = entry.map_err(|error| format!("receipt: the state directory: {error}"))?;
         let name = entry.file_name();
-        if name.as_bytes().starts_with(REFUSAL_PREFIX.as_bytes()) && same(&entry.path())? {
+        let digested = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX]
+            .iter()
+            .any(|prefix| name.as_bytes().starts_with(prefix.as_bytes()));
+        if digested && same(&entry.path())? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()

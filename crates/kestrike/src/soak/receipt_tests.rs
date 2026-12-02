@@ -169,3 +169,52 @@ fn a_receipt_beside_a_retained_refusal_record_opens_and_the_record_survives() {
     );
     assert_eq!(kept, RECORD, "the open leaves the record's bytes");
 }
+
+/// A single-reach hold file and its staging file carry the hold's prefix. A receipt that names one, or links one
+/// from another directory, is refused with the file's name and the file keeps its bytes; a receipt beside one opens.
+#[test]
+fn a_receipt_naming_or_linking_a_hold_file_or_its_staging_file_is_refused_and_the_file_survives() {
+    use crate::bind::authority_tests::{hold_path, owner_records, owner_setup};
+    use crate::failover::fresh::LocalRecords;
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    owner_records(&setup).hold(&own).unwrap();
+    let hold = hold_path(&setup, &own);
+    let written = fs::read(&hold).unwrap();
+    assert!(!written.is_empty(), "the writer gave the hold its bytes");
+    let staging = hold.with_extension("tmp");
+    fs::write(&staging, RECORD).unwrap();
+    let outside = setup.state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    let mut results = Vec::new();
+    for (file, bytes) in [(&hold, written.as_slice()), (&staging, RECORD)] {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        results.push((name.clone(), "name", open_receipt(file, &setup.state).err()));
+        fs::hard_link(file, &receipt).unwrap();
+        results.push((
+            name.clone(),
+            "hard link",
+            open_receipt(&receipt, &setup.state).err(),
+        ));
+        fs::remove_file(&receipt).unwrap();
+        std::os::unix::fs::symlink(file, &receipt).unwrap();
+        results.push((
+            name,
+            "symbolic link",
+            open_receipt(&receipt, &setup.state).err(),
+        ));
+        fs::remove_file(&receipt).unwrap();
+        assert_eq!(fs::read(file).unwrap(), bytes, "the file keeps its bytes");
+    }
+    let beside = open_receipt(&setup.state.join("receipt"), &setup.state).err();
+    fs::remove_dir_all(&outside).unwrap();
+    for (name, through, refusal) in results {
+        let refusal = refusal.unwrap_or_else(|| panic!("a receipt by {through} of {name} opened"));
+        assert!(
+            refusal.contains(&format!("{name} record")),
+            "the refusal by {through} names {name}: {refusal}"
+        );
+    }
+    assert_eq!(beside, None, "a receipt beside a hold file opens");
+}

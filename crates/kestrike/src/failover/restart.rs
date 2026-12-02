@@ -227,6 +227,15 @@ pub trait Device {
 /// The host-local record the sequence reads at step 2.
 pub trait LocalSource {
     fn local(&self) -> Result<LocalRecord, Local>;
+
+    /// Returns `true` while the single-reach hold of the local record's attachment stands.
+    fn held(&self) -> Result<bool, Local> {
+        Ok(false)
+    }
+
+    fn release_held(&self) -> Result<(), crate::failover::admission::AdmissionError> {
+        Ok(())
+    }
 }
 
 /// A device step that ended without success: the device's status, or `None` when the device gave no status for the

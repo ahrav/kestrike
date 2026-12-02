@@ -1009,7 +1009,7 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
   Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
   it names a checkpoint or journal ancestry. The same-host restart loads a checkpoint the record names only
-  where its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
+  where no hold stands (below) and its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
   above zero, a slot and a unit count inside the volume record's layout, and a byte range that fits: the layout
   passes its floor, and the end of the named units and the layout's end each leave one read window inside
   64 bits. The fresh acquisition reads the
@@ -1024,20 +1024,46 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   publishes an entry for it at this head.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
   ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
-  single-reach restart at epoch 1 and takes the name as its warm source, with no operator's act; its warm load
-  checks the named slot against the name and not who published the name. The same holds behind a parked
-  `confirm`, and where the failed read itself withdrew the store client the park's first role read fails. A
-  park at `E = 0` is entered again at every start.
+  single-reach restart at epoch 1. While the hold stands (below) that restart refuses the name before its
+  connect and parks `named` again (`SingleReachCheck::Unconfirmed`), with `E` unchanged and no device command;
+  no start ends that park, and it is escalated. Behind a parked `confirm` the restart does the same where the
+  record names a checkpoint, and where the record names nothing it bumps, releases the hold and opens cold,
+  with no operator's act. Where the failed read itself withdrew the store client the park's first role read
+  fails. A park at `E = 0` is entered again at every start.
 - Every other refusal of the restart holds with the volume retained (`next` `hold`).
   Step 3 routes it by its check: `driver` and `ready` to
   [RB-hold-device](RB-hold-device.md#a-device-hold), a check with a store label to
   [the store hold](#a-restart-held-on-a-store-error) or [RB-unknown-write](RB-unknown-write.md), and `coverage`
-  to [a coverage fencing refusal](#a-coverage-fencing-refusal).
+  to [a coverage fencing refusal](#a-coverage-fencing-refusal). `release` is a failed removal of the hold's
+  file behind the restart's own acknowledged bump: no page is fenced and nothing is served, and the next
+  restart bumps again and removes the file.
 - Every other refusal of the fresh acquisition ends the incarnation `Rerun::Unactivated`. `next` reads `stop`
   where the refusal left the record at `E = 0`, and the next incarnation runs the fresh acquisition again;
   `volume` with `entries.ended` `rerun` is a volume that holds no attach event yet, and the acquisition passes
   once the reconciler records the first attach. `next` reads `restart` where the bump committed, and the next
-  incarnation runs the same-host restart at `E = 1`.
+  incarnation runs the same-host restart at `E = 1`. `hold` is a failed write of the hold's file, before the
+  enrollment and the bump, and `release` a failed removal of it behind the acknowledged confirming write; both
+  rerun.
+
+The hold of a checkpoint name no tenure judged is a file `authority-unconfirmed-<hex>` in the owner host's
+state directory (the constant `UNCONFIRMED_PREFIX`, beside the marker's `REFUSAL_PREFIX`). Its name digests the
+instance, the volume, the attachment and the key incarnation of the host-local record, under its own tag; it is
+no `authority-refused-*` marker, and the reservation sequences of a shared-reach volume neither write nor read
+it. The single-reach fresh acquisition writes it behind the host-local record and ahead of its enrollment and
+bump. A sequence removes it only behind the store's acknowledgment of its own exact-version write of a record
+that names no checkpoint and no journal ancestry: the fresh acquisition's confirming write, or a restart's
+bump. So the file stands exactly while no tenure of the attachment has confirmed a record that names nothing,
+and it has no expiry. While it stands, a restart whose record names a checkpoint parks `named`
+(`SingleReachCheck::Unconfirmed`) before its connect: the name entered the record behind the fresh bump and no
+tenure of this attachment judged it. A file under the name holds whatever its bytes are. A build without the
+hold does not read the file and loads such a name warm, as before.
+
+The sequences alone remove the file: never remove, rename or edit an `authority-unconfirmed-*` file, and never
+clear a record's checkpoint by hand to pass it. A device with no such name needs no act: its next start opens
+cold where the record names nothing and warm on a name a served tenure published. A `named` park that
+recurs on every restart of one attachment while the file stands is a held name, and nothing on this tree ends
+it: escalate to `{escalation_owner}` with the entry, the shard record, the volume record's layout and a
+listing of the state directory's `authority-*` names.
 
 Return to step 2 on the next report. A refusal that recurs at the same check on every rerun: escalate to
 `{escalation_owner}` with the entries.

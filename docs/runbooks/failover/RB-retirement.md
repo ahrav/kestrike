@@ -30,7 +30,10 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
 `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised after its bump (STALE-REQUEST-REFUSED in
 `failover/retire.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
 retained by the volume-loss decision, given no standby need and refused by the flip with `SingleReach`: exit B
-does not apply to it, and `flip_for` returns `SingleReach` with no write.
+does not apply to it, and `flip_for` returns `SingleReach` with no write. A single-reach owner host's state
+directory can also hold an `authority-unconfirmed-<hex>` file, the hold of a checkpoint name no tenure judged:
+it asks for no retirement, and [RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) states its
+release and its escalation.
 
 ### Step 1: Confirm the request
 
