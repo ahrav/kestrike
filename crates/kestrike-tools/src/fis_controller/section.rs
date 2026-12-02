@@ -270,7 +270,7 @@ impl Section {
 ///
 /// [`Failure::Unreadable`] for bytes that are no UTF-8.
 pub fn kernel_timeout(path: &Path) -> Result<Option<Text>, Failure> {
-    let Ok(bytes) = read_closed(path) else {
+    let Ok(bytes) = read_closed(path, close) else {
         return Ok(None);
     };
     let text = String::from_utf8(bytes).map_err(|_| {
@@ -291,8 +291,12 @@ fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
-/// The whole file at `path`, its close checked.
-fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
+/// The whole file at `path`. `close` takes the file once the read has ended, and the read's error
+/// stands ahead of the close's.
+pub(super) fn read_closed(
+    path: &Path,
+    close: impl FnOnce(fs::File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let mut file = fs::File::open(path)?;
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);

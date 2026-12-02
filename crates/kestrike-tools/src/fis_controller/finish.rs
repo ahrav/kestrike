@@ -2,7 +2,7 @@
 //! watch and then [`Episode::finish`].
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use super::marks::Marks;
 use super::run::remove_mark;
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float};
-use super::section::Verdict;
+use super::section::{Verdict, read_closed};
 use super::whole::pure;
 use crate::fixtures::close;
 use crate::hardware_lane::HELD;
@@ -371,11 +371,7 @@ fn read_receipt(
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Option<Reading> {
     let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
-    let mut file = File::open(pure(Path::new(&named))).ok()?;
-    let mut data = Vec::new();
-    let read = file.read_to_end(&mut data).map(|_| data);
-    close(file).ok()?;
-    let data = read.ok()?;
+    let data = read_closed(&pure(Path::new(&named)), close).ok()?;
     let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
         return None;
     };
