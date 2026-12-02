@@ -36,13 +36,24 @@ fn dropping() -> Account {
     }
 }
 
+const REFUSALS: [LoadRefusal; 12] = [
+    LoadRefusal::Limits,
+    LoadRefusal::Memory,
+    LoadRefusal::Bounds,
+    LoadRefusal::Key,
+    LoadRefusal::Slot,
+    LoadRefusal::Overlap,
+    LoadRefusal::Units,
+    LoadRefusal::Entries,
+    LoadRefusal::StaleWrite,
+    LoadRefusal::Unreadable,
+    LoadRefusal::Unrestorable,
+    LoadRefusal::OtherEncoding,
+];
+
 fn table() -> Result<usize, String> {
-    let outcomes = [
-        UNLOADABLE,
-        MetadataOutcome::Unloadable(LoadRefusal::Limits),
-        MetadataOutcome::Open,
-        MetadataOutcome::MetadataFailed,
-    ];
+    let outcomes = (REFUSALS.into_iter().map(MetadataOutcome::Unloadable))
+        .chain([MetadataOutcome::Open, MetadataOutcome::MetadataFailed]);
     let causes = [
         Some(LoadCause::Saved),
         Some(LoadCause::Limit),
@@ -107,8 +118,8 @@ fn the_decision_drops_exactly_when_every_condition_holds() {
     assert_eq!(decide(&dropping()), Verdict::Drop);
     assert_eq!(
         table(),
-        Ok(2 * 2 * 3),
-        "two refusal codes, two causes and three standing authority states drop"
+        Ok(REFUSALS.len() * 2 * 3),
+        "each refusal code, two causes and three standing authority states drop"
     );
 }
 
@@ -334,10 +345,19 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
     let (store, media) = warm_volume();
     let registry = own_holds();
     let gate = HostGate::qualified();
+    let before = shard_now(&store);
+    assert!(before.checkpoint.is_some());
+    let at = commits(&store);
     incarnation((&store, &registry, &media), |brought, read, _| {
         assert!(brought.is_ok(), "the intact volume loads");
         assert!(read.is_some_and(|read| read.value().checkpoint.is_some()));
     });
+    assert_eq!(commits(&store), at + 1, "the bump is the one shard write");
+    let bumped = ShardRecord {
+        attempts: before.attempts + 1,
+        ..before
+    };
+    assert_eq!(shard_now(&store), bumped);
     let (store, media, _) = warm_volume_with(true);
     incarnation((&store, &registry, &media), |brought, read, _| {
         let Err(unbrought) = brought else {
