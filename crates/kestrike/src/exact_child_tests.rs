@@ -3,11 +3,8 @@
 //! the child ends.
 
 use std::fs;
-use std::io::PipeWriter;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
@@ -16,10 +13,10 @@ use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 const CONTROL: &str = "exact_child_tests::a_control_child";
 const SCENARIO: &str = "KESTRIKE_EXACT_CHILD_SCENARIO";
 const LOCKS: &str = "KESTRIKE_EXACT_CHILD_LOCKS";
-/// `HOLD` names the environment variable containing the inherited pipe
-/// descriptor that `lead` passes to `cat` as standard input.
-const HOLD: &str = "KESTRIKE_EXACT_CHILD_HOLD";
 const DEADLINE: Duration = Duration::from_secs(60);
+/// `JOIN` bounds a `lead` child's wait for its parent to join its process
+/// group.
+const JOIN: Duration = Duration::from_secs(30);
 const STALL: Duration = Duration::from_millis(200);
 /// Gives a control child 30 seconds beyond the `DEADLINE` of its own wait.
 const OUTER: Duration = Duration::from_secs(90);
@@ -68,29 +65,37 @@ fn a_control_child() {
     }
 }
 
-/// `lead` makes its process the leader of a new process group and starts
-/// `cat` in that group with the inherited pipe as standard input.
-#[expect(
-    clippy::zombie_processes,
-    reason = "the member outlives the leader and ends when the case closes its pipe"
-)]
+/// `lead` makes its process the leader of a new process group, reports, and
+/// exits once its parent has joined that group.
 fn lead() {
     // SAFETY: `setpgid` takes two integers and touches no memory. Zeros make
     // the calling process the leader of a new process group.
     let led = unsafe { libc::setpgid(0, 0) };
     assert_eq!(led, 0, "setpgid: {}", std::io::Error::last_os_error());
-    let hold: RawFd = std::env::var(HOLD).unwrap().parse().unwrap();
-    // SAFETY: the parent case left the read end of its pipe open at this
-    // number for this process, which runs only this scenario, so this
-    // `OwnedFd` is the descriptor's one owner here.
-    let hold = unsafe { OwnedFd::from_raw_fd(hold) };
-    let member = Command::new("cat")
-        .stdin(hold)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    exact_child::report(&format!("member {}", member.id()));
+    exact_child::report("leading");
+    // SAFETY: `getppid`, `getpgid` and `getpid` take at most one integer and
+    // touch no memory.
+    let joined = within(Instant::now() + JOIN, || unsafe {
+        libc::getpgid(libc::getppid()) == libc::getpid()
+    });
+    assert!(
+        joined,
+        "the parent joins this process's group within {JOIN:?}"
+    );
+}
+
+fn group() -> libc::pid_t {
+    // SAFETY: `getpgid` takes one integer and touches no memory. Zero names
+    // the calling process.
+    unsafe { libc::getpgid(0) }
+}
+
+/// The kernel keeps a process ID allocated while a process group of that
+/// number has a member.
+fn join(group: libc::pid_t) -> bool {
+    // SAFETY: `setpgid` takes two integers and touches no memory. It moves
+    // the calling process into `group`.
+    unsafe { libc::setpgid(0, group) == 0 }
 }
 
 fn control(scenario: &str) -> ExactChild {
@@ -122,46 +127,6 @@ fn finished_once(
     let seen = within(until, gone);
     let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)));
     (seen, end)
-}
-
-fn stat(pid: u32) -> Option<(String, u32)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
-    let state = fields.next()?.to_owned();
-    let group = fields.nth(1)?.parse().ok()?;
-    Some((state, group))
-}
-
-/// The kernel keeps a process ID allocated while a process group of that
-/// number has a member.
-fn holds(member: u32, leader: u32) -> bool {
-    stat(member).is_some_and(|(state, group)| state != "Z" && group == leader)
-}
-
-fn leading(until: Instant) -> (PipeWriter, ExactChild, u32) {
-    let (read, hold) = std::io::pipe().unwrap();
-    // SAFETY: `fcntl` with `F_SETFD` takes integers and touches no memory.
-    // It clears close-on-exec on `read`, which this function owns, so the
-    // child spawned next inherits that descriptor. This process runs only
-    // this case, and `read` is dropped once that child is spawned.
-    let inherited = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_SETFD, 0) };
-    assert_eq!(inherited, 0, "fcntl: {}", std::io::Error::last_os_error());
-    let number = read.as_raw_fd().to_string();
-    let mut child = ExactChild::spawn(CONTROL, &[(SCENARIO, "lead"), (HOLD, &number)]).unwrap();
-    drop(read);
-    let reports = [child.next_report(until), child.next_report(until)];
-    let member = match &reports {
-        [Some(first), Some(second)] if *first == entered(CONTROL) => second
-            .strip_prefix("member ")
-            .and_then(|pid| pid.parse().ok()),
-        _ => None,
-    };
-    let Some(member) = member else {
-        let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)))
-            .map_err(|payload| panic_text(&*payload).to_owned());
-        panic!("a leading child reported {reports:?} and ended {end:?}");
-    };
-    (hold, child, member)
 }
 
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -214,9 +179,14 @@ fn signals_behind_a_failed_wait() {
         late_released,
         "the kernel kept child {late_pid} past {DEADLINE:?}"
     );
-    let (hold, ended, member) = leading(until);
+    let mut ended = control("lead");
     let ended_pid = ended.id();
-    let pinned = within(until, || reaped(ended_pid)) && holds(member, ended_pid);
+    let reports = [ended.next_report(until), ended.next_report(until)];
+    let own = group();
+    let pinned = reports == [Some(entered(CONTROL)), Some("leading".into())]
+        && libc::pid_t::try_from(ended_pid).is_ok_and(|leader| {
+            join(leader) && within(until, || reaped(ended_pid)) && group() == leader
+        });
     let (ended, refused) = attempts(|| {
         if pinned {
             ended.kill()
@@ -224,20 +194,12 @@ fn signals_behind_a_failed_wait() {
             ended.finish(until)
         }
     });
-    let held = holds(member, ended_pid);
-    drop(hold);
-    let member_ended = within(until, || {
-        reaped(member) || stat(member).is_some_and(|(state, _)| state == "Z")
-    });
+    let back = join(own) && group() == own;
     assert!(
         pinned,
-        "child {ended_pid} is released by {DEADLINE:?} with member {member} in its group"
+        "child {ended_pid} reported {reports:?} and is released by {DEADLINE:?} with this process in its group"
     );
-    assert!(
-        held,
-        "member {member} stays in group {ended_pid} through the kill"
-    );
-    assert!(member_ended, "member {member} ends once its pipe closes");
+    assert!(back, "this process stands in group {own} again");
     let killed = stalling("stall", until);
     let killed_pid = killed.id();
     let (killed, kill) = attempts(|| killed.kill());
