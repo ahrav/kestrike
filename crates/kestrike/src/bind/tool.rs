@@ -370,6 +370,8 @@ impl Drop for Running {
             && !tool.settled()
             && tool.terminate()
         {
+            drop(tool.child.stdin.take());
+            self.input.pipe = None;
             tool.reap();
         }
     }
@@ -672,12 +674,7 @@ fn wait(
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
     #[cfg(test)]
-    record(|acts| {
-        acts.waits = acts.waits.saturating_add(1);
-        if descriptor.is_some() {
-            acts.descriptor_waits = acts.descriptor_waits.saturating_add(1);
-        }
-    });
+    record(|acts| acts.waits = acts.waits.saturating_add(1));
     let options = if block {
         libc::WEXITED
     } else {
@@ -697,8 +694,14 @@ fn wait(
         // `waitid` writes only to it. A descriptor in `id` is one the caller
         // owns across the call.
         let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
-        if waited < 0 {
-            let error = io::Error::last_os_error();
+        let error = (waited < 0).then(io::Error::last_os_error);
+        #[cfg(test)]
+        if through.is_some()
+            && error.as_ref().and_then(io::Error::raw_os_error) != Some(libc::EINVAL)
+        {
+            record(|acts| acts.descriptor_waits = acts.descriptor_waits.saturating_add(1));
+        }
+        if let Some(error) = error {
             match error.raw_os_error() {
                 Some(libc::EINTR) => continue,
                 Some(libc::EINVAL) if through.is_some() => {
