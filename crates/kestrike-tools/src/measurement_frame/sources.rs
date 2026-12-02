@@ -2,7 +2,7 @@
 //! Python file inside the checkout, and whether a ticket or a hand-off source matches the format
 //! required for its source kind.
 
-use std::path::{Component, Path};
+use std::path::PathBuf;
 
 use super::declarations::python_declarations;
 use super::gates::spelled_gates;
@@ -10,6 +10,7 @@ use super::lister::rust_declarations;
 use super::patterns::{DECLARATION, TICKET, VARIANT};
 use super::records::spelled_path;
 use super::repository::{Sources, test_code};
+use super::spelled::components;
 use super::values::{text, texts};
 use super::vocabulary::{HANDOFF, LABELS, SOURCES};
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
@@ -25,14 +26,16 @@ use crate::text::{Text, text};
 /// `source <path>`. The root of `sources` is an absolute, resolved path, since `resolve` compares the
 /// target's components with it.
 ///
-/// Where the caller supplies no `target`, `resolve` resolves `path` with `spelled_path`, and the
-/// text that names the target keeps each component as `path` spells it. The walk of `spelled_gates`
-/// and the `PosixPath(...)` inside a refused read of the source take that text, so a folder or a
-/// file name that `path` spells as the surrogate escapes of its bytes matches no tracked name. When
-/// the caller supplies `target`, `resolve` uses it as the anchor's resolved path and takes the text
-/// its bytes decode to. Supplied `content` holds the bytes the caller read from that file. With
-/// `content` set to `None`, `resolve` reads the file and requires a regular file within the blob
-/// limit of `sources`.
+/// Where the caller supplies no `target`, `resolve` resolves `path` with `spelled_path`. The text
+/// that names the target keeps the spelling of each component of `path` that survives the
+/// resolution, and holds a link's target as its bytes decode. The walk of `spelled_gates` and the
+/// `PosixPath(...)` inside a refused read of the source take that text, and the `source <path>`
+/// before them quotes `path` as given. A folder or a file name of that text that spells the UTF-8
+/// bytes of a character as surrogate escapes equals no tracked name. When the caller supplies
+/// `target`, `resolve` takes it as that text: the anchor's resolved path as the caller spells it.
+/// Supplied `content` holds the bytes the caller read from that file. With `content` set to `None`,
+/// `resolve` reads the file the text's bytes name and requires a regular file within the blob limit
+/// of `sources`; a text that encodes to no path is a problem of that read.
 ///
 /// Judging an anchor can start the Python command, the build of the lister and the lister through
 /// `output_within`, and Git's listing of the tracked files through `command_within`, each under the
@@ -43,16 +46,16 @@ use crate::text::{Text, text};
 /// # Errors
 ///
 /// `resolve` returns [`Refusal::fault`] if `source` is not an object. Once the path, the symbol and
-/// the suffix pass, it returns a fault where `target` is the root, lies outside it or holds a
-/// component other than a name below it. A given `target` is an absolute, resolved path, as
-/// `repository_path` returns it, since the root check compares components. `resolve` also propagates
-/// faults of the read, the lister, the Python child and `spelled_gates`.
+/// the suffix pass, it returns a fault where the text of `target` names the root, lies outside the
+/// root's text or holds a `..` component below it. A given `target` is the text of an absolute,
+/// resolved path, since the root check compares the components of the two texts. `resolve` also
+/// propagates faults of the read, the lister, the Python child and `spelled_gates`.
 pub fn resolve(
     sources: &mut Sources,
     source: &Value,
     producer: bool,
     content: Option<&[u8]>,
-    target: Option<&Path>,
+    target: Option<&Text>,
 ) -> Result<Option<Text>, Refusal> {
     let Value::Object(members) = source else {
         return Err(Refusal::fault(Text::from(
@@ -75,42 +78,46 @@ pub fn resolve(
             " is no declaration or enum variant"
         )));
     }
-    let (target, spelled) = match target {
-        Some(target) => (target.to_path_buf(), Text::from_os(target.as_os_str())),
+    let (file, spelled) = match target {
+        Some(target) => (target.to_os().map(PathBuf::from), target.clone()),
         None => match spelled_path(sources.root(), path) {
-            Ok(found) => found,
+            Ok((file, spelled)) => (Some(file), spelled),
             Err(problem) => return Ok(Some(problem)),
         },
     };
-    let python = match target.extension().and_then(|suffix| suffix.to_str()) {
-        Some("rs") => false,
-        Some("py") => true,
-        _ => {
-            return Ok(Some(text!(
-                "source ",
-                path,
-                " is neither Rust nor Python, the sources this check reads"
-            )));
-        }
+    let names: Vec<Text> = components(&spelled).collect();
+    let suffixed = |suffix: &str| {
+        names.last().is_some_and(|name| {
+            let name = name.as_bytes();
+            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
+        })
     };
-    let parts: Option<Vec<Text>> = target.strip_prefix(sources.root()).ok().and_then(|below| {
-        below
-            .components()
-            .map(|part| match part {
-                Component::Normal(name) => Some(Text::from_os(name)),
-                _ => None,
-            })
-            .collect()
-    });
-    let parts = parts.filter(|parts| !parts.is_empty()).ok_or_else(|| {
-        Refusal::fault(text!(
-            "the source ",
-            Text::from_os(target.as_os_str()).repr(),
-            " is not below the root"
-        ))
-    })?;
+    let python = if suffixed(".rs") {
+        false
+    } else if suffixed(".py") {
+        true
+    } else {
+        return Ok(Some(text!(
+            "source ",
+            path,
+            " is neither Rust nor Python, the sources this check reads"
+        )));
+    };
+    let root = Text::from_os(sources.root().as_os_str());
+    let above: Vec<Text> = components(&root).collect();
+    let rooted = |text: &Text| text.as_bytes().starts_with(b"/");
+    let parts = (rooted(&spelled) == rooted(&root) && names.starts_with(&above))
+        .then(|| &names[above.len()..])
+        .filter(|parts| !parts.is_empty() && parts.iter().all(|part| *part != ".."))
+        .ok_or_else(|| {
+            Refusal::fault(text!(
+                "the source ",
+                spelled.repr(),
+                " is not below the root"
+            ))
+        })?;
     let tested = || text!("producer ", path, " is test code");
-    if producer && test_code(&parts)? {
+    if producer && test_code(parts)? {
         return Ok(Some(tested()));
     }
     let read;
@@ -118,14 +125,20 @@ pub fn resolve(
         Some(content) => content,
         None => {
             let named = text!("source ", path);
-            match read_file(&target, Form::Path, &named, Some(sources.blob_limit())) {
+            let written = |text: &Text| text!(&named, " PosixPath(", text.repr(), ")");
+            let Some(file) = &file else {
+                return Ok(Some(text!(
+                    written(&spelled),
+                    " is unreadable: surrogates not allowed"
+                )));
+            };
+            match read_file(file, Form::Path, &named, Some(sources.blob_limit())) {
                 Ok(data) => {
                     read = data;
                     &read
                 }
                 Err(refusal) if refusal.kind() == Kind::Refused => {
-                    let written = |text: &Text| text!(&named, " PosixPath(", text.repr(), ")");
-                    let decoded = written(&Text::from_os(target.as_os_str()));
+                    let decoded = written(&Text::from_os(file.as_os_str()));
                     return Ok(Some(
                         refusal.sentence().replace(&decoded, &written(&spelled)),
                     ));

@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{resolve, source_problem};
 use crate::hit_gate::{Kind, Refusal};
@@ -12,7 +12,7 @@ use crate::measurement_frame::sources_support::{Replayed, recorded, replayed};
 use crate::measurement_frame::test_support::members;
 use crate::measurement_frame::tracked_tree::{environ, git, starts};
 use crate::paths::tests::Scratch;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 fn items(value: Option<&Value>) -> &[Value] {
     match value {
@@ -149,13 +149,17 @@ impl Planted {
                 let content = word(direct.get("content")).as_bytes();
                 let target = match direct.get("target") {
                     Some(Value::Null) => None,
-                    target => Some(self.root.join(word(target))),
+                    target => Some(spelled(&self.root.join(word(target)))),
                 };
-                resolve(sources, source, producer, Some(content), target.as_deref())?
+                resolve(sources, source, producer, Some(content), target.as_ref())?
             }
         };
         Ok(self.named(found))
     }
+}
+
+fn spelled(path: &Path) -> Text {
+    Text::from_os(path.as_os_str())
 }
 
 fn flag(value: &Value) -> bool {
@@ -505,8 +509,14 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
     fs::write(&outside, "pub fn real() {}\n").expect("the file outside is written");
     let content: &[u8] = b"pub fn real() {}\n";
     let source = anchor("src/lib.rs", "pub fn real");
-    let fault = resolve(&mut sources, &source, false, Some(content), Some(&outside))
-        .expect_err("a target outside the root faults");
+    let fault = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&outside)),
+    )
+    .expect_err("a target outside the root faults");
     assert_eq!(fault.kind(), Kind::Fault);
     assert_eq!(
         fault.sentence().to_string(),
@@ -516,7 +526,13 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
         )
     );
     let inside = planted.root.join("src/lib.rs");
-    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    let found = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&inside)),
+    );
     assert_eq!(found.expect("a target below the root resolves"), None);
 }
 
@@ -538,7 +554,7 @@ fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
             &source,
             false,
             Some(&content),
-            Some(&climbing),
+            Some(&spelled(&climbing)),
         )
         .expect_err("a target that climbs out of the root faults");
         assert_eq!(fault.kind(), Kind::Fault);
@@ -550,7 +566,13 @@ fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
             )
         );
     }
-    let found = resolve(&mut sources, &source, false, Some(&content), Some(&inside));
+    let found = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(&content),
+        Some(&spelled(&inside)),
+    );
     assert_eq!(found.expect("a target below the root resolves"), None);
 }
 
@@ -568,8 +590,14 @@ fn a_target_equal_to_the_root_is_a_fault() {
         Sources::new(root.clone(), root.clone(), environ()).with_python(python.into());
     let content: &[u8] = b"def real():\n    pass\n";
     let source = anchor("tool.py", "def real");
-    let fault = resolve(&mut sources, &source, false, Some(content), Some(&root))
-        .expect_err("a target that is the root faults");
+    let fault = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&root)),
+    )
+    .expect_err("a target that is the root faults");
     assert_eq!(fault.kind(), Kind::Fault);
     assert_eq!(
         fault.sentence().to_string(),
@@ -579,7 +607,13 @@ fn a_target_equal_to_the_root_is_a_fault() {
         )
     );
     let inside = root.join("tool.py");
-    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    let found = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&inside)),
+    );
     assert_eq!(found.expect("a target below the root resolves"), None);
 }
 
@@ -658,4 +692,29 @@ fn each_resolve_of_a_python_source_starts_its_own_child() {
         assert_eq!(found.expect("the source resolves"), None);
         assert_eq!(starts(&planted.stand_ins.python_log).len(), started);
     }
+}
+
+#[test]
+fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
+    let (planted, mut sources) = given();
+    let lone = Text::from_code_points([0xd800]).expect("a surrogate is a code point");
+    let target = text!(&planted.root, "/src/", lone, ".rs");
+    assert_eq!(target.to_os(), None);
+    let source = anchor("src/lib.rs", "pub fn real");
+    for producer in [false, true] {
+        let found = resolve(&mut sources, &source, producer, None, Some(&target));
+        assert_eq!(
+            found.expect("the read's problem is no fault"),
+            Some(text!(
+                "source src/lib.rs PosixPath(",
+                target.repr(),
+                ") is unreadable: surrogates not allowed"
+            )),
+            "producer {producer}"
+        );
+    }
+    assert_eq!(starts(&planted.stand_ins.rust_log), Vec::<String>::new());
+    let inside = spelled(&planted.root.join("src/lib.rs"));
+    let found = resolve(&mut sources, &source, false, None, Some(&inside));
+    assert_eq!(found.expect("a target that encodes resolves"), None);
 }
