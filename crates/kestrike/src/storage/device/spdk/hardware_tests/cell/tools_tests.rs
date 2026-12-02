@@ -14,8 +14,8 @@ use super::phases_tests::TAPE;
 use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
-    IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, memory_file, relayed,
-    sha256_of, sha256_through, taped, tool, turn, watched,
+    Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, imaged, memory_file, relayed,
+    sha256_of, sha256_through, sha256_within, taped, tool, turn, watched,
 };
 
 fn staged(scratch: &Scratch) -> Vec<String> {
@@ -536,7 +536,7 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
     assert_eq!(held.sha256(), shell);
 
     std::fs::write(&file, std::fs::read("/bin/false").unwrap()).unwrap();
-    assert!(held.unchanged().is_err());
+    assert!(held.unchanged((&mut clock(), u64::MAX)).is_err());
     let path = file.display();
     let body = format!(
         "sha256sum < /proc/$$/exe; cat /bin/sh > {path}; cat /bin/false > {path}; \
@@ -556,9 +556,98 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
         .collect();
     assert_eq!(code, 0, "{text}");
     assert_eq!(printed, [shell.as_str(), other.as_str(), shell.as_str()]);
-    assert_eq!(held.unchanged(), Ok(()));
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
     assert_eq!(image_digest(&held), shell);
     assert_eq!(held.sha256(), shell);
+}
+
+/// The read position of this process's one descriptor on `file`, from its `/proc/self/fdinfo` entry.
+fn position_on(file: &std::path::Path) -> u64 {
+    let named = std::fs::canonicalize(file).unwrap();
+    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let on: Vec<_> = (held.map(|entry| entry.unwrap()))
+        .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == named))
+        .collect();
+    assert_eq!(on.len(), 1, "{on:?}");
+    let info = std::path::Path::new("/proc/self/fdinfo").join(on[0].file_name());
+    let info = std::fs::read_to_string(info).unwrap();
+    let pos = info.lines().find_map(|line| line.strip_prefix("pos:"));
+    pos.unwrap().trim().parse().unwrap()
+}
+
+/// The recheck of the operator's file compares its length with the image's first: a file that grew behind the pin is refused with no clock reading and its descriptor's position where it stood. A file of the image's length is hashed under the clock, and a clock at the limit ends the recheck with the limit's name ahead of the first block.
+#[test]
+fn a_tools_file_that_grows_behind_the_pin_is_refused_by_its_length_with_no_byte_read() {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let held = Tools::pinned(&file).unwrap();
+    let len = held.image().metadata().unwrap().len();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    let mut readings = 0;
+    let mut counted = || {
+        readings += 1;
+        Some(readings)
+    };
+    assert_eq!(held.unchanged((&mut counted, u64::MAX)), Ok(()));
+    let blocks = len.div_ceil(1 << 16);
+    let grow = OpenOptions::new().write(true).open(&file).unwrap();
+    grow.set_len(len + (1 << 30)).unwrap();
+    assert_eq!(held.unchanged((&mut counted, u64::MAX)), changed);
+    grow.set_len(len - 1).unwrap();
+    assert_eq!(held.unchanged((&mut counted, u64::MAX)), changed);
+    drop(grow);
+    assert_eq!((readings, position_on(&file)), (blocks + 1, len));
+
+    let rewrite = |bytes: &[u8]| {
+        let again = OpenOptions::new().write(true).truncate(true).open(&file);
+        again.unwrap().write_all(bytes).unwrap();
+    };
+    let mut shell = std::fs::read("/bin/sh").unwrap();
+    rewrite(&shell);
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
+    let late = Err("the tools binary: its recheck reached the limit".to_owned());
+    assert_eq!(held.unchanged((&mut || Some(20), 20)), late);
+    assert_eq!(held.unchanged((&mut || None, 20)), late);
+    assert_eq!(position_on(&file), 0);
+    assert_eq!(held.unchanged((&mut || Some(19), 20)), Ok(()));
+    *shell.last_mut().unwrap() ^= 1;
+    rewrite(&shell);
+    assert_eq!(held.unchanged((&mut clock(), u64::MAX)), changed);
+    assert_eq!(position_on(&file), len);
+}
+
+/// `sha256_within` reads no byte past its bound but one: a file of the bound's length is hashed whole, and a longer file reads `Longer` with the position one byte past the bound. A refusal of `timely` ends it ahead of the next block.
+#[test]
+fn a_bounded_hash_reads_one_byte_past_its_bound_and_asks_the_clock_ahead_of_each_block() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("bytes");
+    let bytes: Vec<u8> = (0..200_000u32).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut file = File::open(&path).unwrap();
+    let mut within = |bound: u64, blocks: u64| {
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut asked = 0;
+        let mut timely = || {
+            asked += 1;
+            asked <= blocks
+        };
+        let hashed = sha256_within(&file, bound, &mut timely).unwrap();
+        (hashed, file.stream_position().unwrap())
+    };
+    let whole = Hashed::Whole(sha256_of(&bytes));
+    assert_eq!(within(200_000, u64::MAX), (whole.clone(), 200_000));
+    assert_eq!(within(u64::MAX, u64::MAX), (whole, 200_000));
+    assert_eq!(within(199_999, u64::MAX), (Hashed::Longer, 200_000));
+    assert_eq!(within(70_000, u64::MAX), (Hashed::Longer, 70_001));
+    assert_eq!(within(0, u64::MAX), (Hashed::Longer, 1));
+    assert_eq!(within(200_000, 0), (Hashed::Late, 0));
+    assert_eq!(within(200_000, 2), (Hashed::Late, 2 << 16));
+    assert_eq!(within(200_000, 4), (Hashed::Late, 200_000));
+    let unreadable = OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(sha256_within(&unreadable, 200_000, &mut || true).is_err());
+    assert!(sha256_through(&unreadable).is_err());
 }
 
 /// The image refuses a write, a truncation and a growth through the descriptor the run holds and through a second descriptor opened on it for writing, and reads the same digest behind every attempt.

@@ -1272,7 +1272,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
             );
-            let tape = tape.and_then(|tape| tools.unchanged().map(|()| tape));
+            let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
                 let of = Tenures {
@@ -1314,7 +1314,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
-            tools.unchanged().map(|()| lines)
+            tools.unchanged((&mut now, limit_us)).map(|()| lines)
         };
         guarded(kept, judge, &mut after, limit_us)
     };

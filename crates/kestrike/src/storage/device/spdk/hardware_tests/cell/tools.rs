@@ -146,15 +146,22 @@ impl Tools {
         PathBuf::from(format!("/proc/self/fd/{}", self.image.as_raw_fd()))
     }
 
-    /// Reads the operator's file again through the descriptor the image was copied from. `Err` means its bytes are not the image's: the file changed and stayed changed since the copy.
-    pub(crate) fn unchanged(&self) -> Result<(), String> {
+    /// Reads the operator's file again through the descriptor the image was copied from, under `clock`. A file whose length is not the image's is refused with no byte of it read. The hash then reads at most the image's length plus one byte, with a clock reading ahead of each block. `Err` names one of three ends: the file changed and stayed changed since the copy, a read of it failed, or the clock reached the limit.
+    pub(crate) fn unchanged(&self, (clock, limit_us): Clock<'_>) -> Result<(), String> {
+        let changed = || "the tools binary changed behind its digest".to_owned();
+        let unread =
+            |error: io::Error| format!("the tools binary: its recheck: {:?}", error.kind());
+        let pinned = self.image.metadata().map_err(unread)?.len();
+        if self.source.metadata().map_err(unread)?.len() != pinned {
+            return Err(changed());
+        }
         let mut source = &self.source;
-        let read = source
-            .seek(SeekFrom::Start(0))
-            .and_then(|_| sha256_through(source));
-        match read {
-            Ok(now) if now == self.sha256 => Ok(()),
-            _ => Err("the tools binary changed behind its digest".to_owned()),
+        source.seek(SeekFrom::Start(0)).map_err(unread)?;
+        let mut timely = || clock().is_some_and(|now| now < limit_us);
+        match sha256_within(source, pinned, &mut timely).map_err(unread)? {
+            Hashed::Whole(now) if now == self.sha256 => Ok(()),
+            Hashed::Whole(_) | Hashed::Longer => Err(changed()),
+            Hashed::Late => Err("the tools binary: its recheck reached the limit".to_owned()),
         }
     }
 }
@@ -169,13 +176,44 @@ fn hex(digest: &[u8]) -> String {
     text
 }
 
-pub(crate) fn sha256_through(mut file: &File) -> std::io::Result<String> {
-    let (mut hasher, mut block) = (Sha256::new(), vec![0; 65536]);
+/// What `sha256_within` read: the digest of a whole file, a file that holds more than the bound, or a clock that refused a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Hashed {
+    Whole(String),
+    Longer,
+    Late,
+}
+
+/// `sha256_within` hashes `file` from its position to its end. It asks `timely` ahead of each block and returns `Late` at the first refusal. It reads at most `bound` bytes and one more, and returns `Longer` where that last byte exists.
+pub(crate) fn sha256_within(
+    mut file: &File,
+    bound: u64,
+    timely: &mut dyn FnMut() -> bool,
+) -> io::Result<Hashed> {
+    let (mut hasher, mut block, mut left) = (Sha256::new(), vec![0; BLOCK], bound);
     loop {
-        match file.read(&mut block)? {
-            0 => return Ok(hex(&hasher.finalize())),
-            read => hasher.update(&block[..read]),
+        if !timely() {
+            return Ok(Hashed::Late);
         }
+        let most = usize::try_from(left.saturating_add(1)).map_or(BLOCK, |most| most.min(BLOCK));
+        let read = match file.read(&mut block[..most]) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read?,
+        };
+        match read as u64 {
+            0 => return Ok(Hashed::Whole(hex(&hasher.finalize()))),
+            read if read > left => return Ok(Hashed::Longer),
+            read => left -= read,
+        }
+        hasher.update(&block[..read]);
+    }
+}
+
+/// `sha256_through` is the digest of `file` from its position to its end, with no bound and no clock.
+pub(crate) fn sha256_through(file: &File) -> io::Result<String> {
+    match sha256_within(file, u64::MAX, &mut || true)? {
+        Hashed::Whole(digest) => Ok(digest),
+        Hashed::Longer | Hashed::Late => Err(io::ErrorKind::FileTooLarge.into()),
     }
 }
 

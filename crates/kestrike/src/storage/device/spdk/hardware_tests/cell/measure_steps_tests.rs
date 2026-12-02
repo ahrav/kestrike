@@ -602,9 +602,9 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
     let kept = pinned(&inputs).unwrap();
     assert_eq!(kept.sha256(), shell);
-    assert_eq!(kept.unchanged(), Ok(()));
+    assert_eq!(kept.unchanged((&mut clock(), u64::MAX)), Ok(()));
     std::fs::write(&plain, "two").unwrap();
-    assert!(kept.unchanged().is_err());
+    assert!(kept.unchanged((&mut clock(), u64::MAX)).is_err());
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     inputs.tools = script;
