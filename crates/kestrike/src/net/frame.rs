@@ -525,7 +525,7 @@ fn body_crc<'s>(crc: Crc32c, pieces: impl IntoIterator<Item = &'s [u8]>) -> u32 
 
 /// Checks one datagram of `bytes`, received with the transport's `truncated` flag, through its header crc.
 ///
-/// The branch-light path accepts only headers the ordered checks accept; [`checked`] reports the first failing check in the processing order.
+/// The branch-light path accepts only headers the ordered checks accept; `checked` reports the first failing check in the processing order.
 ///
 /// # Errors
 ///

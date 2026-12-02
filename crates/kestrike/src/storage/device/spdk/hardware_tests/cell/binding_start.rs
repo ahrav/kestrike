@@ -25,7 +25,9 @@ use crate::bind::{
 };
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
-use crate::storage::ReservationLimits;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::{Area, AreaRefusal};
+use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -158,6 +160,22 @@ pub(crate) fn attach<'l>(
     limits: ReservationLimits,
 ) -> Result<SpdkDisk<'l>, SpdkAttachError> {
     SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)
+}
+
+type Seal = Crc32c;
+
+pub(crate) fn seal(storage: &Storage<TestPlatform>) -> Option<Seal> {
+    let _ = storage;
+    Some(Crc32c::detect())
+}
+
+pub(crate) fn area(
+    profile: PersistenceProfile,
+    units: u64,
+    facts: &AttachFacts,
+) -> Result<Area, AreaRefusal> {
+    let _ = facts;
+    Area::new(profile, units)
 }
 
 macro_rules! forward_single_reach {

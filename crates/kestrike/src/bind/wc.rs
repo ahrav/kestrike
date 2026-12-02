@@ -602,7 +602,7 @@ impl Host {
     /// absence, fails as a loaded one; so does one whose `initstate` is
     /// missing under a mount of another type the mount table lists over it,
     /// or missing while the mount table cannot be read. An approved module
-    /// whose `srcversion` a mount [covers](Self::sysfs_covered), or is read
+    /// whose `srcversion` a mount covers (`Host::sysfs_covered`), or is read
     /// beside an unreadable mount table, fails as one that reports no
     /// `srcversion`.
     pub fn check_wc_loaded(&self, manifest: &WcManifest) -> Result<(), WcError> {
@@ -647,7 +647,7 @@ impl Host {
     }
 
     /// Checks that `bdf` is on `vfio-pci` and its prefetchable memory BAR is
-    /// mapped write-combining, by this architecture's [`MappingEvidence`]: on
+    /// mapped write-combining, by this architecture's `MappingEvidence`: on
     /// x86_64 a covering write-combining entry in the kernel's PAT table, on
     /// aarch64 the approved modules of `manifest` loaded with their approved
     /// `srcversion`, whose mmap maps an ENA's prefetchable BAR write-combining.
@@ -660,7 +660,7 @@ impl Host {
     /// `Loaded` as [`check_wc_loaded`](Self::check_wc_loaded) on aarch64;
     /// `Unverifiable` for a device off `vfio-pci`, an unreadable mount
     /// table, a `resource` file or a PAT table a mount of the mount table
-    /// [covers](Self::shown), an unreadable PAT table, or an architecture
+    /// covers (`Host::shown`), an unreadable PAT table, or an architecture
     /// with no evidence.
     pub fn check_wc_mapping(&self, bdf: &str, manifest: &WcManifest) -> Result<(), WcError> {
         self.check_wc_mapping_by(bdf, manifest, MappingEvidence::HOST)
