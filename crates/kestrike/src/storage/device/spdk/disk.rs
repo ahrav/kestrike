@@ -280,7 +280,7 @@ impl LogPage {
 /// unreturned lease. A detached driver frees its staging and any log-page
 /// request when dropped.
 pub struct SpdkDisk<'l, N: Native = Spdk> {
-    authority: Option<AttachAuthority>,
+    authority: Option<crate::failover::record::LocalRecord>,
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
     qpair: NonNull<sys::spdk_nvme_qpair>,
@@ -447,19 +447,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let authority = lock
             .prepare_authority(host, metadata)
             .map_err(SpdkAttachError::Authority)?;
-        let mut disk = Self::connect_locked(
+        Self::connect_admitted(
             host,
             lock,
             registration,
             config,
-            (
-                Some(authority.pair()),
-                Checked::Volume(&authority.record.binding().volume),
-            ),
+            authority,
             reservation_limits,
-        )?;
-        disk.install_authority(authority);
-        Ok(disk)
+        )
     }
 
     /// The restart path connects using the caller-supplied `record`, which must have passed the restart sequence's
@@ -478,30 +473,41 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
-        let (instance, boot) = host
-            .instance_and_boot()
-            .ok_or(SpdkAttachError::Authority(AdmissionError::Instance))?;
-        let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
-        let binding = record.binding();
-        let mapped = mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str());
-        if mappings.check_current(&instance, &boot).is_err()
-            || binding.instance != instance
-            || mapped != Some(binding.volume.as_str())
-        {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        let authority = lock
+            .restart_authority(host, record)
+            .map_err(|_| SpdkAttachError::Mappings)?
+            .map_err(SpdkAttachError::Authority)?;
+        #[cfg(test)]
+        if let Some(step) = BETWEEN_RESTART_READS.take() {
+            step();
         }
+        Self::connect_admitted(
+            host,
+            lock,
+            registration,
+            config,
+            authority,
+            reservation_limits,
+        )
+    }
+
+    fn connect_admitted(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        authority: AttachAuthority,
+        reservation_limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
         let mut disk = Self::connect_locked(
             host,
             lock,
             registration,
             config,
-            (
-                Some(record.pair()),
-                Checked::Volume(&record.binding().volume),
-            ),
+            Checked::Mapped(&authority),
             reservation_limits,
         )?;
-        disk.install_authority(AttachAuthority { record });
+        disk.install_authority(authority.into_record());
         Ok(disk)
     }
 
@@ -523,8 +529,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             boot: provenance.boot,
             nvme,
         };
-        Self::connect_locked(host, lock, registration, config, (None, read), limits)
-            .map(Inspected::new)
+        Self::connect_locked(host, lock, registration, config, read, limits).map(Inspected::new)
     }
 
     #[cfg(test)]
@@ -536,17 +541,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        let held = (Some(own), Checked::Nothing);
+        let held = Checked::Unchecked(own);
         Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
-    /// Connects the controller the locked mappings file records under `own`.
+    /// `connect_locked` connects the controller that the locked mappings file records. With
+    /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
+    /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
+    /// before taking the device lock or connecting, so the check and the connect use one device entry.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, checked): (Option<Pair>, Checked<'_>),
+        checked: Checked<'_>,
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -570,8 +578,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if let Checked::Volume(volume) = checked
-            && volume != binding.volume
+        if let Checked::Mapped(admitted) = checked
+            && admitted.mapped() != binding
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
@@ -592,6 +600,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
+        let own = checked.own();
         let sent = sent(binding.kind, own);
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
@@ -636,11 +645,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `attach_restart` runs the test step once after `restart_authority` reads the mappings and before
+    /// `connect_locked` rereads them.
+    pub(super) static BETWEEN_RESTART_READS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
 #[derive(Clone, Copy)]
 enum Checked<'a> {
-    /// An attach supplies its local record's volume.
-    Volume(&'a str),
+    /// An attach supplies its authority: the pair it connects under and the mapped device entry that its admission
+    /// checked.
+    Mapped(&'a AttachAuthority),
     /// An inspection supplies the instance, the boot and the NVMe binding it read.
     Read {
         instance: &'a str,
@@ -648,7 +666,18 @@ enum Checked<'a> {
         nvme: &'a NvmeBinding,
     },
     #[cfg(test)]
-    Nothing,
+    Unchecked(Pair),
+}
+
+impl Checked<'_> {
+    fn own(self) -> Option<Pair> {
+        match self {
+            Self::Mapped(authority) => Some(authority.pair()),
+            Self::Read { .. } => None,
+            #[cfg(test)]
+            Self::Unchecked(own) => Some(own),
+        }
+    }
 }
 
 /// What configuring a connected controller produced.
@@ -1148,10 +1177,10 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
     }
 
-    /// Takes `authority` as this attach's and closes the medium gate until a gate pass for the own pair.
-    fn install_authority(&mut self, authority: AttachAuthority) {
-        self.own = Some(authority.pair());
-        self.authority = Some(authority);
+    /// Takes `record` as this attach's and closes the medium gate until a gate pass for the own pair.
+    fn install_authority(&mut self, record: crate::failover::record::LocalRecord) {
+        self.own = Some(record.pair());
+        self.authority = Some(record);
         self.medium_withheld = true;
     }
 
@@ -1162,7 +1191,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {
-        self.install_authority(authority);
+        self.install_authority(authority.into_record());
     }
 
     #[cfg(test)]
@@ -1183,7 +1212,9 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Returns the attachment pair persisted before connect.
     #[cfg(test)]
     pub(crate) fn authority_pair(&self) -> Option<Pair> {
-        self.authority.as_ref().map(AttachAuthority::pair)
+        self.authority
+            .as_ref()
+            .map(crate::failover::record::LocalRecord::pair)
     }
 
     /// A handle through which any thread asks this driver for the EBS statistics page and reads the latest reading.

@@ -46,6 +46,10 @@ fn ready_reads(count: usize) {
     });
 }
 
+fn admitted() -> crate::failover::record::LocalRecord {
+    crate::failover::assignment_tests::record()
+}
+
 fn attach<'l>(
     setup: &Setup,
     lock: &'l OwnerLock,
@@ -56,7 +60,7 @@ fn attach<'l>(
         lock,
         registration,
         CONFIG,
-        crate::failover::assignment_tests::record(),
+        admitted(),
         limits(),
     )
 }
@@ -128,6 +132,46 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
 }
 
 #[test]
+fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_another_host_identifier()
+{
+    let bdf = "0000:5d:1b.1";
+    let mut setup = recorded_attach(1, Live::Recorded, bdf);
+    let admitted = admitted();
+    let filed = crate::failover::record::LocalRecord::fresh(
+        admitted.binding().clone(),
+        admitted.pair().key,
+        || Some([7; 16]),
+    )
+    .unwrap();
+    assert_ne!(filed.pair(), admitted.pair());
+    setup.lock.persist_local(&filed).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    assert_eq!(disk.own(), admitted.pair());
+    assert_eq!(disk.authority_pair(), Some(admitted.pair()));
+    ready_reads(2);
+    let refused = disk
+        .single_reach()
+        .map(|reach| Fenced::single_reach(&reach, filed.pair()));
+    assert!(
+        matches!(refused, Some(None)),
+        "the statement mints no gate value for the filed record's pair"
+    );
+    disk.admit_medium(&Fenced::assumed_for(filed.pair()));
+    assert!(disk.medium_withheld());
+    let minted = disk
+        .single_reach()
+        .and_then(|reach| Fenced::single_reach(&reach, admitted.pair()));
+    disk.admit_medium(&minted.expect("the driver states single reach"));
+    assert!(!disk.medium_withheld());
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
     for (row, kind) in LOCAL {
         let bdf = format!("0000:5d:18.{row}");
@@ -166,7 +210,13 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
     let memory = buffer.range(LEN).unwrap();
     assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
     let foreign = crate::storage::gate_fixture::foreign();
-    assert_ne!(foreign, disk.own());
+    let own = admitted().pair();
+    assert_eq!(
+        disk.own(),
+        own,
+        "the driver holds the admitted record's pair"
+    );
+    assert_ne!(foreign, own);
     ready_reads(3);
     let refused = disk
         .single_reach()
@@ -179,7 +229,6 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
     assert!(disk.medium_withheld());
     assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
     assert_eq!(device_commands(&calls()), 0);
-    let own = disk.own();
     let near = [
         crate::failover::evidence::Pair {
             key: foreign.key,
@@ -374,7 +423,12 @@ fn gate_over(falsified: Falsified, index: usize) -> Gated {
         geometry.capacity,
         geometry.max_transfer,
     ));
-    let mut pair = disk.own();
+    let mut pair = admitted().pair();
+    assert_eq!(
+        disk.own(),
+        pair,
+        "the driver holds the admitted record's pair"
+    );
     match falsified {
         Falsified::Nothing => {}
         Falsified::Verdict => {
@@ -679,6 +733,39 @@ fn a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_comman
 #[should_panic(expected = "the second open passed the device lock")]
 fn negative_control_a_device_lock_under_another_host_root_lets_the_second_open_through() {
     second_open("0000:5d:1e.1", true);
+}
+
+#[test]
+fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_any_device_command()
+{
+    let bdf = "0000:5d:18.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let path = setup.state.join("mappings");
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().capacity += 4096;
+    mappings.write(&path).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let before = calls();
+    let refused = attach(&setup, &setup.lock, &mut registration).map(drop);
+    assert_eq!(refused, Err(SpdkAttachError::Geometry));
+    assert_eq!(
+        calls()[before.len()..],
+        [
+            Call::ConnectOptions,
+            Call::Connect,
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::Detach
+        ],
+        "the refusal follows the connect and the identity and geometry reads alone"
+    );
+    assert!(!attached().contains(bdf));
 }
 
 /// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
