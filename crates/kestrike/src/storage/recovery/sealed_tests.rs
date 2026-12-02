@@ -530,7 +530,7 @@ fn a_candidate_whose_byte_offset_passes_32_bits_reads_no_root_over_a_first_block
  {
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
     let first = recording(8192);
-    for block in [1 << 20, 1 << 52, u64::MAX] {
+    for block in [1 << 20, (1 << 20) + 2, 1 << 52, (1 << 52) + 2, u64::MAX] {
         let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &first);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
