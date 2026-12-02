@@ -141,8 +141,8 @@ pub fn connect_single_restart<'l, N: Native>(
 }
 
 pub struct FreshAdmission {
-    pub(crate) authority: crate::bind::AttachAuthority,
-    pub(crate) config: SpdkConfig,
+    authority: crate::bind::AttachAuthority,
+    config: SpdkConfig,
 }
 
 impl FreshAdmission {
