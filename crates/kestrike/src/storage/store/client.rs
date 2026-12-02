@@ -292,6 +292,12 @@ impl Read<ShardRecord> {
             single_reach: self.value.single_reach(),
         })
     }
+
+    /// For both `Some(_)` and `None` in `sent_at`, `names_tenure` returns true exactly when the record matches `session`
+    /// on shard, `(g, owner, E)`, and active volume.
+    pub(crate) fn names_tenure(&self, session: &crate::storage::Session) -> bool {
+        identity(&self.value, session)
+    }
 }
 
 fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
@@ -299,6 +305,10 @@ fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     if plant::NAMES_ANY.get() {
         return true;
     }
+    identity(record, session)
+}
+
+fn identity(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     record.shard == session.shard()
         && Target::of(record) == session.target()
         && record.active == session.active()

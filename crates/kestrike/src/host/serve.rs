@@ -52,11 +52,10 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
-use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
-    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Session, Storage, TickConfig, Volume,
-    contain,
+    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -346,43 +345,28 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<bool, Exit> {
-    let label = owner.volume_label();
     let target = owner.tenure().target();
     let held = Exit::Held { recovery: target };
-    let enrolled = records.and_then(|records| {
-        let label = records.enrolled()?.value().label;
-        Some((records, label))
-    });
-    let (records, id) = match (label, enrolled) {
-        (Labeled::Shared | Labeled::Committed(_), _) => return Ok(false),
-        (
-            _,
-            Some((
-                records,
-                Some(Label {
-                    state: LabelState::Pending,
-                    id,
-                }),
-            )),
-        ) => (records, id),
-        (_, Some((_, Some(Label { id, .. })))) if owner.volume_format_id() == Some(id) => {
-            return Ok(false);
-        }
-        (Labeled::Unlabeled | Labeled::Pending(_), _) => return Err(held),
+    match owner.volume_label() {
+        Labeled::Shared | Labeled::Committed(_) => return Ok(false),
+        Labeled::Unlabeled | Labeled::Pending(_) => {}
+    }
+    let Some(records) = records else {
+        return Err(held);
+    };
+    let Some(Label { state, id }) = records.enrolled().and_then(|read| read.value().label) else {
+        return Err(held);
     };
     if owner.volume_format_id() != Some(id) {
         return Err(held);
     }
-    records
-        .write_label((owner.tenure().shard(), target), id, LabelState::Committed)
-        .map(|_| true)
-        .map_err(|_| held)
-}
-
-fn names_the_tenure(read: &Read<ShardRecord>, tenure: &Session) -> bool {
-    let record = read.value();
-    (record.shard, Target::of(record), record.active)
-        == (tenure.shard(), tenure.target(), tenure.active())
+    match state {
+        LabelState::Committed => Ok(false),
+        LabelState::Pending => records
+            .write_label((owner.tenure().shard(), target), id, LabelState::Committed)
+            .map(|_| true)
+            .map_err(|_| held),
+    }
 }
 
 enum Formatted {
@@ -565,8 +549,7 @@ where
         ));
     }
     if let Some(records) = records {
-        let named =
-            enrolled.filter(|enrollment| names_the_tenure(enrollment.read(), owner.tenure()));
+        let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
         let unproven = owner.volume_label() != Labeled::Shared && named.is_none();
         records.enroll(named);
         if unproven {
