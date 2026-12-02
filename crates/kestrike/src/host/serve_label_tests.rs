@@ -731,6 +731,106 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
     }
 }
 
+#[test]
+fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_committed_label_reads_as_a_miss()
+ {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::tests::{content, turns};
+    use crate::storage::warm_sim::object_key;
+    use crate::storage::{IO_UNIT, ReadStatus, WorkBudget};
+    let (shared, _) = warm_run(Labeled::Shared);
+    let own = shared.format.expect("the roots' format ID");
+    let (store, device) = crate::host::serve::tests::warm_volume();
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+        label: label(LabelState::Committed, own),
+        ..crate::storage::store_tests::instance_reach(record)
+    });
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(&store, (&device, true), &arena);
+    let tenure = tenure(recovery);
+    assert_eq!(
+        tenure.authority.label(),
+        Labeled::Committed(own),
+        "recover maps the stored committed label"
+    );
+    let mut client = crate::storage::store_tests::client(&store);
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let mut owner = inline(|| {
+        crate::host::serve::bring_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+            turns(&control),
+        )
+    })
+    .unwrap_or_else(|unbrought| panic!("the warm open ended {:?}", unbrought.exit));
+    assert_eq!(owner.readiness(), Readiness::Live);
+    assert_eq!(
+        control.accepted(Operation::Write),
+        0,
+        "a warm open writes nothing"
+    );
+    let mut reader = storage.register().expect("a registration");
+    let mut facts = Vec::new();
+    storage.slot_facts_into(&mut facts).expect("a live pool");
+    let mut unit = |n: u8| {
+        let lease = reader
+            .lookup(&object_key(n), 4, &mut WorkBudget::new(1 << 16))
+            .expect("a restored entry");
+        facts[lease.id().slot_index()].device_unit as usize
+    };
+    let (landed, source) = (unit(3), unit(1));
+    let earlier = crate::storage::device::sim::Attempt {
+        start: (landed * IO_UNIT) as u64,
+        bytes: device.borrow()[source * IO_UNIT..(source + 1) * IO_UNIT].to_vec(),
+    };
+    assert_ne!(
+        device.borrow()[landed * IO_UNIT..(landed + 1) * IO_UNIT],
+        earlier.bytes[..],
+        "premise: the landing changes the restored unit"
+    );
+    earlier.land(&device);
+    for (n, own_bytes) in [
+        (1, content(1, 1)),
+        (2, content(2, 0xee)),
+        (3, content(3, 3)),
+        (4, content(4, 4)),
+    ] {
+        let delivered = match reader.lookup(&object_key(n), 4, &mut WorkBudget::new(1 << 16)) {
+            Ok(lease) => {
+                crate::storage::owner_fixture::read_back(owner.volume_mut(), &control, &lease)
+            }
+            Err(miss) => {
+                assert_eq!(n, 3, "{n}: {miss:?}");
+                continue;
+            }
+        };
+        if n == 3 {
+            assert!(
+                matches!(delivered.status, ReadStatus::HeaderMismatch(_))
+                    && delivered.bytes.is_empty(),
+                "the landed unit is read as a miss: {:?} {:?}",
+                delivered.status,
+                delivered.bytes
+            );
+        } else {
+            assert_eq!(
+                (delivered.status, delivered.bytes),
+                (ReadStatus::Complete, own_bytes),
+                "{n}: the restored entry's own bytes"
+            );
+        }
+    }
+}
+
 const ROOT_SLOTS: usize = 8192;
 
 /// `AtShardWrites` copies the root slots of `media` before each write on the shard key, and schedules `arm.1` for
