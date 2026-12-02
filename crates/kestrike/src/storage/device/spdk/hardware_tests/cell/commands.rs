@@ -379,14 +379,15 @@ pub(crate) fn yielded(
     if matches!(stopped, Stopped::Unproven(_)) {
         let kept = match boot {
             Some(boot) => custody_ended(dir, &boot, early, Ok(((), stopped))),
-            None => {
-                Err("a driver's stop is unproven and the host's boot id is unreadable".to_owned())
-            }
+            None => Err(Untenured::refused(
+                "a driver's stop is unproven and the host's boot id is unreadable".to_owned(),
+            )),
         };
         match kept {
-            Ok((_, Stopped::Unproven(why) | Stopped::Unfinished(why))) | Err(why) => {
+            Ok((_, Stopped::Unproven(why) | Stopped::Unfinished(why))) => {
                 eprintln!("cell: {why}");
             }
+            Err(refused) => eprintln!("cell: {}", refused.why()),
             Ok((_, Stopped::Clean)) => {}
         }
         std::mem::forget(lock);
@@ -436,8 +437,12 @@ pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
     }
     match custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))) {
         Ok((_, Stopped::Clean)) => true,
-        Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) | Err(why) => {
+        Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) => {
             eprintln!("cell: {why}");
+            false
+        }
+        Err(refused) => {
+            eprintln!("cell: {}", refused.why());
             false
         }
     }

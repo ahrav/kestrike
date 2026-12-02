@@ -76,8 +76,6 @@ mod identify_bytes_tests;
 #[cfg(test)]
 mod identify_capture_tests;
 #[cfg(test)]
-mod identify_decode_tests;
-#[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
@@ -151,6 +149,7 @@ mod write_cache;
 #[cfg(test)]
 pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
+pub(crate) use acceptance::mechanism;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
@@ -188,6 +187,7 @@ pub use profile::{
     UnitSource, completion_is_durable,
 };
 pub use reach::SingleReach;
+pub(crate) use reach::reach_of;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;

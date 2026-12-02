@@ -5,20 +5,21 @@
 //!   The driver borrow bounds the statement's lifetime, so a later attach reads a statement of its own.
 //! - Drivers in `storage::device` issue `SingleReach` statements. Gate tests assume them for driver doubles.
 //! - A statement names the pair the stating driver admits medium commands for.
+//! - [`reach_of`] classifies the kind and PCI identity a mappings file records.
 //!
 //! ```compile_fail,E0451
 //! # use kestrike::storage::SingleReach;
-//! let forged = SingleReach { own: todo!(), stated: std::marker::PhantomData };
+//! let forged = SingleReach { own: todo!(), reach: todo!(), stated: std::marker::PhantomData };
 //! ```
 //!
 //! ```compile_fail,E0599
 //! # use kestrike::storage::SingleReach;
-//! let assumed = SingleReach::assumed(todo!());
+//! let assumed = SingleReach::assumed(todo!(), todo!());
 //! ```
 //!
 //! ```compile_fail,E0624
 //! # use kestrike::storage::SingleReach;
-//! let forged = SingleReach::stated(todo!());
+//! let forged = SingleReach::stated(todo!(), todo!());
 //! ```
 //!
 //! ```compile_fail,E0515
@@ -30,20 +31,25 @@
 
 use std::marker::PhantomData;
 
+use crate::bind::DeviceKind;
 use crate::failover::evidence::Pair;
+use crate::failover::records::Reach;
 
 /// The driver's claim, at call time, that exactly one host reaches its device.
 #[derive(Debug)]
 pub struct SingleReach<'d> {
     own: Pair,
+    reach: Reach,
     stated: PhantomData<&'d ()>,
 }
 
 impl SingleReach<'_> {
-    /// A driver under the device modules calls `stated` with its own pair while exactly one host reaches its device.
-    pub(super) fn stated(own: Pair) -> Self {
+    /// A driver under the device modules calls `stated` with its own pair and the [`reach_of`] of its attach record's
+    /// kind and PCI identity while exactly one host reaches its device.
+    pub(super) fn stated(own: Pair, reach: Reach) -> Self {
         Self {
             own,
+            reach,
             stated: PhantomData,
         }
     }
@@ -53,9 +59,25 @@ impl SingleReach<'_> {
         self.own
     }
 
+    /// The reach [`reach_of`] maps the stating driver's attached kind and PCI identity to.
+    pub(crate) fn reach(&self) -> Reach {
+        self.reach
+    }
+
     /// Gate tests use `assumed()` for driver doubles. The second doctest above guards its test-only visibility.
     #[cfg(test)]
-    pub fn assumed(own: Pair) -> Self {
-        Self::stated(own)
+    pub fn assumed(own: Pair, reach: Reach) -> Self {
+        Self::stated(own, reach)
+    }
+}
+
+/// [`reach_of`] classifies the kind and PCI identity recorded in a mappings file.
+pub(crate) fn reach_of(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    match (kind, pci) {
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) | (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => {
+            Reach::Instance
+        }
+        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => Reach::Attached,
+        _ => Reach::Shared,
     }
 }

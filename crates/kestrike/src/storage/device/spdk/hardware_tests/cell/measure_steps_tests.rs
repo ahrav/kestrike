@@ -11,16 +11,16 @@ use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by, admitted,
     admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared,
-    closed, concluded, custody_begun, custody_ended, device as probed, finished, handed_back,
-    load_of, mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned,
-    placed, published, read_label, released_then, retired, runnable, sealed, sealed_by, settled,
-    shed, shown_attribute, staged, stale_step,
+    closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
+    handed_back, load_of, mark, marked, node_entry, node_serial, outside_run, persisted,
+    persisted_by, pinned, placed, published, read_label, released_then, retired, runnable, sealed,
+    sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
-use super::record::{Binding, ended, identity};
+use super::record::{Binding, Unjudged, ended, identity};
 use super::state;
 use super::tape::Tape;
 use super::tools::{TAPE as STAGED, sha256_of, sha256_through, taped, tool};
@@ -59,6 +59,18 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let host = made_host(scratch.path(), pair.0, pair.1);
     let lock = OwnerLock::acquire(&state).unwrap();
     let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    let driver = super::binding_tests::on_driver(&host, nvme.bdf(), "nvme");
+    let driver = driver.with_file_name("driver");
+    let renumbered = probed(&inputs.base(), &host, &lock).unwrap_err();
+    let off = format!(
+        "the recorded controller {} is off vfio-pci beside the bound volume",
+        nvme.bdf()
+    );
+    assert_eq!(renumbered, off);
+    std::fs::remove_file(&driver).unwrap();
+    assert_eq!(probed(&inputs.base(), &host, &lock), Err(off));
+    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/vfio-pci")).unwrap();
+    symlink("../../../../bus/pci/drivers/vfio-pci", &driver).unwrap();
     let reused = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(reused.step, Binding::Reuse);
     assert_eq!(
@@ -165,37 +177,57 @@ fn the_store_is_advanced_past_the_last_session_of_the_run() {
     let next = Cell::new(0);
     let rising = || {
         next.set(next.get() + 1);
-        Some(next.get())
+        Ok::<u64, Refused>(next.get())
     };
     let inside = || true;
     assert_eq!(advanced(rising, inside, 2, 4), Advance::Passed);
     assert_eq!(next.get(), 3);
-    assert_eq!(advanced(|| Some(2), inside, 2, 8), Advance::Behind);
-    assert_eq!(advanced(|| None, inside, 2, 8), Advance::Behind);
+    let level = || Ok::<u64, Refused>(2);
+    assert_eq!(advanced(level, inside, 2, 8), Advance::Behind);
     let draws = Cell::new(0);
     let refused = || {
         draws.set(draws.get() + 1);
-        None
+        match draws.get() {
+            1 | 2 => Ok(2),
+            _ => Err(Refused::new("store")),
+        }
     };
-    assert_eq!(advanced(refused, inside, 2, 8), Advance::Behind);
-    assert_eq!(draws.get(), 1);
+    assert_eq!(advanced(refused, inside, 2, 8), Advance::Refused);
+    assert_eq!(draws.get(), 3);
+    draws.set(2);
+    assert_eq!(advanced(refused, inside, 2, 8), Advance::Refused);
+    assert_eq!(draws.get(), 3);
     assert_eq!(advanced(rising, inside, 20, 8), Advance::Behind);
     assert_eq!(next.get(), 11);
 
-    let undrawn = || -> Option<u64> { panic!("a draw ran past the limit") };
+    let undrawn = || -> Result<u64, Refused> { panic!("a draw ran past the limit") };
     assert_eq!(advanced(undrawn, || false, 2, 8), Advance::Late);
     let readings = Cell::new(0);
     let twice = || {
         readings.set(readings.get() + 1);
         readings.get() <= 2
     };
-    assert_eq!(advanced(|| Some(2), twice, 2, 8), Advance::Late);
+    assert_eq!(advanced(level, twice, 2, 8), Advance::Late);
     assert_eq!(readings.get(), 3);
     assert_eq!(Advance::Passed.unfinished(), None);
     let behind = "the soak store stayed behind the run's sessions";
     assert_eq!(Advance::Behind.unfinished(), Some(behind));
     let late = "the limit passed ahead of the store's advance";
     assert_eq!(Advance::Late.unfinished(), Some(late));
+    let unread = "a draw of the soak store was refused, and the store's place behind it is unread";
+    assert_eq!(Advance::Refused.unfinished(), Some(unread));
+
+    let unended = || Err("the environment stayed unfinished".to_owned());
+    assert_eq!(stopped(Ok(()), Advance::Passed), Stopped::Clean);
+    let left = |what: &str| Stopped::Unfinished(what.to_owned());
+    assert_eq!(stopped(Ok(()), Advance::Behind), left(behind));
+    assert_eq!(stopped(Ok(()), Advance::Refused), left(unread));
+    let alone = "the environment stayed unfinished";
+    assert_eq!(stopped(unended(), Advance::Passed), left(alone));
+    for advance in [Advance::Behind, Advance::Late, Advance::Refused] {
+        let both = format!("{alone}; {}", advance.unfinished().unwrap());
+        assert_eq!(stopped(unended(), advance), left(&both), "{advance:?}");
+    }
 }
 
 /// If another test forks while a lock file is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on a refusal by the owner lock or by a lock the product's binder takes.
@@ -327,20 +359,26 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
 #[test]
 fn a_tape_that_ends_at_the_limit_starts_no_tenure() {
     let tape = Tape::parse(TAPE).unwrap();
-    let began = |_: &Tape| -> Result<u8, String> { panic!("a tenure began at the limit") };
+    let began = |_: &Tape| -> Result<u8, Untenured> { panic!("a tenure began at the limit") };
+    let passed = "the limit passed ahead of the first tenure".to_owned();
     let late = staged(Ok(tape.clone()), &mut || Some(20), 20, began);
-    assert!(late.unwrap_err().contains("the limit passed"));
+    assert_eq!(late, Err(Untenured::refused(passed.clone())));
     let unread = staged(Ok(tape.clone()), &mut || None, 20, began);
-    assert!(unread.unwrap_err().contains("the limit passed"));
-    let began = |_: &Tape| Ok::<u8, String>(7);
-    assert_eq!(staged(Ok(tape), &mut || Some(19), 20, began), Ok(7));
+    assert_eq!(unread, Err(Untenured::refused(passed)));
+    let began = |_: &Tape| Ok::<u8, Untenured>(7);
+    assert_eq!(staged(Ok(tape.clone()), &mut || Some(19), 20, began), Ok(7));
     let refused = staged(
         Err("measure-tape exited 1".to_owned()),
         &mut || Some(1),
         20,
         began,
     );
-    assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
+    let exited = Untenured::refused("measure-tape exited 1".to_owned());
+    assert_eq!(refused, Err(exited));
+    let blocked = Untenured::marked("a stop mark".to_owned());
+    let under = |_: &Tape| Err::<u8, _>(blocked.clone());
+    let kept = staged(Ok(tape), &mut || Some(19), 20, under).unwrap_err();
+    assert!(kept.is_marked() && kept == blocked);
 }
 
 #[test]
@@ -464,7 +502,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
     );
 
     let unbound = handed_back(Standing::None, |_| panic!("a release with no bind"));
-    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let unpinned = super::record::Provenance {
         tools_sha256: None,
         samples_sha256: None,
@@ -502,7 +540,7 @@ fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() 
         unstopped: end.unstopped,
         ..provenance()
     };
-    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let ran = end.ran.as_ref().map_err(Clone::clone);
     let record = ended((&inputs, "made"), ran, end.released, unstarted, stopped);
     assert_eq!(record.exit, 1);
@@ -590,7 +628,7 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     let ran = whole(&scratch);
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
-    let none = || Ok::<_, String>(Vec::new());
+    let none = || Ok::<_, Unjudged>(Vec::new());
     let end = ended(
         (&candidate, "made"),
         Ok(&ran),
@@ -807,7 +845,7 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
 fn a_run_cut_by_an_unacknowledged_fill_or_at_the_samples_limit_ends_with_exit_1() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let mut refusing = super::phases_tests::plan();
     refusing.shape.keys = 3;
     let cut = super::phases_tests::ran(&refusing, &scratch).0;
@@ -1033,8 +1071,8 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let marker = dir.join("cell-unstopped");
-    let clean = || -> Result<(u8, Stopped), String> { Ok((7, Stopped::Clean)) };
-    let unproven = || -> Result<(u8, Stopped), String> {
+    let clean = || -> Result<(u8, Stopped), Untenured> { Ok((7, Stopped::Clean)) };
+    let unproven = || -> Result<(u8, Stopped), Untenured> {
         Ok((
             7,
             Stopped::Unproven("a driver's stop is unproven".to_owned()),
@@ -1056,17 +1094,18 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
         std::fs::remove_file(&marker).unwrap();
     }
     assert_eq!(custody_begun(dir, "b1", true), Ok(()));
-    let refused: Result<(u8, Stopped), String> = Err("arena".to_owned());
+    let unset = Untenured::refused("arena".to_owned());
+    let refused: Result<(u8, Stopped), Untenured> = Err(unset.clone());
     assert_eq!(custody_ended(dir, "b1", true, refused.clone()), refused);
     assert!(!marker.exists());
 
     std::fs::create_dir(&marker).unwrap();
-    assert!(
-        custody_begun(dir, "b1", true)
-            .unwrap_err()
-            .why()
-            .starts_with("cell-unstopped: ")
-    );
+    for early in [false, true] {
+        let unread = custody_begun(dir, "b1", early).unwrap_err();
+        assert!(unread.is_marked(), "{unread:?}");
+        assert!(unread.why().starts_with("cell-unstopped: "), "{unread:?}");
+        assert!(marker.is_dir());
+    }
     let unmarked = custody_ended(dir, "b1", false, unproven()).unwrap().1;
     let Stopped::Unproven(what) = unmarked else {
         panic!("the stop reads proven")
@@ -1082,6 +1121,38 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
         both.starts_with("the environment stands; cell-unstopped: "),
         "{both}"
     );
+
+    let unended = || Err("the environment stayed unfinished".to_owned());
+    let rows = [
+        (unset.clone(), "cell-unstopped: "),
+        (
+            unset.clone().behind(unended()),
+            "the environment stayed unfinished; cell-unstopped: ",
+        ),
+        (
+            Untenured::marked("a stop mark".to_owned()).behind(unended()),
+            "the environment stayed unfinished; cell-unstopped: ",
+        ),
+    ];
+    for (refusal, teardown) in rows {
+        let refused: Result<(u8, Stopped), Untenured> = Err(refusal.clone());
+        let kept = custody_ended(dir, "b1", true, refused).unwrap_err();
+        assert_eq!(kept.why(), refusal.why());
+        assert_eq!(kept.is_marked(), refusal.is_marked());
+        let end = concluded(Err(kept), released);
+        let left = end.teardown.unwrap();
+        assert!(left.starts_with(teardown), "{left}");
+        assert_eq!(
+            end.ran.as_ref().err().map(String::as_str),
+            Some(refusal.why())
+        );
+        assert_eq!(end.unstopped, refusal.is_marked());
+    }
+    std::fs::remove_dir(&marker).unwrap();
+    for refusal in [unset.clone(), unset.behind(unended())] {
+        let refused: Result<(u8, Stopped), Untenured> = Err(refusal.clone());
+        assert_eq!(custody_ended(dir, "b1", true, refused), Err(refusal));
+    }
 }
 
 #[test]
@@ -1270,9 +1341,35 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         let kept = std::fs::read_to_string(&held).unwrap();
         assert_eq!(kept, super::measure_tests::WORKLOAD);
     }
-    let absent = alias.join("absent/targets.json");
-    let refused = refusal("TARGETS", &absent);
-    assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
+    let direct = scratch.path().join("direct");
+    symlink(&away, &direct).unwrap();
+    let dangling = scratch.path().join("dangling");
+    symlink(state.join("cell-release/unmade"), &dangling).unwrap();
+    let unowned = scratch.path().join("unowned");
+    symlink(away.join("unmade"), &unowned).unwrap();
+    let ended = |link: &Path, ending: &str| PathBuf::from(format!("{}{ending}", link.display()));
+    for name in ["WC_MANIFEST", "TOP"] {
+        let named = Some(format!("KESTRIKE_CELL_{name}"));
+        assert_eq!(refusal(name, &alias.join("absent/tail")), named);
+        assert_eq!(refusal(name, &direct.join("absent/tail")), None);
+        for ending in ["/", "//", "/.", "/./"] {
+            assert_eq!(refusal(name, &ended(&dangling, ending)), named, "{ending}");
+        }
+        assert_eq!(refusal(name, &ended(&direct, "/")), None);
+    }
+    for name in ["WORKLOAD", "TOOLS", "TARGETS"] {
+        let named = Some(format!("KESTRIKE_CELL_{name}"));
+        assert_eq!(refusal(name, &ended(&dangling, "/")), named);
+    }
+    for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
+        let crossed = collides(&state, &ended(&dangling, ending));
+        assert!(matches!(crossed, Ok(true)), "{ending}: {crossed:?}");
+        let clear = collides(&state, &ended(&direct, ending));
+        assert!(matches!(clear, Ok(false)), "{ending}: {clear:?}");
+        let unread = collides(&state, &ended(&unowned, ending));
+        assert!(unread.is_err(), "{ending}: {unread:?}");
+    }
+    assert!(dangling.is_symlink() && !state.join("cell-release/unmade").exists());
 }
 
 #[test]
@@ -1305,7 +1402,7 @@ fn a_seal_without_the_owner_lock_leaves_another_commands_record_and_prints_exit_
     let ran = whole(&scratch);
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
-    let none = || Ok::<_, String>(Vec::new());
+    let none = || Ok::<_, Unjudged>(Vec::new());
     let end = ended(
         (&candidate, "made"),
         Ok(&ran),
@@ -1374,7 +1471,7 @@ fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#.to_owned(),
     ];
     let first = format!("\n{}\n", lines[0]);
-    let judge = || Ok::<_, String>(lines.clone());
+    let judge = || Ok::<_, Unjudged>(lines.clone());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 2));
     let synced = format!("{}\n", end.record);
@@ -1475,21 +1572,30 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
         "{unlinked:?}"
     );
 
-    let unsynced = || Err(errno(libc::EIO));
-    let syncs = |second: io::Result<()>| {
+    let traced = |second: io::Result<()>, unlink: io::Result<()>| {
+        let trace = std::cell::RefCell::new(Vec::new());
         let mut left = vec![second, Err(errno(libc::EIO))];
-        move || left.pop().expect("two syncs at most")
+        let sync = || {
+            trace.borrow_mut().push("sync");
+            left.pop().expect("two syncs at most")
+        };
+        let unlink = || {
+            trace.borrow_mut().push("unlink");
+            unlink
+        };
+        let unclaimed = claim_kind(Ok(()), sync, unlink).unwrap_err();
+        (unclaimed, trace.into_inner())
     };
     for unlink in [Ok(()), Err(errno(libc::ENOENT))] {
-        let removed = claim_kind(Ok(()), syncs(Ok(())), || unlink).unwrap_err();
+        let (removed, trace) = traced(Ok(()), unlink);
         assert!(
             matches!(&removed, Unclaimed::Refused(why) if why.contains("removed again")),
             "{removed:?}"
         );
+        assert_eq!(trace, ["sync", "unlink", "sync"]);
     }
     for unlink in [Ok(()), Err(errno(libc::ENOENT))] {
-        let unproven = claim_kind(Ok(()), syncs(Err(errno(libc::ENOSPC))), || unlink);
-        let left = unproven.unwrap_err();
+        let (left, trace) = traced(Err(errno(libc::ENOSPC)), unlink);
         let Unclaimed::Left(why) = &left else {
             panic!("{left:?}");
         };
@@ -1497,9 +1603,10 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
             why.starts_with("cell-identity was linked and unsynced, and its removal is unproven: ")
         );
         assert!(why.contains(&errno(libc::ENOSPC).to_string()), "{why}");
+        assert_eq!(trace, ["sync", "unlink", "sync"]);
     }
     for code in [libc::EACCES, libc::EIO, libc::EROFS] {
-        let left = claim_kind(Ok(()), unsynced, || Err(errno(code))).unwrap_err();
+        let (left, trace) = traced(Ok(()), Err(errno(code)));
         let Unclaimed::Left(why) = &left else {
             panic!("{left:?}");
         };
@@ -1507,6 +1614,7 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
             why.starts_with("cell-identity was linked and unsynced, and its removal is unproven: ")
         );
         assert_eq!(left.why(), why);
+        assert_eq!(trace, ["sync", "unlink"]);
     }
 }
 
@@ -1556,7 +1664,7 @@ fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_
     assert!(!dir.join("cell-samples").exists());
     assert_eq!(held().as_deref(), Some(line.as_str()));
 
-    let unjudged = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let unreleased = handed_back(standing, |_| panic!("a release ran"));
     let end = ended(
         (&inputs, "ebs"),
@@ -1608,6 +1716,22 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
         "{unsynced:?}"
     );
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    let linked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, name) = (linked.clone(), dir.join("cell-identity"));
+    let observe = move |step: super::binding::RecordStep| {
+        if step == super::binding::RecordStep::DirectorySync {
+            seen.borrow_mut().push(name.exists());
+        }
+    };
+    let failed = super::binding::Scripted::Errno(libc::EIO);
+    let outcomes = vec![(super::binding::RecordStep::DirectorySync, failed)];
+    let claim = || claimed(dir, &first);
+    let (unsynced, _) = super::owner_tests::scripted(outcomes, Box::new(observe), claim);
+    assert!(
+        matches!(&unsynced, Err(Unclaimed::Refused(why)) if why.contains("removed again")),
+        "{unsynced:?}"
+    );
+    assert_eq!(linked.take(), [true, false]);
     let refused = with_one_failed_directory_sync(|| admitted(dir, &first, Binding::Bind));
     let refused = refused.unwrap_err();
     assert!(
@@ -1633,8 +1757,11 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     assert_eq!(digest, Some(sha256_of(SAMPLES.as_bytes())));
     drop(lock);
 
+    assert!(!dir.join("cell-unstopped").exists());
     let begun = with_one_failed_directory_sync(|| custody_begun(dir, "b1", true));
-    assert!(begun.unwrap_err().why().starts_with("cell-unstopped: "));
+    let unwritten = begun.unwrap_err();
+    assert!(!unwritten.is_marked(), "{unwritten:?}");
+    assert!(unwritten.why().starts_with("cell-unstopped: "));
     assert!(!dir.join("cell-unstopped").exists());
 }
 
@@ -1683,13 +1810,13 @@ fn a_whole_runs_samples_are_freed_behind_their_digest_and_the_end_reads_the_same
     ];
     let ran = whole(&scratch);
     assert!(ran.samples.whole() && !ran.samples.text().is_empty());
-    let judge = || Ok::<_, String>(lines.clone());
+    let judge = || Ok::<_, Unjudged>(lines.clone());
     let held = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((held.exit, held.measures.len()), (0, 1));
     let freed = shed(ran);
     assert!(freed.samples.whole() && freed.samples.text().is_empty());
     assert_eq!(freed.samples.staged_bytes(), 0);
-    let judge = || Ok::<_, String>(lines.clone());
+    let judge = || Ok::<_, Unjudged>(lines.clone());
     let after = ended(
         (&inputs, "made"),
         Ok(&freed),
@@ -1704,7 +1831,7 @@ fn a_whole_runs_samples_are_freed_behind_their_digest_and_the_end_reads_the_same
     let cut = super::phases_tests::ran(&bounded, &scratch).0;
     let text = cut.samples.text().to_owned();
     assert!(!cut.samples.whole() && !text.is_empty());
-    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let held = ended(
         (&inputs, "made"),
         Ok(&cut),
@@ -1993,7 +2120,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
             panic!("a tenure began behind a refused tape")
         };
         let ran = staged(Ok(tape), &mut || Some(1), 20, |tape| {
-            began(&workload.sized(&plan, tape)?)
+            began(&workload.sized(&plan, tape).map_err(Untenured::refused)?)
         });
         let releases = Cell::new(0);
         let end = concluded(ran, || {
@@ -2006,7 +2133,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
             (false, None, released())
         );
         assert_eq!(end.ran.as_ref().err().map(String::as_str), Some(refused));
-        let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+        let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
         let cut = end.ran.as_ref().map_err(Clone::clone);
         let record = ended(
             (&inputs, "made"),
@@ -2027,7 +2154,11 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let source = include_str!("measure.rs");
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    let sized = "let plan = workload.sized(&plan, tape)?;";
+    let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
+    let first =
+        "{\n    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {";
+    let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
+    assert!(opened.starts_with(first), "{}", &opened[..first.len()]);
     let order = [
         "if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {",
         "let tape = taped(",
@@ -2216,15 +2347,18 @@ fn a_refused_bind_that_left_a_device_off_its_kernel_driver_is_handed_to_the_rele
 
 #[test]
 fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_first_open() {
-    use super::owner::{KEPT, recover_store};
+    use super::owner::{KEPT, keep_store, recover_store};
     let scratch = Scratch::new();
     let dir = scratch.path();
     let (store, kept) = (dir.join("soak-store"), dir.join(KEPT));
-    for (root, text) in [(&store, "the killed run\n"), (&kept, "the erased volume\n")] {
-        std::fs::create_dir(root).unwrap();
-        std::fs::write(root.join("watermark"), text).unwrap();
-        for (path, mode) in [(root.clone(), 0o700), (root.join("watermark"), 0o600)] {
+    for text in ["the erased volume\n", "the killed run\n"] {
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(store.join("watermark"), text).unwrap();
+        for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
             std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        if !kept.exists() {
+            assert_eq!(keep_store(dir), Ok(()));
         }
     }
     assert_eq!(recover_store(dir), Ok(()));
@@ -2297,7 +2431,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert_eq!(bound.matches(';').count(), 0);
     let (driven, closed) = (
         at("driven(of"),
-        at("closed(of.state, of.boot, early, (held, driven))"),
+        at("closed(of.state, of.boot, early, driven)"),
     );
     assert!(locked < checked && checked < driven && driven < closed);
     let from = source.find("pub(crate) fn closed<T>(").unwrap();
@@ -2305,6 +2439,68 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let tail = &tail[..tail.find("\n}\n").unwrap()];
     let ended = tail.find("custody_ended(").unwrap();
     assert!(ended < tail.find("drop(held)").unwrap());
+}
+
+/// `tenures` and `driven` start an SPDK environment, so their text is held. Each refusal behind the environment's start carries the environment's end, the refusal reaches `closed` as the value `driven` returned, and the stop takes the finish's outcome with the advance's.
+#[test]
+fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_the_advance() {
+    let source = include_str!("measure.rs");
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        &text[..text.find("\n}\n").unwrap()]
+    };
+    let tenures = body("pub(crate) fn tenures<T>(");
+    let driven = body("fn driven<T>(");
+    let rows = [
+        (tenures, "        return Err(why.behind(unbound(env)));\n"),
+        (
+            tenures,
+            "    let driven = driven(of, io, (lock, env), custody, run, last);\n    closed(of.state, of.boot, early, driven)",
+        ),
+        (
+            driven,
+            "    let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));\n",
+        ),
+        (
+            driven,
+            "        return (Some(lock), unset(cut.what, env));\n",
+        ),
+        (
+            driven,
+            "        Err(refused) => return (Some(lock), unset(refused.code, env)),\n",
+        ),
+        (
+            driven,
+            "        advanced(|| drawn(&mut lock), timely, last, tries)\n",
+        ),
+        (
+            driven,
+            "    let stopped = stopped(finish(env, arena), advance);\n    (Some(lock), Ok((ran, stopped)))",
+        ),
+    ];
+    for (text, line) in rows {
+        assert_eq!(text.matches(line).count(), 1, "{line}");
+    }
+    assert!(tenures.ends_with("closed(of.state, of.boot, early, driven)"));
+    assert!(driven.ends_with("(Some(lock), Ok((ran, stopped)))"));
+    for rebuilt in ["Untenured {", ".teardown", ".why", ".marked"] {
+        assert!(
+            !tenures.contains(rebuilt) && !driven.contains(rebuilt),
+            "{rebuilt}"
+        );
+    }
+    assert_eq!(driven.matches("unset(").count(), 2);
+    let closed = body("pub(crate) fn closed<T>(");
+    assert!(closed.contains("    let ended = custody_ended(state, boot, early, ended);\n"));
+    assert!(closed.ends_with("    drop(held);\n    ended"));
+    let ended = body("pub(crate) fn custody_ended<T>(");
+    assert_eq!(
+        ended
+            .matches("(Err(refused), Err(error)) => Err(refused.left(error)),")
+            .count(),
+        1
+    );
+    assert_eq!(ended.matches("(ended, Ok(())) => ended,").count(), 1);
 }
 
 #[test]
@@ -2326,7 +2522,7 @@ fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
         let second = OwnerLock::acquire(&state).map(drop);
         (reached.borrow_mut()).push((step, marked, second.map_err(|error| error.kind())));
     };
-    let clean: Result<(u8, Stopped), String> = Ok((7, Stopped::Clean));
+    let clean: Result<(u8, Stopped), Untenured> = Ok((7, Stopped::Clean));
     let tail = || closed(&dir, boot, true, (Some(lock), clean.clone()));
     let (ended, _) = super::owner_tests::scripted(Vec::new(), Box::new(observe), tail);
     assert_eq!(ended, clean);

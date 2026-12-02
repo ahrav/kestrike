@@ -774,6 +774,10 @@ impl Watched for Watch {
         }
     }
 
+    fn pause(&mut self) {
+        self.ran.push("pause");
+    }
+
     fn kill(&mut self) -> std::io::Result<()> {
         self.ran.push("kill");
         Ok(())

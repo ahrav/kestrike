@@ -23,14 +23,15 @@ use super::test_platform::TestPlatform;
 
 /// Arena tables on the heap, as the control mapping holds them.
 #[derive(Clone, PartialEq, Eq)]
-struct Tables {
-    lists: ArenaLists,
-    words: Vec<u64>,
-    bits: Vec<u64>,
+pub(super) struct Tables {
+    pub(super) lists: ArenaLists,
+    pub(super) words: Vec<u64>,
+    pub(super) bits: Vec<u64>,
 }
 
 impl Tables {
-    fn new(roots: usize) -> Self {
+    /// The tables of `roots` roots, each listed whole.
+    pub(super) fn new(roots: usize) -> Self {
         let mut tables = Self {
             lists: ArenaLists::EMPTY,
             words: vec![0; roots * ROOT_WORDS],
@@ -40,7 +41,7 @@ impl Tables {
         tables
     }
 
-    fn arena(&mut self) -> BlockArena<'_> {
+    pub(super) fn arena(&mut self) -> BlockArena<'_> {
         BlockArena::attach(&mut self.lists, &mut self.words, &mut self.bits)
     }
 
@@ -74,7 +75,7 @@ fn locator(at: u32, index: u32) -> ExtentLocator {
     ExtentLocator::new(u64::from(at) << 12 | u64::from(index), 1 + index % 64).unwrap()
 }
 
-fn owner(slot: usize, incarnation: u32) -> AllocationId {
+pub(super) fn owner(slot: usize, incarnation: u32) -> AllocationId {
     AllocationId::new(SlotIndex(slot), incarnation)
 }
 

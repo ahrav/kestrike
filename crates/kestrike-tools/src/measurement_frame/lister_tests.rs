@@ -394,6 +394,35 @@ fn lister_printing(scratch: &Scratch, body: &str) -> Sources {
 }
 
 #[test]
+fn a_row_whose_build_is_neither_production_nor_gated_is_a_fault() {
+    let scratch = Scratch::new("lister-build");
+    let lister = scratch.0.join("printing-lister");
+    for build in ["staged", "", "Production", "gated "] {
+        let body =
+            format!("printf 'production\\titem\\tpub fn one\\n{build}\\titem\\tpub fn two\\n'");
+        let mut reader = lister_printing(&scratch, &body);
+        assert_eq!(
+            refused(rust_declarations(&mut reader, "pub fn one() {}\n")),
+            (
+                Kind::Fault,
+                format!(
+                    "`{}` listed a row whose build is neither production nor gated: '{build}\\titem\\tpub fn two'",
+                    lister.display()
+                )
+            ),
+            "{build:?}"
+        );
+    }
+    let mut reader = lister_printing(
+        &scratch,
+        "printf 'production\\titem\\tpub fn one\\ngated\\titem\\tpub fn two\\n'",
+    );
+    let listed = rows(&rust_declarations(&mut reader, "pub fn one() {}\n").expect("listed"));
+    let builds: Vec<&str> = listed.iter().map(|(build, _, _)| build.as_str()).collect();
+    assert_eq!(builds, ["production", "gated"]);
+}
+
+#[test]
 fn a_listing_of_a_row_without_three_fields_or_of_bytes_that_are_no_utf8_is_a_fault() {
     let scratch = Scratch::new("lister-rows");
     let lister = scratch.0.join("printing-lister");

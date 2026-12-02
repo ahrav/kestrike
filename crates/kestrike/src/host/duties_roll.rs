@@ -56,16 +56,18 @@
 //!   check, the request resumes before any drain stage and consumes no `E`; a request on duties whose capture cannot
 //!   publish, with no capture policy, with every later capture start refused or with the open stopped, resumes
 //!   `cut` the same way. A transfer starts its machine on that first view. A restart that passes the check starts
-//!   its machine only over an idle capture pass and a duties' read that names the view's checkpoint and cut with no
-//!   Confirm owed ([`Duties::reconciled`]), the pair the restart's certify names after a planned start that finds
-//!   no free slot; until then the request stays accepted, fills stay open, no attempt is consumed, and later turns
-//!   check it again over the latest view. From its acceptance until its machine starts or it resumes, a restart
-//!   holds the capture's elective starts, so it waits for no pass that started after its acceptance: a pass under
-//!   way at the acceptance ends, a view names its checkpoint, and the restart starts. A transfer whose later view
-//!   shows its target unenrolled resumes `standby` before its acknowledged certify can withdraw the tenure. The cap
-//!   in force at acceptance bounds the deadline measured from receipt. If the deadline passes while the request
-//!   waits for its first view after acceptance or, for a restart, for an idle pass and a reconciled read, the
-//!   request resumes `deadline` before any drain stage.
+//!   its machine only with the open at `Opened`, over an idle capture pass and a duties' read that names the view's
+//!   checkpoint and cut with no Confirm owed ([`Duties::reconciled`]), the pair the restart's certify names after a
+//!   planned start that finds no free slot; until then the request stays accepted, fills stay open, no attempt is
+//!   consumed, and later turns check it again over the latest view. An open on its way to `Opened` still owes its
+//!   own Confirm or Open over the duties' read, and neither the planned capture start nor the certify runs before
+//!   `Opened`. From its acceptance until its machine starts or it resumes, a restart holds the capture's elective
+//!   starts, so it waits for no pass that started after its acceptance: a pass under way at the acceptance ends, a
+//!   view names its checkpoint, and the restart starts. A transfer whose later view shows its target unenrolled
+//!   resumes `standby` before its acknowledged certify can withdraw the tenure. The cap in force at acceptance
+//!   bounds the deadline measured from receipt. If the deadline passes while the request waits for its first view
+//!   after acceptance or, for a restart, for the open at `Opened`, an idle pass and a reconciled read, the request
+//!   resumes `deadline` before any drain stage.
 //! - TRANSFER-OFF-POLL: at the withdrawal the owner closes and, in the same turn, submits one [`Job::Transfer`] over
 //!   the read the current attempt's acknowledged certify committed. After the acknowledged transfer the incarnation
 //!   ends [`Exit::Stopped`]. After a refused or unknown outcome the duties submit a view and feed the machine only
@@ -139,8 +141,8 @@ pub(super) struct Roll {
     /// The one ledger of the tenure's session, built at the first request or roll.
     ledger: Option<Ledger>,
     /// An accepted request whose machine has not started, waiting for a view submitted after its acceptance or, a
-    /// restart, for an idle capture pass and a reconciled read: the request, its receipt time, the number of views
-    /// submitted before it and the request cap in force at its acceptance.
+    /// restart, for the open at `Opened`, an idle capture pass and a reconciled read: the request, its receipt time,
+    /// the number of views submitted before it and the request cap in force at its acceptance.
     accepted: Option<(AuthenticatedRequest, u64, u64, Deadline)>,
     /// The outcome of the transfer job, adopted and not yet fed to the machine.
     transferred: Option<Transferred>,
@@ -354,8 +356,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// start. A roll or a requested restart runs to its withdrawal or its resume. A transfer runs to its resume before
     /// the withdrawal, or past the withdrawal through the wait for its outcome to [`Exit::Stopped`],
     /// [`Exit::Deposed`] or its one same-host restart; a withdrawn transfer grants no service. An accepted request
-    /// whose machine has not started reads clear: one waiting for its first view, or a restart waiting for an idle
-    /// capture pass and a reconciled read.
+    /// whose machine has not started reads clear: one waiting for its first view, or a restart waiting for the open
+    /// at `Opened`, an idle capture pass and a reconciled read.
     pub fn roll_active(&self) -> bool {
         self.rolling
             .as_ref()
@@ -530,8 +532,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         named && self.settling.is_none()
     }
 
+    /// Whether an accepted restart may stop fills over `record`, the latest view (REQUEST-START): the open stands at
+    /// `Opened`, the capture pass is idle, and the duties' read is reconciled with `record`
+    /// ([`Duties::reconciled`]). `reconciled` reads the settling Confirm of an opened tenure alone; before `Opened`
+    /// the open's own Confirm or Open is owed over the read it holds.
     fn drains_from(&self, record: &ShardRecord) -> bool {
-        (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
+        self.open == Open::Opened
+            && (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
             && self.reconciled(record)
     }
 
@@ -564,9 +571,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a transfer's on the
-    /// first such view, a restart's on the first turn that also finds the capture pass idle and the duties' read
-    /// reconciled with the latest view. With no accepted request, starts the roll over the record of the latest
-    /// view; [`Duties::roll_starts`] held this turn.
+    /// first such view, a restart's on the first turn that also finds the open at `Opened`, the capture pass idle and
+    /// the duties' read reconciled with the latest view. With no accepted request, starts the roll over the record
+    /// of the latest view; [`Duties::roll_starts`] held this turn.
     #[inline(never)]
     fn roll_start<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
@@ -609,8 +616,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 step => step,
             };
-            // A restart can stop fills when the capture pass is idle and the duties' read reconciles with `record`;
-            // until then the request stays accepted with its attempt count unchanged.
+            // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
+            // read reconciles with `record`; until then the request stays accepted with its attempt count unchanged.
             if step == Step::StopFills && !transfers(&planned) && !self.drains_from(&record) {
                 return None;
             }

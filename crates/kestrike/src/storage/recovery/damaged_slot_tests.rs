@@ -1,5 +1,5 @@
 //! A damaged slot loses only the entries with a row on a unit that failed its check or its read; a torn or stale
-//! unit raises the stale-write alarm, a failed or short read the unreadable alarm, a failed check outranks a
+//! unit raises the stale-write alarm, a failed read the unreadable alarm, a failed check outranks a
 //! failed read, and no intact entry is evicted.
 //! Kept entries that share a slot load cold with `LoadRefusal::Slot`.
 //!
