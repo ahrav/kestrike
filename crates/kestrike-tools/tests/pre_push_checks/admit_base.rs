@@ -199,7 +199,7 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
             Some("for-each-ref"),
             "git for-each-ref --format=%(refname) refs/remotes/origin/main: ",
         ),
-        (None, "git merge-base origin/main "),
+        (None, "git merge-base refs/remotes/origin/main "),
     ];
     for (refused, failed) in rows {
         let fx = Fixture::new();
@@ -284,11 +284,15 @@ fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_origin_main()
             .lines(".git")
             .into_iter()
             .filter(|command| {
-                command.starts_with("for-each-ref") || command.starts_with("merge-base origin/main")
+                command.starts_with("for-each-ref")
+                    || command.starts_with("merge-base refs/remotes/origin/main")
             })
             .collect();
         let expected = read.map_or_else(Vec::new, |tip| {
-            vec![listed.to_owned(), format!("merge-base origin/main {tip}")]
+            vec![
+                listed.to_owned(),
+                format!("merge-base refs/remotes/origin/main {tip}"),
+            ]
         });
         assert_eq!(reads, expected, "{pairs:?}");
     }

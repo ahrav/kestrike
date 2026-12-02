@@ -108,10 +108,13 @@ pub(super) fn comparison_base(
     main_base(reads, local)
 }
 
-/// `main_base` returns the merge base of `origin/main` and `local`, and `None` when `git for-each-ref`
-/// lists no ref under `refs/remotes/origin/main` or the two commits share no history. The listing matches
-/// by prefix and `git merge-base` resolves the short name `origin/main`, a local branch or tag of that
-/// name first, so `git merge-base` can read another ref than the one `git for-each-ref` lists.
+/// `main_base` returns the merge base of `refs/remotes/origin/main` and `local`, and `None` when
+/// `git for-each-ref` lists no ref under that name or the two commits share no history. The listing
+/// matches by prefix, and `git merge-base` is given the remote-tracking ref by its full name, which Git
+/// reads ahead of every other ref, so a local branch or tag named `origin/main` decides nothing. Where
+/// the listing prints only refs below the name, the merge base is Git's error, unless a ref under
+/// `refs/`, `refs/tags/`, `refs/heads/` or `refs/remotes/` carries the full name as its own name: Git
+/// then answers from that ref, and `main_base` refuses each such answer as [`Failure::Form`].
 fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     let listed = git(
         reads,
@@ -126,10 +129,21 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     }
     let base = library::merge_base(
         reads.environ,
-        OsString::from("origin/main"),
+        OsString::from("refs/remotes/origin/main"),
         argument(local),
     );
-    Ok(probed(reads, base)?.map(Text::from))
+    let base = probed(reads, base)?;
+    if !listed
+        .lines()
+        .any(|name| name == "refs/remotes/origin/main")
+    {
+        return Err(Failure::Form(
+            "no remote-tracking ref refs/remotes/origin/main stands in this clone, and \
+             git merge-base read another ref by that name"
+                .to_owned(),
+        ));
+    }
+    Ok(base.map(Text::from))
 }
 
 /// The admission's script, whose text at a tip decides whether its `admit` takes a base.

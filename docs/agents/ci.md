@@ -2582,7 +2582,20 @@ whose `invariant` differs from the text at that merge base unless a
 `python3 scripts/verify-receipts.py admit` with no base where the tip's
 `scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
 no ref under `refs/remotes/origin/main`, and where `origin/main` shares no
-history with the tip. In a clone without the hook, after a change to an
+history with the tip. The tool reads the merge base with `origin/main`, for
+the comparison base and for BASE alike, in two Git commands: it lists the
+refs under `refs/remotes/origin/main`, which matches by prefix, and where
+the listing prints a line it starts
+`git merge-base refs/remotes/origin/main TIP`. Git reads the remote-tracking
+ref of that full name ahead of every other ref, so a local branch or a tag
+named `origin/main` decides nothing. A clone that holds only refs below the
+name, such as `refs/remotes/origin/main/child`, ends with the merge base's
+error and exit 2. Where a ref under `refs/`, `refs/tags/`, `refs/heads/` or
+`refs/remotes/` carries the full name as its own name in such a clone, Git
+answers from that ref, and the tool refuses the answer with exit 2 and the
+sentence `pre-push: no remote-tracking ref refs/remotes/origin/main stands in
+this clone, and git merge-base read another ref by that name`.
+In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
 `python3 scripts/verify-receipts.py admit --base origin/main` yourself.
 
@@ -2633,14 +2646,16 @@ code, as the standard library gives for an argument it refuses, a Git read
 that exits
 nonzero where the read is not a presence test (Git's own text), Git output
 that is not UTF-8, a tree entry or a raw diff record of a form Git's manual
-does not give (the tool's
+does not give and a merge base that Git read from another ref than
+`refs/remotes/origin/main` (the tool's
 text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. A presence read, and a read of the inventory or the registry,
 whose Git command exits nonzero reads as an absent file, a `git merge-base`
-of `origin/main` and a tip that exits 1 with no output names no base, and a
+of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
+base, and a
 removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.

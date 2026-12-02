@@ -12,6 +12,7 @@ mod functions;
 mod guard;
 mod guarded;
 mod lines;
+mod main_ref;
 pub(crate) mod push;
 mod reads;
 mod ref_lines;
