@@ -3366,3 +3366,250 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
     cell.clean();
 }
+
+/// The counts of the runs of [`write_run`] one test makes.
+#[derive(Default, Debug)]
+struct Writes {
+    /// New attach entries `record_standby` wrote.
+    recorded: u64,
+    /// New attaches `record_standby` refused on a record whose `Closed::of` names the pair cap for them.
+    capped: u64,
+    enrolled: u64,
+    ended: u64,
+    dropped: u64,
+    gone: u64,
+    designated: u64,
+    takeovers: u64,
+    /// Stored records in which a live attach awaiting enrollment reads `PairCap`.
+    closed: u64,
+    /// Those at `MAX_ATTACHED` live attaches beside an enrolled attach that `end_ready` admits, of a host the shard
+    /// record names neither owner nor standby: an attach a capacity end could take.
+    crowded: u64,
+}
+
+/// The pair cap the writers of one run of [`write_run`] read.
+#[derive(Clone, Copy, PartialEq)]
+enum Caps {
+    /// Every writer reads 3.
+    One,
+    /// Every writer reads 5 until this draw of the run and 3 from it.
+    Lowered(u64),
+    /// The plant of the negative control: `record_standby` reads 5, and every other writer and the run's assertions
+    /// read 3.
+    WideRecorder,
+}
+
+/// One seeded run of the writers of shard 1's volume record, each draw one writer for one drawn host. Of 21 draws,
+/// 6 call the reconciler's `record_standby`, 6 the host's `enroll_standby`, 3 the reconciler's `end_attach`, 1 the
+/// owner's drop of ended pairs, 3 the reconciler's gone mark of an ended entry after its detach, and 2 a takeover by
+/// the enrolled named standby or a designation of another enrolled host, so an ended pair outlasts several other
+/// writes, as it does while its owner withholds the drop. The record's writers read the cell's pair cap as `caps`
+/// states. Up to the draw that lowers the cap, and in every draw of a run that lowers none, it asserts after the draw
+/// that the stored record's pairs and live attaches awaiting enrollment stay within the cell's cap and that no such
+/// attach reads `PairCap`; from the lowering draw it asserts that no write adds to a record that stands at the cap
+/// or above it.
+fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
+    use crate::failover::attachments::Peer;
+    use crate::failover::reconcile::{Settle, end_ready};
+    use crate::failover::standbys::Closed;
+    use crate::storage::seeded::SplitMix64;
+
+    let capped = |registrant_max| {
+        let mut config = config_of(8);
+        config.owner.registrant_max = registrant_max;
+        config.validate().unwrap()
+    };
+    let hosts = 8;
+    let peers: Vec<Peer> = (1..=hosts)
+        .map(|n| Peer {
+            host: host(n),
+            instance: instance(n),
+        })
+        .collect();
+    let mut rng = SplitMix64::new(seed);
+    let lowered = matches!(caps, Caps::Lowered(_));
+    let mut cell = Cell::with(hosts, 1, true, capped(if lowered { 5 } else { 3 }));
+    let settle = cell.bounds.config().detach_settle_us;
+    let gate = StandbyGate::qualified();
+    for draw in 0..draws {
+        if caps == Caps::Lowered(draw) {
+            cell.bounds = capped(3);
+        }
+        let bounds = *cell.bounds.bounds();
+        let (record, held) = (cell.shard(1), cell.volume(1));
+        let n = 1 + rng.below(hosts);
+        let drawn = host(n);
+        let enrolled = |of: Host| held.enrolled(of).is_some();
+        let awaiting = |of: &VolumeRecord| {
+            let live = of.live_hosts();
+            live.filter(|&live| of.enrolled(live).is_none()).count()
+        };
+        let before = held.pairs.len() + awaiting(&held);
+        match rng.below(21) {
+            0..=5 => {
+                let listed = cell.listed(1);
+                let binding = RecordBinding {
+                    instance: instance(n),
+                    unbound: &peers,
+                    listing: Some(&listed),
+                };
+                let live = held.live(drawn).is_some();
+                let at_cap = Closed::of(&held, drawn, &bounds) == Some(Closed::PairCap);
+                let wide = caps == Caps::WideRecorder;
+                let read = if wide { *capped(5).bounds() } else { bounds };
+                let mut recorder = Reconciler::new(reconciler_client(cell.store()));
+                let wrote = recorder.record_standby(
+                    &gate,
+                    shard(1),
+                    volume(1),
+                    drawn,
+                    ERA,
+                    &read,
+                    &binding,
+                );
+                if wrote.is_ok() && !live {
+                    cell.fixture.world.attach(volume(1), instance(n));
+                    seen.recorded += 1;
+                }
+                seen.capped += u64::from(wrote.is_err() && !live && at_cap);
+            }
+            6..=11 => {
+                let pairs = held.pairs.len();
+                cell.unenrolled = (1..=hosts).filter(|&other| other != n).collect();
+                cell.enroll_listed();
+                seen.enrolled += (cell.volume(1).pairs.len() - pairs) as u64;
+            }
+            12..=14 => {
+                if let Some(seq) = held.live(drawn) {
+                    let mut ender = Reconciler::new(reconciler_client(cell.store()));
+                    let ended = ender.end_attach(&gate, shard(1), volume(1), drawn, seq);
+                    seen.ended += u64::from(ended.is_ok());
+                }
+            }
+            15 => {
+                let pairs = held.pairs.len();
+                cell.drop_ended_pairs();
+                seen.dropped += (pairs - cell.volume(1).pairs.len()) as u64;
+            }
+            16..=18 => {
+                let mut releaser = Reconciler::new(reconciler_client(cell.store()));
+                if let Ok(witness) = releaser.detachable(volume(1), drawn) {
+                    let reply = cell.fixture.world.detached(volume(1), instance(n));
+                    assert_eq!(reply, DetachReply::Accepted);
+                    let listed = cell.listed(1);
+                    let clean = |at| Listing {
+                        at,
+                        instances: &listed,
+                    };
+                    let timing = Settle {
+                        requested: 0,
+                        settle,
+                    };
+                    let two = [clean(settle), clean(2 * settle)];
+                    releaser
+                        .release_attach(&gate, &witness, &two, timing)
+                        .unwrap();
+                    seen.gone += 1;
+                }
+            }
+            _ => {
+                let mut client = owner(cell.store());
+                let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+                let target = Target::of(read.value());
+                let takes = rng.below(3) == 0;
+                match record.standby.filter(|&named| takes && enrolled(named)) {
+                    Some(successor) => {
+                        client.take_over(&read, target, successor).unwrap();
+                        seen.takeovers += 1;
+                    }
+                    None if drawn != record.owner
+                        && record.standby != Some(drawn)
+                        && enrolled(drawn) =>
+                    {
+                        client.designate(&read, target, drawn).unwrap();
+                        seen.designated += 1;
+                    }
+                    None => {}
+                }
+            }
+        }
+        let (record, held) = (cell.shard(1), cell.volume(1));
+        let cap = bounds.pair_cap();
+        let sum = held.pairs.len() + awaiting(&held);
+        let closed: Vec<Host> = (held.live_hosts())
+            .filter(|&live| Closed::of(&held, live, &bounds) == Some(Closed::PairCap))
+            .collect();
+        let shape = || {
+            let pairs = held.pairs.iter().map(|pair| (pair.host.get(), pair.attach));
+            let live = held.live_attaches().map(|(seq, live)| (live.get(), seq));
+            format!(
+                "seed {seed} draw {draw} at a pair cap of {cap}: pairs {:?}, live attaches {:?}",
+                pairs.collect::<Vec<_>>(),
+                live.collect::<Vec<_>>()
+            )
+        };
+        if !matches!(caps, Caps::Lowered(at) if at <= draw) {
+            let above = "pairs and awaiting attaches above the pair cap";
+            assert!(sum <= cap, "{above}: {}", shape());
+            assert!(closed.is_empty(), "{closed:?} read PairCap, {}", shape());
+        } else {
+            assert!(sum <= before.max(cap), "{before} before, {}", shape());
+        }
+        let full = held.live_hosts().count() == MAX_ATTACHED;
+        let spare = |live: Host| {
+            live != record.owner
+                && record.standby != Some(live)
+                && held.enrolled(live).is_some()
+                && end_ready(&held, live).is_some()
+        };
+        seen.closed += u64::from(!closed.is_empty());
+        seen.crowded += u64::from(!closed.is_empty() && full && held.live_hosts().any(spare));
+    }
+    cell.clean();
+}
+
+/// Under one pair cap the writers of a volume record keep its pairs and its live attaches awaiting enrollment within
+/// the cap, so no live attach that awaits enrollment reads `PairCap`: a new attach is the one write that raises the
+/// sum, and `record_standby` refuses it at the cap. The runs reach that refusal and a write of every writer.
+#[test]
+fn the_record_writers_under_one_pair_cap_reach_no_live_unenrolled_attach_at_pair_cap() {
+    let mut seen = Writes::default();
+    for seed in 1..=200 {
+        write_run(seed, 600, Caps::One, &mut seen);
+    }
+    let wrote = [
+        seen.recorded,
+        seen.capped,
+        seen.enrolled,
+        seen.ended,
+        seen.dropped,
+        seen.gone,
+        seen.designated,
+        seen.takeovers,
+    ];
+    assert!(wrote.iter().all(|&count| count > 0), "{seen:?}");
+}
+
+/// The one-cap run with one planted writer: `record_standby` alone reads a pair cap of 5, so it adds an attach to a
+/// record that stands at the cap of 3 every other writer and the run's assertions read. The run fails at its
+/// assertion on the sum, which the unplanted run holds over the same seed.
+#[test]
+#[should_panic(expected = "pairs and awaiting attaches above the pair cap: seed 1 draw ")]
+fn negative_control_a_recorder_that_reads_a_wider_pair_cap_fails_the_one_cap_run() {
+    write_run(1, 600, Caps::WideRecorder, &mut Writes::default());
+}
+
+/// The same writers with the pair cap lowered from 5 to 3 at a draw of each run: a record they filled under the
+/// first cap stands above the second, and there a live attach that awaits enrollment reads `PairCap`, on a full
+/// volume beside an attach a capacity end could take. Each run holds the one-cap property up to that draw and adds
+/// nothing to a record at the cap or above it from that draw, so the state comes from the lowered cap alone.
+#[test]
+fn the_record_writers_under_a_lowered_pair_cap_reach_it() {
+    let mut seen = Writes::default();
+    for seed in 1..=200 {
+        write_run(seed, 600, Caps::Lowered(100 + (seed * 37) % 400), &mut seen);
+    }
+    let reads = "a live attach that awaits enrollment reads PairCap";
+    assert!(seen.closed > 0, "{reads}: {seen:?}");
+    assert!(seen.crowded > 0, "{reads} on a full volume: {seen:?}");
+}
