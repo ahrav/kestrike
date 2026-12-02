@@ -80,7 +80,7 @@ impl Opening {
         let loaded = match open {
             Opened::Warm => owner_file && !fallback,
             Opened::Cold => owner_file == fallback,
-            Opened::Refused => true,
+            Opened::Refused => !fallback,
         };
         let reason_code = object.get("reason_code")?.as_str()?;
         let plain = open != Opened::Refused && !fallback;

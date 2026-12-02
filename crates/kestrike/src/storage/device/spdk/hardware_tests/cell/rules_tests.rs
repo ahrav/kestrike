@@ -1011,9 +1011,21 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     }
     let kept = refused.replace("\"fallback\":null", "\"fallback\":\"harness\"");
     assert_eq!(
-        Opening::parse(&kept).map(|read| read.open),
-        Some(Opened::Refused)
+        Opening::parse(&kept),
+        None,
+        "a refused open that names a fallback"
     );
+    for owner_file in ["false", "true"] {
+        let read = refused.replace(
+            "\"owner_file\":false",
+            &format!("\"owner_file\":{owner_file}"),
+        );
+        assert_eq!(
+            Opening::parse(&read).map(|read| read.open),
+            Some(Opened::Refused),
+            "{read}"
+        );
+    }
     assert!(admitted(&open, false, Event::Plain) && !admitted(&open, true, Event::Plain));
     assert!(admitted(&open, true, Event::Replace));
     let warm = Opening {
