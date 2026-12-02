@@ -2436,6 +2436,108 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
     }
 }
 
+#[test]
+fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the_sets_pair() {
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 2,
+        margin: 21,
+    };
+    let slots = layout().entries as usize + 1;
+    let record = super::super::super::store::Key::Shard(shard());
+    let (atomic, sealed) = (Some(BlockWrite::Atomic), Some(BlockWrite::Sealed));
+    let arms = [
+        (atomic, Some(other)),
+        (sealed, Some(other)),
+        (atomic, None),
+        (sealed, None),
+        (None, Some(shard())),
+        (None, None),
+        (atomic, Some(shard())),
+        (sealed, Some(shard())),
+    ];
+    let mut signals = Vec::new();
+    for (verdict, pair) in arms {
+        let arm = format!("the verdict {verdict:?}, the pair of {pair:?}");
+        let storage = storage(1);
+        if let Some(shard) = pair {
+            storage.set_attached_pair((shard, session)).unwrap();
+        }
+        if let Some(write) = verdict {
+            storage.set_block_write(write).unwrap();
+        }
+        let matching = verdict.is_some() && pair == Some(shard());
+        assert_eq!(
+            storage.attached_pair() == Some((shard(), session)),
+            matching,
+            "{arm}: premise"
+        );
+        let (records, mut possible) = named_store();
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(record).unwrap();
+        let own = Own::of(read.value());
+        storage.with_suffix(|log| log.inherits(true)).unwrap();
+        let state = || {
+            storage
+                .with_suffix(|log| (log.tenure(), log.capacity(), log.recorded()))
+                .unwrap()
+        };
+        let requests = || records.0.borrow().requests(&record);
+        let (before, sent) = (state(), requests());
+        let unopened = Suffix {
+            session: 0,
+            start: 0,
+            certified: 0,
+            end: 0,
+        };
+        assert_eq!(before, (None, 0, unopened), "{arm}: premise: never opened");
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), own),
+            &storage,
+            bounds,
+        );
+        let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
+        assert_eq!(
+            (stepped.version(), *stepped.value()),
+            (read.version(), *read.value()),
+            "{arm}: the step returns its read"
+        );
+        assert_eq!(requests(), sent, "{arm}: no store request");
+        assert_eq!(state(), before, "{arm}: the capacity and the ends stay");
+        let inherited = storage
+            .with_suffix(|log| {
+                let own = Suffix {
+                    session,
+                    start: 0,
+                    certified: 0,
+                    end: 16,
+                };
+                let open = (SUFFIX_LIMITS, &layout());
+                assert!(
+                    log.open((Crc32c::detect(), shard()), open, own, 0),
+                    "{arm}: premise: the log opens for the flag's read"
+                );
+                log.past_entry_cap(0, slots)
+            })
+            .unwrap();
+        signals.push((verdict, pair, due, inherited));
+    }
+    let expected = arms.map(|(verdict, pair)| {
+        let matching = verdict.is_some() && pair == Some(shard());
+        let sampled = matching.then(SuffixDue::default);
+        (verdict, pair, sampled, !matching)
+    });
+    assert_eq!(
+        signals, expected,
+        "each arm's signals and whether its log stays inherited"
+    );
+}
+
 /// A store step that finds the capture mutex held samples nothing: it returns its read with no store write and no
 /// signal, where the next step over the same log samples it and returns the due handoff. A log that never opened is
 /// sampled, and its step returns the clear signal.
