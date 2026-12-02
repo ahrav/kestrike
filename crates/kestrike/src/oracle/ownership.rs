@@ -166,8 +166,7 @@ pub(crate) enum Step {
 struct Fence {
     tenure: Tenure,
     durable: Option<CutId>,
-    /// Whether a `Dropped` step of this tenure named `durable` while this fence was the latest.
-    dropped: bool,
+    expected: Option<CutId>,
     /// The latest `Commands` count of this tenure, zero before its first `Commands` step.
     accepted: u64,
     /// The accepted count when the first later tenure fenced.
@@ -215,8 +214,8 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 }
                 fences.push(Fence {
                     tenure: *tenure,
-                    durable: durable.or(kept),
-                    dropped: false,
+                    durable: *durable,
+                    expected: durable.or(kept),
                     accepted: 0,
                     floor: None,
                     withdrawn: None,
@@ -249,17 +248,16 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
             }
             Step::Recovered { tenure, cut } => {
                 let fence = fenced(&mut fences, *tenure).ok_or(malformed)?;
-                if *cut != fence.durable {
+                if *cut != fence.expected {
                     first.get_or_insert(violation(O3));
                 }
             }
             Step::Dropped { tenure, cut } => {
                 let latest = fences.last_mut().ok_or(malformed)?;
                 if latest.tenure == *tenure && latest.durable == Some(*cut) {
-                    latest.dropped = true;
                     kept = None;
-                } else if !latest.dropped {
-                    kept = kept.or(latest.durable);
+                } else {
+                    kept = kept.or(latest.expected);
                 }
                 fenced(&mut fences, *tenure).ok_or(malformed)?;
             }

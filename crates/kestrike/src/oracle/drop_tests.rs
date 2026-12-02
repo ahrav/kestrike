@@ -39,6 +39,8 @@ enum Refused {
     RestoredOne,
     RestoredBoth,
     ServedOne,
+    MissedOne,
+    LateDrop,
 }
 
 /// `After` selects what the history records once `T1_SECOND` has activated.
@@ -48,6 +50,7 @@ enum After {
     ColdAgain,
     CapturedThenCold,
     RecordedThenCold,
+    RestoredAndServed,
 }
 
 /// Separate keys let the history distinguish restoring one retained entry
@@ -64,7 +67,11 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
     s.activate(RECOVERED, Some(T1), Some(CUT));
     match refused {
         Refused::Dropped => s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved),
-        Refused::NoDrop | Refused::BeforeActivation => {}
+        Refused::NoDrop | Refused::BeforeActivation | Refused::LateDrop => {}
+        Refused::MissedOne => {
+            s.lookup(K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
         Refused::OtherTenure => s.dropped(RECOVERED, (Tenure::INITIAL, CUT), LoadCause::Saved),
         Refused::UnloggedTenure => s.dropped(RECOVERED, (UNLOGGED, CUT), LoadCause::Saved),
         Refused::OtherCut => s.dropped(RECOVERED, (T1, OTHER_CUT), LoadCause::Saved),
@@ -89,8 +96,20 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
         }
     }
     s.activate(RECOVERED, Some(T1_SECOND), second);
+    if refused == Refused::LateDrop {
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    }
     match after {
         After::Served => {}
+        After::RestoredAndServed => {
+            for (key, label) in [(K, A), (J, C)] {
+                s.restore(key, label, CUT);
+                let op = s.lookup(key, HIT, Some(label));
+                let payload = bytes(key, label, BODY);
+                s.deliver(op, key, label, BODY, Outcome::Complete, payload);
+            }
+            return s.finish();
+        }
         After::ColdAgain => {
             s.activate(RECOVERED, Some(T1_THIRD), None);
         }
@@ -163,13 +182,31 @@ fn a_drop_in_one_shards_history_admits_no_cold_start_in_another_shards_history()
 
 #[test]
 fn a_tenure_that_restored_or_served_an_entry_keeps_its_retained_set() {
-    for refused in [Refused::RestoredOne, Refused::ServedOne] {
+    for refused in [
+        Refused::RestoredOne,
+        Refused::ServedOne,
+        Refused::MissedOne,
+        Refused::LateDrop,
+    ] {
         let used = history(refused, None, After::Served);
         assert_eq!(violated(&used), LOST, "{refused:?}");
     }
     // With both entries restored `T1`'s own activation passes, so the verdict is the cold start's.
     let restored = history(Refused::RestoredBoth, None, After::Served);
     assert_eq!(violated(&restored), COLD);
+}
+
+#[test]
+fn a_later_activation_of_the_dropped_cut_fails_though_it_restores_and_serves_every_entry() {
+    let unrecorded = "host loss activated a cut no capture recorded";
+    let again = history(Refused::Dropped, Some(CUT), After::RestoredAndServed);
+    assert_eq!(violated(&again), unrecorded);
+    let undropped = check(&history(
+        Refused::RestoredBoth,
+        Some(CUT),
+        After::RestoredAndServed,
+    ));
+    assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
 }
 
 #[test]
@@ -284,10 +321,17 @@ fn the_monitor_counts_no_drop_of_another_tenure_or_another_cut() {
     assert_eq!(o3_at(&earlier_tenure), 6);
     let other_cut = steps(&[&warm(S1, CUT), &dropped(S1, OTHER_CUT), &cold(S2)]);
     assert_eq!(o3_at(&other_cut), 4);
-    // A drop for OTHER_CUT leaves CUT durable across subsequent cold fences; o3_at reports the first cold
-    // fence's step index.
-    let twice = steps(&[&other_cut, &cold(S3)]);
-    assert_eq!(o3_at(&twice), 4);
+    let unrecovered = [Step::Fenced {
+        tenure: S2,
+        durable: None,
+    }];
+    let twice = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &unrecovered,
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&twice), 5);
     let renewed = steps(&[
         &warm(S1, CUT),
         &dropped(S1, OTHER_CUT),
@@ -295,6 +339,46 @@ fn the_monitor_counts_no_drop_of_another_tenure_or_another_cut() {
         &cold(S3),
     ]);
     assert_eq!(judge(&renewed), Ok(()));
+}
+
+#[test]
+fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_the_cut() {
+    let unrecovered = [Step::Fenced {
+        tenure: S2,
+        durable: None,
+    }];
+    let inherited = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &unrecovered,
+        &dropped(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&inherited), 6);
+    let warm_again = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &unrecovered,
+        &[Step::Recovered {
+            tenure: S2,
+            cut: Some(CUT),
+        }],
+    ]);
+    assert_eq!(judge(&warm_again), Ok(()));
+    let counted_first = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(o3_at(&counted_first), 5);
+    let counted_last = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(judge(&counted_last), Ok(()));
 }
 
 #[test]

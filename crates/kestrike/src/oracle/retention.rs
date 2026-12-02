@@ -524,8 +524,13 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         .min();
     let used = rows.iter().any(|row| {
         let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
-        let served = row.kind == ActionKind::Lookup && row.outcome == Some(Outcome::Hit);
-        (restored || served) && row.records_event() && log.tag(row) == tenure
+        let answered = row.kind == ActionKind::Lookup
+            && !row.evidence.is_recovery()
+            && matches!(
+                row.outcome,
+                Some(Outcome::Hit | Outcome::Missing | Outcome::Expired)
+            );
+        (restored || answered) && row.records_event() && log.tag(row) == tenure
     });
     if used {
         return None;
@@ -635,6 +640,14 @@ pub(crate) fn judge_retention(
             judge_cold_start(rows, log, activation, op)?;
             continue;
         };
+        let dropped = log.activations().iter().any(|earlier| {
+            earlier.at < activation.at
+                && earlier.cut == Some(cut)
+                && dropped_by(rows, log, earlier).is_some()
+        });
+        if dropped {
+            return Err(fail(op, "host loss activated a cut no capture recorded"));
+        }
         let captured = captured_in(rows, activation, cut);
         if captured.is_empty() && !recorded_before(rows, activation, cut) {
             judge_cold_start(rows, log, activation, op)?;
