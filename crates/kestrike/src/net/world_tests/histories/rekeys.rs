@@ -44,7 +44,10 @@
 //! `rk1-get-with-keys-kept-judged-as-rekeyed`
 //! holds the counterpart's GETs, which complete, to what an applied rekey
 //! requires. `rk1-get-with-keys-kept-read-altered` hands the exact judge the
-//! first client's read with its first byte changed.
+//! first client's read with its first byte changed, and
+//! `rk1-get-with-keys-kept-read-incomplete` hands it that read as ended
+//! `Incomplete` over the object's exact bytes. Each fails through "a
+//! qualified GET missed the visible version's exact bytes".
 
 use std::rc::Rc;
 
@@ -231,19 +234,16 @@ fn ended_unread(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, UNREAD)
 }
 
-/// Judges the counterpart's `results`: each GET completed, the premise of its baseline, with the resident
-/// object's exact bytes.
+/// Judges the counterpart's `results`: each GET ended `Complete` with the resident object's exact bytes.
+/// A GET that ended any other way and a GET that completed with other bytes both fail the rule.
 fn judge_exact_reads(
     world: &mut Mixed<'_, '_, '_>,
     results: &[(Option<Outcome>, Vec<u8>); 2],
 ) -> u64 {
-    if results
+    let inexact = results
         .iter()
-        .any(|(outcome, _)| *outcome != Some(Outcome::Complete))
-    {
-        return premised(world, false, EXACT);
-    }
-    if results.iter().any(|(_, bytes)| *bytes != world.read.1) {
+        .any(|(outcome, bytes)| *outcome != Some(Outcome::Complete) || *bytes != world.read.1);
+    if inexact {
         return fail(world, Obligation::History, INEXACT);
     }
     mark(world, EXACT)
@@ -261,6 +261,14 @@ fn read_altered(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if let Some(first) = results[0].1.first_mut() {
         *first ^= 0xff;
     }
+    judge_exact_reads(world, &results)
+}
+
+/// A control: the first client's read is judged as ended `Incomplete(TimedOut)` over the bytes it
+/// delivered, which are the object's, so its outcome alone separates it from an exact read.
+fn read_incomplete(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let mut results = results(world);
+    results[0].0 = Some(Outcome::Incomplete(Status::TimedOut));
     judge_exact_reads(world, &results)
 }
 
@@ -311,6 +319,12 @@ const NO_REKEY_READ_ALTERED: [Step; 6] = replaced(
     step("outcomes-altered", always, read_altered),
 );
 
+const NO_REKEY_READ_INCOMPLETE: [Step; 6] = replaced(
+    NO_REKEY,
+    "outcomes",
+    step("outcomes-incomplete", always, read_incomplete),
+);
+
 const REKEY_WITNESSES: &[&str] = &[SESSIONS, REKEYED, ISSUED, SETTLED, UNREAD];
 
 const NO_REKEY_WITNESSES: &[&str] = &[SESSIONS, KEPT, ISSUED, SETTLED, EXACT];
@@ -326,7 +340,7 @@ pub(super) const CHECKS: [(&str, Obligation); 3] = [
     (EXACT, Obligation::History),
 ];
 
-pub(super) const REKEYS: [History; 6] = [
+pub(super) const REKEYS: [History; 7] = [
     history(
         "rk1-get-after-a-rekey",
         &REKEY,
@@ -381,4 +395,36 @@ pub(super) const REKEYS: [History; 6] = [
         ),
         &[KEPT, ISSUED, SETTLED],
     ),
+    control(
+        history(
+            "rk1-get-with-keys-kept-read-incomplete",
+            &NO_REKEY_READ_INCOMPLETE,
+            NO_REKEY_WITNESSES,
+            NO_REKEY_JUDGED,
+            Expect::Violation(Obligation::History, INEXACT),
+        ),
+        &[KEPT, ISSUED, SETTLED],
+    ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::ends_as_declared_at;
+    use super::{Expect, INEXACT, Obligation, REKEYS};
+
+    /// Both controls of the exact read end in its rule, and replay equal, at roots 2, 250 and 500: the
+    /// read with a byte changed and the read that ended `Incomplete` over the exact bytes.
+    #[test]
+    fn each_inexact_read_control_ends_as_declared_at_pinned_roots() {
+        let inexact: Vec<_> = REKEYS
+            .iter()
+            .filter(|history| history.expect == Expect::Violation(Obligation::History, INEXACT))
+            .collect();
+        assert_eq!(inexact.len(), 2);
+        for history in inexact {
+            for root in [2, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+}

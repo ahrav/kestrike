@@ -347,6 +347,14 @@ fn filled_record_reads_back(vector: &Vector, dirtied: bool) -> u64 {
         let mut held: Vec<_> = (0..RECEIVE_BUFFERS)
             .map(|_| device.volume.acquire_write_buffer().ok())
             .collect();
+        assert!(
+            held.iter().all(Option::is_some),
+            "premise: {name}: the receive-write pool holds RECEIVE_BUFFERS buffers"
+        );
+        assert!(
+            device.volume.acquire_write_buffer().is_err(),
+            "premise: {name}: RECEIVE_BUFFERS buffers are the whole receive-write pool"
+        );
         for (index, slot) in held.iter_mut().enumerate() {
             *slot = None;
             let mut fill =
@@ -373,6 +381,14 @@ fn filled_record_reads_back(vector: &Vector, dirtied: bool) -> u64 {
     let held: Vec<_> = (0..RECEIVE_BUFFERS)
         .map(|_| device.volume.acquire_write_buffer().ok())
         .collect();
+    assert!(
+        held.iter().all(Option::is_some),
+        "premise: {name}: the receive-write pool holds RECEIVE_BUFFERS buffers"
+    );
+    assert!(
+        device.volume.acquire_write_buffer().is_err(),
+        "premise: {name}: RECEIVE_BUFFERS buffers are the whole receive-write pool"
+    );
     let buffers_left = held.iter().all(|buffer| {
         buffer.as_ref().is_some_and(|buffer| {
             buffer.bytes()[from..tail.end]
