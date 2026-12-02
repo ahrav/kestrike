@@ -114,9 +114,9 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// the lister, the Python command and Git's listing of the tracked files there, each under the limit of
 /// the `Sources`, and `judge` starts the Python command on the checkout's `scripts/verify-receipts.py`
 /// for each lane, under [`LANE_TIMEOUT`]. The comparison judge's Git reads of a file at a commit can run
-/// indefinitely. The caller keeps `scripts/verify-receipts.py` resolving to a file of the checkout at
-/// `top`, since the lane's pins bind the verifier's judgment only where it reads the catalog and the
-/// Quint manifest under `top`. The caller also trusts the acceptance record, the inputs file and each
+/// indefinitely. The caller keeps `scripts/verify-receipts.py` resolving to a file two directories
+/// below the resolved `top`, since the lane's pins bind the verifier's judgment only where it reads the
+/// catalog and the Quint manifest of the checkout at `top`. The caller also trusts the acceptance record, the inputs file and each
 /// path the inputs file names, which the judges read with the caller's authority, and the parent
 /// directory of `judge`'s `--output` path and each directory above it, since
 /// [`hit_gate::write_receipt`] resolves that path by name at each step. The caller ensures that `run`
