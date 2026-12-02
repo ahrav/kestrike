@@ -456,6 +456,7 @@ fn a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install() 
     crate::exact_child::run(REFUSED, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
+        mask_one(libc::SIG_BLOCK, libc::SIGUSR1);
         let before = thread_mask();
         let refused = Serving::installed_on(libc::SIGKILL).map(drop);
         assert_eq!(
