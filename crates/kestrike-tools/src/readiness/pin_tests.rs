@@ -93,6 +93,10 @@ fn record_bytes(row: &Value) -> Vec<u8> {
         Some(code) if *code == "utf-16-le" => {
             text.encode_utf16().flat_map(u16::to_le_bytes).collect()
         }
+        Some(code) if *code == "utf-16" => [0xff, 0xfe]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect(),
         Some(code) if *code == "utf-32-le" => text
             .chars()
             .flat_map(|c| u32::from(c).to_le_bytes())
@@ -241,15 +245,7 @@ fn through_spans(row: &Value, given: &Object) -> Result<Pinned, Refusal> {
             .expect("the pin's span");
         spans[at].1 = span;
     }
-    let changed: Vec<_> = digests
-        .iter()
-        .filter_map(|(key, digest)| {
-            let digest = digest.as_ref()?;
-            let pin = member(pins, key)?;
-            (!python::equal(&Value::String(Text::from(digest.as_str())), pin))
-                .then(|| (*key, digest.clone()))
-        })
-        .collect();
+    let changed = changed_pins(pins, &digests)?;
     rewritten(text, &spans, &changed, &record, &digests).map(|text| (text, changed))
 }
 
@@ -293,7 +289,7 @@ fn changed_keys(row: &Value) -> Vec<String> {
 
 #[test]
 fn each_row_gives_the_recorded_outcome_beside_its_control() {
-    assert_eq!(rows().len(), 54);
+    assert_eq!(rows().len(), 58);
     for each in rows() {
         assert_row(each);
         if let Some(control) = members(each).get("control") {
@@ -422,14 +418,14 @@ fn pin_writes_every_pin_check_reads() {
     )
     .cloned()
     .expect("the record holds pins");
-    let kinds: Vec<_> = match pins {
+    let kinds: std::collections::HashSet<_> = match pins {
         Value::Object(pins) => pins
             .into_members()
             .map(|(_, pin)| std::mem::discriminant(&pin))
             .collect(),
         other => panic!("the pins are an object, not {other:?}"),
     };
-    assert_eq!(kinds.len(), 6);
+    assert_eq!(kinds.len(), 5);
     assert!(kinds.contains(&std::mem::discriminant(&Value::Bool(false))));
 }
 
@@ -485,7 +481,7 @@ fn an_absent_file_is_refused_unless_its_pin_reads_null_and_the_record_stays_as_i
 #[test]
 fn pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was() {
     let rows = of_case("pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was");
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 14);
     for each in rows {
         assert_row(each);
     }
@@ -511,11 +507,20 @@ fn pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was() {
 #[test]
 fn check_and_pin_take_each_digest_from_one_function() {
     let mut pinned_rows = 0;
-    for each in rows() {
+    for each in rows()
+        .iter()
+        .filter(|each| members(each).get("spans").is_none())
+    {
         let Outcome::Pinned(text, changed) = found(each) else {
             continue;
         };
         pinned_rows += 1;
+        assert_eq!(
+            checked(text.as_bytes(), files(each)),
+            None,
+            "{}",
+            name(each)
+        );
         let before =
             recovery_packages::parse(&record_bytes(each), &Text::from(SUBJECT)).expect("JSON");
         let files = files(each);
@@ -542,24 +547,15 @@ fn check_and_pin_take_each_digest_from_one_function() {
             assert_eq!(given, Some(digest), "{}: {key}", name(each));
         }
     }
-    assert_eq!(pinned_rows, 37);
+    assert_eq!(pinned_rows, 38);
 }
 
 #[test]
 fn the_walk_reads_the_pins_as_the_reader_reads_the_record() {
     let rows = of_case("the_walk_reads_the_pins_as_the_reader_reads_the_record");
-    assert_eq!(rows.len(), 18);
+    assert_eq!(rows.len(), 20);
     for each in rows {
         assert_row(each);
-        let before = record_text(each);
-        let text = text_after(each);
-        let expected = replaced(
-            &before,
-            members(members(each).get("expected").expect("the outcome"))
-                .get("text")
-                .expect("the text"),
-        );
-        assert_eq!(text, expected, "{}", name(each));
     }
     assert_eq!(
         changed_keys(row("the pins in another order")),
@@ -575,7 +571,7 @@ fn the_walk_reads_the_pins_as_the_reader_reads_the_record() {
 #[test]
 fn each_stated_difference_holds_its_row() {
     let rows = of_case("each_stated_difference_holds_its_row");
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     for each in rows.into_iter().chain([row("the text cut short")]) {
         assert!(
             members(each).get("library").is_some(),

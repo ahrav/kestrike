@@ -1237,6 +1237,10 @@ fn member_spans_gives_a_repeated_key_a_pair_for_each_member() {
         spans_of(r#"{"k": 1, "j": 2, "k": {"k": 3}}"#, 0),
         [("k", "1"), ("j", "2"), ("k", r#"{"k": 3}"#)].map(|(key, value)| (key.to_owned(), value))
     );
+    assert_eq!(
+        spans_of(r#"{"a": {"k": 1, "k": 2}}"#, 0),
+        [("a".to_owned(), r#"{"k": 1, "k": 2}"#)]
+    );
 }
 
 #[test]
@@ -1267,4 +1271,18 @@ fn member_spans_refuses_what_is_no_object_at_its_offset() {
     assert_eq!(refused(r#"{"a": "#, 0), Err(("expected a value", 6)));
     assert_eq!(refused(r#"{"a": 1,}"#, 0), Err(("expected a key", 8)));
     assert_eq!(refused(r#"{"a" 1}"#, 0), Err(("expected ':'", 5)));
+}
+
+#[test]
+fn member_spans_counts_a_member_s_depth_from_its_value() {
+    let deep = |levels: usize| format!("{{\"a\": {}{}}}", "[".repeat(levels), "]".repeat(levels));
+    let taken = deep(MAX_DEPTH);
+    assert_eq!(member_spans(&taken, 0).map(|spans| spans.len()), Ok(1));
+    assert!(
+        parse(&taken).is_err(),
+        "parse counts the object's own level"
+    );
+    let refused =
+        member_spans(&deep(MAX_DEPTH + 1), 0).map_err(|error| (error.reason(), error.offset()));
+    assert_eq!(refused, Err((crate::json::DEPTH_REASON, 6 + MAX_DEPTH)));
 }

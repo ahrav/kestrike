@@ -8,7 +8,7 @@ use crate::recovery_packages;
 use crate::text::{Text, text};
 
 /// `Pinned` pairs the rewritten record text with the changed `(key, digest)` pairs in [`PINS`] order.
-pub type Pinned = (String, Vec<(&'static str, String)>);
+type Pinned = (String, Vec<(&'static str, String)>);
 
 /// `pinned` gives the text of the readiness record `data` with each pin at the value [`pin_digests`]
 /// gives for it over `files`, and the pins that changed with their digests in the order of [`PINS`]. A
@@ -22,10 +22,7 @@ pub type Pinned = (String, Vec<(&'static str, String)>);
 pub fn pinned(data: &[u8], files: &[(&'static str, Option<Vec<u8>>)]) -> Result<Pinned, Refusal> {
     let subject = Text::from(SUBJECT);
     let record = recovery_packages::parse(data, &subject)?;
-    let pins = match &record {
-        Value::Object(record) => record.get("pins").cloned().unwrap_or(Value::Null),
-        _ => Value::Null,
-    };
+    let pins = member(&record, "pins").cloned().unwrap_or(Value::Null);
     let digests = pin_digests(&pins, files, &PINS).collect::<Result<Vec<_>, _>>()?;
     need(
         data.is_ascii(),
@@ -37,24 +34,29 @@ pub fn pinned(data: &[u8], files: &[(&'static str, Option<Vec<u8>>)]) -> Result<
         SUBJECT,
     )?;
     let text = std::str::from_utf8(data)
-        .map_err(|_| Refusal::fault(text!("an ASCII record reads as UTF-8")))?;
+        .map_err(|_| Refusal::fault(text!("an ASCII record reads as no UTF-8")))?;
     let spans = pin_spans(text)?;
+    let changed = changed_pins(&pins, &digests)?;
+    let text = rewritten(text, &spans, &changed, &record, &digests)?;
+    Ok((text, changed))
+}
+
+fn changed_pins(
+    pins: &Value,
+    digests: &[(&'static str, Option<String>)],
+) -> Result<Vec<(&'static str, String)>, Refusal> {
     let mut changed = Vec::new();
-    for (key, digest) in &digests {
-        let Some(pin) = member(&pins, key) else {
+    for (key, digest) in digests {
+        let Some(pin) = member(pins, key) else {
             return Err(Refusal::fault(text!("the pins hold no member ", *key)));
         };
-        let expected = digest
-            .clone()
-            .map_or(Value::Null, |digest| Value::String(Text::from(digest)));
         if let Some(digest) = digest
-            && !python::equal(&expected, pin)
+            && !python::equal(&Value::String(Text::from(digest.as_str())), pin)
         {
             changed.push((*key, digest.clone()));
         }
     }
-    let text = rewritten(text, &spans, &changed, &record, &digests)?;
-    Ok((text, changed))
+    Ok(changed)
 }
 
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -110,13 +112,11 @@ fn rewritten(
         let start = span.start.min(bytes.len());
         let end = span.end.min(bytes.len());
         let value = json::line(&Value::String(Text::from(digest.as_str())));
-        let mut out = bytes[..start].to_vec();
-        out.extend_from_slice(value.as_bytes());
-        out.extend_from_slice(&bytes[end..]);
-        bytes = out;
+        bytes = [&bytes[..start], value.as_bytes(), &bytes[end..]].concat();
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| Refusal::fault(text!("the rewritten record reads as no UTF-8")))?;
+    let parsed = recovery_packages::parse(text.as_bytes(), &Text::from(SUBJECT))?;
     let mut expected = record.clone();
     let Value::Object(object) = &mut expected else {
         return Err(Refusal::fault(text!("the readiness record is no object")));
@@ -129,7 +129,6 @@ fn rewritten(
         pins.insert(*key, value);
     }
     object.insert("pins", Value::Object(pins));
-    let parsed = recovery_packages::parse(text.as_bytes(), &Text::from(SUBJECT))?;
     need(
         python::equal(&parsed, &expected),
         || text!("`pin` would change the record outside its pins' values"),
