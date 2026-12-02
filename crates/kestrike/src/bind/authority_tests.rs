@@ -2818,6 +2818,68 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     }
 }
 
+/// The probe behind the failed removal returns `EACCES`: the state directory loses its search permission as the
+/// failing step is reached and regains it at the write-back's first step.
+#[test]
+fn a_release_whose_probe_behind_the_failed_removal_errors_writes_the_hold_back() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    // Root can bypass the file permissions that make the probe fail.
+    // SAFETY: `geteuid` permits calls from any thread in any process state.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    for step in [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ] {
+        local.hold(&own).unwrap();
+        fs::write(&path, [0x5a; 64]).unwrap();
+        let (state, probed) = (setup.state.clone(), path.clone());
+        let mut armed = true;
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            reached: vec![],
+            observe: Box::new(move |at| {
+                if at == step && armed {
+                    armed = false;
+                    fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+                } else if at == RecordStep::TemporaryUnlink {
+                    assert_eq!(
+                        fs::symlink_metadata(&probed).unwrap_err().kind(),
+                        io::ErrorKind::PermissionDenied,
+                        "the probe cannot say whether the name resolves"
+                    );
+                    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+                }
+            }),
+        }));
+        let released = setup.lock.release_held(&own);
+        let steps = SCRIPT.take().unwrap().reached;
+        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
+        assert!(
+            steps.iter().any(|(at, _)| *at == RecordStep::Rename),
+            "{step:?}: the write-back ran: {steps:?}"
+        );
+        assert_eq!(
+            LocalRecord::decode(&fs::read(&path).unwrap()),
+            Ok(own.clone()),
+            "{step:?}: the hold stands behind the call with the record it was handed"
+        );
+        assert_eq!(hold_files(&setup), 1, "{step:?}");
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+        assert_eq!(local.held(&own), Ok(false), "{step:?}");
+    }
+}
+
 /// A hold of another attachment or key incarnation in the same directory is no hold of this one: the read
 /// answers by the exact name, and a release removes its own file alone.
 #[test]

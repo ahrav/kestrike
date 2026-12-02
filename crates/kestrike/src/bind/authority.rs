@@ -227,7 +227,7 @@ impl OwnerLock {
     /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
     ///
     /// If the first probe finds an entry, `Mappings::discard` returns an error other than `NotFound`, and the second
-    /// probe returns `NotFound`, `discard_hold` attempts to restore the hold from `record` through
+    /// probe returns an error, `discard_hold` attempts to restore the hold from `record` through
     /// `write_record_file` and returns `AdmissionError::DurableWrite` regardless of the restoration result.
     ///
     /// # Errors
@@ -244,10 +244,9 @@ impl OwnerLock {
             }
             Err(error) => Err(error),
             Ok(_) => Mappings::discard(&path).inspect_err(|error| {
-                let unlinked = error.kind() != std::io::ErrorKind::NotFound
-                    && fs::symlink_metadata(&path)
-                        .is_err_and(|probe| probe.kind() == std::io::ErrorKind::NotFound);
-                if unlinked {
+                let unresolved = error.kind() != std::io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&path).is_err();
+                if unresolved {
                     let _ = self.write_record_file(&name, record);
                 }
             }),
