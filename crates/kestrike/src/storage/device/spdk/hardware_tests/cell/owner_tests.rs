@@ -3596,8 +3596,8 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
     );
     let warm = fallback_at.get().expect("the fallback's cold open stepped") - 1;
     assert!(
-        warm <= POLLS,
-        "the warm open stepped {warm} times, past {POLLS}"
+        (POLLS - 8..=POLLS).contains(&warm),
+        "the warm open stepped {warm} times against one wait of {POLLS}"
     );
     if let Some(tenure) = tenure {
         let _ = clean_stop(&mut rig, tenure);
