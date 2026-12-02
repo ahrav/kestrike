@@ -71,7 +71,9 @@ use crate::host::Acquired;
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
-use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::store::{
+    Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
+};
 use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +185,7 @@ impl Restart<'_> {
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut impl Device,
-    ) -> Result<(Acquired<Restarted>, Read<ShardRecord>), Refused> {
+    ) -> Result<(Acquired<Restarted>, Enrolled), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
@@ -218,7 +220,7 @@ impl Restart<'_> {
         let attach = volume.pinned_attach(self.holder.host, own);
         let restarted = Restarted::complete(
             client,
-            (committed.value(), &volume),
+            (committed.read().value(), &volume),
             (session, fenced, volume.recorded_pairs(), attach),
             self.intervals,
         )
@@ -352,17 +354,17 @@ fn bump<S: Store, L: WatermarkLog>(
     shard: &Read<ShardRecord>,
     binding: TenureBinding,
     read: Target,
-) -> Result<(Session, Read<ShardRecord>), Refused> {
+) -> Result<(Session, Enrolled), Refused> {
     #[cfg(test)]
     if tests::planted(tests::Plant::MintWithoutBump) {
         let session = crate::storage::session_at(read.generation.get(), read.attempts);
-        return Ok((session, shard.clone()));
+        return Ok((session, Enrolled::planted(shard.clone())));
     }
     let bumped = client.bump_bound(shard, binding).map_err(|error| Refused {
         recovery: Some(bump_target(&error, read)),
         check: SingleReachCheck::Bump(error),
     })?;
-    let committed = bumped.committed().clone();
+    let committed = bumped.enrolled();
     let session = Session::activate(bumped)
         .expect("the record step refused an exhausted generation or attempt counter");
     Ok((session, committed))
@@ -384,7 +386,7 @@ impl Fresh {
         client: &mut Client<S, L>,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
-    ) -> Result<(Acquired<Activated>, Read<ShardRecord>), Refused> {
+    ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let record = *shard.value();
         let read = Target::of(&record);
@@ -446,7 +448,7 @@ impl Fresh {
         device: &mut impl Device,
         (shard, enrolled): (&Read<ShardRecord>, &Read<VolumeRecord>),
         own: Pair,
-    ) -> Result<(Acquired<Activated>, Read<ShardRecord>), Refused> {
+    ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
         let read = Target::of(shard.value());
         let built = device.built();
         if built != Statement::SingleReach {
@@ -475,11 +477,11 @@ impl Fresh {
             .mint(&session, own, shard.value().reach)
             .ok_or(refuse(SingleReachCheck::Mint))?;
         let confirmed = self
-            .confirm(client, own_target, &committed)
+            .confirm(client, own_target, committed.read())
             .map_err(refuse)?;
         let fencing = Fencing::fenced(
             client,
-            confirmed.value(),
+            confirmed.read().value(),
             &session,
             self.intervals,
             FENCE_ROUNDS,
@@ -504,10 +506,10 @@ impl Fresh {
         client: &mut Client<S, L>,
         own: Target,
         bumped: &Read<ShardRecord>,
-    ) -> Result<Read<ShardRecord>, SingleReachCheck> {
+    ) -> Result<Enrolled, SingleReachCheck> {
         if bumped.value().checkpoint.is_none() {
-            match client.replace(bumped, *bumped.value()) {
-                Ok(read) => return Ok(read),
+            match client.confirm_shard(bumped) {
+                Ok(enrolled) => return Ok(enrolled),
                 Err(StoreError::Refused(Refusal::Condition)) => {}
                 Err(error) => {
                     self.reread(client, own, bumped)?;
@@ -516,8 +518,8 @@ impl Fresh {
             }
         }
         let read = self.reread(client, own, bumped)?;
-        match client.replace(&read, *read.value()) {
-            Ok(read) => Ok(read),
+        match client.confirm_shard(&read) {
+            Ok(enrolled) => Ok(enrolled),
             Err(error) => {
                 self.reread(client, own, bumped)?;
                 Err(SingleReachCheck::Confirm(error))

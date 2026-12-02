@@ -2633,3 +2633,76 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
         assert_eq!(local(&setup), Ok(record()), "{kind} on {pci:04x?}");
     }
 }
+
+fn mapped_with_serial(serial: &str) -> Setup {
+    let setup = Setup::new();
+    let mut written = mappings_tests::sample(None);
+    written.nvme.as_mut().unwrap().serial = serial.into();
+    written.write(&setup.state.join("mappings")).unwrap();
+    setup
+}
+
+/// An `ebs` mapping on its own PCI pair whose recorded serial names another volume is one the driver's attach
+/// refuses before its connect (`IdentityPart::SerialRule`), so each of the three writers refuses it ahead of the
+/// local write and the compare-and-swap, as for a kind the driver does not attach. The mapping's own serial is the
+/// control: the fresh writer writes the record and runs the compare-and-swap.
+#[test]
+fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    const OTHER: &str = "vol0fedcba9876543210";
+    let setup = mapped_with_serial(OTHER);
+    assert_eq!(
+        crate::storage::device::recorded_identity(
+            setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
+        ),
+        Err(crate::storage::device::IdentityPart::SerialRule),
+        "premise: the driver refuses the recorded serial"
+    );
+    let mut wrong = Vec::new();
+    let mut fresh = mapped_with_serial(OTHER);
+    let before = snapshot(&fresh);
+    let (result, order, steps) = fresh.fresh(0);
+    if result != Err(FreshError::Admission(AdmissionError::Unattached))
+        || (order.clone(), steps.clone()) != (vec![], vec![])
+        || snapshot(&fresh) != before
+    {
+        wrong.push(format!("fresh: {result:?} {order:?} {steps:?}"));
+    }
+    let standby = mapped_with_serial(OTHER);
+    let before = snapshot(&standby);
+    let mut persisted = None;
+    let steps = reached(|| {
+        persisted = Some((standby.lock).persist_standby(
+            &standby.host.host,
+            &Placement,
+            record().pair().key,
+        ));
+    });
+    if persisted != Some(Err(AdmissionError::Unattached))
+        || !steps.is_empty()
+        || snapshot(&standby) != before
+    {
+        wrong.push(format!("standby: {persisted:?} {steps:?}"));
+    }
+    let records = mapped_with_serial(OTHER);
+    let before = snapshot(&records);
+    let mut persisted = None;
+    let steps = reached(|| {
+        persisted = Some(fresh_records(&records).persist(&holder(), 0, record().pair().key));
+    });
+    if persisted != Some(Err(AdmissionError::Unattached))
+        || !steps.is_empty()
+        || snapshot(&records) != before
+    {
+        wrong.push(format!("fresh records: {persisted:?} {steps:?}"));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    let mut control = mapped_with_serial("vol0123456789abcdef0");
+    let (result, order, _) = control.fresh(0);
+    assert_eq!(
+        (result, order),
+        (Ok(()), vec!["record", "cas"]),
+        "the mapping's own serial"
+    );
+}

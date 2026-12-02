@@ -995,12 +995,19 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         "an ebs binding whose volume ID does not parse refuses"
     );
     assert_eq!(no_store, None, "the refused volume ID leaves no store");
-    for error in [refused.unwrap_err(), by_volume_alone.unwrap_err()] {
-        assert!(
-            error.contains("soak store: shard 1 names") && error.contains("not vol-0b"),
-            "{error}"
-        );
-    }
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains("soak store: shard 1 names") && refused.contains("not vol-0b"),
+        "{refused}"
+    );
+    assert_eq!(
+        by_volume_alone,
+        Err(
+            "the mappings record kind ebs with serial \"vol0a\", whose identity row the driver refuses for volume vol-0b"
+                .to_owned()
+        ),
+        "a binding of another volume that keeps the first volume's serial breaks the serial rule ahead of the store"
+    );
     assert!(
         (before.iter().flatten()).any(|(name, _)| name == "shard-1"),
         "premise: the first session left its shard record: {before:?}"
