@@ -276,7 +276,7 @@ impl Text {
     }
 
     /// `spans` yields each code point with its start and end byte offsets.
-    fn spans(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
+    pub(crate) fn spans(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
         let mut at = 0;
         std::iter::from_fn(move || {
             let rest = self.0.get(at..).filter(|rest| !rest.is_empty())?;

@@ -8,21 +8,23 @@
 
 use std::path::Path;
 
-use super::{Repeat, admit, complete_lines, lines, parse, stem};
+use super::{Repeat, admit, carried, complete, complete_lines, copied, lines, parse, stem};
 use crate::hardware_lane::artifact_name;
+use crate::heap::asked;
 use crate::hit_gate::run_support::parsed;
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, Refusal};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::recovery_packages::Injection;
 use crate::recovery_packages::repeat_support::{
     MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, counts, entry,
     mappings, object, package, rewrite, row, run_id, stand_in, start, string, table, text,
     write_run,
 };
-use crate::text::Text;
+use crate::recovery_packages::test_support::lines as example_lines;
+use crate::recovery_packages::{Injection, Lines};
+use crate::text::{Text, is_line_break};
 
 /// The texts behind which the script's sentence holds the interpreter's reason.
 const REASONS: [&str; 2] = ["is unreadable: ", "is not JSON: "];
@@ -361,7 +363,9 @@ fn doubled(directory: &Path) -> String {
     format!("{}//./receipt.json", directory.display())
 }
 
-fn crlf_stderr(run: &mut Run) {
+/// `printed` returns the four lines of repeat 1 of CR-1 in the run builder's order and appends `end`
+/// to each line.
+fn printed(end: &str) -> String {
     let printed = [
         ("controller-reset", base("controller-reset")),
         ("persisted", base("persisted")),
@@ -371,12 +375,14 @@ fn crlf_stderr(run: &mut Run) {
         ),
         ("residual", base("residual")),
     ];
-    run.raw = Some(
-        printed
-            .iter()
-            .map(|(name, detail)| format!("observe: {name} {detail}\r\n"))
-            .collect(),
-    );
+    printed
+        .iter()
+        .map(|(name, detail)| format!("observe: {name} {detail}{end}"))
+        .collect()
+}
+
+fn crlf_stderr(run: &mut Run) {
+    run.raw = Some(printed("\r\n"));
 }
 
 fn further() -> Vec<Case> {
@@ -1194,17 +1200,21 @@ fn a_receipt_in_utf16_is_refused_where_the_script_admits_it() {
     );
 }
 
-/// The decoded standard output, the decoded standard error and their joined text are the admission's
-/// three reservations through `room`, in that order: a refusal of each in turn is a fault that names
-/// it, and three grants admit the repeat.
+/// The decoded standard output, the decoded standard error, their joined text and the detail of each
+/// of the four lines, in the order `lines` reads them, are the admission's seven reservations through
+/// `room`: a refusal of each in turn is a fault that names it, and seven grants admit the repeat.
 #[test]
 fn a_refused_reservation_is_a_fault_that_names_its_text() {
     let refused = [
         "the decoded bytes of the raw stdout artifact do not fit in memory",
         "the decoded bytes of the raw stderr artifact do not fit in memory",
         "the joined raw artifacts do not fit in memory",
+        "the detail bytes of the raw stderr artifact's retained line do not fit in memory",
+        "the detail bytes of the raw stderr artifact's residual line do not fit in memory",
+        "the detail bytes of the raw stderr artifact's persisted line do not fit in memory",
+        "the detail bytes of the raw stderr artifact's controller-reset line do not fit in memory",
     ];
-    for grants in 0..=3 {
+    for grants in 0..=refused.len() {
         let (outcome, _) = granting(grants, || {
             admitted(&case_of("admitted CR-1"), "admit/admitted CR-1")
         });
@@ -1341,6 +1351,237 @@ fn each_row_of_lines_gives_the_scripts_lines_or_refusal() {
         });
         outcome_of(name, recorded, found, None);
     }
+}
+
+fn split(text: &Text) -> Vec<Text> {
+    if !text.as_bytes().contains(&b'\n') {
+        return Vec::new();
+    }
+    let (mut complete, _) = text.rpartition(b'\n');
+    complete.push_str("\n");
+    complete.splitlines()
+}
+
+/// The alphabet covers all four encoded widths, including a lone surrogate, so a range that started
+/// or ended inside a code point would differ from its line.
+#[test]
+fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_break() {
+    let breaks: Vec<u32> = (0..=0x10_ffff)
+        .filter(|&code| is_line_break(code))
+        .collect();
+    assert_eq!(
+        breaks,
+        [0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029]
+    );
+    let mut lined = 0;
+    for code in breaks {
+        let alphabet = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, 0xa, 0xd, code];
+        for length in 0..=4 {
+            for number in 0..alphabet.len().pow(length) {
+                let codes = (0..length)
+                    .map(|place| alphabet[number / alphabet.len().pow(place) % alphabet.len()]);
+                let text = Text::from_code_points(codes).expect("each code point is in range");
+                let found = complete_lines(&text);
+                assert_eq!(found, split(&text), "{text:?}");
+                let ranges: Vec<&[u8]> =
+                    complete(&text).map(|line| &text.as_bytes()[line]).collect();
+                let bytes: Vec<&[u8]> = found.iter().map(Text::as_bytes).collect();
+                assert_eq!(ranges, bytes, "{text:?}");
+                lined += usize::from(found.len() > 1);
+            }
+        }
+    }
+    assert!(lined > 5_000, "{lined} texts hold two lines or more");
+}
+
+/// The byte total detects allocation requests that exceed the range's byte length in aggregate.
+#[test]
+fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
+    let codes = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, u32::from(b'b')];
+    let text = Text::from_code_points(codes).expect("each code point is in range");
+    for (range, held) in [
+        (0..11, &codes[..]),
+        (1..10, &codes[1..4]),
+        (3..6, &codes[2..3]),
+        (0..3, &codes[..2]),
+        (6..11, &codes[3..]),
+        (6..6, &codes[..0]),
+    ] {
+        let (copy, bytes) = asked(|| copied(&text, &range, "the bytes"));
+        let held = Text::from_code_points(held.iter().copied()).expect("a part of the text");
+        assert_eq!(copy.expect("the reservation is granted"), held, "{range:?}");
+        assert_eq!(bytes, range.len(), "{range:?}");
+    }
+}
+
+fn lines_input(name: &str) -> (Object, Text, Text) {
+    let input = member(row(name), "input").expect("an input");
+    let field = |key| member(input, key).expect("the input holds its key");
+    let Value::Object(entry) = field("entry") else {
+        panic!("{name}: the entry is an object");
+    };
+    let (stdout, stderr) = (text_of(field("stdout")), text_of(field("stderr")));
+    (entry.clone(), stdout.clone(), stderr.clone())
+}
+
+fn refused_under(grants: usize, entry: &Object, stdout: &Text, stderr: &Text) -> (Kind, String) {
+    let found = granting(grants, || {
+        lines(entry, stdout, stderr, Injection::ControllerDisable)
+    });
+    let refusal = found.expect_err("the lines are refused");
+    (refusal.kind(), refusal.to_string())
+}
+
+/// The count of granted reservations places the fault among a name's checks: no grant stops the first
+/// name at its detail, and one grant lets the first name reach its observed events.
+#[test]
+fn a_details_reservation_stands_behind_its_stream_checks_and_ahead_of_the_observed_events() {
+    let reserved = |name: &str| {
+        let sentence = format!(
+            "the detail bytes of the raw stderr artifact's {name} line do not fit in memory"
+        );
+        (Kind::Fault, sentence)
+    };
+    let refused = |sentence: &str| (Kind::Refused, sentence.to_owned());
+    let (entry, stdout, stderr) = lines_input("lines/the lines of a repeat");
+    assert_eq!(
+        refused_under(0, &entry, &stdout, &stderr),
+        reserved("retained")
+    );
+    assert_eq!(
+        refused_under(1, &entry, &stdout, &stderr),
+        reserved("residual")
+    );
+    let line = "observe: retained x\n";
+    let (mut twice, mut printed) = (stderr.clone(), stdout.clone());
+    twice.push_str(line);
+    printed.push_str(line);
+    for grants in [0, usize::MAX] {
+        assert_eq!(
+            refused_under(grants, &entry, &stdout, &twice),
+            refused("the raw stderr artifact holds 2 retained lines, not one")
+        );
+        assert_eq!(
+            refused_under(grants, &entry, &printed, &stderr),
+            refused("the raw stdout artifact holds a retained line")
+        );
+    }
+    for (events, shown) in [("3", "3"), ("true", "True"), ("null", "None")] {
+        let mut entry = entry.clone();
+        entry.insert("observed", parsed(events));
+        assert_eq!(
+            refused_under(0, &entry, &stdout, &stderr),
+            reserved("retained")
+        );
+        let sentence =
+            format!("the receipt's case entry holds observed events that are no list: {shown}");
+        assert_eq!(
+            refused_under(1, &entry, &stdout, &stderr),
+            (Kind::Fault, sentence)
+        );
+    }
+    let (entry, stdout, stderr) = lines_input("lines/an observed event of another detail");
+    assert_eq!(
+        refused_under(0, &entry, &stdout, &stderr),
+        reserved("retained")
+    );
+    assert_eq!(
+        refused_under(1, &entry, &stdout, &stderr),
+        refused("the receipt records 1 retained lines, not the one the raw stderr artifact holds")
+    );
+}
+
+/// `padded` writes repeat 1 of CR-1 with `blank` empty lines ahead of the four lines of its raw
+/// standard error and asserts that `admit` succeeds. `padded` returns what `lines` reads from the
+/// written receipt's case entry and the two raw artifacts, and the bytes that call asks of the
+/// allocator.
+fn padded(blank: usize) -> (Lines, usize) {
+    let scratch = Scratch::new("recovery-admit");
+    let mut run = Run::new("CR-1");
+    run.raw = Some("\n".repeat(blank) + &printed("\n"));
+    let written = write_run(&scratch.0, campaign("CR-1"), 1, &run);
+    let admitted = admit(
+        &stand_in,
+        &MANIFEST,
+        &Text::from(DIGEST),
+        &package(&MANIFEST, "CR-1"),
+        &Text::from(run_id("CR-1")),
+        &Text::from(receipt_path(&scratch.0)),
+        &Text::from(REVISION),
+    );
+    assert!(admitted.is_ok(), "{blank} empty lines: {admitted:?}");
+    let read = |path: &Path| std::fs::read_to_string(path).expect("the file reads");
+    let receipt = parsed(&read(&written.receipt));
+    let cases = member(&receipt, "hardware").and_then(|section| member(section, "cases"));
+    let Some(Value::Array(cases)) = cases else {
+        panic!("the receipt holds its cases");
+    };
+    let Value::Object(entry) = &cases[0] else {
+        panic!("the first case is an object");
+    };
+    let stdout = Text::from(read(&written.stdout));
+    let stderr = Text::from(read(&written.stderr));
+    let (found, bytes) = asked(|| lines(entry, &stdout, &stderr, Injection::ControllerDisable));
+    (found.expect("the lines are read"), bytes)
+}
+
+#[test]
+fn empty_lines_ahead_of_the_observed_lines_move_each_position_and_ask_for_no_byte_more() {
+    const BLANK: usize = 100_000;
+    let (near, few) = padded(0);
+    let (far, many) = padded(BLANK);
+    let each = |found: &Lines| {
+        [
+            found.retained.clone(),
+            found.residual.clone(),
+            found.persisted.clone(),
+            found.injection.clone(),
+        ]
+    };
+    let positions = |found: &Lines| each(found).map(|line| line.position);
+    assert_eq!(positions(&near), [2, 3, 1, 0]);
+    assert_eq!(positions(&far), positions(&near).map(|at| at + BLANK));
+    assert_eq!(
+        each(&near).map(|line| line.detail),
+        each(&far).map(|line| line.detail)
+    );
+    assert_eq!(few, many, "the bytes `lines` asks of the allocator");
+}
+
+/// The residual line's detail is longer than 1 MiB, so a copy of that line would ask for more than
+/// the bound on each call.
+#[test]
+fn a_witness_is_held_against_the_detail_behind_its_prefix_with_no_copy_of_the_line() {
+    const LONG: usize = 1 << 20;
+    let injection = Injection::ControllerDisable;
+    let mut found = example_lines(injection, "r1");
+    found.residual.detail = Text::from(format!("filling +0 {}", "x".repeat(LONG)));
+    let persisted = found.persisted.detail.to_str().expect("UTF-8").to_owned();
+    let held = |witness: &str| {
+        let witness = Text::from(witness);
+        let (outcome, bytes) = asked(|| carried(&found, injection, &[&witness]));
+        assert!(bytes < LONG, "{witness:?}: {bytes} bytes asked");
+        outcome.map_err(|refusal| (refusal.kind(), refusal.to_string()))
+    };
+    let lacks = |name: &str, witness: &str| {
+        let sentence = format!("the {name} line does not carry the declared witness '{witness}'");
+        Err((Kind::Refused, sentence))
+    };
+    for witness in [
+        "observe: residual ",
+        "observe: residual filling +0 x",
+        &format!("observe: persisted {persisted}"),
+        "observe: residual",
+        "bserve: residual filling +1",
+    ] {
+        assert_eq!(held(witness), Ok(()), "{witness}");
+    }
+    let other = "observe: residual filling +0 y";
+    assert_eq!(held(other), lacks("residual", other));
+    let longer = format!("observe: persisted {persisted}1");
+    assert_eq!(held(&longer), lacks("persisted", &longer));
+    let last = format!("observe: persisted {}2", &persisted[..persisted.len() - 1]);
+    assert_eq!(held(&last), lacks("persisted", &last));
 }
 
 /// The library reads UTF-8 alone: where the script decodes UTF-16, UTF-32 or the UTF-8 bytes of a lone

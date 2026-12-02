@@ -11,6 +11,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::iter::Peekable;
+use std::ops::Range;
 
 #[cfg(doc)]
 use super::Kind;
@@ -50,45 +52,124 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     })
 }
 
+/// `complete` yields the byte range of each complete line of `text`, in order and without its break:
+/// the text up to and with its last line feed, split at each line break that [`Text::splitlines`]
+/// takes, treating CR LF as one break. An empty line yields an empty range, and a text with no line
+/// feed yields nothing.
+fn complete(text: &Text) -> impl Iterator<Item = Range<usize>> + '_ {
+    let last = text.as_bytes().iter().rposition(|&byte| byte == b'\n');
+    let end = last.map_or(0, |at| at + 1);
+    let mut codes = text
+        .spans()
+        .take_while(move |&(at, ..)| at < end)
+        .peekable();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let (at, mut next, code) = codes.find(|&(.., code)| is_line_break(code))?;
+        if code == 0xd
+            && let Some((_, behind, _)) = codes.next_if(|&(.., code)| code == 0xa)
+        {
+            next = behind;
+        }
+        let line = start..at;
+        start = next;
+        Some(line)
+    })
+}
+
+fn append(
+    copy: &mut Text,
+    codes: &mut Peekable<impl Iterator<Item = (usize, usize, u32)>>,
+    range: &Range<usize>,
+) {
+    while let Some((at, _, code)) = codes.next_if(|&(at, ..)| at < range.end) {
+        if at >= range.start {
+            copy.push_code_point(code)
+                .expect("the code points of a text are each at most U+10FFFF");
+        }
+    }
+}
+
 /// `complete_lines` splits `text` up to and with its last line feed at each line break that
 /// [`Text::splitlines`] takes, treating CR LF as one break. A text with no line feed has no line.
 pub fn complete_lines(text: &Text) -> Vec<Text> {
-    if !text.as_bytes().contains(&b'\n') {
-        return Vec::new();
-    }
-    let (mut complete, _) = text.rpartition(b'\n');
-    complete.push_str("\n");
-    complete.splitlines()
+    let mut codes = text.spans().peekable();
+    complete(text)
+        .map(|line| {
+            let mut copy = Text::new();
+            append(&mut copy, &mut codes, &line);
+            copy
+        })
+        .collect()
 }
 
-fn behind(line: &Text, count: usize) -> Text {
-    Text::from_code_points(line.code_points().skip(count))
-        .expect("the code points of a text are each at most U+10FFFF")
+/// `copied` returns a copy of `text`'s byte range `range`, which starts and ends between two code
+/// points, in space reserved for exactly those bytes.
+///
+/// # Errors
+///
+/// `copied` returns a [`Kind::Fault`] naming `what` if the reservation fails.
+fn copied(text: &Text, range: &Range<usize>, what: &str) -> Result<Text, Refusal> {
+    let mut space = Vec::new();
+    room(&mut space, range.len(), what)?;
+    // The text takes the reserved buffer as its own, and the code points fill exactly its capacity.
+    let mut copy = Text::from(String::from_utf8(space).expect("an empty buffer is UTF-8"));
+    match std::str::from_utf8(&text.as_bytes()[range.clone()]) {
+        Ok(valid) => copy.push_str(valid),
+        // The range holds a lone surrogate, which a text keeps in three bytes that are no UTF-8.
+        Err(_) => append(&mut copy, &mut text.spans().peekable(), range),
+    }
+    Ok(copy)
 }
 
 fn prefix(name: &str) -> Text {
     Text::from(format!("observe: {name} "))
 }
 
-fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Result<Line, Refusal> {
-    let prefix = prefix(name);
-    let mut raw = stderr
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.starts_with(&prefix));
-    let first = raw.next();
-    let count = usize::from(first.is_some()) + raw.count();
-    let (Some((position, line)), 1) = (first, count) else {
+/// What one stream holds of one name: the count of its complete lines that start with the name's
+/// prefix, and the first of them by its index among the stream's complete lines and the byte range of
+/// the text behind its prefix.
+#[derive(Default)]
+struct Seen {
+    count: usize,
+    first: Option<(usize, Range<usize>)>,
+}
+
+fn scan(text: &Text, prefixes: &[Text; 4]) -> [Seen; 4] {
+    let mut found: [Seen; 4] = Default::default();
+    for (position, line) in complete(text).enumerate() {
+        let bytes = &text.as_bytes()[line.clone()];
+        for (seen, prefix) in found.iter_mut().zip(prefixes) {
+            if bytes.starts_with(prefix.as_bytes()) {
+                let behind = line.start + prefix.as_bytes().len()..line.end;
+                seen.count += 1;
+                seen.first.get_or_insert((position, behind));
+            }
+        }
+    }
+    found
+}
+
+fn observed(
+    entry: &Object,
+    stderr: &Text,
+    name: &str,
+    raw: Seen,
+    printed: &Seen,
+) -> Result<Line, Refusal> {
+    let count = raw.count;
+    let (Some((position, behind)), 1) = (raw.first, count) else {
         return Err(Refusal::refused(Text::from(format!(
             "the raw stderr artifact holds {count} {name} lines, not one"
         ))));
     };
-    if stdout.iter().any(|line| line.starts_with(&prefix)) {
+    if printed.count > 0 {
         return Err(Refusal::refused(Text::from(format!(
             "the raw stdout artifact holds a {name} line"
         ))));
     }
-    let detail = behind(line, prefix.len());
+    let what = format!("the detail bytes of the raw stderr artifact's {name} line");
+    let detail = copied(stderr, &behind, &what)?;
     let events: &[Value] = match entry.get("observed") {
         Some(Value::Array(events)) => events,
         // Iterating a text or an object yields texts, none of which is an event object.
@@ -107,9 +188,8 @@ fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Res
     });
     let first = events.next();
     let count = usize::from(first.is_some()) + events.count();
-    let detail_value = Value::String(detail.clone());
     match (first, count) {
-        (Some(event), 1) if python::equal(got(event, "detail"), &detail_value) => {
+        (Some(event), 1) if matches!(got(event, "detail"), Value::String(recorded) if *recorded == detail) => {
             Ok(Line { detail, position })
         }
         _ => Err(Refusal::refused(Text::from(format!(
@@ -128,22 +208,26 @@ fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Res
 /// For each name in turn, `lines` returns the first applicable refusal: `stderr` holds other than one
 /// complete line that starts with `observe: <name> `; a complete line of `stdout` starts with it;
 /// `observed` holds other than one object of that `name`, or that object's `detail` differs from the
-/// text behind the prefix. If the stream checks pass and `observed` is a number, a boolean or `null`,
-/// `lines` returns a [`Kind::Fault`].
+/// text behind the prefix. If the stream checks of a name pass, `lines` returns a [`Kind::Fault`] where
+/// the reservation for the bytes of that text fails, and then where `observed` is a number, a boolean
+/// or `null`.
 pub fn lines(
     entry: &Object,
     stdout: &Text,
     stderr: &Text,
     injection: Injection,
 ) -> Result<Lines, Refusal> {
-    let (stdout, stderr) = (complete_lines(stdout), complete_lines(stderr));
-    let line = |name: &str| observed(entry, &stdout, &stderr, name);
     let [retained, residual, persisted] = WITNESS;
+    let names = [retained, residual, persisted, injection.label()];
+    let prefixes = names.map(prefix);
+    let (raw, printed) = (scan(stderr, &prefixes), scan(stdout, &prefixes));
+    let line = |at: usize, raw: Seen| observed(entry, stderr, names[at], raw, &printed[at]);
+    let [first, second, third, fourth] = raw;
     Ok(Lines {
-        retained: line(retained)?,
-        residual: line(residual)?,
-        persisted: line(persisted)?,
-        injection: line(injection.label())?,
+        retained: line(0, first)?,
+        residual: line(1, second)?,
+        persisted: line(2, third)?,
+        injection: line(3, fourth)?,
     })
 }
 
@@ -516,12 +600,13 @@ fn counted<'w>(
 fn carried(found: &Lines, injection: Injection, declared: &[&Text]) -> Result<(), Refusal> {
     for (name, line) in named(found, injection) {
         let prefix = prefix(name);
-        let mut printed = prefix.clone();
-        printed.push_text(&line.detail);
-        if let Some(witness) = declared
-            .iter()
-            .find(|witness| witness.starts_with(&prefix) && !printed.starts_with(witness))
-        {
+        // A witness that begins with the prefix begins the printed line where the detail begins with
+        // the witness's bytes behind the prefix.
+        let lacks = |witness: &&&Text| {
+            let behind = witness.as_bytes().strip_prefix(prefix.as_bytes());
+            behind.is_some_and(|behind| !line.detail.as_bytes().starts_with(behind))
+        };
+        if let Some(witness) = declared.iter().find(lacks) {
             return Err(Refusal::refused(text!(
                 "the ",
                 name,
@@ -619,7 +704,7 @@ fn identity(section: &Object) -> Result<Object, Refusal> {
 /// [`lines`]; a declared witness its line lacks; those of [`measure`]; and a retained line of another
 /// episode. `admit` also returns a [`Kind::Fault`] at the step that reads a member of the receipt, of
 /// the manifest or of `package` that fails a checked lookup or type check, and at the step whose
-/// reservation for a decoded artifact or for the joined text of both fails.
+/// reservation for a decoded artifact, for the joined text of both or for a line's detail fails.
 pub fn admit(
     lane: &Lane<'_>,
     document: &Value,

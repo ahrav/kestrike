@@ -8,6 +8,7 @@
 
 use super::{campaign_id, worst};
 use crate::hit_gate::Kind;
+use crate::hit_gate::statistics::GRANTS;
 use crate::hit_gate::test_support::DIGEST;
 use crate::json::{self, Value};
 use crate::recovery_packages::KINDS;
@@ -2220,6 +2221,87 @@ fn judge_hands_each_run_the_manifest_digest_and_writes_the_given_digests() {
         Value::String(campaign_sha256)
     );
     assert_eq!(*at(&receipt, "judge_sha256"), Value::String(judge_sha256));
+}
+
+/// `judged_granting` judges CR-1 over `runs`. The lane's call comes ahead of every reservation of its
+/// repeat's admission, so the lane sets `GRANTS` before calling `stand_in`: `grants` for the first
+/// repeat and `None` for each later one.
+fn judged_granting(runs: &[Value], grants: Option<usize>) -> Value {
+    let calls = std::cell::Cell::new(0_usize);
+    let lane = |platforms: &Value,
+                name: &Text,
+                profile: &Value,
+                receipts: &[Value],
+                digest: &Text,
+                revision: &Text| {
+        calls.set(calls.get() + 1);
+        GRANTS.set(grants.filter(|_| calls.get() == 1));
+        stand_in(platforms, name, profile, receipts, digest, revision)
+    };
+    let receipt = super::judge(
+        &manifest(),
+        &Text::from(DIGEST),
+        &shaped(&[("runs", Value::Array(runs.to_vec()))]),
+        &lane,
+        None,
+        &Text::from("a".repeat(64)),
+    );
+    GRANTS.set(None);
+    assert_eq!(calls.get(), runs.len(), "the lane judges each run once");
+    receipt.expect("the campaign is judged")
+}
+
+/// The first repeat's raw standard error holds 100,000 short and empty lines ahead of its four lines.
+/// Its admission makes three reservations ahead of the four details, so three to six grants reject
+/// one detail each, and seven grants admit the repeat as the control does.
+#[test]
+fn a_rejected_reservation_of_a_lines_detail_makes_its_repeat_missing_and_the_next_is_admitted() {
+    let mut c = Campaigns::new("a-rejected-detail");
+    let id = format!("{}-CR-1-r1", campaign("CR-1"));
+    let printed: String = ["controller-reset", "persisted", "retained", "residual"]
+        .iter()
+        .map(|name| format!("observe: {name} {}\n", base(name).replace("{run}", &id)))
+        .collect();
+    let mut long = Run::new("CR-1");
+    long.raw = Some("\nx\n".repeat(50_000) + &printed);
+    let runs = [c.run(1, &long), c.run(2, &Run::new("CR-1"))];
+    let unheld = "repeat 1 is missing evidence and the campaign records no stop at it";
+    let control = judged_granting(&runs, None);
+    assert!(missing(&control, 0).is_empty() && missing(&control, 1).is_empty());
+    assert!(member(at(&control, "repeats.1"), "verdicts").is_some());
+    assert!(!has(&control, unheld), "{:?}", reasons(&control));
+    assert_eq!(verdicts_of(&control), passing());
+    assert_eq!(
+        json::line(&judged_granting(&runs, Some(7))),
+        json::line(&control)
+    );
+    for (grants, name) in [
+        (3, "retained"),
+        (4, "residual"),
+        (5, "persisted"),
+        (6, "controller-reset"),
+    ] {
+        let receipt = judged_granting(&runs, Some(grants));
+        let first = object([
+            ("repeat", whole(1)),
+            ("run", string(&id)),
+            (
+                "missing",
+                string(&format!(
+                    "the detail bytes of the raw stderr artifact's {name} line do not fit in memory"
+                )),
+            ),
+        ]);
+        assert_eq!(*at(&receipt, "repeats.0"), first);
+        assert!(has(&receipt, unheld), "{name}: {:?}", reasons(&receipt));
+        assert_eq!(verdicts_of(&receipt), every("inconclusive"), "{name}");
+        uncredited(&receipt, "inconclusive");
+        assert_eq!(
+            at(&receipt, "repeats.1"),
+            at(&control, "repeats.1"),
+            "{name}"
+        );
+    }
 }
 
 #[test]
