@@ -173,7 +173,7 @@ fn no_mechanism_is_s3_of_hdd_on_1d0f_8061_alone() {
 
 #[test]
 fn the_exclusion_selector_answers_each_recorded_identity_by_its_ownership_mechanism() {
-    use super::reach::{Exclusion, exclusion};
+    use super::acceptance::{Exclusion, exclusion};
     use crate::failover::records::Reach;
     let rows = [
         ("ebs", EBS_PCI, Some(Exclusion::Reservations)),
