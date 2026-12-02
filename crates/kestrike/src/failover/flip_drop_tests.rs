@@ -682,3 +682,65 @@ fn an_unnamed_record_at_the_capturing_attempt_of_a_newer_observed_checkpoint_wit
         "a clear above the observed checkpoint's capturing attempt is admitted"
     );
 }
+
+fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
+    clears_first: bool,
+) -> Observed {
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store_tests::Counted;
+    let store = named_store();
+    let log = Counted::default();
+    let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let committed = owner.bump(&read).unwrap().committed().clone();
+    let target = Target::of(committed.value());
+    let standby = Host::new(78).unwrap();
+    let cleared = cleared_of(committed.value());
+    let designated = ShardRecord {
+        standby: Some(standby),
+        ..*committed.value()
+    };
+    store.schedule(Arm::LostWrite);
+    let (acknowledged, first, second) = match clears_first {
+        true => (
+            owner.drop_checkpoint(&committed, target, NAMED),
+            designated,
+            cleared,
+        ),
+        false => (
+            owner.designate(&committed, target, standby),
+            cleared,
+            designated,
+        ),
+    };
+    let acknowledged = acknowledged.expect("the store acknowledges the write");
+    let predecessor = store.0.borrow().clone();
+    put(&store, first);
+    let mut reopened = Client::open(store.clone(), log.clone()).unwrap();
+    let read = reopened.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(
+        (read.version(), *read.value()),
+        (acknowledged.version(), first)
+    );
+    assert_eq!(reopened.alarm(), Alarm::Clear);
+    *store.0.borrow_mut() = predecessor;
+    put(&store, second);
+    let item = store.0.borrow().current(&key()).cloned().unwrap();
+    assert_eq!(item.version, acknowledged.version());
+    let read = reopened.read::<ShardRecord>(key()).map(drop);
+    (read, reopened.alarm())
+}
+
+#[test]
+fn a_read_at_the_marked_version_records_the_presence_a_reopened_client_then_compares() {
+    for clears_first in [true, false] {
+        assert_eq!(
+            a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(clears_first),
+            (
+                Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+                Alarm::Checkpoint
+            ),
+            "the clear acknowledged first: {clears_first}"
+        );
+    }
+}
