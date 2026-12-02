@@ -37,6 +37,14 @@ fn above(format: FormatId) -> Probed {
     valid(format, session().get())
 }
 
+fn higher() -> Probed {
+    valid(OWN, session().get() - 1)
+}
+
+fn lower() -> Probed {
+    valid(OWN, session().get() - 2)
+}
+
 fn invalid() -> Probed {
     Some(Err(Undecodable::Invalid))
 }
@@ -124,6 +132,15 @@ fn every_row_of_the_cold_label_table_holds() {
             below(OTHER),
             refused(FormatMismatch),
         ),
+        (Pending(OWN), invalid(), above(OWN), refused(StaleSession)),
+        (Committed(OWN), invalid(), above(OWN), refused(StaleSession)),
+        (Committed(OWN), above(OWN), invalid(), refused(StaleSession)),
+        (Pending(OWN), invalid(), below(OTHER), refused(OtherDevice)),
+        (Pending(OWN), invalid(), above(OTHER), refused(OtherDevice)),
+        (Pending(OWN), higher(), lower(), reset(OWN, Slot::B)),
+        (Pending(OWN), lower(), higher(), reset(OWN, Slot::A)),
+        (Committed(OWN), higher(), lower(), reset(OWN, Slot::B)),
+        (Committed(OWN), lower(), higher(), reset(OWN, Slot::A)),
     ];
     for (label, a, b, expected) in rows {
         let decided = decide_under(&a, &b, &session(), label);
@@ -184,6 +201,34 @@ fn every_row_of_the_warm_label_table_holds() {
         (Pending(OWN), invalid(), invalid(), Some(OtherDevice)),
         (Pending(OWN), UNREADABLE, below(OWN), unreadable(Slot::A)),
         (Pending(OWN), layout(), invalid(), Some(FormatMismatch)),
+        (
+            Committed(OWN),
+            invalid(),
+            unsupported(),
+            Some(Unsupported {
+                slot: Slot::B,
+                version: 9,
+            }),
+        ),
+        (
+            Committed(OWN),
+            invalid(),
+            foreign(),
+            Some(ForeignFormat {
+                slot: Slot::B,
+                version: 0x8003,
+            }),
+        ),
+        (
+            Pending(OWN),
+            invalid(),
+            unsupported(),
+            Some(Unsupported {
+                slot: Slot::B,
+                version: 9,
+            }),
+        ),
+        (Pending(OWN), invalid(), layout(), Some(FormatMismatch)),
         (Unlabeled, below(OWN), below(OWN), Some(OtherDevice)),
         (Unlabeled, invalid(), invalid(), Some(OtherDevice)),
         (Unlabeled, UNREADABLE, UNREADABLE, unreadable(Slot::A)),
