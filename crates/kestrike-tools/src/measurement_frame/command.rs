@@ -1,6 +1,7 @@
-//! One library entry serves the measurement frame's commands `check` and `floors`. [`command`] parses
-//! its arguments before any read, reads the manifest, the catalog and the records in that order, and
-//! writes each command's text once, behind every read and check; it returns 0, 2 or 120.
+//! One library entry serves the measurement frame's commands `check`, `floors`, `report` and `ticket`.
+//! [`command`] parses its arguments before any read, reads the manifest, the catalog and the records in
+//! that order, then the command's own inputs, and writes each command's text once, behind every read
+//! and check; it returns 0, 1, 2 or 120.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -11,13 +12,18 @@ use std::path::{Path, PathBuf};
 use super::check::check;
 use super::floors::floor_kind;
 use super::level::level;
+use super::patterns::COMMIT;
 use super::records::{RecordKind, Records, load};
+use super::report::report;
 use super::repository::{Sources, prior_log};
-use super::vocabulary::RECORDS_PATH;
+use super::ticket::ticket;
+use super::vocabulary::{PASS, RECORDS_PATH};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
-use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, QUANTILES, Refusal};
+use crate::hardware_lane::judge_profile;
+use crate::hit_gate::{self, Form, Lane, MANIFEST, OBLIGATIONS, ObligationIds, QUANTILES, Refusal};
 use crate::json::{self, Integer, Object, Value};
+use crate::judges;
 use crate::paths;
 use crate::python;
 use crate::text::{self, Text, text};
@@ -25,12 +31,12 @@ use crate::text::{self, Text, text};
 const TOOL: &str = "measurement-frame";
 const STREAM_FAILED: u8 = 120;
 
-const USAGE: &str = "usage: measurement-frame [-h] {check,floors} ...";
+const USAGE: &str = "usage: measurement-frame [-h] {check,floors,report,ticket} ...";
 const HELP: &str = concat!(
-    "usage: measurement-frame [-h] {check,floors} ...\n\n",
+    "usage: measurement-frame [-h] {check,floors,report,ticket} ...\n\n",
     "Check the measurement frame and report a campaign against it.\n\n",
     "positional arguments:\n",
-    "  {check,floors}\n\n",
+    "  {check,floors,report,ticket}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
 );
@@ -62,6 +68,37 @@ const FLOORS_HELP: &str = concat!(
     "  --obligations OBLIGATIONS\n",
     "  --requests REQUESTS\n",
 );
+const REPORT_USAGE: &str = concat!(
+    "usage: measurement-frame report [-h] [--records RECORDS] [--manifest MANIFEST] ",
+    "[--obligations OBLIGATIONS] --campaign CAMPAIGN [--output OUTPUT]",
+);
+const REPORT_HELP: &str = concat!(
+    "usage: measurement-frame report [-h] [--records RECORDS] [--manifest MANIFEST] ",
+    "[--obligations OBLIGATIONS] --campaign CAMPAIGN [--output OUTPUT]\n\n",
+    "optional arguments:\n",
+    "  -h, --help            show this help message and exit\n",
+    "  --records RECORDS\n",
+    "  --manifest MANIFEST\n",
+    "  --obligations OBLIGATIONS\n",
+    "  --campaign CAMPAIGN\n",
+    "  --output OUTPUT\n",
+);
+const TICKET_USAGE: &str = concat!(
+    "usage: measurement-frame ticket [-h] [--records RECORDS] [--manifest MANIFEST] ",
+    "[--obligations OBLIGATIONS] --campaign CAMPAIGN --receipt RECEIPT --gate-head GATE_HEAD",
+);
+const TICKET_HELP: &str = concat!(
+    "usage: measurement-frame ticket [-h] [--records RECORDS] [--manifest MANIFEST] ",
+    "[--obligations OBLIGATIONS] --campaign CAMPAIGN --receipt RECEIPT --gate-head GATE_HEAD\n\n",
+    "optional arguments:\n",
+    "  -h, --help            show this help message and exit\n",
+    "  --records RECORDS\n",
+    "  --manifest MANIFEST\n",
+    "  --obligations OBLIGATIONS\n",
+    "  --campaign CAMPAIGN\n",
+    "  --receipt RECEIPT\n",
+    "  --gate-head GATE_HEAD\n",
+);
 
 const HELP_ROW: Opt = Opt {
     names: &["-h", "--help"],
@@ -87,6 +124,33 @@ const FLOORS: [Opt; 5] = [
         },
     },
 ];
+const REPORT: [Opt; 6] = [
+    HELP_ROW,
+    optional(&["--records"]),
+    optional(&["--manifest"]),
+    optional(&["--obligations"]),
+    required(&["--campaign"]),
+    optional(&["--output"]),
+];
+const TICKET: [Opt; 7] = [
+    HELP_ROW,
+    optional(&["--records"]),
+    optional(&["--manifest"]),
+    optional(&["--obligations"]),
+    required(&["--campaign"]),
+    required(&["--receipt"]),
+    required(&["--gate-head"]),
+];
+
+const fn required(names: &'static [&'static str]) -> Opt {
+    Opt {
+        names,
+        kind: Kind::Value {
+            required: true,
+            check: any,
+        },
+    }
+}
 
 const fn optional(names: &'static [&'static str]) -> Opt {
     Opt {
@@ -99,23 +163,51 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 }
 
 /// `run` builds the `Sources` of the checkout at `top` from the process's environment and runs
-/// [`command`] for `args`, the arguments behind the program's name, on the resolved top, with the
-/// process's standard output and standard error. Where `top` does not resolve, `run` writes the refusal
-/// line to standard error and returns 2, or 120 where that write fails. `run` returns 120 for a write
-/// that returns an error. A write past the soft file size limit returns `EFBIG` where the process
-/// catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under SIGXFSZ's
-/// default action that write ends the process.
+/// [`command`] for `args`, the arguments behind the program's name, on the resolved top, with
+/// [`report`] as the reporter and the process's standard output and standard error. Where `top` does
+/// not resolve, `run` writes the refusal line to standard error and returns 2, or 120 where that write
+/// fails.
+///
+/// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
+/// the lister, the Python command and Git's listing of the tracked files there, each child under the
+/// limit of the `Sources`, and [`report`] starts Git there for each record it reads at a campaign's
+/// commit, with no time limit. The caller also trusts the parent directory of `report`'s `--output`
+/// path and each directory above it, since [`hit_gate::write_receipt`] resolves that path by name at
+/// each step. While the call runs, the caller keeps the conditions of [`report`]: the call is each
+/// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a
+/// handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored. [`report`] waits with no bound to reap a
+/// child killed at its limit, so the call of `report` or `ticket` has no bound on its runtime.
+///
+/// `run` returns 120 for a write that returns an error. A write past the soft file size limit returns
+/// `EFBIG` where the process catches SIGXFSZ with the handler of
+/// [`crate::stream::catch_file_size_signal`]; under SIGXFSZ's default action that write ends the
+/// process.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Standard(stdout.as_fd()), Standard(stderr.as_fd()));
     match checkout_sources(top, std::env::vars_os().collect()) {
         Ok(mut sources) => {
             let root = sources.root().to_path_buf();
-            command(&root, args, &mut sources, &mut out, &mut err)
+            command(&root, args, &mut sources, &mut report, &mut out, &mut err)
         }
         Err(error) => refused(&mut err, &unresolved(top, &error)),
     }
 }
+
+/// `Reporter` has the signature of [`report`], which derives the receipt of `report` and `ticket`.
+type Reporter<'r> = dyn FnMut(
+        &mut Sources,
+        &Records,
+        &Value,
+        &Value,
+        &Text,
+        &Value,
+        &Text,
+        &ObligationIds,
+        &Lane<'_>,
+        &Text,
+    ) -> Result<Value, Refusal>
+    + 'r;
 
 /// `unresolved` is the refusal of a `top` that does not resolve. It escapes each unprintable character
 /// of `error`'s text, so the refusal is one line.
@@ -163,14 +255,17 @@ pub fn checkout_sources(top: &Path, environ: Environ) -> io::Result<Sources> {
 }
 
 /// `command` parses `args` before any read, then reads the manifest, the catalog and the records under
-/// `top` or the paths `args` names, and runs `check` or `floors` over `sources`. The command's text
-/// reaches `out` by one call of `written`, behind every read and check. `command` returns 0 behind help
-/// or the command's text, 2 behind a usage text or the refusal line on `err`, and 120 where a write
-/// fails.
+/// `top` or the paths `args` names, and runs the command over `sources`, with `reporter` deriving the
+/// receipt of `report` and `ticket`. The command's text reaches `out` by one call of `written`, behind
+/// every read and check; `report` writes its receipt to the path of an `--output` other than an empty
+/// one or `--` and writes nothing to `out`. `command` returns 0 behind help, the text of `check` or
+/// `floors` or a `PASS` ticket, 1 behind the receipt of `report` or another ticket, 2 behind a usage
+/// text or the refusal line on `err`, and 120 where a write fails.
 fn command(
     top: &Path,
     args: &[OsString],
     sources: &mut Sources,
+    reporter: &mut Reporter<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -195,19 +290,44 @@ fn command(
                 &FLOORS,
             ),
         },
+        Word {
+            word: "report",
+            reader: Reader::new(
+                "measurement-frame report",
+                REPORT_USAGE,
+                REPORT_HELP,
+                Prefixes::Select,
+                &REPORT,
+            ),
+        },
+        Word {
+            word: "ticket",
+            reader: Reader::new(
+                "measurement-frame ticket",
+                TICKET_USAGE,
+                TICKET_HELP,
+                Prefixes::Select,
+                &TICKET,
+            ),
+        },
     ];
-    let printed = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
-        Parsed::Help(text) => text,
+    let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
+        Parsed::Help(text) => (text, 0),
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
-        Parsed::Run((word, values)) => match commanded(top, words[word].word, &values, sources) {
-            Ok(printed) => printed,
-            Err(refusal) => return refused(err, &refusal),
-        },
+        Parsed::Run((word, values)) => {
+            match commanded(top, words[word].word, &values, sources, reporter) {
+                Ok(done) => done,
+                Err(refusal) => return refused(err, &refusal),
+            }
+        }
     };
+    if printed.is_empty() {
+        return exit;
+    }
     match written(out, &printed) {
-        Ok(()) => 0,
+        Ok(()) => exit,
         Err(error) => {
             let line = format!("{TOOL}: standard output: {error}\n");
             let _ = written(err, &line);
@@ -217,33 +337,168 @@ fn command(
 }
 
 /// `commanded` reads the manifest, the catalog and the records, with the hit gate's check of the
-/// manifest ahead of the records, and returns the text of `checked` for the word `check` and of `floors`
-/// for `floors`.
+/// manifest ahead of the records, and returns the text for `out` and the exit of the command `word`.
 fn commanded(
     top: &Path,
     word: &str,
     values: &Values,
     sources: &mut Sources,
-) -> Result<String, Refusal> {
+    reporter: &mut Reporter<'_>,
+) -> Result<(String, u8), Refusal> {
     let path = |name: &str, default: &str| {
         values
             .get(name)
             .map_or_else(|| top.join(default), PathBuf::from)
     };
-    let (document, _) = hit_gate::read_document(&path("--manifest", MANIFEST), Form::Text)?;
+    let (document, manifest_sha256) =
+        hit_gate::read_document(&path("--manifest", MANIFEST), Form::Text)?;
     let ids = hit_gate::obligation_ids(&path("--obligations", OBLIGATIONS), Form::Text)?;
     hit_gate::check(&document, &ids)?;
     let (records, log) = load(&path("--records", RECORDS_PATH))?;
-    let qualification = match &document {
-        Value::Object(members) => members.get("qualification"),
-        _ => None,
-    }
-    .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
+    let qualification = || {
+        match &document {
+            Value::Object(members) => members.get("qualification"),
+            _ => None,
+        }
+        .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))
+    };
+    let read = Read {
+        records: &records,
+        log: &log,
+        document: &document,
+        manifest_sha256: &Text::from(manifest_sha256),
+        ids: &ids,
+    };
     match word {
-        "check" => checked(values, sources, &records, &log, qualification),
-        "floors" => floors(values, sources, &records, &log, qualification),
+        "check" => Ok((
+            checked(values, sources, &records, &log, qualification()?)?,
+            0,
+        )),
+        "floors" => Ok((
+            floors(values, sources, &records, &log, qualification()?)?,
+            0,
+        )),
+        "report" | "ticket" => derived(word, values, sources, reporter, &read),
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
+}
+
+/// `Read` holds what `commanded` reads ahead of every word.
+struct Read<'r> {
+    records: &'r Records,
+    log: &'r Value,
+    document: &'r Value,
+    manifest_sha256: &'r Text,
+    ids: &'r ObligationIds,
+}
+
+/// `derived` reads the gate head and the receipt file for `ticket`, then the campaign file, and has
+/// `reporter` derive the campaign's receipt under the frame's build-time digest. For `report` it
+/// returns the receipt's text with exit 1, or an empty text once it writes the receipt to a nonempty
+/// `--output` other than `--`. For `ticket` it refuses a receipt file whose bytes differ from that
+/// text, and returns the ticket block with exit 0 for a `PASS` verdict and 1 for another.
+fn derived(
+    word: &str,
+    values: &Values,
+    sources: &mut Sources,
+    reporter: &mut Reporter<'_>,
+    read: &Read<'_>,
+) -> Result<(String, u8), Refusal> {
+    let given = |name: &str| values.get(name).unwrap_or_default();
+    let held = match word {
+        "ticket" => {
+            let head = Text::from_os(given("--gate-head"));
+            if !COMMIT.fullmatch(&head) {
+                return Err(Refusal::refused(text!(
+                    "gate head ",
+                    head.repr(),
+                    " is no 40-hex commit"
+                )));
+            }
+            let receipt = Path::new(given("--receipt"));
+            let bytes = hit_gate::read_file(receipt, Form::Text, &Text::from("receipt"), None)?;
+            Some((head, receipt, bytes))
+        }
+        _ => None,
+    };
+    let path = Path::new(given("--campaign"));
+    let data = hit_gate::read_file(path, Form::Text, &Text::from("campaign"), None)?;
+    let campaign = hit_gate::parse(&data, &text!("campaign ", path))?;
+    let campaign_sha256 = Text::from(python::hexdigest(&data));
+    drop(data);
+    let judge_sha256 = judges::digest("measurement_frame").ok_or_else(|| {
+        Refusal::fault(Text::from(
+            "the build holds no digest of the judge measurement_frame",
+        ))
+    })?;
+    let receipt = reporter(
+        sources,
+        read.records,
+        read.log,
+        &campaign,
+        &campaign_sha256,
+        read.document,
+        read.manifest_sha256,
+        read.ids,
+        &lane,
+        &Text::from(judge_sha256),
+    )?;
+    drop(campaign);
+    let out = hit_gate::render(&receipt);
+    let Some((head, receipt_path, bytes)) = held else {
+        return match values
+            .get("--output")
+            .filter(|output| !output.is_empty() && *output != "--")
+        {
+            Some(output) => {
+                hit_gate::write_receipt(Path::new(output), &out)?;
+                Ok((String::new(), 1))
+            }
+            None => Ok((out, 1)),
+        };
+    };
+    if bytes != out.as_bytes() {
+        return Err(Refusal::refused(text!(
+            "receipt ",
+            receipt_path,
+            " is not the bytes campaign ",
+            path,
+            " derives under this script, the hit gate, the committed records, the manifest and the \
+             evidence files"
+        )));
+    }
+    let block = ticket(&receipt, &Text::from(python::hexdigest(&bytes)), &head)?;
+    Ok((block.to_string(), verdict_exit(&receipt)))
+}
+
+/// `verdict_exit` is 0 where the receipt's `comparison.ticket.verdict` is [`PASS`], and 1 otherwise.
+fn verdict_exit(receipt: &Value) -> u8 {
+    let verdict = ["comparison", "ticket", "verdict"]
+        .iter()
+        .try_fold(receipt, |value, key| match value {
+            Value::Object(members) => members.get(key),
+            _ => None,
+        });
+    u8::from(verdict != Some(&Value::String(Text::from(PASS))))
+}
+
+/// `lane` judges a profile's receipts with [`judge_profile`] under the revision the gate names.
+fn lane(
+    platforms: &Value,
+    profile_name: &Text,
+    profile: &Value,
+    receipts: &[Value],
+    manifest_sha256: &Text,
+    revision: &Text,
+) -> Result<Vec<Text>, Text> {
+    judge_profile(
+        platforms,
+        profile_name,
+        profile,
+        receipts,
+        manifest_sha256,
+        Some(revision),
+    )
 }
 
 fn checked(
