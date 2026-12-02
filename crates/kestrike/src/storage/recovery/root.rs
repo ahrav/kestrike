@@ -431,11 +431,9 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     }
 }
 
-/// A refusal from [`warm_gate`] takes precedence. When [`warm_gate`] returns `None`, `Unlabeled` and `Pending`
-/// yield `OtherDevice`. Under `Committed`, a valid root whose format ID differs from the label's yields
-/// `OtherDevice`. `warm_gate_under` returns `None` if at least one root is valid and every valid root carries the
-/// label's ID. With no valid root, the first unreadable slot yields `SlotUnreadable`, and otherwise the result is
-/// `BlankDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
+/// A refusal from [`warm_gate`] takes precedence. Under `Committed`, a valid root whose format ID differs from the
+/// label's yields `OtherDevice`. `warm_gate_under` returns `None` if at least one root is valid and every valid root
+/// carries the label's ID. `Labeled::Shared` returns [`warm_gate`]'s result.
 pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
     let gated = warm_gate(a, b);
     #[cfg(test)]
