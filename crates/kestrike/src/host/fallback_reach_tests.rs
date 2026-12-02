@@ -8,7 +8,7 @@ use crate::failover::records::{Ancestry, CoveragePage, ShardRecord};
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
-use crate::failover::takeover::tests::rewrite;
+use crate::failover::takeover::tests::{c_pair, rewrite};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::tests::{
     Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume, warm_volume_with,
@@ -842,4 +842,35 @@ fn negative_control_a_coverage_sampled_ahead_of_the_cold_fence_admits_a_fill_the
         coverage_ahead_of_the_cold_fence(true),
         Err("the cold incarnation admits a fill its fence covers".to_owned())
     );
+}
+
+#[test]
+fn a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome() {
+    let gate = HostGate::qualified();
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let volume = storage(1);
+    let host = Host::over((&store, &registry, &media), &volume).changing(|registry| {
+        registry.borrow_mut().entries =
+            vec![registrant(own(), 1, false), registrant(c_pair(), 2, true)];
+    });
+    let (outcome, fallen) = host.run(|brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the bring-up reached Live under a recorded holder");
+        };
+        let hold = Exit::Held {
+            recovery: Target::of(read.value()),
+        };
+        assert_eq!(unbrought.exit, hold);
+        let owner = owner(unbrought);
+        let outcome = owner.volume_metadata_outcome();
+        let at = requests(&store);
+        let fallen = fall_back(&gate, unbrought, &mut client(&store));
+        assert_eq!(requests(&store), at, "a hold issues no shard request");
+        (outcome, fallen)
+    });
+    assert_eq!(outcome, MetadataOutcome::Bootstrapping);
+    assert_eq!(fallen, Fallback::Held(Held::Outcome));
+    assert_eq!(shard_now(&store), bumped(before));
 }
