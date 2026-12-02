@@ -1,12 +1,15 @@
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use super::{Ended, NESTING, bound, custody_failure, nested, parsed, stopped};
+use super::{Ended, NESTING, bound, custody_failure, input, nested, parsed, stopped};
 use crate::fis_controller::episode::Stopped;
 use crate::fis_controller::error::{Error, Rejected};
 use crate::fis_controller::failure::{Failure, SystemError};
+use crate::fixtures::close;
 use crate::hardware_host::CustodyError;
 use crate::host_stop::{Interrupted, Signal};
+use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 #[test]
@@ -155,4 +158,32 @@ fn a_document_is_refused_for_its_nesting_ahead_of_a_later_error_alone() {
     );
     let taken = format!("{}{}", open(991), "]".repeat(991));
     assert!(parsed(&taken).is_ok());
+}
+
+/// The directory opens but reading it fails. `input` returns the read error if `close` succeeds
+/// and the close error if `close` fails.
+#[test]
+fn an_input_is_read_only_where_its_read_and_its_close_both_succeed() {
+    let failing = |file: fs::File| {
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let scratch = Scratch::new("fis-entry-close");
+    let refused = |class: &str, reason: &str, path: &std::path::Path| {
+        let shown = Text::from_os(path.as_os_str()).repr();
+        Err(Ended::Rejected(Text::from(format!(
+            "{class}: {reason}: {shown}"
+        ))))
+    };
+    for name in ["profiles.json", "operator.json"] {
+        let path = scratch.0.join(name);
+        fs::write(&path, b"{}").expect("the input is written");
+        assert_eq!(input(&path, close), Ok(b"{}".to_vec()), "{name}");
+        let unclosed = refused("OSError", "[Errno 5] Input/output error", &path);
+        assert_eq!(input(&path, failing), unclosed, "{name}");
+    }
+    let unread = refused("IsADirectoryError", "[Errno 21] Is a directory", &scratch.0);
+    assert_eq!(input(&scratch.0, close), unread);
+    let unclosed = refused("OSError", "[Errno 5] Input/output error", &scratch.0);
+    assert_eq!(input(&scratch.0, failing), unclosed);
 }

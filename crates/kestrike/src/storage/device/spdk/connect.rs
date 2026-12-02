@@ -8,7 +8,7 @@
 //! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
 //! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
-//! registered ([`hold`]), since a command the controller still owns may write its buffer.
+//! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -51,6 +51,17 @@ pub enum ConnectError<D> {
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
 /// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
+
+pub struct Compared(());
+
+impl Compared {
+    #[cfg(test)]
+    pub(crate) fn assumed() -> Self {
+        Self(())
+    }
+}
+
+pub type SingleConnected<D> = Result<(D, Pair, Compared), ConnectError<D>>;
 
 /// The readiness step of the arena registration or the driver that failed after the attach.
 #[derive(Debug)]
@@ -100,6 +111,105 @@ pub fn connect_restart<'l, N: Native>(
     })
     .map_err(ConnectError::Attach)?;
     readied(disk, registration)
+}
+
+/// The single-reach restart's connect: [`SpdkDisk::attach_single_restart`] under `record` and the shard record's
+/// `reach`, then [`ready`], with the obligations of [`connect_restart`].
+///
+/// # Errors
+///
+/// As for [`connect_restart`].
+pub fn connect_single_restart<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    held: (
+        LocalRecord,
+        crate::failover::records::Reach,
+        &crate::bind::NvmeBinding,
+    ),
+    limits: ReservationLimits,
+) -> SingleConnected<SpdkDisk<'l, N>> {
+    let (record, reach, built) = held;
+    let disk = attach_or_hold(registration, |registration| {
+        let held = (record, reach, built);
+        SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
+    })
+    .map_err(ConnectError::Attach)?;
+    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+}
+
+pub struct FreshAdmission {
+    authority: crate::bind::AttachAuthority,
+    config: SpdkConfig,
+}
+
+impl FreshAdmission {
+    pub fn entry(&self) -> &crate::bind::NvmeBinding {
+        self.authority.mapped()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
+        Self { authority, config }
+    }
+}
+
+/// The single-reach fresh sequence's admission ahead of its bump: the assignment's authentication and the checks of
+/// the local record the fresh path persisted, its instance, mapped volume and zone through `metadata`, as
+/// [`SpdkDisk::attach`] runs them before its connect.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Authority` with the admission's refusal.
+/// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
+/// from the `reach` argument.
+pub fn admit_fresh(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    reach: crate::failover::records::Reach,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    use crate::failover::admission::AdmissionError;
+    if !config.is_valid() {
+        return Err(SpdkAttachError::Config);
+    }
+    if reach == crate::failover::records::Reach::Shared {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    let authority = lock
+        .prepare_authority(host, metadata)
+        .map_err(SpdkAttachError::Authority)?;
+    let mapped = authority.mapped();
+    if crate::storage::device::reach_of(mapped.kind, mapped.pci) != reach {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    if mapped.nsid == 0 {
+        return Err(SpdkAttachError::Identity(
+            super::checks::IdentityPart::Namespace,
+        ));
+    }
+    Ok(FreshAdmission { authority, config })
+}
+
+pub fn connect_single_fresh<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    metadata: &dyn Metadata,
+    registration: &mut ArenaRegistration<'_>,
+    admitted: FreshAdmission,
+    reach: crate::failover::records::Reach,
+    limits: ReservationLimits,
+) -> SingleConnected<SpdkDisk<'l, N>> {
+    let FreshAdmission { authority, config } = admitted;
+    let disk = attach_or_hold(registration, |registration| {
+        let admitted = (authority, reach);
+        SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
+    })
+    .map_err(ConnectError::Attach)?;
+    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local

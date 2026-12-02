@@ -1613,6 +1613,14 @@ impl fmt::Debug for Fencing {
 }
 
 impl Fencing {
+    pub fn page_bytes(record: &ShardRecord) -> Result<usize, FencingRefusal> {
+        let page_bytes = usize::try_from(record.page_cap.get()).expect("a u32 fits a 64-bit usize");
+        if page_bytes < page_len(0) {
+            return Err(FencingRefusal::PageCap);
+        }
+        Ok(page_bytes)
+    }
+
     /// The fencing of `record`'s `B` pages by the tenure of `session`, keeping at most `intervals` intervals of one
     /// key on a page and `record`'s `C_page` bytes per page.
     ///
@@ -1624,16 +1632,13 @@ impl Fencing {
         session: &Session,
         intervals: usize,
     ) -> Result<Self, FencingRefusal> {
-        let page_bytes = usize::try_from(record.page_cap.get()).expect("a u32 fits a 64-bit usize");
         if session.shard() != record.shard {
             return Err(FencingRefusal::Shard);
         }
         if session.generation() != record.generation {
             return Err(FencingRefusal::Generation);
         }
-        if page_bytes < page_len(0) {
-            return Err(FencingRefusal::PageCap);
-        }
+        let page_bytes = Self::page_bytes(record)?;
         let limits = Limits {
             intervals,
             page_bytes,
