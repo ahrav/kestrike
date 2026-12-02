@@ -5,7 +5,7 @@
 //!
 //! A rule returns a value or a [`Refusal`] in the hit gate's form, whose [`Kind`] says who words its
 //! sentence. Every input arrives as an argument, or as a file an argument names where [`admit`] reads a
-//! repeat's receipt and raw artifacts, and every outcome leaves as the return value. [`run`] reads the
+//! repeat's receipt and raw artifacts, and every rule's outcome leaves as the return value. [`run`] reads the
 //! manifest and the campaign that its arguments name, writes its outcome to standard output, to
 //! standard error or to the file that `--output` names, and returns its exit code.
 

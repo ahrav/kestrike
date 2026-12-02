@@ -130,23 +130,40 @@ fn commanded(top: &Path, word: &str, values: &Values) -> Result<(Option<String>,
         .get("--manifest")
         .map_or_else(|| top.join(MANIFEST), PathBuf::from);
     let (document, digest) = hit_gate::read_document(&manifest, Form::Text)?;
-    if word == "check" {
-        let open = check(&document)?;
-        let mut printed = Object::new();
-        printed.insert(
-            "open",
-            Value::Array(open.into_iter().map(Value::String).collect()),
-        );
-        let text = json::indented_by_nonfinite(&Value::Object(printed), 1);
-        return Ok((Some(format!("{text}\n")), 0));
+    match word {
+        "check" => checked(&document),
+        "judge" => judged(values, &document, digest),
+        other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
-    let campaign = PathBuf::from(values.get("--campaign").unwrap_or_default());
+}
+
+fn checked(document: &Value) -> Result<(Option<String>, u8), Refusal> {
+    let open = check(document)?;
+    let mut printed = Object::new();
+    printed.insert(
+        "open",
+        Value::Array(open.into_iter().map(Value::String).collect()),
+    );
+    let text = json::indented_by_nonfinite(&Value::Object(printed), 1);
+    Ok((Some(format!("{text}\n")), 0))
+}
+
+fn judged(
+    values: &Values,
+    document: &Value,
+    digest: String,
+) -> Result<(Option<String>, u8), Refusal> {
+    let campaign = PathBuf::from(
+        values
+            .get("--campaign")
+            .ok_or_else(|| Refusal::fault(Text::from("judge holds no --campaign value")))?,
+    );
     let data = hit_gate::read_file(&campaign, Form::Text, &Text::from("campaign"), None)?;
     let parsed = parse(&data, &text!("campaign ", campaign.as_os_str()))?;
     let judge_sha256 = judges::digest("recovery_packages")
         .ok_or_else(|| Refusal::fault(Text::from("the judge recovery_packages has no digest")))?;
     let receipt = judge(
-        &document,
+        document,
         &Text::from(digest),
         &parsed,
         &lane,
