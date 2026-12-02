@@ -28,7 +28,7 @@ pub const INPUT_KEYS: [&str; 10] = [
 
 pub const GAMEDAY_INPUT_KEYS: [&str; 4] = ["catalog_sha256", "id", "package_sha256", "record"];
 
-/// The keys the inputs entry of [`PACKAGE`] adds to [`GAMEDAY_INPUT_KEYS`].
+/// The keys the inputs entry of the package `GD-2` adds to [`GAMEDAY_INPUT_KEYS`].
 pub const RERUN_KEYS: [&str; 2] = ["evidence", "seal_sha256"];
 
 pub const GRADES: [&str; 6] = [
@@ -127,10 +127,11 @@ fn fault(sentence: &str) -> Refusal {
 ///
 /// # Errors
 ///
-/// Returns the first failed rule's refusal. Returns a fault where `ctx.fis.profiles` is missing or
-/// holds an array or object member while `inputs.fis` is absent or an object, where an item of
-/// `record.items` is no object or lacks `source`, where a `review` item lacks a text or number
-/// `id`, and where a review's `item` is an array or object.
+/// Returns the first failed rule's refusal. While `inputs.fis` is absent or an object, returns a
+/// fault where `ctx.fis` is no object, or its `profiles` is missing, cannot be iterated or holds an
+/// array or object member. Returns a fault where `record.items` is missing or cannot be iterated,
+/// where one of its items is no object or lacks `source`, where an item whose source is `review`
+/// lacks `id` or holds an array or object `id`, and where a review's `item` is an array or object.
 pub fn check_inputs(
     inputs: &Value,
     record: &Object,
@@ -139,12 +140,15 @@ pub fn check_inputs(
 ) -> Result<(), Refusal> {
     let inputs = match inputs {
         Value::Object(inputs) if keyed(inputs) => inputs,
-        _ => return ok(false, || text!("keys within ", set_of(&INPUT_KEYS))),
+        _ => {
+            return ok(false, || {
+                text!("keys within ", bracketed("{", texts_of(&INPUT_KEYS), "}"))
+            });
+        }
     };
-    ok(
-        matches!(inputs.get("revision"), Some(Value::String(revision)) if COMMIT.fullmatch(revision)),
-        || Text::from("no 40-hex revision"),
-    )?;
+    ok(revision(at(inputs, "revision")), || {
+        Text::from("no 40-hex revision")
+    })?;
     ok(given(inputs.get("date")).is_none_or(dated), || {
         Text::from("date is no YYYY-MM-DD")
     })?;
@@ -176,7 +180,7 @@ pub fn check_inputs(
     ok(unknown.is_empty() && runbooks_held(runbooks), || {
         text!(
             "runbooks map runbook index ids to rehearsal record files; ",
-            listed(unknown.iter().copied()),
+            bracketed("[", unknown.iter().copied().cloned(), "]"),
             " are no index ids"
         )
     })?;
@@ -184,10 +188,10 @@ pub fn check_inputs(
     ok(reviews_held(inputs.get("reviews"), &reviewed)?, || {
         text!(
             "reviews are no distinct ",
-            named(&REVIEW_KEYS),
+            bracketed("[", texts_of(&REVIEW_KEYS), "]"),
             " of items whose source is review, each with a named reviewer and reason, a 40-hex \
              revision and a grade of ",
-            named(&REVIEW_GRADES)
+            bracketed("[", texts_of(&REVIEW_GRADES), "]")
         )
     })?;
     ok(exceptions_held(inputs.get("exceptions")), || {
@@ -206,29 +210,17 @@ fn given(member: Option<&Value>) -> Option<&Value> {
     member.filter(|value| !matches!(value, Value::Null))
 }
 
-fn reprs(texts: impl IntoIterator<Item = Text>) -> String {
-    texts
-        .into_iter()
-        .map(|text| text.repr())
-        .collect::<Vec<_>>()
-        .join(", ")
+fn bracketed(open: &str, texts: impl IntoIterator<Item = Text>, close: &str) -> Text {
+    let reprs: Vec<_> = texts.into_iter().map(|text| text.repr()).collect();
+    text!(open, reprs.join(", "), close)
 }
 
-fn set_of(names: &[&str]) -> Text {
-    text!("{", reprs(names.iter().map(|name| Text::from(*name))), "}")
+fn texts_of<'a>(names: &'a [&str]) -> impl Iterator<Item = Text> + 'a {
+    names.iter().map(|name| Text::from(*name))
 }
 
-fn listed<'a>(texts: impl IntoIterator<Item = &'a Text>) -> Text {
-    text!("[", reprs(texts.into_iter().cloned()), "]")
-}
-
-fn named(names: &[&str]) -> Text {
-    listed(
-        &names
-            .iter()
-            .map(|name| Text::from(*name))
-            .collect::<Vec<_>>(),
-    )
+fn revision(value: &Value) -> bool {
+    matches!(value, Value::String(revision) if COMMIT.fullmatch(revision))
 }
 
 fn exactly(object: &Object, keys: &[&str]) -> bool {
@@ -260,15 +252,15 @@ fn lanes_held(lanes: Option<&Value>) -> bool {
         let Value::Object(lane) = lane else {
             return false;
         };
-        let (job, module) = (at(lane, "job"), at(lane, "module"));
+        let (job, module) = (at(lane, "job"), given(lane.get("module")));
         if !(exactly(lane, &["evidence", "job", "module"])
             && text(job)
-            && given(Some(module)).is_none_or(text)
+            && module.is_none_or(text)
             && text(at(lane, "evidence")))
         {
             return false;
         }
-        pairs.insert((python::str_of(job), given(Some(module)).map(python::str_of)));
+        pairs.insert((python::str_of(job), module.map(python::str_of)));
     }
     pairs.len() == lanes.len()
 }
@@ -280,12 +272,12 @@ fn fis_held(fis: Option<&Value>, ctx: &Context) -> Result<bool, Refusal> {
         Some(_) => return Ok(false),
     };
     let profiles = profiles(ctx)?;
-    let entries: Vec<_> = fis.into_iter().flat_map(Object::iter).collect();
-    Ok(entries.iter().all(|(name, _)| {
+    Ok(fis.into_iter().flat_map(Object::iter).all(|(name, files)| {
         profiles
             .iter()
             .any(|profile| matches!(profile, Value::String(profile) if profile == name))
-    }) && entries.iter().all(|(_, files)| files_held(files)))
+            && files_held(files)
+    }))
 }
 
 fn profiles(ctx: &Context) -> Result<Vec<Value>, Refusal> {
@@ -318,21 +310,13 @@ fn gamedays_held(gamedays: Option<&Value>) -> bool {
     let Some(gamedays) = list_of(gamedays) else {
         return false;
     };
-    gamedays.iter().all(gameday_held)
-        && gamedays
-            .iter()
-            .filter_map(|gameday| match gameday {
-                Value::Object(gameday) => Some(python::str_of(at(gameday, "id"))),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>()
-            .len()
-            == gamedays.len()
+    let ids: Option<BTreeSet<&Text>> = gamedays.iter().map(gameday_held).collect();
+    ids.is_some_and(|ids| ids.len() == gamedays.len())
 }
 
-fn gameday_held(gameday: &Value) -> bool {
+fn gameday_held(gameday: &Value) -> Option<&Text> {
     let Value::Object(gameday) = gameday else {
-        return false;
+        return None;
     };
     let id = at(gameday, "id");
     let rerun = is_text(id, &[PACKAGE]);
@@ -340,14 +324,19 @@ fn gameday_held(gameday: &Value) -> bool {
     if rerun {
         keys.extend(RERUN_KEYS);
     }
-    is_text(id, &GAMEDAYS)
+    (is_text(id, &GAMEDAYS)
         && exactly(gameday, &keys)
         && digest(at(gameday, "package_sha256"))
         && digest(at(gameday, "catalog_sha256"))
         && text(at(gameday, "record"))
         && (!rerun
             || digest(at(gameday, "seal_sha256"))
-                && given(gameday.get("evidence")).is_none_or(text))
+                && given(gameday.get("evidence")).is_none_or(text)))
+    .then_some(id)
+    .and_then(|id| match id {
+        Value::String(id) => Some(id),
+        _ => None,
+    })
 }
 
 fn unknown_runbooks<'a>(runbooks: Option<&'a Value>, ids: &BTreeSet<Text>) -> BTreeSet<&'a Text> {
@@ -402,41 +391,37 @@ fn reviews_held(reviews: Option<&Value>, reviewed: &[Value]) -> Result<bool, Ref
     let Some(reviews) = list_of(reviews) else {
         return Ok(false);
     };
-    for review in reviews {
-        if !review_held(review, reviewed)? {
-            return Ok(false);
-        }
-    }
     let mut items: Vec<&Value> = Vec::new();
     for review in reviews {
-        if let Value::Object(review) = review {
-            let item = at(review, "item");
-            if !items.iter().any(|seen| python::same(seen, item)) {
-                items.push(item);
-            }
+        let Some(item) = review_held(review, reviewed)? else {
+            return Ok(false);
+        };
+        if !items.iter().any(|seen| python::same(seen, item)) {
+            items.push(item);
         }
     }
     Ok(items.len() == reviews.len())
 }
 
-fn review_held(review: &Value, reviewed: &[Value]) -> Result<bool, Refusal> {
+fn review_held<'a>(review: &'a Value, reviewed: &[Value]) -> Result<Option<&'a Value>, Refusal> {
     let Value::Object(review) = review else {
-        return Ok(false);
+        return Ok(None);
     };
     if !exactly(review, &REVIEW_KEYS) {
-        return Ok(false);
+        return Ok(None);
     }
     let item = at(review, "item");
     if matches!(item, Value::Array(_) | Value::Object(_)) {
         return Err(fault("a review names an array or object item"));
     }
-    Ok(reviewed.iter().any(|id| python::same(id, item))
+    Ok((reviewed.iter().any(|id| python::same(id, item))
         && filled(at(review, "reviewer"))
-        && matches!(at(review, "revision"), Value::String(revision) if COMMIT.fullmatch(revision))
+        && revision(at(review, "revision"))
         && dated(at(review, "date"))
         && digest(at(review, "artifact_sha256"))
         && is_text(at(review, "grade"), &REVIEW_GRADES)
         && filled(at(review, "reason")))
+    .then_some(item))
 }
 
 fn exceptions_held(exceptions: Option<&Value>) -> bool {
@@ -486,10 +471,7 @@ pub fn unusable(ev: Option<&Value>, absent: Text) -> Result<Option<Object>, Refu
             grade_of("UNVERIFIED", reason.clone(), identity)
         })),
         Some(Value::Array(items)) => {
-            if items
-                .iter()
-                .any(|item| python::same(item, &Value::String(missing.clone())))
-            {
+            if items.iter().any(|item| is_text(item, &["missing"])) {
                 Err(fault("a list of evidence is read by the key missing"))
             } else {
                 Ok(None)
@@ -520,29 +502,35 @@ pub fn bound(
     identity: Option<&Value>,
 ) -> Result<Option<Object>, Refusal> {
     let Value::Object(evidence) = evidence else {
-        return Err(fault("the evidence is no object"));
+        return Err(fault(NO_OBJECT));
     };
+    Ok(bound_object(evidence, revision, identity))
+}
+
+const NO_OBJECT: &str = "the evidence is no object";
+
+fn bound_object(evidence: &Object, revision: &Text, identity: Option<&Value>) -> Option<Object> {
     let cited = at(evidence, "revision");
     let identity = match identity {
         Some(identity) if python::truthy(identity) => identity.clone(),
         _ => at(evidence, "identity").clone(),
     };
     match cited {
-        Value::String(cited) if COMMIT.fullmatch(cited) => Ok((cited != revision).then(|| {
+        Value::String(cited) if COMMIT.fullmatch(cited) => (cited != revision).then(|| {
             graded(
                 "STALE",
                 text!("the evidence names revision ", cited, ", not ", revision),
                 identity,
             )
-        })),
-        _ => Ok(Some(graded(
+        }),
+        _ => Some(graded(
             "UNVERIFIED",
             text!(
                 "the evidence names no 40-hex revision: ",
                 python::repr(cited)
             ),
             identity,
-        ))),
+        )),
     }
 }
 
@@ -555,11 +543,20 @@ pub fn acceptance_stop(
     accepted: Option<&Value>,
     revision: &Text,
 ) -> Result<Option<Object>, Refusal> {
-    match (unusable(accepted, Text::from(NO_ACCEPTANCE))?, accepted) {
-        (Some(stopped), _) => Ok(Some(stopped)),
-        (None, Some(accepted)) => bound(accepted, revision, None),
-        (None, None) => unreachable!("unusable grades absent evidence MISSING"),
+    Ok(stop_or_receipt(accepted, revision)?.err())
+}
+
+fn stop_or_receipt<'a>(
+    accepted: Option<&'a Value>,
+    revision: &Text,
+) -> Result<Result<&'a Object, Object>, Refusal> {
+    if let Some(stopped) = unusable(accepted, Text::from(NO_ACCEPTANCE))? {
+        return Ok(Err(stopped));
     }
+    let Some(Value::Object(receipt)) = accepted else {
+        return Err(fault(NO_OBJECT));
+    };
+    Ok(bound_object(receipt, revision, None).map_or(Ok(receipt), Err))
 }
 
 /// `acceptance_cell` returns any grade from [`acceptance_stop`]. Otherwise it reads
@@ -584,11 +581,9 @@ pub fn acceptance_cell(
     kind: &Text,
     revision: &Text,
 ) -> Result<Object, Refusal> {
-    if let Some(stopped) = acceptance_stop(accepted, revision)? {
-        return Ok(stopped);
-    }
-    let Some(Value::Object(accepted)) = accepted else {
-        unreachable!("acceptance_stop grades every receipt that is no object");
+    let accepted = match stop_or_receipt(accepted, revision)? {
+        Ok(receipt) => receipt,
+        Err(stopped) => return Ok(stopped),
     };
     let mut cell = accepted;
     for key in [
@@ -621,11 +616,12 @@ pub fn acceptance_cell(
         Some(_) => return Err(fault("a kind of the acceptance cell is no object")),
     };
     let reasons = at(cell, "reasons");
-    let verdict = match reasons {
-        Value::Array(items) => demoted(&raw, items),
-        reasons if python::truthy(reasons) => demoted(&raw, std::slice::from_ref(reasons)),
-        _ => demoted(&raw, &[]),
+    let demoting: &[Value] = if python::truthy(reasons) {
+        std::slice::from_ref(reasons)
+    } else {
+        &[]
     };
+    let verdict = demoted(&raw, demoting);
     let mut reason = text!("the acceptance cell reads ", python::str_of(&raw));
     if !python::equal(&verdict, &raw) {
         reason.push_str(", demoted by ");
@@ -687,7 +683,7 @@ pub fn dated_source(source: &Value) -> Result<bool, Refusal> {
 ///
 /// `worst` returns a fault if any grade falls outside [`ORDER`].
 pub fn worst(grades: &[Text]) -> Result<Text, Refusal> {
-    let mut worst: Option<(usize, &Text)> = None;
+    let mut worst: Option<usize> = None;
     for grade in grades {
         let place = ORDER
             .iter()
@@ -695,11 +691,9 @@ pub fn worst(grades: &[Text]) -> Result<Text, Refusal> {
             .ok_or_else(|| {
                 Refusal::fault(text!("the grade ", grade.repr(), " stands outside ORDER"))
             })?;
-        if worst.is_none_or(|(held, _)| place > held) {
-            worst = Some((place, grade));
-        }
+        worst = worst.max(Some(place));
     }
-    Ok(worst.map_or_else(|| Text::from("MISSING"), |(_, grade)| grade.clone()))
+    Ok(Text::from(worst.map_or("MISSING", |place| ORDER[place])))
 }
 
 #[cfg(test)]

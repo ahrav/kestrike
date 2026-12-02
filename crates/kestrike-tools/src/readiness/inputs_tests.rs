@@ -132,16 +132,9 @@ fn assert_case(case: &str, count: usize) {
 }
 
 #[test]
-fn the_rows_name_their_recording() {
-    let head = head();
-    for key in ["commit", "script", "test", "python", "program"] {
-        assert!(
-            matches!(head.get(key), Some(Value::String(found)) if !found.is_empty()),
-            "the rows name their {key}"
-        );
-    }
+fn the_rows_name_their_interpreter() {
     assert_eq!(
-        head.get("python"),
+        head().get("python"),
         Some(&Value::String(Text::from("3.9.25")))
     );
 }
@@ -163,8 +156,8 @@ fn every_row_gives_the_script_s_outcome() {
     }
 }
 
-/// Each row with a control records another outcome than its control, so the one input the two
-/// rows differ in decides the outcome.
+/// Each row with a control records another outcome than its control, and every row has a control
+/// or is one.
 #[test]
 fn each_row_differs_from_its_control() {
     let mut controls = BTreeSet::new();
@@ -241,7 +234,7 @@ fn a_reviewer_cannot_grade_not_applicable() {
 fn the_gd2_entry_names_its_seal_and_evidence_and_no_other_entry_does() {
     assert_case(
         "the_gd2_entry_names_its_seal_and_evidence_and_no_other_entry_does",
-        4,
+        6,
     );
 }
 

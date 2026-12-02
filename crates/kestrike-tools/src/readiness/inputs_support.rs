@@ -8,6 +8,7 @@ use super::Context;
 use super::record_support::{CONTEXT, CONTEXT_FILE, context, record};
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::COMMIT;
 use crate::measurement_frame::edits_support::{apply, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python;
@@ -19,13 +20,12 @@ static DOCUMENT: LazyLock<Object> =
     LazyLock::new(|| admitted(ROWS, CONTEXT).unwrap_or_else(|why| panic!("{why}")));
 
 fn hexadecimal(value: Option<&Value>) -> bool {
-    matches!(value, Some(Value::String(found)) if found.len() == 40
-        && found.to_str().is_some_and(|found| found.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+    matches!(value, Some(Value::String(found)) if COMMIT.fullmatch(found))
 }
 
 /// `admitted` returns the rows document when its `recorded` member names [`CONTEXT_FILE`] with the
 /// SHA-256 of `context`'s bytes, a commit and a script blob of 40 lowercase hexadecimal digits, and
-/// nonempty strings under `python`, `command` and `program`. If `rows` fails to parse as an
+/// nonempty strings under `test`, `python`, `command` and `program`. If `rows` fails to parse as an
 /// object, the error reports the parse result. Otherwise, the error names the first member that
 /// fails validation.
 pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
@@ -53,7 +53,7 @@ pub(crate) fn admitted(rows: &str, context: &str) -> Result<Object, String> {
             return Err(format!("the rows file names no {key}: {:?}", head.get(key)));
         }
     }
-    for key in ["python", "command", "program"] {
+    for key in ["test", "python", "command", "program"] {
         if !matches!(head.get(key), Some(Value::String(found)) if !found.is_empty()) {
             return Err(format!("the rows file holds no {key}"));
         }
@@ -139,22 +139,13 @@ fn passing_context() -> Context {
             other => panic!("a pinned file is a text or null, not {other:?}"),
         };
     }
-    apply(&mut ctx.acceptance, step("acceptance"));
     apply(&mut ctx.fis, step("fis"));
-    let mut gamedays = ctx.gamedays.take().unwrap_or(Value::Null);
-    apply(&mut gamedays, step("gamedays"));
-    ctx.gamedays = (!matches!(gamedays, Value::Null)).then_some(gamedays);
-    for name in ["acceptance_cited", "catalog"] {
-        assert!(
-            items(step(name)).is_empty(),
-            "the passing context keeps {name} as recorded"
-        );
-    }
     ctx
 }
 
-/// The arguments of `check_inputs` for `row`: the passing inputs, record and context with the row's
-/// steps applied, and the row's runbook ids or the passing ones.
+/// `arranged` returns the `check_inputs` arguments in order: inputs, record, context, and runbook
+/// ids. Passing steps update `ctx.files` and `ctx.fis`. Row steps update inputs, record, and
+/// `ctx.fis` when their keys are present. `runbook_ids` defaults to the passing ids.
 pub(crate) fn arranged(row: &Value) -> (Value, Object, Context, BTreeSet<Text>) {
     let row = members(row);
     let mut inputs = passing_member("inputs").clone();
