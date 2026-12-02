@@ -9,7 +9,8 @@
 //! One history runs in every test: a reconciler reserved shard 1's slot for host 30 at the record's
 //! `(g, owner 11, E 2)`; the record then moved to owner 21 at `E 3` and names no standby. The tests differ
 //! only in what the volume record of the active volume shows for host 30 and in who the record names its
-//! owner. `live` is the predicate `Reconciler::release` passes: the volume record's live attach of the host.
+//! owner. `live` is the volume record's term of the predicate `Reconciler::release` builds,
+//! `!lost(host) && volume.value().live(host).is_some()`, as it reads for a caller whose `lost` returns false.
 
 use super::poll_tests::volume;
 use super::records::{ERA, EventKind, Host, ShardRecord, VolumeRecord, VolumeState};
@@ -93,7 +94,7 @@ fn detached() -> VolumeRecord {
     active
 }
 
-/// The predicate `Reconciler::release` builds over the volume record it read after the shard record.
+/// The live-attach term of the predicate `Reconciler::release` builds, the whole predicate when `lost` is false.
 fn live(active: &VolumeRecord) -> impl Fn(Host) -> bool + '_ {
     |asked| active.live(asked).is_some()
 }

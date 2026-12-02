@@ -313,6 +313,20 @@ def reap_orphans():
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
 
+def plant_lock(path, text):
+    """Create `path` holding `text` where no name stands there and return the new file's stat. Where a file or a link
+    stands at the name, a link to a missing target included, write nothing and return None. The create is exclusive,
+    so a file another process puts at the name is never opened, and the stat is of the file this call created."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return None
+    with os.fdopen(descriptor, "w") as file:
+        file.write(text)
+        file.flush()
+        return os.fstat(descriptor)
+
+
 def wait_exit(process, seconds):
     try:
         process.wait(timeout=seconds)
@@ -435,6 +449,12 @@ class LaneCancellation(unittest.TestCase):
         for pid, _ in tracked(self.marker):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+    def await_untracked(self, limit):
+        """Poll until no live process carries this test's marker or `time.monotonic()` reaches `limit`. On a loaded
+        host a process that was sent TERM or KILL can still show in /proc after the shell that sent it has exited."""
+        while tracked(self.marker) and time.monotonic() < limit:
+            time.sleep(0.01)
 
     def cancel(self, lane, command, cwd=ROOT):
         script = self.dir / "step.sh"
@@ -3495,9 +3515,7 @@ class LaneCancellation(unittest.TestCase):
         ran = subprocess.run(["bash", "-c", stopped], env=dict(self.env, PEAK_RSS_RECORD=str(record)), capture_output=True,
                              text=True, timeout=120, check=False)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        limit = time.monotonic() + SIGINT_GRACE
-        while tracked(self.marker) and time.monotonic() < limit:
-            time.sleep(0.01)
+        self.await_untracked(time.monotonic() + SIGINT_GRACE)
         self.assertEqual(tracked(self.marker), [], "a process of the stopped group, or the runner, outlived the stop")
         self.assertTrue(record.exists(), "the runner wrote no line for the binary the stop ended")
         name, end, peak = record.read_text().splitlines()[0].split("\t")
@@ -3651,7 +3669,8 @@ class LaneCancellation(unittest.TestCase):
         binary's row. The package is a member in a subdirectory, as the workspace's crates are, and its test
         requires that the runner's path names no file from the directory the binary runs in: Cargo resolved the
         path against the directory it was started in. That Cargo is the workflow's pinned stable, which the lane
-        runs; where the pin is not installed the Cargo cases skip."""
+        runs, and the `lane-script` job installs it ahead of this file; where the pin is not installed the Cargo
+        cases skip."""
         self.assertTrue(os.access(ROOT / "scripts/peak-rss.py", os.X_OK), "Cargo starts the file as the program")
         cases = (("a space", "check out"), ("a no-break space", "check\u00a0out"))
         evidence = self.dir / "evidence"
@@ -3664,7 +3683,11 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 failure = (evidence / "failure.txt").read_bytes()
                 self.assertTrue(failure.startswith(b"DPDK metadata unavailable in "), failure)
-        stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
+        workflow = WORKFLOW.read_text()
+        stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', workflow).group(1)
+        self.assertRegex(workflow_jobs(workflow)["lane-script"],
+                         r'(?s)\n +rustup toolchain install "\$STABLE" --profile minimal\n.*'
+                         r"\n +run: python3 scripts/test-rust-lane\.py\n")
         # Where rustup starts Cargo, these name the pinned stable and keep rustup from fetching it here.
         record = self.dir / "peak-rss.txt"
         env = dict(os.environ, RUSTUP_TOOLCHAIN=stable, RUSTUP_AUTO_INSTALL="0", PEAK_RSS_RECORD=str(record),
@@ -3792,7 +3815,8 @@ class LaneCancellation(unittest.TestCase):
 
     def kani_refusal(self, profile, **env):
         """Run the Kani lane for `profile` with the batch stub `cargo` and a `python3` that refuses, with exit 2 and a
-        planted reason, each judge-kani.py command STUB_REFUSE names; returns the step and the lane's failure record."""
+        planted reason, each judge-kani.py command STUB_REFUSE names, and answers each one STUB_ANSWER names with exit 0
+        and STUB_LINE as its whole output, nothing where that is empty; returns the step and the lane's failure record."""
         self.kani_toolchain()
         root = self.dir / "home/.cache/kestrike-kani/0.68.0"
         (root / "bin/cargo-kani").write_text("#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n")
@@ -3804,6 +3828,8 @@ class LaneCancellation(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             "if [ \"${1:-}\" = scripts/judge-kani.py ] && [ -n \"${STUB_REFUSE:-}\" ] && [[ \" ${*:2} \" == *\" $STUB_REFUSE \"* ]]; then\n"
             "  echo \"judge-kani: planted refusal of $STUB_REFUSE\" >&2\n  exit 2\nfi\n"
+            "if [ \"${1:-}\" = scripts/judge-kani.py ] && [ -n \"${STUB_ANSWER:-}\" ] && [[ \" ${*:2} \" == *\" $STUB_ANSWER \"* ]]; then\n"
+            "  [ -z \"${STUB_LINE:-}\" ] || echo \"$STUB_LINE\"\n  exit 0\nfi\n"
             f"exec {shlex.quote(sys.executable)} \"$@\"\n")
         (stub / "python3").chmod(0o755)
         try:
@@ -3822,24 +3848,59 @@ class LaneCancellation(unittest.TestCase):
         step, failure = self.kani_refusal("schedule")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("profile 'schedule' is not declared", failure)
+        self.assertIn("scripts/judge-kani.py batches --profile schedule refused: ", failure)
         self.assertFalse((self.dir / "evidence" / "provision.txt").exists(), "the lane provisioned Kani for an undeclared profile")
-        for command in ("arguments", "remaining"):
+        for command, words in (("arguments", "arguments"), ("remaining", f"record remaining --evidence {self.dir / 'evidence'}")):
             with self.subTest(command=command):
                 shutil.rmtree(self.dir / "home", ignore_errors=True)
                 step, failure = self.kani_refusal("pr", STUB_REFUSE=command)
                 self.assertEqual(step.returncode, 1, step.stderr)
                 self.assertIn(f"judge-kani: planted refusal of {command}", failure)
+                self.assertIn(f"scripts/judge-kani.py {words} refused: ", failure)
                 self.assertFalse((self.dir / "evidence" / "kani-1.argv").exists(), "the lane ran a batch after a refusal")
+
+    def test_an_answer_of_record_remaining_that_is_no_deadline_fails_the_kani_lane_before_a_batch_starts(self):
+        """The lane starts a batch only under the whole seconds `record remaining` printed, and records the batch from
+        the elapsed seconds printed beside them. An answer with exit 0 in which either field is missing or is no number
+        fails the lane by name with the line it read, and no batch's argv is written or run."""
+        evidence = self.dir / "evidence"
+        for case, line in (("no line", ""), ("no elapsed seconds", "5"), ("no whole count", "soon 0.000"),
+                           ("no elapsed number", "5 soon")):
+            with self.subTest(case):
+                shutil.rmtree(self.dir / "home", ignore_errors=True)
+                (self.dir / "kani-runs.txt").unlink(missing_ok=True)
+                step, failure = self.kani_refusal("pr", STUB_ANSWER="remaining", STUB_LINE=line)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertEqual(failure, f"record remaining printed no deadline: {line}\n")
+                self.assertEqual(list(evidence.glob("kani*.argv")), [], "the lane recorded a batch under no deadline")
+                self.assertFalse((self.dir / "kani-runs.txt").exists(), "the lane ran a batch under no deadline")
 
     def test_a_kani_listing_that_writes_no_file_fails_the_lane_and_leaves_an_earlier_listing_unread(self):
         """The lane removes the crate's listing before `cargo kani list` runs, so a listing step that exits 0 without
         writing one fails the lane by name, whatever an earlier run left in the crate."""
         stale = ROOT / "crates/kestrike/kani-list.json"
+        # Registered before the write, so the planted listing leaves the working tree when the lane's setup raises too.
+        self.addCleanup(stale.unlink, missing_ok=True)
         stale.write_text(json.dumps({"standard-harnesses": {"src/lib.rs": ["stale::harness"]}}))
         step, failure = self.kani_refusal("pr", STUB_NO_LISTING="1")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("cargo kani list wrote no kani-list.json", failure)
         self.assertFalse((self.dir / "evidence" / "kani-list.json").exists(), "the lane took an earlier run's listing")
+
+    def test_a_lock_file_is_planted_only_where_no_name_stands(self):
+        """`plant_lock` creates the file where the name is free and returns the stat of what it wrote, the fields the
+        cleanup of `kani_batches` compares. Where a file stands at the name its bytes stay, and where a link to a
+        missing target stands the target stays absent; each returns None, so the cleanup removes nothing."""
+        lock, text = self.dir / "Cargo.lock", "planted\n"
+        planted, now = plant_lock(lock, text), lock.stat()
+        self.assertEqual((lock.read_text(), lock.is_symlink()), (text, False))
+        self.assertEqual((planted.st_ino, planted.st_mtime_ns, planted.st_size), (now.st_ino, now.st_mtime_ns, now.st_size))
+        lock.write_text("another writer's\n")
+        self.assertEqual((plant_lock(lock, text), lock.read_text()), (None, "another writer's\n"))
+        lock.unlink()
+        target = self.dir / "missing"
+        lock.symlink_to(target)
+        self.assertEqual((plant_lock(lock, text), target.exists(), lock.is_symlink()), (None, False, True))
 
     def kani_batches(self, profile, **env):
         """Run the Kani lane for `profile` with a stub `cargo` whose Kani run prints a complete terse run of the
@@ -3857,10 +3918,7 @@ class LaneCancellation(unittest.TestCase):
         # The lane copies the workspace lock file, which a fresh clone lacks. A planted one is removed afterwards while
         # it is still the file and the bytes this helper wrote; a lock file written in its place stays.
         lock, text = ROOT / "Cargo.lock", '[[package]]\nname = "kestrike"\nversion = "0.1.0"\n'
-        planted = None
-        if not lock.exists():
-            lock.write_text(text)
-            planted = lock.stat()
+        planted = plant_lock(lock, text)
         try:
             step = subprocess.run(["bash", "scripts/rust-lane.sh", "kani", profile], cwd=ROOT,
                                   env=dict(self.env, PATH=f"{stub}:{self.env['PATH']}", RUNNER_TEMP=str(self.dir), STUB_ROOT=str(ROOT),
@@ -4052,8 +4110,7 @@ class LaneCancellation(unittest.TestCase):
                     self.assertEqual((evidence / "exit.txt").read_text(), "143\n")
                     # On a loaded host the lane can exit while the process it killed still shows in /proc, running with
                     # KILL pending; the process has until the runner's next signal to leave.
-                    while tracked(self.marker) and time.monotonic() < stopped + SIGINT_GRACE:
-                        time.sleep(0.01)
+                    self.await_untracked(stopped + SIGINT_GRACE)
                     self.assertEqual(tracked(self.marker), [], "a process of the draining batch survived the stop")
                     self.assertFalse((evidence / "kani-1.exit").exists() or (evidence / "report.json").exists())
                 finally:
@@ -4086,17 +4143,20 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(tracked(self.marker), [], "the group's member survived the stop")
         self.assertLess(ended - sent, SIGINT_GRACE, "the stop waited for a leader already reaped")
 
-    def deadline_kills(self, command, stop_after=None):
+    def deadline_kills(self, command, stop_in_limit=False):
         """Run the lane's `deadline --drain` on `command` with every `kill` it, its cleanups and the stop handler send
-        logged with its status, optionally stopping the shell by TERM `stop_after` seconds in; returns the shell's exit
-        status, the logged signals sent to the batch's group in order as (status, signal) pairs, and those sent to a
-        single process ID."""
+        logged with its status, optionally stopping the shell by TERM once the log holds the limit's TERM to the group;
+        returns the shell's exit status, the logged signals sent to the batch's group in order as (status, signal)
+        pairs, and those sent to a single process ID."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
                          for name in ("stop_group", "drain_group", "on_signal", "deadline"))
         log = self.dir / "kills"
         log.unlink(missing_ok=True)
-        stop = "" if stop_after is None else f"(sleep {stop_after}; builtin kill -TERM $$) &\n"
+        # The stopper reads the log for the first TERM to a group, which the limit's `stop_group` sends, so the stop lands
+        # inside that stop whatever the shell and its timer took to start. It gives up after ten seconds without one.
+        stop = "" if not stop_in_limit else (f"(for _ in {{1..200}}; do grep -qFe ' -TERM -- -' {shlex.quote(str(log))} 2>/dev/null && "
+                                             "{ builtin kill -TERM $$; break; }; sleep 0.05; done) &\n")
         run = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER=\n{bodies}"
                f"kill() {{ local code=0; builtin kill \"$@\" 2>/dev/null || code=$?; echo \"$code $*\" >> {shlex.quote(str(log))}; return \"$code\"; }}\n"
                f"trap on_signal TERM INT\n{stop}code=0\ndeadline --drain {command} || code=$?\nexit \"$code\"\n")
@@ -4114,22 +4174,31 @@ class LaneCancellation(unittest.TestCase):
         """When the limit passes, `deadline --drain` stops the batch's group with one TERM and one KILL and then leaves
         it: no drain probes or signals it after its leader's reap. When the leader exits first, the drain stops what
         remains of the group and sends nothing to the group once a probe finds it empty. A stop of the lane while the
-        limit's stop runs signals no process ID the shell has already reaped, the fired timer's included."""
+        limit's stop runs stops the group a second time and signals no process ID the shell has already reaped, the
+        fired timer's included."""
         code, group, single = self.deadline_kills("1 bash -c 'sleep 60'")
         self.assertEqual((code, [signal_ for _, signal_ in group]), (124, ["-TERM", "-KILL"]), (group, single))
         member = "bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'"
         code, group, single = self.deadline_kills(shlex.quote(f"{member} & sleep 0.3").join(["20 bash -c ", ""]))
+        returned = time.monotonic()
         self.assertEqual(code, 0, (group, single))
         self.assertEqual(group[:2], [(0, "-0"), (0, "-TERM")], group)
         empty = next((at for at, (status, signal_) in enumerate(group) if signal_ == "-0" and status != 0), None)
         if empty is None:
             self.fail(f"the drain never found the group empty: {group}")
         self.assertEqual(group[empty + 1:], [], "the drain signalled a group it had found empty")
-        self.assertEqual(tracked(self.marker), [], "a member of the drained group survived")
-        # The leader takes two seconds to exit on TERM, and the lane's stop arrives during that grace.
+        # `deadline` sends the timer TERM and returns without waiting for it, so the timer has until the runner's next
+        # signal to leave.
+        self.await_untracked(returned + SIGINT_GRACE)
+        self.assertEqual(tracked(self.marker), [], "a member of the drained group, or the timer, survived")
+        # The leader takes two seconds to exit on a TERM: the limit passes at one second, and its stop would see the
+        # leader exit at three. The lane's stop comes once the limit's TERM is logged, inside that stop, and stops the
+        # group again, so the group gets a second TERM before its KILL. A stop that came before the limit would send
+        # the group one TERM and find no reaped timer to signal.
         code, group, single = self.deadline_kills("1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"",
-                                                  stop_after=1.5)
+                                                  stop_in_limit=True)
         self.assertEqual(code, 143, (group, single))
+        self.assertEqual([signal_ for _, signal_ in group], ["-TERM", "-TERM", "-KILL"], (group, single))
         self.assertEqual([call for status, call in single if status != 0], [], "the stop signalled a process ID already reaped")
 
     def test_a_kani_deadline_is_a_positive_base_10_count(self):
@@ -4952,6 +5021,17 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("evidence-verus-${{ github.run_id", body)
         self.assertIn("if-no-files-found: error", body)
         self.assertNotIn("continue-on-error", body)
+
+    def test_the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests(self):
+        """The lane tests run with no deadline of their own, so the job's `timeout-minutes` is their bound. Beside
+        the toolchain step's whole limit, its `timeout` and the kill that follows it, the job keeps ten minutes for
+        the checkout and the tests."""
+        job = self.jobs["lane-script"]
+        self.assertEqual(job.count("exec timeout "), 1, job)
+        kill_after, minutes = matched(r"exec timeout --kill-after=(\d+)s (\d+)m\n"
+                                      r' +rustup toolchain install "\$STABLE" --profile minimal\n', job).groups()
+        timeout = int(matched(r"timeout-minutes: (\d+)", job)[1])
+        self.assertGreaterEqual(timeout - int(minutes) - int(kill_after) / 60, 10)
 
     def test_early_format_uses_only_pinned_stable_and_remains_bounded(self):
         job = self.jobs["rust-format"]

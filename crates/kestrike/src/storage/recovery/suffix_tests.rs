@@ -584,8 +584,8 @@ fn any_right_left_refuses_the_return() {
 
 /// At no right, a slot that waits on no block returns at any prefix, and once admission is closed every position
 /// returns: one whose block is not written, the highest position, the reserved word and the parked markers. While
-/// admission is open the reserved word and the parked markers are refused at every prefix a log can reach, the
-/// highest being one past `LSN_LIMIT`.
+/// admission is open the reserved word is refused at every prefix, and the parked markers at every prefix a log can
+/// reach, the highest being one past `LSN_LIMIT`.
 #[test]
 fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
     let mut log = open_at(7, 27);
@@ -629,6 +629,10 @@ fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
     assert!(
         returned_open.is_empty(),
         "(position, prefix) of each reserved word returned while admission was open: {returned_open:?}"
+    );
+    assert!(
+        !reusable(0, UNSTAGED, u64::MAX, false),
+        "the reserved word is refused at a prefix past its own LSN bits, so at every prefix while admission is open"
     );
 }
 

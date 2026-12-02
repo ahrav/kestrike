@@ -2213,6 +2213,7 @@
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "an eligible peer's GET starved behind a saturated share"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a stop without proof ended custody"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "the old right returned bytes other than its own version"},
+        {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "the old right ended without its version"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a successor took its predecessor's wire identity"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a cancelled upload whose DATA was accepted claimed no effect"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a source slot was taken after the attempt's result or cancel"},

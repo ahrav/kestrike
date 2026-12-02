@@ -794,10 +794,7 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
             &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
         );
         let successor = take_over(&cell, TAKEN);
-        let mut faults = cell.faults.borrow_mut();
-        faults.effects = 0;
-        faults.sites.clear();
-        drop(faults);
+        cell.faults.borrow_mut().sites.clear();
         let counted = before(&cell);
         (cell, second, successor, counted)
     };
@@ -809,7 +806,7 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
         for _ in 0..ticks {
             done.extend(tick_after_restart(cell, second).1);
             if cell.restarts >= restarts && cell.shard(OUTSIDE).standby.is_some() {
-                effects = Some(cell.faults.borrow().effects);
+                effects = Some(cell.faults.borrow().effects());
                 break;
             }
         }
