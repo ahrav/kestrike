@@ -2545,6 +2545,14 @@ escape whose fix is not delivered, and, for a model reference, the `tla/` and
 moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
+The tool starts `python3 scripts/verify-receipts.py admit` with no base, which
+compares no earlier text. After a change to an `invariant` of
+`verification/obligations.json`, run
+`python3 scripts/verify-receipts.py admit --base origin/main` yourself: it
+refuses a record whose `invariant` differs from the text at the merge base of
+`origin/main` and `HEAD` unless a `contract-change` row new since that merge
+base names it, as [Intake](#intake) states.
+
 Before the guard, each ref line with a comparison base runs the weakened-test
 scan of `scan-weakened-tests` over BASE..TIP inside the tool, with the push's
 environment and the tool's standard error as its report stream, and prints
@@ -2963,7 +2971,23 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `tla/` or `quint/`, or an item a row of `verification/models/links.json`
   cites. It adds its `contract-change` row with `property_action`: `added`
   with the place and the reference that states the new contract, or `none`
-  with the reason. A reviewer reports a contract change without its row.
+  with the reason. The row states what changed in `changed` and names each
+  record whose `invariant` the pull request changes: the record's id is the
+  `reference` of the row's `property_action`, or stands whole in `changed`,
+  with no letter, digit or `-` beside it.
+- `python3 scripts/verify-receipts.py admit --base REF` holds that rule for a
+  changed `invariant`. It compares each record's `invariant` with the text at
+  the merge base of REF and `HEAD` and refuses, under the code
+  `contract-change`, a changed one that no `contract-change` row absent from
+  the merge base names; the refusal names the record. A record the merge base
+  lacks is new and needs no row, and a change made only on the side of REF is
+  none of the pull request's. A call that names no base compares no earlier
+  text and says so. The pre-push tool starts `admit` with no base, as
+  [the pre-push checks](#pre-push-checks) state. The
+  `Obligation catalog admission` step of CI is such a call, so a reviewer
+  still reports a changed `invariant` without its row. `admit` compares no
+  rule text, model or cited item with a base: a reviewer reports one of those
+  changed without its row.
 
 ## Mutation runs on kestrike changes
 
