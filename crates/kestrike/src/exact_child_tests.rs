@@ -210,6 +210,15 @@ fn signals_behind_a_failed_wait() {
         "SIGCHLD stays ignored through the wait of the deadline leg"
     );
     let (unready, setup) = attempts(|| stalling("pass", until));
+    let unwaited = control("pass");
+    let unwaited_pid = unwaited.id();
+    let unwaited_released = within(until, || reaped(unwaited_pid));
+    let (unwaited, drop_ahead) = attempts(|| drop(unwaited));
+    assert!(
+        unwaited_released,
+        "the kernel kept child {unwaited_pid} past {DEADLINE:?}, or another process holds its number"
+    );
+    unwaited.expect("a drop ahead of any wait returns");
     assert!(
         ignores_sigchld(),
         "SIGCHLD stays ignored through the waits of every leg"
@@ -226,6 +235,9 @@ fn signals_behind_a_failed_wait() {
         "signals behind a failed wait at the deadline {deadline}"
     ));
     exact_child::report(&format!("signals behind a failed setup {setup}"));
+    exact_child::report(&format!(
+        "signals behind a drop ahead of any wait {drop_ahead}"
+    ));
     let echild = std::io::Error::from_raw_os_error(libc::ECHILD);
     let polled = polled.expect_err("the poll of a released child fails");
     assert_eq!(
@@ -261,8 +273,8 @@ fn signals_behind_a_failed_wait() {
         "{unready}"
     );
     assert_eq!(
-        (poll, unseen, refused, kill, deadline, setup),
-        (0, 0, 1, 1, 1, 0),
+        (poll, unseen, refused, kill, deadline, setup, drop_ahead),
+        (0, 0, 1, 1, 1, 0, 1),
         "the supervisor signalled a child behind a failed wait or a refused kill"
     );
 }
@@ -532,6 +544,7 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
             "signals behind a failed wait of kill 1".into(),
             "signals behind a failed wait at the deadline 1".into(),
             "signals behind a failed setup 0".into(),
+            "signals behind a drop ahead of any wait 1".into(),
         ],
         "{outcome:?}"
     );

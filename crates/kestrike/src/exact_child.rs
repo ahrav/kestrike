@@ -15,10 +15,7 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
-//! The supervisor attempts a signal to the child's process ID only until a
-//! wait for the child returns its status or fails, or a signal to the child
-//! fails with `ESRCH`, since the kernel may have released the ID by then. A
-//! child can remain running after a wait error.
+//! A child can remain running after a wait error.
 //!
 //! The child spawns through [`spawn_quiet`] once no fixture or
 //! lock-holding test membership of the parent lives, and the crate opens
@@ -29,6 +26,7 @@
 use std::cell::Cell;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -176,9 +174,10 @@ impl fmt::Debug for Outcome {
 /// supervisor attempts to kill and reap its child.
 pub(crate) struct ExactChild {
     child: Child,
+    descriptor: OwnedFd,
     /// True once a wait for the child returned its status or failed, or a
     /// signal to the child failed with `ESRCH`. The supervisor signals the
-    /// child's process ID only while it is false.
+    /// child through `descriptor` only while `settled` is false.
     settled: bool,
     stdout: Receiver<String>,
     stderr: Receiver<String>,
@@ -195,6 +194,8 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
+    /// - If opening the child's process descriptor or the first wait for the
+    ///   child fails.
     pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> std::io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         command.args(["--exact", id, "--test-threads=1", "--nocapture"]);
@@ -236,11 +237,14 @@ impl ExactChild {
             command.env(key, value);
         }
         let quiet = spawn_quiet();
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
         drop(quiet);
+        let descriptor = open(&child)?;
+        let settled = child.try_wait()?.is_some();
         let mut supervised = Self {
             child,
-            settled: false,
+            descriptor,
+            settled,
             stdout: mpsc::channel().1,
             stderr: mpsc::channel().1,
             seen: Vec::new(),
@@ -323,7 +327,9 @@ impl ExactChild {
     /// If the kill or the wait fails. `kill` settles the supervisor before
     /// panicking on a failed wait and on a kill that fails with `ESRCH`.
     pub(crate) fn kill(mut self) -> Outcome {
-        if let Err(error) = self.signal() {
+        if !self.settled
+            && let Err(error) = self.signal()
+        {
             self.settled |= error.raw_os_error() == Some(libc::ESRCH);
             panic!("kill child {}: {error}", self.child.id());
         }
@@ -359,15 +365,17 @@ impl ExactChild {
 
     fn kill_and_reap(&mut self) {
         if !self.settled {
-            let _ = self.signal();
-            let _ = self.child.wait();
+            let sent = self.signal();
+            if !sent.is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH)) {
+                let _ = self.child.wait();
+            }
             self.settled = true;
         }
     }
 
     fn signal(&mut self) -> std::io::Result<()> {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
-        self.child.kill()
+        send_kill(&self.descriptor)
     }
 
     fn drain_stdout(&mut self) -> Vec<String> {
@@ -381,6 +389,52 @@ impl Drop for ExactChild {
     fn drop(&mut self) {
         self.kill_and_reap();
     }
+}
+
+/// Opens a process descriptor for `child`. `pidfd_open` needs Linux 5.3 or
+/// later.
+///
+/// # Errors
+///
+/// The `pidfd_open` error, `ESRCH` for a process ID the kernel has released.
+fn open(child: &Child) -> std::io::Result<OwnedFd> {
+    let pid = libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?;
+    // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
+    // no memory.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fd = RawFd::try_from(fd).map_err(std::io::Error::other)?;
+    // SAFETY: `fd` is the open descriptor `pidfd_open` just returned, which
+    // nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Sends `SIGKILL` to the process `descriptor` names. `pidfd_send_signal`
+/// needs Linux 5.1 or later.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
+/// process.
+fn send_kill(descriptor: &OwnedFd) -> std::io::Result<()> {
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
+    // flags by value and a null `siginfo_t` pointer, which it reads as
+    // absent. `descriptor` stays open across the call.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            descriptor.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if sent < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Forwards each line of `pipe`, decoded lossily, to the returned receiver
