@@ -289,7 +289,7 @@ fn word<'v>(value: Option<&'v Value>, what: &str) -> &'v str {
     text_of(value).unwrap_or_else(|| panic!("{what} is a text"))
 }
 
-struct Row {
+pub(crate) struct Row {
     name: &'static str,
     used: &'static str,
     case: Option<&'static str>,
@@ -302,7 +302,7 @@ const KEYS: [&str; 15] = [
     "runbooks", "docs", "members", "control", "result", "differs",
 ];
 
-fn rows() -> Vec<Row> {
+pub(crate) fn rows() -> Vec<Row> {
     items(VALUES.get("rows"), "the rows")
         .iter()
         .map(|row| {
@@ -360,8 +360,9 @@ fn edits(row: &Row, key: &str) -> Value {
 /// `world` returns the recorded record and a [`Committed`] over the recorded context, each with the
 /// row's edits applied: `record` to the record, `files` to the pinned files, and `context` to an
 /// object of the acceptance record, the fault-injection profiles, the game-day catalog and the five
-/// further members of `committed`. Runbook files resolve under `root`.
-fn world(row: &Row, root: &Path) -> (Value, Committed) {
+/// further members of `committed`. `context.root` is `root`, which runbook files resolve under;
+/// `acceptance_ctx` is the acceptance context of its test support and `log` is null.
+pub(crate) fn world(row: &Row, root: &Path) -> (Value, Committed) {
     let mut files = Object::new();
     files.insert("files", edits(row, "files"));
     let (_, mut context) = record_support::edited(&Value::Object(files), root.to_path_buf());
@@ -924,6 +925,37 @@ fn a_pinned_file_held_twice_is_a_fault_beside_one_held_once() {
         refusal.sentence(),
         &Text::from("the pinned files hold the member alarms_sha256 twice")
     );
+}
+
+/// A check whose `Sources` stands over another scratch root than its context's is a fault naming
+/// both roots, ahead of any read; the same row with one root gives the recorded report.
+#[test]
+fn a_check_over_two_roots_is_a_fault() {
+    let rows = rows();
+    let row = rows
+        .iter()
+        .find(|row| row.name == "the base record")
+        .expect("the base row");
+    let (one, other) = (planted(), planted());
+    holds(
+        row,
+        &whole(row, &one.root, &mut built(&one.root, &one.tools)),
+    );
+    let (record, ctx) = world(row, &one.root);
+    let mut sources = built(&other.root, &other.tools);
+    let refusal =
+        check(&record, &ctx, &mut sources, &DEFERRED, &GAMEDAY_JUDGES).expect_err("two roots");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence(),
+        &crate::text::text!(
+            "the sources' root ",
+            other.root.as_path(),
+            " is not the context's root ",
+            one.root.as_path()
+        )
+    );
+    assert_eq!(starts(&other.tools.log), Vec::<String>::new());
 }
 
 #[test]
