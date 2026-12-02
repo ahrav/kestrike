@@ -5,7 +5,7 @@ use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::json::{self, MAX_DEPTH};
-use crate::measurement_frame::edits_support::{apply, line_of, name, string};
+use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::check_classes;
 use crate::readiness::record_support::{CONTEXT, admitted_rows, edited, packages, runbook_ids};
@@ -299,12 +299,79 @@ fn one_input_apart(a: &Value, b: &Value) -> bool {
         && (0..long.len()).any(|at| long[..at].iter().chain(&long[at + 1..]).eq(short))
 }
 
-const SITES: [u64; 43] = [
-    938, 939, 942, 947, 952, 953, 957, 959, 961, 965, 966, 968, 971, 975, 976, 979, 982, 994, 995,
-    996, 997, 1000, 1002, 1003, 1005, 1007, 1009, 1011, 1012, 1013, 1020, 1022, 1027, 1032, 1035,
-    1041, 1044, 1052, 1055, 1060, 1061, 1084, 1087,
+/// Each entry pairs a rule number with a substring unique to that rule's refusal sentence. The
+/// number is the rule's line in the script at the commit the rows' head names, less 82.
+const SITES: [(u64, &str); 43] = [
+    (938, " source is neither null nor a text"),
+    (939, " is a review item whose source "),
+    (942, " cites a reviewer but is of kind "),
+    (947, " floor item of acceptance class "),
+    (952, ", which is no gate"),
+    (953, ": a gate source belongs to the activation floor item"),
+    (957, ": an acceptance item reads one acceptance kind cell"),
+    (959, " cites the retention of "),
+    (961, ", a cell the acceptance record cites nothing in"),
+    (965, ", which the catalog lacks"),
+    (966, " of job "),
+    (968, ", whose receipt has two homes"),
+    (971, ": a runbook item is a rehearsal of an index entry"),
+    (975, ", which names no package of the game-day catalog"),
+    (976, ": a game-day item is of the evidence kind"),
+    (
+        979,
+        ": a hit-gate or fault-injection item is hardware evidence",
+    ),
+    (982, ", which names no source this record grades"),
+    (994, " has no criterion"),
+    (995, " is none of ['scope-and-support', "),
+    (996, " names no class row"),
+    (997, " names no requirement"),
+    (1000, ", but its class "),
+    (1002, " is none of ['model', "),
+    (1003, " applicability is neither applicable nor "),
+    (1005, " floor item, and only an item off the floors"),
+    (1007, ", which excludes "),
+    (1009, " invalidators are no distinct list of "),
+    (1011, " max_age_days"),
+    (1012, " is none of ['activation', "),
+    (1013, " names no gap owner"),
+    (1020, ": floors ["),
+    (1022, "the activation floor is not the items of gates"),
+    (1027, " floor lacks "),
+    (1032, ", but holds retention floor items "),
+    (1035, " is a warm acceptance class"),
+    (
+        1041,
+        " floor items, not at least one and at most one per kind",
+    ),
+    (1044, " holds no simulation safety floor item"),
+    (1052, "items are no list of "),
+    (1055, "item ids are no distinct texts"),
+    (1060, ": domains ["),
+    (1061, "floors are not "),
+    (1084, "waves are not one az-color unit"),
+    (1087, "authority is not the roles "),
 ];
 
+/// `rule_of` returns the number of the one rule of [`SITES`] whose substring the refusal's sentence
+/// holds.
+fn rule_of(refusal: &Refusal) -> u64 {
+    let held: Vec<u64> = SITES
+        .iter()
+        .filter(|(_, words)| refusal.sentence().contains(&Text::from(*words)))
+        .map(|(line, _)| *line)
+        .collect();
+    match held.as_slice() {
+        [line] => *line,
+        other => panic!(
+            "{} holds the words of the rules {other:?}",
+            refusal.sentence()
+        ),
+    }
+}
+
+/// Each pair identifies two [`SITES`] rules a row breaks, starting with the rule that refuses. The
+/// pairs stand in the order of their rows.
 const ORDERS: [(u64, u64); 37] = [
     (994, 995),
     (995, 996),
@@ -359,7 +426,9 @@ fn each_rule_site_fires_beside_a_control_that_passes() {
     for row in rows().iter().filter(|row| member(row, "line").is_some()) {
         let refusal = beside_its_control(row);
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
-        assert!(lines.insert(line_of(row)), "{} repeats its line", name(row));
+        let line = number(member(row, "line").expect("a line row names its line"));
+        assert_eq!(rule_of(&refusal), line, "{}", name(row));
+        assert!(lines.insert(line), "{} repeats its line", name(row));
         let control = row_named(member(row, "control").expect("a line row names its control"));
         let differing = INPUTS
             .iter()
@@ -372,8 +441,22 @@ fn each_rule_site_fires_beside_a_control_that_passes() {
             name(row)
         );
     }
-    let lines: Vec<u64> = lines.into_iter().flatten().collect();
-    assert_eq!(lines, SITES);
+    let lines: Vec<u64> = lines.into_iter().collect();
+    assert_eq!(lines, SITES.map(|(line, _)| line));
+}
+
+#[test]
+fn a_refusing_row_that_names_its_site_refuses_by_the_rule_of_that_site() {
+    let sited: Vec<&Value> = rows()
+        .iter()
+        .filter(|row| member(row, "site").is_some() && expected(row).get("refusal").is_some())
+        .collect();
+    assert_eq!(sited.len(), 28);
+    for row in sited {
+        let refusal = checked(row).expect_err("a row with a recorded refusal refuses");
+        let site = number(member(row, "site").expect("the row names its site"));
+        assert_eq!(rule_of(&refusal), site, "{}", name(row));
+    }
 }
 
 #[test]
@@ -395,8 +478,7 @@ fn of_two_broken_rules_the_earlier_refuses() {
         .filter(|row| member(row, "order").is_some())
         .collect();
     assert_eq!(ordered.len(), ORDERS.len());
-    let mut pairs = Vec::new();
-    for both in ordered {
+    for (both, pair) in ordered.into_iter().zip(ORDERS) {
         let refusal = checked(both).expect_err("a row of two broken rules refuses");
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(both));
         let later = row_named(member(both, "later").expect("the row names its twin"));
@@ -407,12 +489,9 @@ fn of_two_broken_rules_the_earlier_refuses() {
         else {
             panic!("{} names two lines", name(both));
         };
-        pairs.push((number(first), number(second)));
+        assert_eq!((number(first), number(second)), pair, "{}", name(both));
+        assert_eq!((rule_of(&refusal), rule_of(&alone)), pair, "{}", name(both));
     }
-    pairs.sort_unstable();
-    let mut expected = ORDERS.to_vec();
-    expected.sort_unstable();
-    assert_eq!(pairs, expected);
 }
 
 #[test]
