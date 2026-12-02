@@ -6,9 +6,11 @@ use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::LazyLock;
 
+pub(crate) use crate::hit_gate::run_support::parsed;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
+use crate::measurement_frame::edits_support::string;
 pub(crate) use crate::measurement_frame::measure_support::HORIZON;
 use crate::measurement_frame::measure_support::{self, Valued, block_members, scored};
 use crate::measurement_frame::moments::median;
@@ -20,6 +22,7 @@ use crate::measurement_frame::test_support::items;
 use crate::measurement_frame::vocabulary::{
     ENVELOPE, H, NO_PATCH, PASS, REGRESSION, TAIL, UNDECIDED,
 };
+use crate::python::truthy;
 use crate::text::Text;
 
 pub(crate) const BASE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -48,27 +51,13 @@ pub(crate) const DRIFT_DERIVED: &str = "control calibration-drift derived 'stabl
                                         campaign driver declares, which no judge on this revision \
                                         derives from their evidence";
 
-pub(crate) fn parsed(text: &str) -> Value {
-    json::parse(text).unwrap_or_else(|error| panic!("{text} is JSON: {error:?}"))
-}
-
-fn text(value: &Value) -> Text {
-    match value {
-        Value::String(text) => text.clone(),
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
-/// The id of a campaign of [`COMMIT`] under `patch` over `records`, with the `commit` and
-/// `patch_sha256` of `baseline` where one is given.
 pub(crate) fn campaign_id_of(records: &Records, patch: &str, baseline: Option<&Value>) -> Text {
     let digests = RecordKind::ALL.map(|kind| Text::from(records.get(kind).sha256()));
-    let pair = baseline.map(|b| [at(b, "commit"), at(b, "patch_sha256")].map(text));
     campaign_id(
         [&digests[0], &digests[1], &digests[2]],
         &Text::from(COMMIT),
         &Text::from(patch),
-        pair.as_ref().map(|[commit, patch]| [commit, patch]),
+        baseline.map(|b| [string(at(b, "commit")), string(at(b, "patch_sha256"))]),
     )
     .expect("the id's parts are UTF-8")
 }
@@ -127,8 +116,7 @@ impl Comparison {
     /// # Panics
     ///
     /// `with` panics when the frame of `records` and the committed frame have different SHA-256
-    /// digests, and when the campaign's scratch directory already holds an evidence file the
-    /// builder of blocks creates.
+    /// digests, and when a write of the campaign's or the calibration's evidence fails.
     pub(crate) fn with(records: &Records, contrast: &str, baseline: &str, patch: &str) -> Self {
         let frame = committed().0.get(RecordKind::Frame);
         assert_eq!(
@@ -141,9 +129,10 @@ impl Comparison {
         object(revision).insert("patch_sha256", word(patch));
         let revision = revision.clone();
         let baseline = (contrast == "revision").then(|| {
-            parsed(&format!(
-                r#"{{"commit": "{baseline}", "patch_sha256": "{PATCH}"}}"#
-            ))
+            let mut pair = Object::new();
+            pair.insert("commit", word(baseline));
+            pair.insert("patch_sha256", word(PATCH));
+            Value::Object(pair)
         });
         let id = campaign_id_of(records, patch, baseline.as_ref());
         let directory: &'static Path = Box::leak(campaign.dir().to_path_buf().into_boxed_path());
@@ -181,14 +170,17 @@ impl Comparison {
         }
     }
 
-    /// `blocks` adds `n` blocks of `kind`, `cls` and `posture` through the builder, which schedules
-    /// them under the campaign id and decides their cold class by the contrast the builder took in
-    /// [`Comparison::with`].
+    /// `blocks` adds `n` blocks of `kind`, `cls` and `posture` through the builder, under the
+    /// campaign id the builder took in [`Comparison::with`]. Each call schedules its blocks from
+    /// index 0, also where two calls add blocks to one cell, and run numbers continue across calls.
+    /// Each position's outcomes include the warm-only members only for a `cls` other than the cold
+    /// class under a contrast other than `class`.
     ///
     /// # Panics
     ///
     /// `blocks` panics where the campaign's `campaign` or `contrast` member differs from the
-    /// builder's.
+    /// builder's, where its `blocks` member holds a value other than a list, and where the scratch
+    /// directory already holds the `run-<k>` file the builder creates.
     pub(crate) fn blocks(
         &mut self,
         kind: &str,
@@ -226,15 +218,14 @@ impl Comparison {
         }
     }
 
-    /// `cite` writes `receipt`, or [`cited_receipt`] for `None` or an empty object, to
-    /// `cited.json` in the layout of Python's `json.dumps`, sets the campaign's `target` to that
-    /// file and the cell [`TARGET`], and returns the bytes written.
+    /// `cite` writes `receipt`, or [`cited_receipt`] where `receipt` is `None` or false by Python's
+    /// truth, to `cited.json` in the layout of Python's `json.dumps`, sets the campaign's `target`
+    /// to that file and the cell [`TARGET`], and returns the bytes written.
     pub(crate) fn cite(&mut self, receipt: Option<&Value>) -> Vec<u8> {
-        let receipt = match receipt {
-            Some(Value::Object(members)) if members.is_empty() => cited_receipt(),
-            Some(receipt) => receipt.clone(),
-            None => cited_receipt(),
-        };
+        let receipt = receipt
+            .filter(|receipt| truthy(receipt))
+            .cloned()
+            .unwrap_or_else(cited_receipt);
         let data = json::line(&receipt).into_bytes();
         let mut target = Object::new();
         target.insert("receipt", self.campaign.file("cited.json", &data));
@@ -247,6 +238,11 @@ impl Comparison {
 
     /// The tolerance `ln(1 + 10 / m)` for rto at the smallest effect 10, where `m` is the median of
     /// the pilot blocks' uncensored arm A values.
+    ///
+    /// # Panics
+    ///
+    /// `pilot_tolerance` panics where a pilot block holds no readable rto contrast, and where the
+    /// pilot blocks together hold no uncensored arm A value.
     pub(crate) fn pilot_tolerance(&self) -> f64 {
         let mut values = Vec::new();
         for block in items(at(&self.campaign.value, "blocks")) {
@@ -281,7 +277,8 @@ pub(crate) fn entry<'a>(section: &'a Value, member: &str, cls: &str, posture: &s
     at(at(at(at(section, "bounds"), cls), posture), member)
 }
 
-/// `document` defaults to the manifest of [`supported`].
+/// `document` defaults to the manifest of [`supported`] where it is `None` or false by Python's
+/// truth.
 ///
 /// # Panics
 ///
@@ -292,7 +289,10 @@ pub(crate) fn run_report(
     log: &Value,
     document: Option<&Value>,
 ) -> Value {
-    let document = document.cloned().unwrap_or_else(supported);
+    let document = document
+        .filter(|document| truthy(document))
+        .cloned()
+        .unwrap_or_else(supported);
     let seams = Seams::default().holding(records).pair(passing_gate());
     campaign
         .report(log, &document, seams)

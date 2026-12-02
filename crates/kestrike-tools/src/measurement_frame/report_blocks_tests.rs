@@ -4,18 +4,21 @@
 
 use std::collections::BTreeSet;
 
-use crate::json::{Integer, Object, Value};
+use crate::json::{Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
+use crate::measurement_frame::edits_support::string as text;
 use crate::measurement_frame::measure_support::{noise, regressing, scored};
 use crate::measurement_frame::numbers_support::fewest;
 use crate::measurement_frame::power_support::brute_floor;
 use crate::measurement_frame::records::{RecordKind, Records};
-use crate::measurement_frame::records_support::{committed, object};
+use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
     AA_DERIVED, BASE, Comparison, DRIFT_DERIVED, HORIZON, IDLE, PATCH, READ, WARM, assert_withheld,
     campaign_id_of, deciding, entry, parsed, passing_gate, run_report, scored_campaign,
 };
-use crate::measurement_frame::report_support::{Seams, at, at_mut, manifest, supported, word};
+use crate::measurement_frame::report_support::{
+    Seams, at, at_mut, integer as whole, manifest, supported, word,
+};
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::verdict::bound_verdict_by;
 use crate::measurement_frame::vocabulary::{
@@ -25,16 +28,13 @@ use crate::measurement_frame::{
     DECLARED, RESERVATION, block_contrast, bound_verdict, level, member_keys, outcome, stdev,
     tolerance_of,
 };
-use crate::python::{equal, repr};
+use crate::python::{equal, repr, round};
 use crate::text::Text;
 
-type Edit<'a> = &'a dyn Fn(&mut Value);
+type BoundsEdit<'a> = &'a dyn Fn(&mut Value);
 
 fn string(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.to_string(),
-        other => panic!("a text, not {other:?}"),
-    }
+    text(value).to_string()
 }
 
 fn strings(value: &Value) -> Vec<String> {
@@ -56,18 +56,15 @@ fn float(value: &Value) -> f64 {
 }
 
 fn almost(first: f64, second: f64) {
+    let rounded = round(&Value::Float((first - second).abs()), 7);
     assert!(
-        first == second || ((first - second).abs() * 1e7).round() == 0.0,
+        first == second || rounded == Some(Value::Float(0.0)),
         "{first} is almost {second}"
     );
 }
 
 fn same(found: &Value, expected: &Value) {
     assert!(equal(found, expected), "{found:?} == {expected:?}");
-}
-
-fn whole(count: u64) -> Value {
-    Value::Integer(Integer::from(count))
 }
 
 fn number(
@@ -126,7 +123,7 @@ fn block_mut(campaign: &mut Comparison, index: usize) -> &mut Value {
 }
 
 fn flip(campaign: &mut Comparison, index: usize) -> (String, &'static str) {
-    let seeded = string(at(block_mut(campaign, index), "order"));
+    let seeded = string(at(block(campaign, index), "order"));
     let flipped = match seeded.as_str() {
         "ABBA" => "BAAB",
         "BAAB" => "ABBA",
@@ -143,6 +140,14 @@ fn indexes(campaign: &Comparison, set: &str) -> Vec<usize> {
         .filter(|(_, block)| *at(block, "set") == word(set))
         .map(|(index, _)| index)
         .collect()
+}
+
+fn block(campaign: &Comparison, index: usize) -> &Value {
+    &items(at(&campaign.value, "blocks"))[index]
+}
+
+fn position(block: &Value, index: usize) -> &Value {
+    &items(at(block, "positions"))[index]
 }
 
 fn position_mut(block: &mut Value, index: usize) -> &mut Value {
@@ -179,13 +184,7 @@ fn every_block_member_passes_yet_the_ticket_waits_on_the_request_tail_and_its_un
         (Vec::new(), Vec::new())
     );
     let ticket = at(section, "ticket");
-    let prefix = format!("{WARM}/{IDLE}/");
-    let block_members: Vec<&Value> = members(at(ticket, "members"))
-        .iter()
-        .filter(|(key, _)| key.to_string().starts_with(&prefix))
-        .map(|(_, verdict)| verdict)
-        .collect();
-    assert_eq!(block_members.len(), READ.len() + 2);
+    let block_members = block_verdicts(ticket);
     assert!(
         block_members.iter().all(|verdict| **verdict == word(PASS)),
         "{block_members:?}"
@@ -220,6 +219,36 @@ fn every_block_member_passes_yet_the_ticket_waits_on_the_request_tail_and_its_un
             r#"{{"commit": "{BASE}", "patch_sha256": "{PATCH}"}}"#
         )),
     );
+    let cited = campaign.cite(None);
+    for falsy in [
+        Value::Null,
+        Value::Array(Vec::new()),
+        Value::Object(Object::new()),
+    ] {
+        assert_eq!(campaign.cite(Some(&falsy)), cited, "{falsy:?}");
+    }
+    host_mut(&mut campaign, 1).insert("jobs", whole(17));
+    let receipt = run_report(&mut campaign, &records, &log, None);
+    let control = self::section(&receipt);
+    holds(
+        &strings(at(control, "reasons")),
+        &format!("held-out block 0 of {WARM}/{IDLE} ran on h1, which is no admitted host"),
+    );
+    holds(
+        &strings(at(at(control, "calibration"), "reasons")),
+        "the calibration's start host h1 is no admitted host",
+    );
+}
+
+fn block_verdicts(ticket: &Value) -> Vec<&Value> {
+    let prefix = format!("{WARM}/{IDLE}/");
+    let found: Vec<&Value> = members(at(ticket, "members"))
+        .iter()
+        .filter(|(key, _)| key.to_string().starts_with(&prefix))
+        .map(|(_, verdict)| verdict)
+        .collect();
+    assert_eq!(found.len(), READ.len() + 2, "{ticket:?}");
+    found
 }
 
 fn texts(found: &[&str]) -> Value {
@@ -304,7 +333,7 @@ fn the_bound_verdict_passes_only_when_every_member_passes_under_accepted_statist
              no measured improvement"
         ),
     );
-    let edits: [(&str, Edit<'_>); 3] = [
+    let edits: [(&str, BoundsEdit<'_>); 3] = [
         ("an empty stratum", &|b: &mut Value| {
             object(at_mut(b, WARM)).insert(IDLE, Value::Object(Object::new()));
         }),
@@ -404,6 +433,12 @@ fn a_hit_gate_regression_alone_is_an_unacceptable_regression_under_underived_con
         (&word(REGRESSION), &Value::Bool(false))
     );
     assert_eq!(at(&receipt, "verdict"), &word("fail"));
+    let block_members = block_verdicts(found);
+    assert!(
+        block_members.iter().all(|verdict| **verdict == word(PASS)),
+        "{block_members:?}"
+    );
+    assert_eq!(verdict_of(found, TAIL), UNDECIDED);
     let patched = "a".repeat(64);
     object(at_mut(&mut campaign.value, "revision")).insert("patch_sha256", word(&patched));
     let campaign_id = campaign_id_of(&records, &patched, Some(at(&campaign.value, "baseline")));
@@ -497,6 +532,14 @@ fn the_committed_owner_inputs_leave_every_bound_unscored() {
         "{others:?}"
     );
     assert_eq!(verdicts.get(H), Some(&word(PASS)));
+    assert_eq!(verdicts.get(TAIL), Some(&word(UNDECIDED)));
+    let block_members = block_verdicts(at(found, "ticket"));
+    assert!(
+        block_members
+            .iter()
+            .all(|verdict| **verdict == word(UNDECIDED)),
+        "{block_members:?}"
+    );
     assert_eq!(at(at(found, "ticket"), "verdict"), &word(UNDECIDED));
     holds(
         &strings(at(found, "reasons")),
@@ -512,6 +555,21 @@ fn the_committed_owner_inputs_leave_every_bound_unscored() {
         "control calibration-drift is unreached: the statistics version declares no drift band",
     );
     assert_eq!(at(&receipt, "verdict"), &word("inconclusive"));
+    let effect = |p: &mut Value| {
+        let rto = at_mut(at_mut(p, "outcomes"), "rto");
+        object(rto).insert("smallest_effect", Value::Float(10.0));
+    };
+    let (records, log) = build(None, None, Some(&effect), true);
+    let mut campaign = Comparison::new(&records);
+    campaign.full(&number(regressing), WARM);
+    let receipt = run_report(&mut campaign, &records, &log, None);
+    let rto = rto_of(section(&receipt));
+    let tolerance = float(at(rto, "tolerance"));
+    assert!(tolerance.is_finite() && tolerance > 0.0, "{rto:?}");
+    holds(
+        &strings(at(rto, "reasons")),
+        "the statistics version declares no horizon block count",
+    );
 }
 
 #[test]
@@ -523,7 +581,7 @@ fn blocks_take_the_seeded_order_and_a_reordered_incomplete_or_repeated_block_is_
     list_mut(at_mut(block_mut(&mut campaign, held[1]), "positions"))
         .pop()
         .expect("the block holds a position");
-    let run = at(position_mut(block_mut(&mut campaign, held[3]), 0), "run").clone();
+    let run = at(position(block(&campaign, held[3]), 0), "run").clone();
     object(position_mut(block_mut(&mut campaign, held[2]), 0)).insert("run", run);
     object(block_mut(&mut campaign, held[4])).insert("hosts", texts(&["h9"]));
     let evidence = at_mut(
@@ -536,75 +594,52 @@ fn blocks_take_the_seeded_order_and_a_reordered_incomplete_or_repeated_block_is_
         "outcomes",
     );
     object(outcomes).insert(H, whole(700));
-    let shared = at(
-        position_mut(block_mut(&mut campaign, pilot[0]), 0),
-        "evidence",
-    )
-    .clone();
+    let shared = at(position(block(&campaign, pilot[0]), 0), "evidence").clone();
     object(position_mut(block_mut(&mut campaign, held[7]), 0)).insert("evidence", shared);
     let receipt = run_report(&mut campaign, &records, &log, None);
     let found = section(&receipt);
     let reasons = strings(at(found, "reasons"));
     let name = format!("of {WARM}/{IDLE}");
-    holds(
-        &reasons,
-        &format!("held-out block 0 {name} runs {flipped}, not its seeded order {seeded}"),
-    );
-    holds(
-        &reasons,
-        &format!(
+    let mut faults = vec![
+        format!("held-out block 0 {name} runs {flipped}, not its seeded order {seeded}"),
+        format!(
             "held-out block 1 {name} is incomplete: its positions are not one run per slot of its \
              order"
         ),
-    );
-    let repeated = string(at(
-        position_mut(block_mut(&mut campaign, held[2]), 0),
-        "run",
-    ));
+    ];
+    let repeated = string(at(position(block(&campaign, held[2]), 0), "run"));
     for i in [2, 3] {
-        holds(
-            &reasons,
-            &format!(
-                "held-out block {i} {name} carries run {repeated}, which another position also \
-                 names; a stopped run is missing, never retried"
-            ),
-        );
+        faults.push(format!(
+            "held-out block {i} {name} carries run {repeated}, which another position also \
+             names; a stopped run is missing, never retried"
+        ));
     }
-    holds(
-        &reasons,
-        &format!("held-out block 4 {name} ran on h9, which is no admitted host"),
-    );
+    faults.push(format!(
+        "held-out block 4 {name} ran on h9, which is no admitted host"
+    ));
     let altered = format!("held-out block 5 {name} run");
-    assert!(
-        reasons
-            .iter()
-            .any(|r| r.starts_with(&altered) && r.contains("is not the file its SHA-256 names")),
-        "{reasons:?}"
-    );
-    let held_run = string(at(
-        position_mut(block_mut(&mut campaign, held[7]), 0),
-        "run",
-    ));
-    let pilot_run = string(at(
-        position_mut(block_mut(&mut campaign, pilot[0]), 0),
-        "run",
-    ));
+    let digest_fault = reasons
+        .iter()
+        .find(|r| r.starts_with(&altered) && r.contains("is not the file its SHA-256 names"))
+        .unwrap_or_else(|| panic!("a digest fault of block 5 stands in {reasons:?}"))
+        .clone();
+    let held_run = string(at(position(block(&campaign, held[7]), 0), "run"));
+    let pilot_run = string(at(position(block(&campaign, pilot[0]), 0), "run"));
     for block in [
         format!("held-out block 7 {name} run {held_run}"),
         format!("pilot block 0 {name} run {pilot_run}"),
     ] {
-        holds(
-            &reasons,
-            &format!("{block} names evidence another position also names"),
-        );
+        faults.push(format!(
+            "{block} names evidence another position also names"
+        ));
     }
-    holds(
-        &reasons,
-        &format!(
-            "block positions name {}, which no block contrast reads",
-            listed(&[H])
-        ),
-    );
+    faults.push(format!(
+        "block positions name {}, which no block contrast reads",
+        listed(&["hit_latency"])
+    ));
+    for fault in &faults {
+        holds(&reasons, fault);
+    }
     let rto = rto_of(found);
     assert_eq!(
         (
@@ -621,6 +656,24 @@ fn blocks_take_the_seeded_order_and_a_reordered_incomplete_or_repeated_block_is_
         ),
     );
     assert_eq!(at(at(found, "ticket"), "verdict"), &word(UNDECIDED));
+    let validity = strings(at(at(found, "ticket"), "reasons"));
+    for fault in faults.iter().chain([&digest_fault]) {
+        holds(&validity, fault);
+    }
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let receipt = run_report(&mut campaign, &records, &log, None);
+    assert_eq!(at(ticket(&receipt), "verdict"), &word(REGRESSION));
+    let stray = indexes(&campaign, "held-out")[6];
+    let outcomes = at_mut(position_mut(block_mut(&mut campaign, stray), 0), "outcomes");
+    object(outcomes).insert(H, whole(700));
+    let receipt = run_report(&mut campaign, &records, &log, None);
+    assert_withheld(
+        &receipt,
+        &format!(
+            "block positions name {}, which no block contrast reads",
+            listed(&["hit_latency"])
+        ),
+    );
 }
 
 #[test]
@@ -638,6 +691,10 @@ fn a_declared_host_that_fails_admission_leaves_its_blocks_missing() {
         "the calibration's start host h1 is no admitted host",
     );
     assert_eq!(at(at(rto_of(found), "blocks"), "held-out"), &whole(0));
+    holds(
+        &strings(at(at(found, "ticket"), "reasons")),
+        &format!("held-out block 0 of {WARM}/{IDLE} ran on h1, which is no admitted host"),
+    );
 }
 
 fn set_hosts(campaign: &mut Comparison, hosts: impl Fn(&str) -> Option<[&'static str; 2]>) {
@@ -702,14 +759,14 @@ fn each_posture_takes_its_own_seeded_blocks_and_bounds() {
     assert_eq!(at(rto_of(found), "floor"), &whole(fewest(tail / 2.0)));
     let first = indexes(&campaign, "held-out")
         .into_iter()
-        .find(|&index| *at(block_mut(&mut campaign, index), "posture") == word("scan"))
+        .find(|&index| *at(block(&campaign, index), "posture") == word("scan"))
         .expect("a held-out block of scan");
     let (seeded, flipped) = flip(&mut campaign, first);
     let receipt = run_report(&mut campaign, &records, &log, None);
-    holds(
-        &strings(at(section(&receipt), "reasons")),
-        &format!("held-out block 0 of {scan} runs {flipped}, not its seeded order {seeded}"),
-    );
+    let reordered =
+        format!("held-out block 0 of {scan} runs {flipped}, not its seeded order {seeded}");
+    holds(&strings(at(section(&receipt), "reasons")), &reordered);
+    holds(&strings(at(ticket(&receipt), "reasons")), &reordered);
 }
 
 #[test]
@@ -795,6 +852,8 @@ fn the_tolerance_follows_the_member_direction_and_refuses_no_finite_value() {
     ] {
         assert_eq!(of(effect, center, direction), None, "{effect} {center}");
     }
+    let subnormal = of(1e-320, 1.0, "lower").expect("a tolerance at center 1");
+    assert!(subnormal.is_finite() && subnormal > 0.0, "{subnormal}");
     let tiny = |p: &mut Value| {
         let rto = at_mut(at_mut(p, "outcomes"), "rto");
         object(rto).insert("smallest_effect", Value::Float(1e-300));
@@ -822,6 +881,8 @@ fn the_tolerance_follows_the_member_direction_and_refuses_no_finite_value() {
     let control = run_report(&mut campaign, &records, &log, None);
     let sized = at(entry(section(&control), "goodput", WARM, IDLE), "tolerance");
     assert!(float(sized).is_finite() && float(sized) > 0.0, "{sized:?}");
+    let floor = at(rto_of(section(&control)), "floor");
+    assert_eq!(floor, &whole(fewest(tail_of(&records))));
     assert!(
         strings(at(goodput, "reasons"))
             .iter()
@@ -884,6 +945,15 @@ fn censored(value: f64) -> Value {
     Value::Object(censored)
 }
 
+fn upper_only(section: &Value, verdict: &str) {
+    let bound = items(at(rto_of(section), "bound"));
+    assert!(
+        matches!(bound, [Value::Null, Value::Float(high)] if high.is_finite()),
+        "{bound:?}"
+    );
+    assert_eq!(verdict_of(at(section, "ticket"), &key("rto")), verdict);
+}
+
 #[test]
 fn censored_values_keep_their_side_through_the_verdict_and_the_pilot() {
     let timeouts = |kind: &str, arm: char, i: usize, slot: usize| {
@@ -912,6 +982,7 @@ fn censored_values_keep_their_side_through_the_verdict_and_the_pilot() {
     let found = section(&receipt);
     assert_eq!(items(at(rto_of(found), "bound"))[0], Value::Null);
     assert_ne!(verdict_of(at(found, "ticket"), &key("rto")), REGRESSION);
+    upper_only(found, PASS);
     let censored_pilot = |kind: &str, arm: char, i: usize, slot: usize| {
         let value = noise(kind, arm, i, slot);
         if kind == "pilot" && arm == 'A' && slot == 0 {
@@ -968,6 +1039,7 @@ fn censored_values_keep_their_side_through_the_verdict_and_the_pilot() {
     let found = section(&receipt);
     assert_eq!(items(at(rto_of(found), "bound"))[0], Value::Null);
     assert_ne!(verdict_of(at(found, "ticket"), &key("rto")), REGRESSION);
+    upper_only(found, UNDECIDED);
     let (mut campaign, records, log) = scored_default(&number(regressing));
     let receipt = run_report(&mut campaign, &records, &log, None);
     let found = section(&receipt);
@@ -1051,7 +1123,7 @@ fn an_entry_with_held_out_contrasts_and_no_aa_contrast_leaves_the_aa_control_unr
     assert!(reason.starts_with(unreached), "{reason}");
     let (mut campaign, records, log) = scored_default(&number(noise));
     for index in indexes(&campaign, "null") {
-        let positions = items(at(block_mut(&mut campaign, index), "positions")).len();
+        let positions = items(at(block(&campaign, index), "positions")).len();
         for slot in 0..positions {
             let outcomes = object(at_mut(
                 position_mut(block_mut(&mut campaign, index), slot),
@@ -1091,11 +1163,31 @@ fn term_mut<'a>(campaign: &'a mut Comparison, phase: &str, term: &str) -> &'a mu
     )
 }
 
-fn term_names(campaign: &mut Comparison, phase: &str) -> Vec<String> {
-    values_mut(campaign, phase)
+fn term_names(campaign: &Comparison, phase: &str) -> Vec<String> {
+    let values = at(at(at(&campaign.value, "calibration"), phase), "values");
+    members(values)
         .iter()
         .map(|(term, _)| term.to_string())
         .collect()
+}
+
+fn settle(campaign: &mut Comparison) {
+    for term in term_names(&*campaign, "start") {
+        term_mut(campaign, "start", &term).insert("uncertainty", Value::Float(0.0));
+    }
+    for term in term_names(&*campaign, "end") {
+        let end = term_mut(campaign, "end", &term);
+        end.insert("value", Value::Float(110.0));
+        end.insert("uncertainty", Value::Float(0.0));
+    }
+}
+
+fn fault(campaign: &mut Comparison) {
+    values_mut(campaign, "end")
+        .remove("worker_slots")
+        .expect("the end holds worker_slots");
+    let scored = at(position(block(campaign, 0), 0), "evidence").clone();
+    phase_mut(campaign, "start").insert("evidence", scored);
 }
 
 fn calibration_reasons(receipt: &Value) -> Vec<String> {
@@ -1148,21 +1240,10 @@ fn the_calibration_drift_control_and_its_independence_from_scored_runs() {
             listed(&["volume_iops"])
         ),
     );
-    for term in term_names(&mut campaign, "start") {
-        term_mut(&mut campaign, "start", &term).insert("uncertainty", Value::Float(0.0));
-    }
-    for term in term_names(&mut campaign, "end") {
-        let end = term_mut(&mut campaign, "end", &term);
-        end.insert("value", Value::Float(110.0));
-        end.insert("uncertainty", Value::Float(0.0));
-    }
+    settle(&mut campaign);
     let receipt = run_report(&mut campaign, &records, &log, None);
     holds(&strings(at(&receipt, "reasons")), DRIFT_DERIVED);
-    values_mut(&mut campaign, "end")
-        .remove("worker_slots")
-        .expect("the end holds worker_slots");
-    let scored = at(position_mut(block_mut(&mut campaign, 0), 0), "evidence").clone();
-    phase_mut(&mut campaign, "start").insert("evidence", scored);
+    fault(&mut campaign);
     let receipt = run_report(&mut campaign, &records, &log, None);
     let reasons = calibration_reasons(&receipt);
     assert_eq!(
@@ -1184,32 +1265,29 @@ fn the_calibration_drift_control_and_its_independence_from_scored_runs() {
         ticket_reasons.iter().filter(|r| **r == reasons[1]).count(),
         0
     );
+    let alone = |found: &[String], sentence: &str| found.iter().filter(|r| *r == sentence).count();
+    assert_eq!(alone(&ticket_reasons, &reasons[0]), 0);
     let unreserved = |p: &mut Value| {
         object(p).insert("foreground_reservation", Value::Null);
     };
     let (mut campaign, records, log) =
         scored_campaign(&number(regressing), Some(&unreserved), &[&warm_idle()]);
-    for term in term_names(&mut campaign, "start") {
-        term_mut(&mut campaign, "start", &term).insert("uncertainty", Value::Float(0.0));
-    }
-    for term in term_names(&mut campaign, "end") {
-        let end = term_mut(&mut campaign, "end", &term);
-        end.insert("value", Value::Float(110.0));
-        end.insert("uncertainty", Value::Float(0.0));
-    }
-    values_mut(&mut campaign, "end")
-        .remove("worker_slots")
-        .expect("the end holds worker_slots");
-    let scored = at(position_mut(block_mut(&mut campaign, 0), 0), "evidence").clone();
-    phase_mut(&mut campaign, "start").insert("evidence", scored);
+    settle(&mut campaign);
+    fault(&mut campaign);
     let receipt = run_report(&mut campaign, &records, &log, None);
     assert_eq!(
         calibration_reasons(&receipt),
         [reasons[0].as_str(), reasons[1].as_str(), RESERVATION]
     );
     let ticket_reasons = strings(at(ticket(&receipt), "reasons"));
-    let count = |sentence: &str| ticket_reasons.iter().filter(|r| *r == sentence).count();
-    assert_eq!((count(RESERVATION), count(&reasons[1])), (1, 0));
+    assert_eq!(
+        (
+            alone(&ticket_reasons, RESERVATION),
+            alone(&ticket_reasons, &reasons[0]),
+            alone(&ticket_reasons, &reasons[1])
+        ),
+        (1, 0, 0)
+    );
 }
 
 #[test]
@@ -1252,6 +1330,8 @@ fn the_calibration_runs_on_one_admitted_trusted_host_from_two_files() {
         "calibration term volume_iops lacks a positive start or end value with a non-negative \
          uncertainty",
     );
+    let terms = members(at(at(section(&receipt), "calibration"), "terms"));
+    assert!(terms.get("worker_slots").is_some(), "{terms:?}");
     object(&mut campaign.value)
         .remove("calibration")
         .expect("the campaign holds a calibration");
@@ -1282,8 +1362,7 @@ fn an_untrusted_clock_degrades_the_clocked_members_of_its_blocks() {
     assert_eq!(held_out(found, "rto"), &whole(0));
     assert_eq!(held_out(found, "held_capacity"), &whole(0));
     assert_eq!(held_out(found, "origin_demand"), &whole(u64::from(HORIZON)));
-    let mut campaign = Comparison::new(&records);
-    campaign.full(&number(noise), WARM);
+    host_mut(&mut campaign, 1).insert("clock", word("trusted"));
     let receipt = run_report(&mut campaign, &records, &log, None);
     let found = section(&receipt);
     assert_eq!(held_out(found, "rto"), &whole(u64::from(HORIZON)));
@@ -1335,7 +1414,7 @@ fn the_cold_class_bounds_no_warm_only_member() {
     let warm_only = set(WARM_ONLY);
     assert!(position_members(&campaign).is_disjoint(&warm_only));
     let mut warm = Comparison::new(&records);
-    warm.full(&number(noise), WARM);
+    warm.blocks("held-out", 1, &number(noise), WARM, IDLE);
     assert!(!position_members(&warm).is_disjoint(&warm_only));
     let receipt = run_report(&mut campaign, &records, &log, None);
     let found = section(&receipt);
@@ -1378,11 +1457,10 @@ fn the_cold_class_bounds_no_warm_only_member() {
     let outcomes = at_mut(position_mut(block_mut(&mut campaign, 0), 0), "outcomes");
     object(outcomes).insert("held_capacity", Value::Float(100.0));
     let receipt = run_report(&mut campaign, &records, &log, None);
-    assert_eq!(
-        strings(at(section(&receipt), "reasons")),
-        [format!(
-            "block positions name {}, which no block contrast reads",
-            listed(&["held_capacity"])
-        )]
+    let stray = format!(
+        "block positions name {}, which no block contrast reads",
+        listed(&["held_capacity"])
     );
+    assert_eq!(strings(at(section(&receipt), "reasons")), [stray.as_str()]);
+    holds(&strings(at(ticket(&receipt), "reasons")), &stray);
 }
