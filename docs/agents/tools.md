@@ -152,7 +152,7 @@ a directory of its own under the checkout's `target` and removes both.
 | 127 | The list names no `<pin>-<host>`, `rustup which` fails or names no absolute path, or no executable `rustc` stands beside that `cargo` | `tool.sh: the pinned toolchain <pin>-<host> is not installed; install it with: rustup toolchain install <pin>`, `... has no cargo` or `... has no rustc` |
 | 127 | `target/tools/.rustc_info.json` exists and is not a regular file: a link, a dangling link, a FIFO or a directory | `tool.sh: <path> is not a regular file` |
 | 127 | The pinned `rustc -vV` exits nonzero or cannot start, or the build fails, a first dependency resolution without network included. A toolchain whose `rustc -vV` succeeds while a later probe of Cargo's fails is refused at the next call that compiles | rustc's or Cargo's output, then `tool.sh: the build of kestrike-tools failed`; the launcher removes a regular `target/tools/.rustc_info.json`, and the next call probes rustc and builds again |
-| 127 | An entry of `src/tools/` or `tests/` is outside the rules of [Adding a tool](#adding-a-tool), a tool root lacks `NAME` or `run`, or two tools share a name | the build script's `kestrike-tools build script: <path>: <reason>` line or rustc's error, then the line above |
+| 127 | An entry of `src/tools/` or `tests/` is outside the rules of [Adding a tool](#adding-a-tool), an entry of a judge's directory or a list of the build script stops it as [What a port keeps](#what-a-port-keeps) states, a tool root lacks `NAME` or `run`, or two tools share a name | the build script's `kestrike-tools build script: <path>: <reason>` line or rustc's error, then the line above |
 | 2 | The tool name is missing or names no tool | the binary's `kestrike-tools:` line on standard error |
 
 Every other exit code is the tool's own, and no tool returns 127. The launcher exits 127 on its own
@@ -227,12 +227,26 @@ reserves: `std` and `tests` under `src/tools/`, which `src/tools/mod.rs` uses, a
 build script reads listings, so an untracked file counts. A tool root without `NAME` or `run` is rustc's
 unresolved-name error, and two tools of one name are rustc's `unreachable pattern` error.
 
+In a judge's directory the build script passes over a name that begins with `.`, and a regular file named
+other than `*.rs` or `*.json` that `PRODUCTION` leaves off, so a backup `x.rs~`, a merge's `x.rs.orig`,
+an editor's swap file and a note change no digest. The script reads a judge's directory at its runs,
+which a change under `src/tools/` or `tests/`, of `build.rs` or of a file it hashes starts: a link, a FIFO
+or a stale list entry added since a run stops the build at the next one, and a stray `*.rs` or `*.json`
+file without a left-out name enters that judge's constant there. The case
+`judge_digests::the_hashed_set_is_the_production_set` lists each judge's directory at its own run and
+names each of these by its path.
+
 `cargo fmt --all -- --check` reaches neither the tool roots nor the case files, since they are declared
 through `include!`. The `rust-format` job and the rustfmt over every tracked Rust file that `AGENTS.md`
 names format them.
 
 A change under either directory reruns the build script, so the next call of `scripts/tool.sh`
-rebuilds the binary. Cargo compares the times of the directories and their entries with its last run,
+rebuilds the binary. A change of a file the build script hashes reruns it too and changes that judge's
+constant, and an edit of a judge's test file compiles nothing beyond the test targets. A new production
+file enters its judge's constant at the first run of the script that finds it in place: a `mod` line, a
+`#[path]` or an include written with its file gives that run, and a file created after a build that ran
+with its declaration waits for the next change the script watches, which the case names with the step
+that starts it. Cargo compares the times of the directories and their entries with its last run,
 so an entry is missed when the directory and its entries all carry older times, as when an archive
 that holds the directory is unpacked with its times: a missed tool's call exits 2 with the binary's
 refusal, and a missed case fails `every_entry_of_tests_is_a_case` in
@@ -240,7 +254,7 @@ refusal, and a missed case fails `every_entry_of_tests_is_a_case` in
 test run's own build directory (Cargo's `build.build-dir`, the target directory unless it is set apart)
 repairs a missed case. The generated declarations name each file by its
 absolute path, and rustc's diagnostics and a panic's location name a tool or case file by it. The build
-script watches the two directories by their absolute paths, so a checkout moved or copied with its
+script watches the two directories and each file of a judge it hashes by their absolute paths, so a checkout moved or copied with its
 build directory reruns it at the next build, and each generated list asserts at compile time that
 `CARGO_MANIFEST_DIR` is the package path it was written for: a list left from another place stops the
 build with `the package moved after its build script ran; remove the build directory`.
@@ -427,6 +441,30 @@ A tool composes its own text where the Python interpreter composed the script's:
 
 The pull request of each port lists every such place, and every other difference its side-by-side run
 found.
+
+A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
+production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
+host for one commit's files and changes only when one of those files, or the set the build script
+hashes, does; it covers neither another
+judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
+the toolchain nor the built image. The judges are `acceptance`, `hardware_lane`, `hit_gate`,
+`measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
+`judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
+`LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
+prints it again, followed by two spaces and `-`. A file of a judge's directory that test code alone reads carries one of four left-out
+names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
+`recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
+with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case
+`judge_digests::the_hashed_set_is_the_production_set` names a file that stands on the wrong side. The
+build stops with the path where `src` or a judge's directory is a link or no directory, on a link or
+another entry of a judge's directory that is neither a regular file nor a directory, on an entry of either
+list that names no regular file of a judge's directory, on an
+entry of `TEST_ONLY` that the name rule leaves out or of `PRODUCTION` that it hashes, on a judge with no
+hashed file, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
+escapes, a carriage return, which splits the line a reader compares, or trailing whitespace, which Cargo
+trims from a watched path. The tool `gameday-judge` is named
+by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
+stands.
 
 ## The FIS controller's Python
 

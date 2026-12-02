@@ -8,15 +8,22 @@
 //! Each declaration's `#[path]` is the absolute path of the module's source file: `<id>.rs`, or
 //! `<id>/mod.rs` for a directory entry.
 //!
-//! The script checks directories, links to directories, and entries matching `*.rs` when the first byte
-//! of the entry's name differs from `.`. The script requires each checked entry to match `<id>.rs` or
-//! `<id>/`. The script stops the build on the first mismatch and reports the entry's path. The script
-//! checks entries in ascending order of their names' bytes, so for a fixed set of failing candidates it
-//! reports the same path regardless of directory enumeration order. The script reads listings and file
-//! types alone, so an untracked file counts as a tracked one does. It writes only under `OUT_DIR`.
+//! The script checks directories, links to directories, and entries matching `*.rs` of `src/tools/` and
+//! `tests/` when the first byte of the entry's name differs from `.`. The script requires each checked
+//! entry to match `<id>.rs` or `<id>/`. The script stops the build on the first mismatch and reports the
+//! entry's path. The script checks entries in ascending order of their names' bytes, so for a fixed set of
+//! failing candidates it reports the same path regardless of directory enumeration order. The script reads
+//! listings and file types and the bytes of the files `judges` hashes, so an untracked file counts as a
+//! tracked one does. It writes only under `OUT_DIR`.
+//!
+//! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, and `TEST_ONLY_PATHS`.
+//! A digest is the SHA-256 of one line per hashed file in ascending byte order of the paths: the file's
+//! SHA-256 in lowercase hexadecimal, two spaces, the path and a line feed. The script watches each hashed
+//! file by its own path, so an edit under a judge's directory reruns it when the edit changes a hashed file.
 
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -78,7 +85,181 @@ fn write_lists() -> Result<(), String> {
         "const CASES: &[&str] = &[{}];\n",
         entries.join(", ")
     ));
-    write(&out.join("cases.rs"), &text)
+    write(&out.join("cases.rs"), &text)?;
+    write(&out.join("judges.rs"), &judges(&package)?)
+}
+
+/// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
+const JUDGES: [&str; 8] = [
+    "acceptance",
+    "hardware_lane",
+    "hit_gate",
+    "measurement_frame",
+    "readiness",
+    "recovery_packages",
+    "selector",
+    "sizing_worksheet",
+];
+
+/// Files that test code alone reads, named `*.rs` or `*.json`, for which `test_named` is false.
+const TEST_ONLY: &[&str] = &[
+    "src/hardware_lane/committed-rows.json",
+    "src/hardware_lane/copies.json",
+    "src/measurement_frame/replay.rs",
+    "src/measurement_frame/tracked_tree.rs",
+    "src/recovery_packages/filled.rs",
+];
+
+/// Production files that the name rule of `judges` leaves out: `test_named` holds for the name, or the
+/// name ends in neither `.rs` nor `.json`.
+const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json"];
+
+fn test_named(name: &[u8]) -> bool {
+    [b"_tests.rs".as_slice(), b"_support.rs", b"_recorded.json"]
+        .iter()
+        .any(|ending| name.ends_with(ending))
+        || (name.starts_with(b"recorded") && name.ends_with(b".json"))
+}
+
+fn judges(package: &Path) -> Result<String, String> {
+    let mut met = Vec::new();
+    let mut text = format!(
+        "const JUDGES: [(&str, &str, &[&str]); {}] = [\n",
+        JUDGES.len()
+    );
+    for judge in JUDGES {
+        for directory in [Path::new("src").to_owned(), Path::new("src").join(judge)] {
+            let at = package.join(&directory);
+            match fs::symlink_metadata(&at) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "{}: src and a judge's directory are directories, and this is a link or \
+                         another entry",
+                        at.display()
+                    ));
+                }
+                Err(error) => return Err(format!("{}: {error}", at.display())),
+            }
+        }
+        let mut found = Vec::new();
+        walk(package, &Path::new("src").join(judge), &mut found)?;
+        let mut hashed = Vec::new();
+        for path in found {
+            let shown = path.display();
+            let named = path.to_str();
+            met.extend(named.map(str::to_owned));
+            let on = |list: &[&str]| named.is_some_and(|named| list.contains(&named));
+            let (test_only, production) = (on(TEST_ONLY), on(PRODUCTION));
+            let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+            let by_name = (name.ends_with(b".rs") || name.ends_with(b".json")) && !test_named(name);
+            if test_only && !by_name {
+                return Err(format!(
+                    "{shown}: TEST_ONLY names a file the name rule leaves out"
+                ));
+            }
+            if production && by_name {
+                return Err(format!(
+                    "{shown}: PRODUCTION names a file the name rule hashes"
+                ));
+            }
+            if !(production || (by_name && !test_only)) {
+                continue;
+            }
+            match named {
+                Some(named) if !named.contains(['\\', '\n', '\r']) && named.trim_end() == named => {
+                    hashed.push(named.to_owned())
+                }
+                _ => {
+                    return Err(format!(
+                        "{path:?}: a hashed path is UTF-8 and holds no backslash or line feed, which \
+                         sha256sum escapes, no carriage return, which splits the line a reader compares, \
+                         and no trailing whitespace, which Cargo trims from a watched path; rename it"
+                    ));
+                }
+            }
+        }
+        if hashed.is_empty() {
+            return Err(format!(
+                "src/{judge}: the judge's directory holds no hashed file"
+            ));
+        }
+        hashed.sort_unstable();
+        let mut lines = String::new();
+        for path in &hashed {
+            let absolute = package.join(path);
+            println!("cargo::rerun-if-changed={}", absolute.display());
+            let failed = |error: io::Error| format!("{}: {error}", absolute.display());
+            let mut file = fs::File::open(&absolute).map_err(failed)?;
+            if !file.metadata().map_err(failed)?.is_file() {
+                return Err(format!(
+                    "{}: the hashed file is no regular file",
+                    absolute.display()
+                ));
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(failed)?;
+            lines.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(&bytes))));
+        }
+        text.push_str(&format!(
+            "    ({judge:?}, {:?}, &{hashed:?}),\n",
+            hex(&Sha256::digest(lines.as_bytes()))
+        ));
+    }
+    for (list, entries) in [("TEST_ONLY", TEST_ONLY), ("PRODUCTION", PRODUCTION)] {
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| !met.iter().any(|path| path == *entry))
+        {
+            return Err(format!(
+                "{entry}: {list} names no regular file of a judge's directory"
+            ));
+        }
+    }
+    text.push_str(&format!(
+        "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\n"
+    ));
+    Ok(text)
+}
+
+/// `walk` pushes onto `files` the path under `package` of each regular file of `directory` at every
+/// depth, listing each directory in ascending order of its names' bytes and passing over names that
+/// begin with `.`.
+fn walk(package: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let absolute = package.join(directory);
+    let failed = |error: io::Error| format!("{}: {error}", absolute.display());
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&absolute).map_err(failed)? {
+        names.push(entry.map_err(failed)?.file_name());
+    }
+    names.sort_unstable();
+    for name in names {
+        if name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let path = directory.join(&name);
+        let at = package.join(&path);
+        let kind = match fs::symlink_metadata(&at) {
+            Ok(metadata) => metadata.file_type(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", at.display())),
+        };
+        if kind.is_dir() {
+            walk(package, &path, files)?;
+        } else if kind.is_file() {
+            files.push(path);
+        } else {
+            return Err(format!(
+                "{}: the entry of a judge's directory is neither a regular file nor a directory",
+                at.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The strict and reserved keywords of edition 2024 that match `[a-z][a-z0-9_]*`; `list` refuses each as
