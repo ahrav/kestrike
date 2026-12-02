@@ -341,16 +341,13 @@ fn incarnation_through<S: Store, R>(
     result
 }
 
-fn held<'u, 's, 'a, 'm>(
+fn owner<'u, 's, 'a, 'm>(
     unbrought: &'u crate::host::Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
-) -> (
-    &'u Exit,
-    &'u crate::net::Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
-) {
+) -> &'u crate::net::Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>> {
     let Custody::Owner(owner) = &unbrought.custody else {
         panic!("the bring-up returns its owner");
     };
-    (&unbrought.exit, owner)
+    owner
 }
 
 fn commits(store: &Shared) -> usize {
@@ -415,9 +412,7 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
         assert_eq!(read.value().attempts, before.attempts + 1);
         let target = crate::failover::retire::Target::of(read.value());
         assert_eq!(unbrought.exit, Exit::Held { recovery: target });
-        let Custody::Owner(owner) = &unbrought.custody else {
-            panic!("the bring-up returns its owner");
-        };
+        let owner = owner(unbrought);
         assert_eq!(
             owner.open_reason().to_string(),
             "LoadRefusal::StaleWrite cause=Saved"
@@ -529,9 +524,7 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
         );
         assert_eq!(store.0.borrow().requests(&key), requests);
         assert_eq!(shard_now(&store), moved);
-        let Custody::Owner(owner) = &unbrought.custody else {
-            panic!("the bring-up returns its owner");
-        };
+        let owner = owner(unbrought);
         assert_eq!(owner.recovery_report().warm.unread_units, 0);
         assert_eq!(
             owner.volume_metadata_outcome(),
@@ -909,7 +902,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
             let Err(unbrought) = brought else {
                 panic!("{name}: the overlong suffix loaded");
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.suffix_overlong, 1, "{name}");
             assert_eq!((warm.unread_units, warm.suffix_missed), unread, "{name}");
@@ -1126,7 +1119,7 @@ fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_c
             let Err(unbrought) = brought else {
                 panic!("{reason}: the load reached Live");
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             assert_eq!(owner.open_reason().to_string(), reason);
             fall_back(&gate, unbrought, &mut client(&store))
         });
@@ -1178,7 +1171,7 @@ fn a_suffix_block_of_the_other_encoding_drops_through_the_clear_and_the_next_inc
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         assert_eq!(
             owner.open_reason().to_string(),
             "LoadRefusal::OtherEncoding cause=Limit"
@@ -1201,7 +1194,7 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         assert_eq!(
             owner.volume_metadata_outcome(),
             MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
@@ -1241,7 +1234,7 @@ fn a_takeover_and_the_drop_on_one_read_version_commit_one(
         let Err(unbrought) = brought else {
             panic!("{reason}: the load reached Live");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         assert_eq!(owner.open_reason().to_string(), reason);
         let read = read.expect("a restart returns its committed read");
         let target = crate::failover::retire::Target::of(read.value());
@@ -1376,7 +1369,7 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drop
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             let reason = owner.open_reason().to_string();
             (reason, fall_back(&gate, unbrought, &mut client(&store)))
         });
@@ -1435,7 +1428,7 @@ fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_success
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         assert_eq!(
             owner.open_reason().to_string(),
             "LoadRefusal::StaleWrite cause=Saved"
@@ -1475,7 +1468,7 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
         let Err(unbrought) = brought else {
             panic!("the load reached Live under an untrusted clock");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         let reason = owner.open_reason().to_string();
         (reason, fall_back(&gate, unbrought, &mut client(&store)))
     });
@@ -1520,7 +1513,7 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
             let Err(unbrought) = brought else {
                 panic!("a longer root {wide}: the load reached Live");
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             assert_eq!(
                 owner.open_reason().to_string(),
                 "LoadRefusal::StaleWrite cause=Saved",
@@ -1656,7 +1649,7 @@ fn on_a_sealed_area_a_whole_longer_root_or_a_failed_candidate_read_keeps_the_che
             let Err(unbrought) = brought else {
                 panic!("{row}: the load reached Live");
             };
-            let (_, owner) = held(unbrought);
+            let owner = owner(unbrought);
             assert_eq!(
                 owner.open_reason().to_string(),
                 "LoadRefusal::OtherEncoding cause=Limit",
@@ -1705,7 +1698,7 @@ fn a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_an
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        let (_, owner) = held(unbrought);
+        let owner = owner(unbrought);
         let reason = owner.open_reason().to_string();
         let requests = store.0.borrow().requests(&Key::Shard(before.shard));
         let fallen = fall_back(&gate, unbrought, &mut client(&store));
