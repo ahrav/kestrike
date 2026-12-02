@@ -54,12 +54,12 @@ reads status 0; or no start of the cycle left an open record and stop ended no u
 while a custody mark of this boot stands: the owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop removes it. stop exits 1 otherwise.
 check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
-A span is printed where each reading it subtracts was taken in the host's time namespace of one boot: start
+A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
 records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
 reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
-refill_s, from the start's reading to check's, are null where a reading they subtract was taken under another boot
-than check's or outside the host's time namespace, or carries no such statement. A kernel with no time namespaces
-counts as the host's.";
+refill_s, from the start's reading to check's, are null where check or a reading they subtract was under another
+boot than check's or outside the host's time namespace, or where a reading carries no such statement. A kernel
+with no time namespaces counts as the host's.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
