@@ -287,6 +287,24 @@ fn the_successor_of_a_record_value_that_names_a_spare_names_none() {
     assert_eq!(written, expected(&read, next));
 }
 
+/// The test constructs `read` directly because the format-4 decoder returns `Field` for a nonzero standby.
+#[test]
+fn the_successor_of_a_record_value_that_names_a_standby_names_none() {
+    let next = successor("vol-0c");
+    let standby = super::records::Host::new(13).unwrap();
+    assert_ne!(
+        standby, next.host,
+        "premise: the standby is not the successor's owner"
+    );
+    let read = ShardRecord {
+        standby: Some(standby),
+        ..populated(Reach::Instance)
+    };
+    let written = superseded(&read, next.volume, next.host).unwrap();
+    assert_eq!(written.standby, None);
+    assert_eq!(written, expected(&read, next));
+}
+
 #[test]
 fn of_two_deciders_on_one_read_version_one_commits_and_the_loser_rereads_and_retains() {
     let read = populated(Reach::Instance);
