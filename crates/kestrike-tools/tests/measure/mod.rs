@@ -785,6 +785,11 @@ fn a_usage_fault_exits_2_with_no_output() {
     ] {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
+    let joined = text.replace('\n', " ");
+    let device = "DEVICE and every directory of its path exist before fio starts: fio makes the \
+                  missing directories of the path, with mode 0700, before it fails on an absent \
+                  file, and no option of the job file prevents that.";
+    assert!(joined.contains(device), "{text}");
     let run = tool(&["fio", "--workload", workload]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("unknown word \"fio\""), "{text}");
@@ -1407,6 +1412,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
 }
 
+/// `impls_outside` scans only `package/src`.
 fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
     let mut files = 0;
     for path in walked(&package.join("src"))? {
@@ -1466,6 +1472,55 @@ fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
     assert_eq!(unread, Ok(0));
     let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
     assert_eq!(read, Err(refusal.to_owned()));
+}
+
+#[test]
+fn outside_returns_ok_for_a_type_another_file_re_exports_and_refuses_an_alias_in_its_own_text() {
+    let types = vec!["Workload".to_owned()];
+    let elsewhere = "use crate::elsewhere::Renamed;\nimpl Renamed {}\n";
+    assert_eq!(impls::outside(elsewhere, &types), Ok(()));
+    let aliased = "use crate::measure::workload::Workload as Renamed;\nimpl Renamed {}\n";
+    let refusal = "line 2: an impl of Renamed".to_owned();
+    assert_eq!(impls::outside(aliased, &types), Err(refusal));
+}
+
+#[test]
+fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
+    let types = vec!["Workload".to_owned()];
+    let dir = scratch();
+    let made = |inside: &str, name: &str| {
+        fs::create_dir_all(dir.join(inside)).expect("the directory is made");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(inside).join(name))
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
+    };
+    fs::create_dir(dir.join("src")).expect("the directory is made");
+    made("tests", "impl.rs");
+    let tests = impls_outside(&dir, &[], &types);
+    made("target/debug/build", "out.rs");
+    let target = impls_outside(&dir, &[], &types);
+    made("src", "plain.rs");
+    let src = impls_outside(&dir, &[], &types);
+    for path in ["tests/impl.rs", "target/debug/build/out.rs", "src/plain.rs"] {
+        fs::remove_file(dir.join(path)).expect("the file is removed");
+    }
+    for path in [
+        "tests",
+        "target/debug/build",
+        "target/debug",
+        "target",
+        "src",
+        "",
+    ] {
+        fs::remove_dir(dir.join(path)).expect("the directory is removed");
+    }
+    assert_eq!(tests, Ok(0), "an impl under tests/");
+    assert_eq!(target, Ok(0), "an impl under the build's output directory");
+    let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
+    assert_eq!(src, Err(refusal.to_owned()));
 }
 
 #[test]
