@@ -800,8 +800,16 @@ pub(crate) fn media(capacity: u64) -> Media {
 /// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
 /// substitute from then on.
 pub(crate) fn substitute(media: &Media, with: &Media) {
-    let bytes = with.borrow().clone();
-    *media.borrow_mut() = bytes;
+    if Rc::ptr_eq(media, with) {
+        return;
+    }
+    let (mut held, with) = (media.borrow_mut(), with.borrow());
+    assert_eq!(
+        held.len(),
+        with.len(),
+        "a substitute medium has the substituted medium's length"
+    );
+    held.copy_from_slice(&with);
 }
 
 pub(crate) fn sim(config: SimConfig) -> (SimDisk, SimControl) {

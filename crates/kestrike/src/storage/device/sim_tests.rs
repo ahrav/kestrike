@@ -1,6 +1,7 @@
 //! Harness tests of the simulated device, driving the seam directly with buffers from a heap-backed arena.
 //! Byte and ownership oracles are the test's own: device and host patterns it wrote, and the offsets of the buffers it holds.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::super::ledger::EngineBudget;
@@ -2251,4 +2252,24 @@ fn a_write_held_at_the_owner_s_stop_never_lands_behind_the_next_attach() {
     drop(buffer);
     drop((disk, control, next, next_control));
     assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_substitute_copies_into_the_medium_every_attached_device_reads() {
+    use super::sim::{media, substitute};
+    let held = media(8192);
+    let with = media(8192);
+    with.borrow_mut().fill(0x5a);
+    let alias = Rc::clone(&held);
+    substitute(&held, &with);
+    assert!(alias.borrow().iter().all(|&byte| byte == 0x5a));
+    substitute(&held, &alias);
+    assert!(held.borrow().iter().all(|&byte| byte == 0x5a));
+}
+
+#[test]
+#[should_panic(expected = "a substitute medium has the substituted medium's length")]
+fn a_shorter_substitute_is_refused_before_any_device_reads_it() {
+    use super::sim::{media, substitute};
+    substitute(&media(8192), &media(4096));
 }
