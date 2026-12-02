@@ -96,9 +96,18 @@ pub(crate) fn window_open<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
     volume.window_basis() != Some(Basis::Record) || volume.record_window_open()
 }
 
-/// `Ok(true)` means the volume entered replay. `Ok(false)` means the record window read closed at the sample ahead
-/// of the label's commit or at the sample after it, or the volume refused the transition. If the second sample finds
-/// the record window closed, the label stays committed.
+/// Outcomes of [`begin_replay`]: the volume entered replay, the record window read closed at one of its two samples,
+/// or the volume refused the transition after the last window check passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Replay {
+    Entered,
+    WindowClosed,
+    Refused,
+}
+
+/// `Ok(Replay::WindowClosed)` means a check found the record window closed before or after the label commit; the
+/// label stays committed where the later check reads closed. `Ok(Replay::Refused)` means the volume refused the
+/// transition after the last window check passed.
 ///
 /// # Errors
 ///
@@ -108,20 +117,23 @@ pub(crate) fn window_open<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
 pub(crate) fn begin_replay<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
-) -> Result<bool, SoakFailure> {
+) -> Result<Replay, SoakFailure> {
     if !window_open(volume) {
-        return Ok(false);
+        return Ok(Replay::WindowClosed);
     }
     if let Some(records) = labeled(volume, records)? {
         commit(volume, records)?;
         #[cfg(test)]
         AT_COMMIT.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
         if !window_open(volume) {
-            return Ok(false);
+            return Ok(Replay::WindowClosed);
         }
     }
     let feed = volume.storage().feed_contract();
-    Ok(volume.begin_replay(feed, 0).is_ok())
+    Ok(match volume.begin_replay(feed, 0) {
+        Ok(_) => Replay::Entered,
+        Err(_) => Replay::Refused,
+    })
 }
 
 #[cfg(test)]

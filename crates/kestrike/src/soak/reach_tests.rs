@@ -787,6 +787,36 @@ fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until
     remove(&state);
 }
 
+#[test]
+fn begin_replay_answers_which_sample_refused() {
+    use super::open::{Replay, begin_replay};
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-replay-answer");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        assert_eq!(
+            begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
+            Ok(Replay::Refused),
+            "a live volume refuses the transition behind an open window"
+        );
+        let planted = Unrenewed::planted();
+        scene.now.set(WINDOW);
+        assert_eq!(
+            begin_replay(&mut scene.soak.volume, Some(&mut *scene.records)),
+            Ok(Replay::WindowClosed),
+            "a closed window answers ahead of the transition"
+        );
+        drop(planted);
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
 const PERIOD: u64 = 100;
 
 fn shard_mode(lock: &OwnerLock, mode: u32) {

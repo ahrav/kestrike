@@ -155,6 +155,7 @@ fn retired(marks: &[Mark]) -> usize {
 struct Tight<'a, const POLLS: usize> {
     sim: Sim<'a>,
     steps: usize,
+    fail_at: Option<usize>,
 }
 
 impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
@@ -173,6 +174,11 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         self.steps += 1;
         self.sim.step(volume, out);
+        if Some(self.steps) == self.fail_at
+            && let Some(reach) = &mut self.sim.reach
+        {
+            reach.failed.get_or_insert_with(|| "Planted".to_owned());
+        }
     }
 
     fn read_failure(&self) -> Option<String> {
@@ -1477,6 +1483,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     let mut rig = Tight::<{ 1 << 20 }> {
         sim: Sim::new(&arena, shape().bytes),
         steps: 0,
+        fail_at: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
@@ -1487,6 +1494,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     let mut rig = Tight::<COLD_STEPS> {
         sim: Sim::new(&arena, shape().bytes),
         steps: 0,
+        fail_at: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, exact.path(), &shape(), &storages, &mut || Ok(()));
@@ -1500,6 +1508,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     let mut rig = Tight::<{ COLD_STEPS - 1 }> {
         sim: Sim::new(&arena, shape().bytes),
         steps: 0,
+        fail_at: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
@@ -2670,10 +2679,18 @@ fn a_close_that_quiesces_on_its_last_allowed_step_stops_the_driver() {
         drop(ops);
         let stops = rig.stops;
         let (ended, rig, steps) = if stopped {
-            let mut tight = Tight::<1> { sim: rig, steps: 0 };
+            let mut tight = Tight::<1> {
+                sim: rig,
+                steps: 0,
+                fail_at: None,
+            };
             (stop(&mut tight, tenure), tight.sim, tight.steps)
         } else {
-            let mut tight = Tight::<0> { sim: rig, steps: 0 };
+            let mut tight = Tight::<0> {
+                sim: rig,
+                steps: 0,
+                fail_at: None,
+            };
             (stop(&mut tight, tenure), tight.sim, tight.steps)
         };
         assert_eq!(steps, usize::from(stopped), "no step past the allowance");
@@ -3581,7 +3598,11 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
             fell.set(Some(counted.get()));
         }
     }));
-    let mut rig = Tight::<POLLS> { sim, steps: 0 };
+    let mut rig = Tight::<POLLS> {
+        sim,
+        steps: 0,
+        fail_at: None,
+    };
     let storages = Storages::default();
     let (second, tenure) = open(
         &mut rig,
@@ -3602,6 +3623,57 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
     if let Some(tenure) = tenure {
         let _ = clean_stop(&mut rig, tenure);
     }
+}
+
+#[test]
+fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failure() {
+    use crate::storage::Readiness;
+    const POLLS: usize = 512;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut sim, tenure).unwrap();
+    let mut closed = false;
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
+        if !closed && volume.readiness() == Readiness::Loaded {
+            let now = volume.serving_now();
+            volume.authority_event(crate::failover::serving::Event::Expire { now });
+            closed = true;
+        }
+    }));
+    let mut rig = Tight::<POLLS> {
+        sim,
+        steps: 0,
+        fail_at: Some(POLLS),
+    };
+    let storages = Storages::default();
+    let (second, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert!(tenure.is_none(), "{second:?}");
+    assert!(
+        !second.fallback,
+        "the warm open read the failure of its last step: {second:?}"
+    );
+    assert_eq!(
+        (second.open, second.reason_code.as_str()),
+        (Opened::Refused, "Planted"),
+        "{second:?}"
+    );
+    assert!(
+        state::read(scratch.path(), state::OWNER).unwrap().is_some(),
+        "the warm open's terminal refusal keeps the owner file"
+    );
 }
 
 #[test]

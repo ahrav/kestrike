@@ -546,9 +546,9 @@ fn replayed<'a, R: CellRig<'a>>(
         Readiness::Live => Some(Replayed::Live),
         Readiness::Loaded => match crate::soak::begin_replay(volume, rig.records()) {
             Err(failure) => Some(Replayed::Terminal(format!("{failure:?}"))),
-            Ok(true) => replayed(rig, volume, out),
-            Ok(false) if crate::soak::window_open(volume) => refused(),
-            Ok(false) => {
+            Ok(crate::soak::Replay::Entered) => replayed(rig, volume, out),
+            Ok(crate::soak::Replay::Refused) => refused(),
+            Ok(crate::soak::Replay::WindowClosed) => {
                 idle(rig, volume, out);
                 None
             }
@@ -603,6 +603,9 @@ fn cold<'s, 'a, R: CellRig<'a>>(
             outcome => Some(Err(label(&outcome))),
         }
     });
+    if let Some(failure) = rig.read_failure() {
+        return Err(Refused::new(failure).behind(shut(rig, volume)));
+    }
     let refusal = match opened {
         Some(Ok(())) => return Ok(volume),
         Some(Err(code)) => code,
@@ -642,6 +645,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             replayed(rig, &mut volume, &mut out)
         }
     });
+    if let Some(failure) = rig.read_failure() {
+        return Err(Refused::new(failure).behind(shut(rig, volume)));
+    }
     let refusal = match opened {
         Some(Replayed::Live) => return Ok(Ok(volume)),
         Some(Replayed::Terminal(code)) => {
