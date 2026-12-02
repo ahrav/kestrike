@@ -236,19 +236,33 @@ fn conservation(
     assert_eq!(r.abandoned, quarantined, "{r:?}");
 }
 
-/// The first `len` bytes of the payload the driver passed with its latest submit, read at the address the
-/// script recorded.
+/// The first `len` bytes of the payload the driver passed with its latest submit, read through `arena`'s
+/// backing at the offset of the address the script recorded.
+///
+/// # Panics
+///
+/// If those `len` bytes do not lie inside `arena`'s backing.
 ///
 /// # Safety
 ///
-/// The latest submit's payload is at least `len` bytes of a buffer in a live arena, its command has ended,
-/// and nothing writes the buffer during the call.
-unsafe fn submitted_payload(len: usize) -> Vec<u8> {
+/// The latest submit's command has ended, and nothing writes its buffer during the call.
+unsafe fn submitted_payload(arena: &BufferArena<TestPlatform>, len: usize) -> Vec<u8> {
     let address = SCRIPT
         .with_borrow(|s| s.submits.last().map(|submit| submit.payload))
         .expect("the driver submitted a command");
-    // SAFETY: the caller's contract.
-    unsafe { std::slice::from_raw_parts(address as *const u8, len) }.to_vec()
+    let backing = arena.backing();
+    let base = backing.base().as_ptr();
+    let offset = address
+        .checked_sub(base.addr())
+        .expect("the payload starts at or above the arena's base");
+    assert!(
+        offset + len <= backing.extent(),
+        "the payload's {len} bytes at offset {offset} end inside the arena's {} bytes",
+        backing.extent()
+    );
+    // SAFETY: the two checks above keep the `len` bytes inside the arena's one mapping, which `arena` keeps
+    // mapped, and the pointer is derived from the mapping's base. The caller's contract covers the rest.
+    unsafe { std::slice::from_raw_parts(base.add(offset), len) }.to_vec()
 }
 
 #[test]
@@ -655,9 +669,9 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         1
     );
     assert_eq!(
-        // SAFETY: the latest submit is the Report `token`, whose payload starts a reservation buffer of `arena`
-        // no shorter than `report(1)`. The Report has ended and this thread alone reads the buffer.
-        unsafe { submitted_payload(report(1).len()) },
+        // SAFETY: the latest submit is the Report `token`, which the terminal above ended, and this test's thread
+        // alone touches its buffer.
+        unsafe { submitted_payload(&arena, report(1).len()) },
         report(1),
         "the Report's bytes reached the command's buffer, so the timeout alone withholds them"
     );
@@ -968,9 +982,9 @@ fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffe
         1
     );
     assert_eq!(
-        // SAFETY: the latest submit is the Report `first`, whose payload starts a reservation buffer of
-        // `arena` no shorter than `report(1)`. The Report has ended and this thread alone reads the buffer.
-        unsafe { submitted_payload(report(1).len()) },
+        // SAFETY: the latest submit is the Report `first`, which the terminal above ended, and this test's thread
+        // alone touches its buffer.
+        unsafe { submitted_payload(&arena, report(1).len()) },
         report(1),
         "the Report's bytes are in the command's buffer after the callback"
     );
@@ -1038,13 +1052,6 @@ fn a_failed_report_exposes_no_bytes_although_its_buffer_holds_the_report() {
         let mut out = Vec::with_capacity(8);
         let polled = table.poll(&mut out);
         assert_eq!(
-            // SAFETY: the latest submit is this Report, whose payload starts a reservation buffer of `arena`
-            // no shorter than `bytes`. The Report has ended and this thread alone reads the buffer.
-            unsafe { submitted_payload(bytes.len()) },
-            bytes,
-            "premise, status {status:#x}: the Report's bytes are in the command's buffer after the callback"
-        );
-        assert_eq!(
             super::disk_tests::calls()
                 .iter()
                 .filter(|call| **call == Call::Report)
@@ -1067,6 +1074,13 @@ fn a_failed_report_exposes_no_bytes_although_its_buffer_holds_the_report() {
                 }] if *ended == token && *raw == status
             ),
             "premise, status {status:#x}: the terminal names the Report and carries the failed status and no identity refusal: {out:?}"
+        );
+        assert_eq!(
+            // SAFETY: the latest submit is this Report, which the terminal above ended, and this test's thread
+            // alone touches its buffer.
+            unsafe { submitted_payload(&arena, bytes.len()) },
+            bytes,
+            "premise, status {status:#x}: the Report's bytes are in the command's buffer after the callback"
         );
         assert!(
             table.reservation_report(token).is_none(),

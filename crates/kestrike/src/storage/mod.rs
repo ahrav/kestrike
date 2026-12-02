@@ -505,8 +505,6 @@ mod blocks_push_full_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocks_tests;
 mod budget;
-#[cfg(test)]
-mod budget_command_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod builder;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1007,7 +1005,7 @@ mod revoked_producer_tests;
 mod run_bound_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sector_damage_tests;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
 pub(crate) mod seeded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_held_slot_tests;

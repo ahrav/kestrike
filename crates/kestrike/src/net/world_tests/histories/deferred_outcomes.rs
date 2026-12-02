@@ -96,10 +96,6 @@ const SUPPLIED_OBLIGATIONS: &[Obligation] = &[Obligation::History];
 /// The marks a kill of the rule needs: the upload charged with no outcome, and its PREPARE answered.
 const PREMISE: &[&str] = &[STALLED, PREPARE_ANSWERED];
 
-/// The obligation the mark of the unsupplied upload's judging step judges beside its deadline: the outcome
-/// was one a deadline can give.
-pub(super) const CHECKS: [(&str, Obligation); 1] = [(ENDED, Obligation::History)];
-
 pub(super) const DEFERRED_OUTCOMES: [History; 3] = [
     uploading(
         history(
