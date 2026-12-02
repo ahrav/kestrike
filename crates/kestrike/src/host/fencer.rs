@@ -249,8 +249,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     ///
     /// Before running `connect`, `single_reach` runs three checks in order. It returns
     /// `SingleReachCheck::Statement(Statement::Limits)` when `mechanism(mapped.kind, Supply::Ownership)` is
-    /// `Some(Mechanism::NvmeReservations)` and `SingleReachCheck::Statement(Statement::Neither)` on each result other
-    /// than `Some(Mechanism::SingleReach)`. Under single-reach ownership, it returns
+    /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
+    /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it returns
     /// `SingleReachCheck::Statement(Statement::Neither)` when `identity_reach` classifies the entry's kind and PCI
     /// identity as `Shared`. It then returns `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind)` is false
     /// for the build.
