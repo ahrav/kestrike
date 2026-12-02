@@ -931,24 +931,43 @@ fn a_workload_of_many_seeds_reads_and_a_repeated_one_is_refused_at_its_place() {
     assert_eq!(refused, "seeds[150000]: repeats an earlier item");
 }
 
+/// A volume that holds every class's record admits a tape with few new keys under one key each, and refuses a tape whose new keys leave the volume to the metadata prefix.
 #[test]
 fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":400");
+    let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 2 << 20, u64::MAX);
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let (load, saturation) = ([0; 8], [(7, 0); 8]);
+    let opened = |new: u64| -> Vec<(u64, usize)> {
+        let hits = (0..1200 - new).map(|at| (at % 8, 0));
+        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
+    };
+    let fitting = workload.sized(&plan, &taped(&load, 400, &opened(100), &saturation));
+    assert_eq!(fitting.map(|plan| plan.shape.keys), Ok(108));
+    let filling = workload.sized(&plan, &taped(&load, 400, &opened(1200), &saturation));
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
+    assert_eq!(filling, Err(refused.to_owned()));
+}
+
+#[test]
+fn a_volume_below_the_record_of_a_class_is_refused_at_the_plan_and_at_every_tape() {
     let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":200");
     let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
-    let unplaced = workload.held(&plan.shape).unwrap_err();
     let named = "KESTRIKE_CELL_WORKLOAD: storage config: RecordExceedsPayload";
+    let unplaced = workload.held(&plan.shape).unwrap_err();
     assert!(unplaced.starts_with(named), "{unplaced}");
     let (load, saturation) = ([0; 8], [(7, 0); 8]);
-    let opened = |new: u64| -> Vec<(u64, usize)> {
+    for new in [0, 100] {
         let hits = (0..600 - new).map(|at| (at % 8, 0));
-        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
-    };
-    let fitting = workload.sized(&plan, &taped(&load, 200, &opened(100), &saturation));
-    assert!(fitting.unwrap_err().starts_with(named));
-    let filling = workload.sized(&plan, &taped(&load, 200, &opened(500), &saturation));
-    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_WORKLOAD: "));
+        let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
+        let unsized_plan = workload.sized(&plan, &taped(&load, 200, &opened, &saturation));
+        let refused = unsized_plan.unwrap_err();
+        assert!(refused.starts_with(named), "{new}: {refused}");
+    }
 }
 
 pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
