@@ -2648,6 +2648,40 @@ fn on_an_atomic_area_a_pair_the_cold_decision_refuses_passes_the_warm_gate_and_s
     }
 }
 
+#[test]
+fn a_cold_root_read_refused_for_good_at_submit_stores_false_and_the_warm_load_opens() {
+    use super::super::super::device::{BlockWrite, RefusalReason, SubmitRefusal};
+    use super::super::super::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            assert!(volume.metadata.reading.is_none(), "premise: at the gate");
+            control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::InvalidRange,
+                code: None,
+            });
+            load(volume, control);
+            assert_eq!(
+                volume.report.metadata_refused, 1,
+                "the first cold root read's submit was refused"
+            );
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(resident(storage), 3, "the named checkpoint's entries load");
+            assert_eq!(
+                root_reads(control),
+                root_probes(volume),
+                "the refused read ends the root reads"
+            );
+            assert!(!volume.recovery_report().warm.cold_root);
+            assert_eq!(writes(control), 0);
+        },
+    );
+}
+
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
 /// the refusal a failed data unit brings: the replay lists the region's end unread, and the stage reads an unread
 /// block before it reads the loss. The media holds its slots from unit 1 under a `0x8003` root whose version field is

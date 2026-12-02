@@ -54,6 +54,7 @@ pub(super) struct Metadata<'a> {
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
+    /// `cold_reads` marks the warm bootstrap's use of cold root reads after it passes its root gate.
     pub(super) cold_reads: bool,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
@@ -537,23 +538,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.slot_read(range, None);
                     return 0;
                 }
-                if let Target::Probe(_) = target
-                    && self.metadata.cold_reads
-                {
-                    self.rooted(false);
+                if let Target::Probe(slot) = target {
+                    self.unprobed(slot);
                     return 0;
                 }
-                if let Target::Probe(slot) = target
-                    && self.warm_rooting()
-                {
-                    // A warm bootstrap's root that cannot be read shows no format; the warm load decides the volume.
-                    self.probed(slot, None);
-                    return 0;
-                }
-                self.end(match target {
-                    Target::Probe(slot) => MetadataOutcome::SlotUnreadable { slot },
-                    _ => MetadataOutcome::MetadataFailed,
-                });
+                self.end(MetadataOutcome::MetadataFailed);
                 0
             }
         }
@@ -578,8 +567,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let usable = self.table.geometry().capacity();
                 match self.metadata.area.piece(wide.block(), usable) {
                     Some(range) => Some((wide.block(), range)),
-                    None if self.metadata.cold_reads => return self.rooted(false),
-                    None => return self.end(MetadataOutcome::SlotUnreadable { slot }),
+                    None => return self.unprobed(slot),
                 }
             }
             _ => None,
@@ -711,20 +699,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (ended, _) => {
                 metadata.commands[cell] = None;
                 drop(ended);
-                if let Target::Probe(_) = target
-                    && self.metadata.cold_reads
-                {
-                    self.rooted(false);
-                } else if let Target::Probe(slot) = target
-                    && self.warm_rooting()
-                {
-                    self.probed(slot, None);
-                } else if let Target::Probe(slot) = target {
-                    self.end(MetadataOutcome::SlotUnreadable { slot });
+                if let Target::Probe(slot) = target {
+                    self.unprobed(slot);
                 } else if self.metadata.running() {
                     self.stop();
                 }
             }
+        }
+    }
+
+    /// During a warm bootstrap, an unread root counts as `false` during `cold_reads` and indicates no format at the warm gate; the warm load decides the volume. During a cold bootstrap, an unread root ends the bootstrap with `SlotUnreadable`.
+    fn unprobed(&mut self, slot: Slot) {
+        if self.metadata.cold_reads {
+            self.rooted(false);
+        } else if self.warm_rooting() {
+            self.probed(slot, None);
+        } else {
+            self.end(MetadataOutcome::SlotUnreadable { slot });
         }
     }
 
@@ -791,6 +782,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.decided(&a, &probed);
     }
 
+    /// `cold_root` records the cold attach's decision, which can be false even when the warm root gate passes.
     fn rooted(&mut self, cold_root: bool) {
         self.recovery.warm_rooted(cold_root);
         self.metadata.cold_reads = false;
