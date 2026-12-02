@@ -1,18 +1,18 @@
-//! Sealed cold attach probes the older layout's slot B only when slot A's first block contains the root magic and records a qualifying `unit`, and a complete read of slot A fails crc32c. The `unit` must exceed this build's cap, be a multiple of 4096 bytes, and be at most [`WIDER_READ`] bytes. Before a RESET or an `Unformatted` outcome, attach reads one unit starting at byte `unit`, one area block at a time. A valid root there with a matching unit causes attach to refuse with zero writes, even for a format request or when the device's own root occupies byte 4096. A magic mismatch, unit mismatch, or failed crc32c preserves the cold decision. Attach refuses with zero writes if the probe encounters a read error, returns a short read, or extends beyond device capacity.
+//! Sealed cold attach probes the older layout's slot B only when slot A's first block contains the root magic and records a qualifying `unit`, and a complete read of slot A fails crc32c. The `unit` must exceed this build's cap, be a multiple of 4096 bytes, and be at most [`ADMITTED`] bytes. Before a RESET or an `Unformatted` outcome, attach reads one unit starting at byte `unit`, one area block at a time. A valid root there with a matching unit causes attach to refuse with zero writes, even for a format request or when the device's own root occupies byte 4096. A magic mismatch, unit mismatch, or failed crc32c preserves the cold decision. Attach refuses with zero writes if the probe encounters a read error, returns a short read, or extends beyond device capacity.
 
 use super::super::device::BlockWrite;
 use super::super::device::sim::Media;
-use super::super::recovery::{MetadataOutcome, Slot, WIDER_READ};
+use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::OneBlock;
 use super::bootstrap_tests::over_capacity;
-use super::sealed_older_root_tests::{SMALL, older_root, on_small, pieces};
+use super::sealed_older_root_tests::{ADMITTED, REFUSED, SMALL, older_root, on_small, pieces};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, beside_valid, cold_faulting, cold_on, cold_then_format, constructed,
     planted, refusals,
 };
 use super::volume_tests::storage_of;
 
-const OLDER: [u32; 4] = [32_768, 65_536, 131_072, WIDER_READ];
+const OLDER: [u32; 4] = [32_768, 65_536, 131_072, ADMITTED];
 
 /// Both offsets preserve slot A's magic and recorded unit. They exercise tears in the first block and in a later piece.
 const TEARS: [usize; 2] = [3000, 20_000];
@@ -106,7 +106,7 @@ fn a_block_at_the_older_layouts_slot_b_that_is_no_whole_root_of_its_unit_preserv
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     for unit in OLDER {
         let at = u64::from(unit);
-        let other_unit = match unit == WIDER_READ {
+        let other_unit = match unit == ADMITTED {
             true => unit - 4096,
             false => unit + 4096,
         };
@@ -383,7 +383,7 @@ fn only_a_slot_a_header_with_the_magic_and_a_qualifying_unit_directs_a_read_to_t
             );
         }
 
-        for recorded in [32_769u32, WIDER_READ + 4096, 2 * WIDER_READ] {
+        for recorded in [32_769u32, REFUSED, 2 * ADMITTED] {
             let store = planted(0, &older_root(recorded, other_version, Slot::A));
             if recorded.is_multiple_of(4096) {
                 let slot_b = older_root(recorded, other_version, Slot::B);

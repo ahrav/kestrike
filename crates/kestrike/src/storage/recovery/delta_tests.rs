@@ -95,6 +95,14 @@ pub(crate) fn packed_sectored_from(
     seq: u64,
     records: &[Record],
 ) -> Vec<Box<[u8; UNIT_LEN]>> {
+    packed_sectored_at(block(first), seq, records)
+}
+
+pub(crate) fn packed_sectored_at(
+    first: Block,
+    seq: u64,
+    records: &[Record],
+) -> Vec<Box<[u8; UNIT_LEN]>> {
     let crc = Crc32c::detect();
     let sealed = crate::storage::device::BlockWrite::Sealed;
     let mut packer = Packer::under(sealed);
@@ -105,9 +113,12 @@ pub(crate) fn packed_sectored_from(
     packer.seal();
     let mut units = Vec::new();
     while let Some(payload) = packer.sealed.pop_front() {
-        let lsn = first + units.len() as u64;
+        let block = Block {
+            lsn: first.lsn + units.len() as u64,
+            ..first
+        };
         let mut unit = Box::new([0; UNIT_LEN]);
-        seal_under(crc, sealed, block(lsn), &payload, &mut unit);
+        seal_under(crc, sealed, block, &payload, &mut unit);
         units.push(unit);
     }
     units

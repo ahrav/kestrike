@@ -59,6 +59,19 @@ fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
 }
 
 fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
+    warm_volume_from(certified, |session, lsn, records| {
+        let mut block = suffix_block(session, lsn, records);
+        if damaged {
+            block.iter_mut().for_each(|byte| *byte = !*byte);
+        }
+        block
+    })
+}
+
+pub(crate) fn warm_volume_from(
+    certified: u64,
+    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
+) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
     let (a, replace) =
@@ -73,10 +86,7 @@ fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
         end: lap + 1,
     }];
     let records = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let mut block = suffix_block(before, lap, &[replace]);
-    if damaged {
-        block.iter_mut().for_each(|byte| *byte = !*byte);
-    }
+    let block = encode(before, lap, &[replace]);
     let at = block_unit(lap) as usize * IO_UNIT;
     a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
     (records, a.media, new_unit)
@@ -793,7 +803,10 @@ fn earlier_format(media: &Media) {
 
 /// A same-host restart's bring-up over `store`'s record and `media`: its exit, the tenure's `(g, owner, E)`, the
 /// volume's metadata outcome and the device writes the attach made.
-fn restart_over(store: &Shared, media: &Media) -> (Exit, Target, Option<MetadataOutcome>, usize) {
+pub(crate) fn restart_over(
+    store: &Shared,
+    media: &Media,
+) -> (Exit, Target, Option<MetadataOutcome>, usize) {
     let registry = own_holds();
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let (acquired, control) = restarted((store, &registry, media), &arena, &clock);

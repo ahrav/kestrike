@@ -3,7 +3,7 @@
 use super::super::device::BlockWrite;
 use super::super::device::sim::{Media, media};
 use super::super::recovery::sealed_tests::reseal;
-use super::super::recovery::{MetadataOutcome, Slot, WIDER_READ};
+use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::OneBlock;
 use super::bootstrap_tests::over_capacity;
 use super::sealed_sim_tests::{
@@ -11,6 +11,10 @@ use super::sealed_sim_tests::{
     refusals, wide_root,
 };
 use super::volume_tests::storage_of;
+
+pub(super) const ADMITTED: u32 = 262_144;
+
+pub(super) const REFUSED: u32 = 266_240;
 
 pub(super) fn older_root(recorded: u32, other_version: bool, slot: Slot) -> Vec<u8> {
     let mut root = wide_root(16_384, other_version, slot);
@@ -30,7 +34,7 @@ fn decided_on(slot_a: &[u64]) -> Vec<u64> {
     [slot_a, &[4096], &CANDIDATES[..]].concat()
 }
 
-const OLDER: [u32; 2] = [32_768, WIDER_READ];
+const OLDER: [u32; 2] = [32_768, ADMITTED];
 
 #[test]
 fn a_whole_older_root_above_the_cap_alone_in_slot_a_refuses_with_no_write_and_unchanged_media() {
@@ -103,7 +107,7 @@ fn the_older_root_with_one_byte_changed_is_torn_and_the_cold_decision_goes_on() 
 #[test]
 fn a_failed_or_short_read_of_a_later_piece_refuses_with_no_write_and_is_never_torn() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    for (unit, nths) in [(32_768u32, vec![1, 2, 7]), (WIDER_READ, vec![1, 31, 63])] {
+    for (unit, nths) in [(32_768u32, vec![1, 2, 7]), (ADMITTED, vec![1, 31, 63])] {
         for other_version in [true, false] {
             let whole = older_root(unit, other_version, Slot::A);
             let mut torn = whole.clone();
@@ -137,7 +141,7 @@ fn a_failed_or_short_read_of_a_later_piece_refuses_with_no_write_and_is_never_to
 #[test]
 fn a_recorded_unit_off_the_area_unit_or_above_the_wider_read_is_judged_on_the_bytes_held() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    for recorded in [20_000u32, 32_769, WIDER_READ + 4096, 2 * WIDER_READ] {
+    for recorded in [20_000u32, 32_769, REFUSED, 2 * ADMITTED] {
         for other_version in [true, false] {
             let case = format!("recorded {recorded}, another version {other_version}");
             let root = older_root(recorded, other_version, Slot::A);
@@ -174,7 +178,7 @@ fn a_piece_past_the_usable_device_is_a_read_that_comes_short_and_writes_nothing(
     let capacity = (SMALL as u64 + 16) * 4096;
     for other_version in [true, false] {
         let case = format!("another version {other_version}");
-        let store = on_small(&older_root(WIDER_READ, other_version, Slot::A), 0);
+        let store = on_small(&older_root(ADMITTED, other_version, Slot::A), 0);
         let before = store.borrow().clone();
         let (outcome, writes, reads) =
             cold_on(&storage_of(SMALL), over_capacity(&store, capacity), None);

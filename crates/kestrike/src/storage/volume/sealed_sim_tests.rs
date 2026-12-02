@@ -10,7 +10,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Probed, Root, Slot, TileRefusal,
     Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
@@ -24,7 +24,7 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
     place, read_starts, run, submitted, tick,
 };
-use super::metadata::{JOURNAL, Target};
+use super::metadata::{JOURNAL, Phase, Target};
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
 use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
@@ -109,8 +109,8 @@ impl Seen {
     fn count(&mut self, bytes: &[u8], old: &[u8], new: &[u8], whole: bool) -> Result<(), String> {
         match (whole, bytes == new, bytes == old) {
             (true, true, _) => self.new += 1,
-            (true, false, true) => self.old += 1,
-            (false, false, _) => self.row += 1,
+            (_, false, true) => self.old += 1,
+            (false, false, false) => self.row += 1,
             other => return Err(format!("a decode that matches no image: {other:?}")),
         }
         Ok(())
@@ -304,6 +304,9 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();
     let old = block_at(&store, start);
+    if old.iter().any(|&byte| byte != 0) {
+        return Err("the delta block's unit holds bytes ahead of its first write".into());
+    }
     dev.control.hold(token);
     let new = land(&dev.control, token, seed);
     for _ in 0..4 {
@@ -373,7 +376,12 @@ fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_re
     for (seen, kind) in [(&roots, "root"), (&units, "unit"), (&blocks, "block")] {
         assert!(seen.row > 0, "{kind}: some landing is torn: {seen:?}");
         assert!(seen.new > 0, "{kind}: some landing is whole: {seen:?}");
+        assert!(
+            seen.old > 0,
+            "{kind}: some landing leaves the old image: {seen:?}"
+        );
     }
+    println!("landings: roots {roots:?}, units {units:?}, blocks {blocks:?}");
 }
 
 #[test]
@@ -1588,5 +1596,70 @@ fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach
             (MetadataOutcome::Unformatted, Ok(()), 2),
             "unit {unit}: the zeroed root area"
         );
+    }
+}
+
+fn scan_given(candidate: Probed) -> (MetadataOutcome, Option<u64>, usize) {
+    let storage = plain(2);
+    let arena = root_arena();
+    let (disk, control) = over(&beside_wide(Sealed::Valid, Sealed::Valid, None));
+    let mut volume = attach(&storage, &arena, disk);
+    for _ in 0..ROUNDS {
+        if matches!(volume.metadata.phase, Phase::Scan { .. }) {
+            break;
+        }
+        tick(&mut volume, &control);
+    }
+    assert!(
+        matches!(volume.metadata.phase, Phase::Scan { block: 2, .. }),
+        "the scan starts at area block 2"
+    );
+    volume.scanned(candidate);
+    let waits = match volume.metadata.phase {
+        Phase::Scan { block, .. } => Some(block),
+        _ => None,
+    };
+    let outcome = volume.metadata_outcome();
+    if waits.is_none() {
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+    }
+    assert_eq!(waits.is_none(), outcome != MetadataOutcome::Bootstrapping);
+    (
+        outcome,
+        waits,
+        super::bootstrap_tests::writes(&control).len(),
+    )
+}
+
+#[test]
+fn the_scan_moves_on_for_an_invalid_candidate_alone_and_every_other_result_ends_the_attach_with_no_write()
+ {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let root = Root::reset(
+        3,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    assert_eq!(
+        scan_given(Some(Err(Undecodable::Invalid))),
+        (MetadataOutcome::Bootstrapping, Some(3), 0),
+        "an invalid candidate: the scan waits on the next candidate"
+    );
+    for (candidate, ending) in [
+        (None, MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+        (Some(Ok((FORMAT, root))), MetadataOutcome::FormatMismatch),
+        (
+            Some(Err(Undecodable::ForeignLayout)),
+            MetadataOutcome::FormatMismatch,
+        ),
+        (
+            Some(Err(Undecodable::Foreign { version: 0x8003 })),
+            beside_valid(true),
+        ),
+    ] {
+        let case = format!("{candidate:?}");
+        assert_eq!(scan_given(candidate), (ending, None, 0), "{case}");
     }
 }

@@ -3842,45 +3842,58 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
 #[test]
 fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_record_and_the_log() {
     use crate::storage::publish_tests::{index_config, storage};
-    let s = storage(4, &index_config(&[4], (1, 1), 2));
-    assert_eq!(s.block_write(), None, "no attach stored a verdict");
-    let store = Shared::new();
-    let predecessor = suffix((3 << 32) | 2, 0, 0, 10);
-    client(&store)
-        .create_shard(ShardRecord {
-            attempts: 1,
-            checkpoint: Some(prior()),
-            ancestry: crate::failover::records::Ancestry::new(&[predecessor]).unwrap(),
-            ..record()
-        })
-        .unwrap();
-    let mut host = client(&store);
-    let layout = *suffix_set(1).layout();
-    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
-    let current = read(&mut host);
-    let before = (
-        *current.value(),
-        store.0.borrow().requests(&Key::Shard(shard())),
-    );
-    let (returned, opened) = open_suffix(
-        &mut host,
-        &mut possible,
-        (current, own()),
-        (&s, &[(predecessor.session, 4)]),
-        open_bounds(),
-    )
-    .expect("the open leaves the log closed");
-    assert!(!opened);
-    assert_eq!(*returned.value(), before.0);
-    let requests = store.0.borrow().requests(&Key::Shard(shard()));
-    assert_eq!(requests, before.1, "no certify and no reserve request");
-    assert_eq!(
-        *read(&mut host).value(),
-        before.0,
-        "the record is unchanged"
-    );
-    let unopened = suffix(0, 0, 0, 0);
-    assert_eq!(s.with_suffix(|log| log.recorded()), Ok(unopened));
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let predecessor = suffix(SESSION, 0, 0, 10);
+    let session = SESSION + 2;
+    for verdict in [None, Some(atomic)] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        if let Some(write) = verdict {
+            s.set_block_write(write);
+        }
+        assert_eq!(s.block_write(), verdict);
+        let (store, mut host, own) = tenure(2, &[predecessor]);
+        let layout = *suffix_set(2).layout();
+        let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+        let current = read(&mut host);
+        let before = (
+            *current.value(),
+            store.0.borrow().requests(&Key::Shard(shard())),
+        );
+        let (returned, opened) = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, own),
+            (&s, &[(predecessor.session, 4)]),
+            open_bounds(),
+        )
+        .expect("the open returns a read under either verdict");
+        let requests = store.0.borrow().requests(&Key::Shard(shard()));
+        let recorded = s.with_suffix(|log| log.recorded());
+        if verdict.is_none() {
+            assert!(!opened);
+            assert_eq!(*returned.value(), before.0);
+            assert_eq!(requests, before.1, "no certify and no reserve request");
+            assert_eq!(
+                *read(&mut host).value(),
+                before.0,
+                "the record is unchanged"
+            );
+            assert_eq!(recorded, Ok(suffix(0, 0, 0, 0)));
+        } else {
+            assert!(opened, "with a verdict stored the same call opens the log");
+            let mine = suffix(session, 10, 10, 14);
+            assert_eq!(
+                returned.value().ancestry.as_slice(),
+                &[suffix(SESSION, 0, 4, 10), mine],
+                "the call certifies the earlier attempt's suffix and reserves its own"
+            );
+            assert_ne!(
+                requests, before.1,
+                "the certify and the reserve reach the store"
+            );
+            assert_eq!(recorded, Ok(mine));
+        }
+    }
 }
 
 /// A reader holds at most `WINDOWS` windows from a read's issue until every destination applied the window: with

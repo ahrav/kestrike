@@ -434,3 +434,43 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
         );
     }
 }
+
+#[test]
+fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_checkpoint_named() {
+    use crate::failover::restart::tests::shard_now;
+    use crate::host::Exit;
+    use crate::host::serve::tests::{restart_over, warm_volume_from};
+    use crate::storage::warm_sim::{sealed_suffix_block, suffix_block};
+    for reader in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let (store, media, _) = match reader {
+            BlockWrite::Atomic => warm_volume_from(0, sealed_suffix_block),
+            BlockWrite::Sealed => warm_volume_from(0, suffix_block),
+        };
+        let recorded = shard_now(&store);
+        let named = recorded.checkpoint;
+        assert!(named.is_some(), "{reader:?}: the record names a checkpoint");
+        let before = media.borrow().clone();
+        let _facts = (reader == BlockWrite::Sealed).then(|| OneBlock::hold(reader));
+        let (exit, target, outcome, writes) = restart_over(&store, &media);
+        assert_eq!(
+            outcome,
+            Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
+            "{reader:?}"
+        );
+        assert_eq!(exit, Exit::Held { recovery: target }, "{reader:?}");
+        assert_eq!(writes, 0, "{reader:?}: the attach writes nothing");
+        assert!(
+            *media.borrow() == before,
+            "{reader:?}: the media is unchanged"
+        );
+        let bumped = ShardRecord {
+            attempts: recorded.attempts + 1,
+            ..recorded
+        };
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "{reader:?}: the record holds the restart's bump and the same named checkpoint"
+        );
+    }
+}
