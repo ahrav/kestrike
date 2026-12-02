@@ -824,7 +824,8 @@ fn a_usage_fault_exits_2_with_no_output() {
          measure-judge fio judges the output of fio 3.32 alone: its fio version reads \
          exactly fio-3.32. DEVICE and every \
          directory of its path exist before fio starts: fio makes the missing directories \
-         of the path, with mode 0700, before it fails on an absent file, and no option of \
+         of the path, with mode 0700 less the bits that the process's umask clears, before \
+         it fails on an absent file, and no option of \
          the job file prevents that."
     );
     assert!(joined.contains(&device), "{text}");

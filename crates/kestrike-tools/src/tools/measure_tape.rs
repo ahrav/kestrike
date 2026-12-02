@@ -54,7 +54,8 @@ behind it. DEVICE is a block device or an existing regular file: the job file ma
 absent path, and the prefill extends a regular file that is shorter than the span. measure-judge fio
 judges the output of fio 3.32 alone: its fio version reads exactly fio-3.32. DEVICE and every
 directory of its path exist before fio starts: fio makes the missing directories of the path, with
-mode 0700, before it fails on an absent file, and no option of the job file prevents that.
+mode 0700 less the bits that the process's umask clears, before it fails on an absent file, and no
+option of the job file prevents that.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
