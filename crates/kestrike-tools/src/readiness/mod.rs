@@ -6,6 +6,9 @@ mod constants;
 mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
+mod effect;
+mod gamedays;
+mod items;
 mod marks;
 mod reads;
 mod record;
@@ -23,6 +26,12 @@ pub use classes::{
 };
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
+pub use effect::{
+    EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
+    readings, routed, shown, stated_effect, unlived,
+};
+pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
+pub use items::{check_item, check_items, check_launch, item_source};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
