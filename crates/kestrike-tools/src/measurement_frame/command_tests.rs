@@ -26,14 +26,14 @@ use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::frame_support::{Tree, edited, written};
 use crate::measurement_frame::measure_support::{Valued, noise, regressing};
-use crate::measurement_frame::records::{RecordKind, Records};
-use crate::measurement_frame::records_support::{committed, object};
+use crate::measurement_frame::records::{RecordKind, Records, canonical};
+use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
     BASE, Comparison, IDLE, PATCH, TARGET, WARM, passing_gate, scored_campaign,
 };
-use crate::measurement_frame::report::report_by;
+use crate::measurement_frame::report::{Judges, report_by};
 use crate::measurement_frame::report_support::{
-    Campaign, at, at_mut, held, holding, supported, word,
+    Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::test_support::{Opens, items, members};
@@ -69,6 +69,11 @@ const LOG: &str = "verification/measurement/revisions.json";
 /// The build-time digest of the frame's judge, which the entry writes as a receipt's `judge_sha256`.
 fn judge() -> &'static str {
     judges::digest("measurement_frame").expect("the build holds the frame's digest")
+}
+
+/// The build-time digest of the hit gate's judge, which a receipt's hit gate part writes.
+fn gate_judge() -> &'static str {
+    judges::digest("hit_gate").expect("the build holds the hit gate's digest")
 }
 
 fn recorded(name: &str) -> &'static Value {
@@ -1208,7 +1213,7 @@ fn standing(
     manifest_sha256: &Text,
     _: &ObligationIds,
     _: &Lane<'_>,
-    judge_sha256: &Text,
+    judges: Judges<'_>,
 ) -> Result<Value, Refusal> {
     let mut held = holding(records);
     let binding = |_: Option<&Value>, _: &Value, _: &Object| Ok(passing_gate());
@@ -1220,7 +1225,7 @@ fn standing(
         campaign_sha256,
         &supported(),
         manifest_sha256,
-        judge_sha256,
+        judges,
         held.as_mut(),
         &binding,
         &per_request,
@@ -1238,7 +1243,7 @@ fn passing(
     _: &Text,
     _: &ObligationIds,
     _: &Lane<'_>,
-    _: &Text,
+    _: Judges<'_>,
 ) -> Result<Value, Refusal> {
     Ok(at(passing_row(), "receipt").clone())
 }
@@ -1246,7 +1251,7 @@ fn passing(
 /// `observed` returns a reporter that passes the manifest's document, its digest, the catalog's ids,
 /// the lane and the judge digest to `hook`, then passes its whole argument list to [`standing`].
 fn observed<'h>(
-    mut hook: impl FnMut(&Value, &Text, &ObligationIds, &Lane<'_>, &Text) + 'h,
+    mut hook: impl FnMut(&Value, &Text, &ObligationIds, &Lane<'_>, Judges<'_>) + 'h,
 ) -> Box<Reporter<'h>> {
     Box::new(
         move |sources: &mut Sources,
@@ -1258,8 +1263,8 @@ fn observed<'h>(
               manifest_sha256: &Text,
               ids: &ObligationIds,
               lane: &Lane<'_>,
-              judge_sha256: &Text| {
-            hook(document, manifest_sha256, ids, lane, judge_sha256);
+              judges: Judges<'_>| {
+            hook(document, manifest_sha256, ids, lane, judges);
             standing(
                 sources,
                 records,
@@ -1270,7 +1275,7 @@ fn observed<'h>(
                 manifest_sha256,
                 ids,
                 lane,
-                judge_sha256,
+                judges,
             )
         },
     )
@@ -1287,7 +1292,7 @@ fn nonfinite(
     _: &Text,
     _: &ObligationIds,
     _: &Lane<'_>,
-    _: &Text,
+    _: Judges<'_>,
 ) -> Result<Value, Refusal> {
     let mut receipt = Object::new();
     receipt.insert("b", Value::Float(f64::INFINITY));
@@ -1925,12 +1930,13 @@ fn the_reporter_takes_the_manifest_the_catalog_and_the_lane_the_entry_read() {
         catalog_path.into(),
     ];
     let calls = std::cell::Cell::new(0);
-    let mut checking = observed(|given, manifest_sha256, given_ids, lane, judge_sha256| {
+    let mut checking = observed(|given, manifest_sha256, given_ids, lane, judges| {
         calls.set(calls.get() + 1);
         assert_eq!(json::line(given), json::line(&manifest));
         assert_eq!(manifest_sha256, &Text::from(hexdigest(&bytes)));
         assert_eq!(given_ids.contains(&sentinel).ok(), Some(true));
-        assert_eq!(judge_sha256, &Text::from(judge()));
+        assert_eq!(judges.frame, &Text::from(judge()));
+        assert_eq!(judges.hit_gate, &Text::from(gate_judge()));
         let named = lane_reasons(lane, CANDIDATE);
         let reason = format!("the receipts name revision ['{MAIN}'], not {CANDIDATE}");
         assert!(named.contains(&reason), "{named:?}");
@@ -2165,4 +2171,64 @@ fn report_refuses_a_refused_record_ahead_of_the_campaign_and_the_campaign_ahead_
         replayed("report over a campaign that is no object", &mut sources, "")
     );
     assert_ne!(both.err, output.err);
+}
+
+/// The stand-in reporter reports a campaign that cites a hit gate's campaign through the public
+/// `report` under the judges the entry passes, so the receipt's hit gate part comes from the real
+/// judgment.
+#[test]
+fn a_receipt_with_a_hit_gate_part_holds_each_judge_s_own_build_time_digest() {
+    use crate::hit_gate::run_support::{campaign_with, stand_in};
+    let arranged = Arranged::new();
+    let q = at(&arranged.document, "qualification");
+    let n_max = at(at(q, "recovery"), "n_max").clone();
+    let sha256 = word(&canonical(q));
+    let pinned = move |frame: &mut Value| {
+        object(at_mut(frame, "envelope")).insert("n_max", n_max.clone());
+        object(at_mut(frame, "hit_gate")).insert("qualification_sha256", sha256.clone());
+    };
+    let (records, log) = build(Some(&pinned), None, None, true);
+    let mut c = Campaign::new(&records);
+    let hosts = vec![
+        c.host("owner", true, None, &[]),
+        c.host("client", false, None, &[]),
+    ];
+    c.fields().insert("hosts", Value::Array(hosts));
+    object(c.fields().get_mut("revision").expect("a revision")).insert("commit", word(CANDIDATE));
+    let id = id_at(&records, CANDIDATE, PATCH);
+    c.fields().insert("campaign", Value::String(id));
+    let gate_campaign = campaign_with(&arranged, 800, None, None);
+    let reference = c.file("hit-gate.json", json::line(&gate_campaign).as_bytes());
+    c.fields().insert("hit_gate", reference);
+    let scratch = Scratch::new("command-judges");
+    let path = scratch.0.join("campaign.json");
+    written(&path, json::line(&c.value).as_bytes());
+    let manifest_sha256 = Text::from(DIGEST);
+    let mut publishing = |_: &mut Sources,
+                          _: &Records,
+                          _: &Value,
+                          _: &Value,
+                          _: &Text,
+                          _: &Value,
+                          _: &Text,
+                          _: &ObligationIds,
+                          _: &Lane<'_>,
+                          judges: Judges<'_>| {
+        c.published_under(
+            &log,
+            &arranged.document,
+            &manifest_sha256,
+            &stand_in,
+            judges,
+        )
+    };
+    let tree = Tree::committed(&[], &[]);
+    let args = [OsString::from("report"), "--campaign".into(), path.into()];
+    let found = ran_by(&args, &mut tree.sources(), &mut publishing);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let receipt = json::parse(&found.out).expect("the receipt is JSON");
+    let gate = at(at(at(&receipt, "hit_gate"), "gate"), "judge_sha256");
+    assert_ne!(judge(), gate_judge());
+    assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
+    assert_eq!(gate, &word(gate_judge()));
 }

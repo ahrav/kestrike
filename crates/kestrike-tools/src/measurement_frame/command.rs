@@ -15,7 +15,7 @@ use super::floors::floor_kind;
 use super::level::level;
 use super::patterns::COMMIT;
 use super::records::{RecordKind, Records, load};
-use super::report::report;
+use super::report::{Judges, report};
 use super::repository::{Sources, prior_log};
 use super::ticket::ticket;
 use super::vocabulary::{PASS, RECORDS_PATH};
@@ -200,7 +200,7 @@ type Reporter<'r> = dyn FnMut(
         &Text,
         &ObligationIds,
         &Lane<'_>,
-        &Text,
+        Judges<'_>,
     ) -> Result<Value, Refusal>
     + 'r;
 
@@ -405,8 +405,8 @@ fn ticketed(
 }
 
 /// `derived` reads the campaign file at `path` once, parses it and digests those bytes, and has
-/// `reporter` derive the campaign's receipt under the frame's build-time digest. It returns the
-/// receipt and its rendered text.
+/// `reporter` derive the campaign's receipt under the frame's and the hit gate's build-time digests.
+/// It returns the receipt and its rendered text.
 fn derived(
     path: &Path,
     sources: &mut Sources,
@@ -417,11 +417,12 @@ fn derived(
     let campaign = hit_gate::parse(&data, &text!("campaign ", path))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
     drop(data);
-    let judge_sha256 = judges::digest("measurement_frame").ok_or_else(|| {
-        Refusal::fault(Text::from(
-            "the build holds no digest of the judge measurement_frame",
-        ))
-    })?;
+    let digest = |judge: &str| {
+        judges::digest(judge)
+            .map(Text::from)
+            .ok_or_else(|| Refusal::fault(text!("the build holds no digest of the judge ", judge)))
+    };
+    let (frame, gate) = (digest("measurement_frame")?, digest("hit_gate")?);
     let receipt = reporter(
         sources,
         shared.records,
@@ -432,7 +433,10 @@ fn derived(
         &shared.manifest_sha256,
         shared.ids,
         &lane,
-        &Text::from(judge_sha256),
+        Judges {
+            frame: &frame,
+            hit_gate: &gate,
+        },
     )?;
     drop(campaign);
     let out = hit_gate::render(&receipt);
