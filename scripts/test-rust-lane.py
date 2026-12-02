@@ -3638,7 +3638,8 @@ class LaneCancellation(unittest.TestCase):
         binary's row. The package is a member in a subdirectory, as the workspace's crates are, and its test
         requires that the runner's path names no file from the directory the binary runs in: Cargo resolved the
         path against the directory it was started in. That Cargo is the workflow's pinned stable, which the lane
-        runs; where the pin is not installed the Cargo cases skip."""
+        runs, and the `lane-script` job installs it ahead of this file; where the pin is not installed the Cargo
+        cases skip."""
         self.assertTrue(os.access(ROOT / "scripts/peak-rss.py", os.X_OK), "Cargo starts the file as the program")
         cases = (("a space", "check out"), ("a no-break space", "check\u00a0out"))
         evidence = self.dir / "evidence"
@@ -3651,7 +3652,11 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 failure = (evidence / "failure.txt").read_bytes()
                 self.assertTrue(failure.startswith(b"DPDK metadata unavailable in "), failure)
-        stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
+        workflow = WORKFLOW.read_text()
+        stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', workflow).group(1)
+        self.assertRegex(workflow_jobs(workflow)["lane-script"],
+                         r'(?s)\n +rustup toolchain install "\$STABLE" --profile minimal\n.*'
+                         r"\n +run: python3 scripts/test-rust-lane\.py\n")
         # Where rustup starts Cargo, these name the pinned stable and keep rustup from fetching it here.
         record = self.dir / "peak-rss.txt"
         env = dict(os.environ, RUSTUP_TOOLCHAIN=stable, RUSTUP_AUTO_INSTALL="0", PEAK_RSS_RECORD=str(record),
@@ -4983,6 +4988,17 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("evidence-verus-${{ github.run_id", body)
         self.assertIn("if-no-files-found: error", body)
         self.assertNotIn("continue-on-error", body)
+
+    def test_the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests(self):
+        """The lane tests run with no deadline of their own, so the job's `timeout-minutes` is their bound. Beside
+        the toolchain step's whole limit, its `timeout` and the kill that follows it, the job keeps ten minutes for
+        the checkout and the tests."""
+        job = self.jobs["lane-script"]
+        self.assertEqual(job.count("exec timeout "), 1, job)
+        kill_after, minutes = matched(r"exec timeout --kill-after=(\d+)s (\d+)m\n"
+                                      r' +rustup toolchain install "\$STABLE" --profile minimal\n', job).groups()
+        timeout = int(matched(r"timeout-minutes: (\d+)", job)[1])
+        self.assertGreaterEqual(timeout - int(minutes) - int(kill_after) / 60, 10)
 
     def test_early_format_uses_only_pinned_stable_and_remains_bounded(self):
         job = self.jobs["rust-format"]
