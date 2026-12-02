@@ -401,8 +401,9 @@ fn a_record_moved_behind_a_single_reach_restart_refuses_the_stepped_drop_and_kee
 }
 
 #[test]
-fn a_designation_behind_a_shared_restart_refuses_the_stepped_drop_and_stays_as_committed() {
-    for designates in [false, true] {
+fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_its_write() {
+    for row in ["committed", "designated", "unanswered"] {
+        let designates = row == "designated";
         let (store, media, _) = warm_volume_with(true);
         let registry = own_holds();
         let gate = HostGate::qualified();
@@ -444,8 +445,11 @@ fn a_designation_behind_a_shared_restart_refuses_the_stepped_drop_and_stays_as_c
             }
         });
         let exit = Exit::Held { recovery: target };
-        assert_eq!(rising, Rising::Short(exit.clone()), "{designates}");
+        assert_eq!(rising, Rising::Short(exit.clone()), "{row}");
         let at = commits(&store);
+        if row == "unanswered" {
+            store.schedule(crate::storage::store::sim::Arm::Timeout { commit: false });
+        }
         let fallen = fall_back_owner(&gate, &mut owner, &exit, &mut client(&store));
         match designated {
             Some(designated) => {
@@ -459,6 +463,10 @@ fn a_designation_behind_a_shared_restart_refuses_the_stepped_drop_and_stays_as_c
                     Fallback::Refused(StoreError::Refused(Refusal::Condition))
                 );
                 assert_eq!((commits(&store), shard_now(&store).1), (at, designated));
+            }
+            None if row == "unanswered" => {
+                assert_eq!(fallen, Fallback::Refused(StoreError::Unknown));
+                assert_eq!((commits(&store), shard_now(&store).1), (at, bumped));
             }
             None => {
                 let cleared = ShardRecord {
