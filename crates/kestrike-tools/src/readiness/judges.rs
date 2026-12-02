@@ -1,10 +1,3 @@
-//! [`Adapters`] reads a game-day run record, a rehearsal record and a hit-gate campaign for the
-//! readiness judge, and runs the game-day judge's rerun. It records the SHA-256 of each file the
-//! current call read in `seen`, every file it read in `opened` and every evidence tree it resolved in
-//! `trees`. [`guard_output`] refuses an output path that names any of them, a path its caller names
-//! or a pinned file under the context's root, and any path at which an entry stands. With the
-//! caller's authority, the adapters read the files and resolve the trees their caller names.
-
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -74,7 +67,8 @@ pub trait Judges {
 /// `Adapters` holds the `hit_gate`, `rehearsal`, `gameday` and `rerun` calls of [`Judges`] with
 /// `seen` and `forget`. `seen` holds the reads since construction or the last `forget`, so a caller
 /// that wants one call's reads calls `forget` ahead of that call; `opened` and `trees` grow over the
-/// whole run, and `trees` grows through [`Adapters::tree`] alone.
+/// whole run, and `trees` grows through [`Adapters::tree`] alone. The adapters open the files and
+/// resolve the trees their caller names with the caller's authority, whoever owns them.
 pub struct Adapters<'a> {
     ctx: &'a Committed,
     lane: &'a Lane<'a>,
@@ -473,6 +467,10 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
 /// starts with a member of `trees` by whole components; and
 /// `--output <repr> names an existing entry: the judge creates its receipt and replaces no file`
 /// where `fs::symlink_metadata` of `path` succeeds, a dangling link included.
+///
+/// The test for an existing entry reads the path as given, so for a path that ends in `/` or `/.` it
+/// misses an entry that is no directory, a regular file and a dangling link included;
+/// `hit_gate::write_receipt` drops that ending, replaces the regular file and refuses the link.
 pub fn guard_output(path: &Text, judges: &Adapters<'_>, named: &[PathBuf]) -> Result<(), Refusal> {
     let target = resolved(path, "--output")?;
     let root = &judges.ctx.context.root;
