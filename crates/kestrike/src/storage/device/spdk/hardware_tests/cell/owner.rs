@@ -1085,7 +1085,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     }
 }
 
-fn mount_root(root: &File) -> std::io::Result<bool> {
+pub(crate) fn mount_root(root: &File) -> std::io::Result<bool> {
     let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.

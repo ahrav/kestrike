@@ -11,7 +11,7 @@ use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
-use super::measure::marked;
+use super::measure::{Untenured, marked};
 use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
@@ -67,19 +67,21 @@ pub(crate) fn bound(
     state: &Path,
     binding: &Recorded,
     boot: &str,
-) -> Result<(OwnerLock, Environment), Refused> {
-    unmarked(&Host::system(), (state, boot), binding, started)
+) -> Result<(OwnerLock, Environment), Untenured> {
+    unmarked(&Host::system(), (state, boot), binding, marked, started)
 }
 
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
     binding: &Recorded,
+    read: impl FnOnce(&Path, &str) -> Result<(), String>,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
-) -> Result<(OwnerLock, E), Refused> {
-    let (lock, nvme) = attachable(host, state, binding)?;
-    marked(state, boot).map_err(Refused::new)?;
-    let env = start(&nvme)?;
+) -> Result<(OwnerLock, E), Untenured> {
+    let refused = |refused: Refused| Untenured::Refused(refused.code);
+    let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
+    read(state, boot).map_err(Untenured::Marked)?;
+    let env = start(&nvme).map_err(refused)?;
     Ok((lock, env))
 }
 
