@@ -1103,6 +1103,57 @@ class PrePushChecks(unittest.TestCase):
         self.assertEqual(self.push(head, "2" * 40).returncode, 0)
         self.assertEqual(self.ran(), ["judge-verus.py reconcile"])
 
+    BASED = STUB + 'BASE = "--base"\n'
+
+    def pushed(self, local, remote=ZERO, **status):
+        """Pushes `local` over `remote` with an empty stub log and returns the result and the commands that ran."""
+        self.log.unlink(missing_ok=True)
+        result = self.push(local, remote, **status)
+        return result, self.ran()
+
+    def test_admit_names_the_tips_merge_base_with_origin_main_at_a_tip_whose_script_takes_a_base(self):
+        first = self.commit({"scripts/verify-receipts.py": self.BASED})
+        head = self.commit({"verification/obligations.json": '{"records": []}'})
+        based = ["test-select-tests.py", f"verify-receipts.py admit --base {self.base}"]
+        for remote in (self.base, first, ZERO, "2" * 40):
+            with self.subTest(remote=remote):
+                result, ran = self.pushed(head, remote)
+                self.assertEqual((result.returncode, ran), (0, based), result.stderr)
+        result, ran = self.pushed(head, first, verify_receipts=4)
+        self.assertEqual((result.returncode, ran), (1, based), result.stderr)
+        self.assertIn(f"failed: python3 scripts/verify-receipts.py admit --base {self.base}", result.stderr)
+        self.git("checkout", "-q", "--detach", self.base)
+        ahead = self.commit({"crates/plain.rs": "main moved on\n"})
+        self.git("update-ref", "refs/remotes/origin/main", ahead)
+        self.assertEqual(self.pushed(head, first)[1], based)
+        self.git("checkout", "-q", "--detach", head)
+        self.git("merge", "-q", "--no-edit", ahead)
+        merged = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.pushed(merged, head)[1], [])
+        tip = self.commit({"verification/intake/a-row.json": "{}\n"})
+        self.assertEqual(self.pushed(tip, merged)[1], ["test-select-tests.py", f"verify-receipts.py admit --base {ahead}"])
+
+    def test_admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_takes_one(self):
+        plain = ["test-select-tests.py", "verify-receipts.py admit"]
+        untaught = self.commit({"verification/obligations.json": '{"records": []}'})
+        self.assertEqual(self.pushed(untaught, self.base)[1], plain)
+        first = self.commit({"scripts/verify-receipts.py": self.BASED})
+        self.assertEqual(self.pushed(first, untaught)[1], ["test-select-tests.py", f"verify-receipts.py admit --base {self.base}"])
+        apart = self.git("commit-tree", "-m", "another history", self.git("hash-object", "-t", "tree", os.devnull))
+        self.git("update-ref", "refs/remotes/origin/main", apart)
+        self.assertEqual(self.pushed(first, untaught)[1], plain)
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(self.pushed(first, untaught)[1], plain)
+        self.assertEqual(self.pushed(first)[1], [*plain, "judge-verus.py reconcile"])
+
+    def test_admit_with_a_base_keeps_its_place_between_selection_and_reconciliation(self):
+        head = self.commit({"scripts/verify-receipts.py": self.BASED, "crates/v.rs": "edited\n"})
+        every = ["test-select-tests.py", f"verify-receipts.py admit --base {self.base}", "judge-verus.py reconcile"]
+        self.assertEqual(self.pushed(head, self.base)[1], every)
+        self.log.unlink()
+        result = self.push(head, self.base, head, ZERO)
+        self.assertEqual((result.returncode, self.ran()), (0, every), result.stderr)
+
     def test_an_ignore_attribute_change_runs_selection_checks(self):
         head = self.commit({"crates/plain.rs": '#[ignore = "slow"]\nfn t() {}\n'})
         self.assertEqual(self.push(head, self.base).returncode, 0)

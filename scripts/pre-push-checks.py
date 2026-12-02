@@ -127,6 +127,15 @@ controller's self-tests each only at a tip that holds that self-test, and
 guards that tip's chaos records. A malformed
 line fails the push.
 
+`admit` runs as `scripts/verify-receipts.py admit --base BASE` at a tip whose
+`scripts/verify-receipts.py` names the `--base` argument, in a clone that holds
+`origin/main`. BASE is the tip's merge base with `origin/main`, so `admit`
+compares each obligation record's `invariant` with the text the tip left
+`main` at and refuses a changed one that no contract-change row new since then
+names, whichever of the tip's commits this push sends. A clone without
+`origin/main`, a tip that shares no history with it and a tip whose script
+names no `--base` run `admit` alone, which compares no earlier text.
+
 Exit 0 passes, 1 is a failed check, 2 a malformed input or Git failure.
 """
 
@@ -157,6 +166,7 @@ SELECTION = (
     ("python3", "scripts/test-select-tests.py"),
     ("python3", "scripts/verify-receipts.py", "admit"),
 )
+ADMIT = SELECTION[1]
 RECONCILE = (("python3", "scripts/judge-verus.py", "reconcile"),)
 LINKS = "verification/models/links.json"
 LINKS_SCRIPTS = (
@@ -268,6 +278,28 @@ def destination_refs(name, remotes):
     if not name or GLOB.search(name) or any(name.startswith(f"{other}/") for other in remotes):
         return ()
     return (*(f"--exclude={other}/*" for other in remotes if other.startswith(f"{name}/")), f"--remotes={name}")
+
+
+def admit_base(local):
+    """Return the commit the tip's `admit` compares its catalog with, or None when it names none.
+
+    The commit is the tip's merge base with `origin/main`: `admit` then judges
+    everything the tip changed since it left `main`, in this push and in
+    earlier ones, and nothing `main` changed. None means that the tip's
+    `scripts/verify-receipts.py` names no `--base` argument, which would fail
+    on one, that the clone lacks `origin/main`, or that the tip shares no
+    history with it.
+    """
+    if '"--base"' not in blob_texts([f"{local}:{ADMIT[1]}"])[0]:
+        return None
+    if not git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/main"):
+        return None
+    return merge_base("origin/main", local)
+
+
+def order(command):
+    """Return the place of command in `ORDER`; `admit` keeps its place whatever base it names."""
+    return ORDER.index(ADMIT if command[:len(ADMIT)] == ADMIT else command)
 
 
 def host_stop_input(path):
@@ -623,6 +655,9 @@ def main(lines, destination=""):
                                   host_stop_held=not any(p in HOST_STOP_OWN for p in paths)
                                   and any(host_stop_input(p) for p in paths) and holds(local, HOST_STOP))
             guard = chaos_change(paths)
+        since = admit_base(local) if ADMIT in commands else None
+        if since:
+            commands = [(*command, "--base", since) if command == ADMIT else command for command in commands]
         if guard and local not in guarded:
             guarded.append(local)
         # The scan treats ancestors of the destination's remote-tracking refs as
@@ -648,7 +683,7 @@ def main(lines, destination=""):
     failures += found + account_numbers(records + held)
     for commit, commands in planned.items():
         if commands:
-            failures += run_in_worktree(commit, sorted(commands, key=ORDER.index))
+            failures += run_in_worktree(commit, sorted(commands, key=order))
     for failure in failures:
         print(f"pre-push: failed: {failure}", file=sys.stderr)
     return 1 if failures else 0

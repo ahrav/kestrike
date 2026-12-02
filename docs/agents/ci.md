@@ -1526,6 +1526,17 @@ reaches, so a refused record in a commit the destination holds refuses no
 later push. The header of `scripts/pre-push-checks.py` lists
 the exact inputs, records and number forms.
 
+Where a push runs `scripts/verify-receipts.py admit`, the hook names its base:
+`admit --base BASE`, with BASE the pushed tip's merge base with `origin/main`.
+`admit` then refuses a record of `verification/obligations.json` whose
+`invariant` differs from the text at BASE unless a `contract-change` row new
+since BASE names it, as [Intake](#intake) states. The comparison covers
+everything the tip changed since it left `main`, whichever of its commits the
+push sends, and nothing `main` changed. In a clone without `origin/main`, at a
+tip that shares no history with it, and at a tip whose
+`scripts/verify-receipts.py` names no `--base` argument, the hook runs `admit`
+with no base, which compares no earlier text.
+
 Before the worktree checks, the hook runs `scripts/scan-weakened-tests.py` over
 the pushed commits. The scan reads Git objects and has no worktree, so the hook
 runs the copy of the scanner beside `scripts/pre-push-checks.py` in the
@@ -1756,7 +1767,23 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `tla/` or `quint/`, or an item a row of `verification/models/links.json`
   cites. It adds its `contract-change` row with `property_action`: `added`
   with the place and the reference that states the new contract, or `none`
-  with the reason. A reviewer reports a contract change without its row.
+  with the reason. The row states what changed in `changed` and names each
+  record whose `invariant` the pull request changes: the record's id is the
+  `reference` of the row's `property_action`, or stands whole in `changed`,
+  with no letter, digit or `-` beside it.
+- `python3 scripts/verify-receipts.py admit --base REF` holds that rule for a
+  changed `invariant`. It compares each record's `invariant` with the text at
+  the merge base of REF and `HEAD` and refuses, under the code
+  `contract-change`, a changed one that no `contract-change` row absent from
+  the merge base names; the refusal names the record. A record the merge base
+  lacks is new and needs no row, and a change made only on the side of REF is
+  none of the pull request's. The pre-push hook names the base, the pushed
+  tip's merge base with `origin/main`, as
+  [the pre-push checks](#pre-push-checks) state. A call that names no base
+  compares no earlier text and says so. The `Obligation catalog admission`
+  step of CI is such a call, so a reviewer still reports a changed `invariant`
+  without its row. `admit` compares no rule text, model or cited item with a
+  base: a reviewer reports one of those changed without its row.
 
 ## Mutation runs on kestrike changes
 
