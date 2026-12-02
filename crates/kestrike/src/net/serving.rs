@@ -116,7 +116,7 @@ impl Serving {
     /// - The error number of a refused `sigaction`; the mask and the action stay as they were,
     ///   and `ACTIVE` is released.
     /// - `installed_on` returns the `pthread_sigmask` error number as a `std::io::Error`.
-    ///   Dropping `serving` restores the saved action and releases `ACTIVE`.
+    ///   Dropping `serving` attempts to restore the saved action, then releases `ACTIVE`.
     pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
         #[cfg(test)]
         let start = Instant::now();
@@ -161,8 +161,8 @@ impl Serving {
         let opened =
             unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
         if opened != 0 {
-            // With `blocked` false, dropping `serving` restores the saved action, releases
-            // `ACTIVE`, and preserves the calling thread's mask.
+            // With `blocked` false, dropping `serving` attempts to restore the saved action, then
+            // releases `ACTIVE`, and preserves the calling thread's mask.
             return Err(std::io::Error::from_raw_os_error(opened));
         }
         // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
