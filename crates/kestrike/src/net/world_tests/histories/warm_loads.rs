@@ -2346,6 +2346,12 @@ pub(crate) mod tests {
         if let Err(ending) = history.ends_as_declared(loaded) {
             return Some(format!("recorded a bundle that {ending}"));
         }
+        if history.expect == Expect::Pass && !loaded.terminal.counts() {
+            let terminal = loaded.terminal;
+            return Some(format!(
+                "recorded a pass without its required checks: {terminal:?}"
+            ));
+        }
         match replayed() {
             Ok(Replayed::Reproduced) => None,
             other => Some(format!("replayed as {other:?}")),
@@ -2396,6 +2402,15 @@ pub(crate) mod tests {
             },
             ..loaded.clone()
         };
+        assert_ne!(required, 0);
+        let unfired = Loaded {
+            terminal: Terminal::Complete {
+                outcome: Outcome::Pass,
+                fired: 0,
+                required,
+            },
+            ..loaded.clone()
+        };
         let diverged = || {
             Ok(Replayed::Diverged {
                 at: Some(1),
@@ -2420,6 +2435,10 @@ pub(crate) mod tests {
             (
                 departure(case, None, &stalled, reproduced),
                 "recorded a bundle that ",
+            ),
+            (
+                departure(case, None, &unfired, reproduced),
+                "recorded a pass without its required checks: Complete { outcome: Pass, fired: 0, ",
             ),
             (
                 departure(case, None, &loaded, diverged),
