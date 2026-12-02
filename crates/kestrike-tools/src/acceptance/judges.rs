@@ -6,8 +6,9 @@
 //! `package`, `comparison` and `sizing` each read the file their path names once, opened as given
 //! against the working directory, and both the digest each passes and the document it parses come
 //! from the bytes of that read. The manifest, its digest, the records and the worksheet's bytes are
-//! the context's, so each owning judge runs against the documents the acceptance record was checked
-//! with. The adapters trust each path their caller names and read it with the caller's authority.
+//! the context's. Each owning judge runs against the documents the acceptance record was checked
+//! with where the caller passes [`judge`](super::judge) the context it gave [`ExistingJudges::new`].
+//! The adapters trust each path their caller names and read it with the caller's authority.
 
 use super::{Context, Judges, LaneAdapter};
 use crate::hit_gate::binding::{got, object, read_named, under, within};
