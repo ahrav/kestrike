@@ -266,7 +266,12 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
         };
         let class = &text[content.clone()];
         let head = entry.place() == 0 && [word(at + 1), word(at + 2)] == [",", "Some"];
-        if head && entry.group().is_some() {
+        let tuple = entry.group().is_some_and(|group| {
+            let outer = group.checked_sub(1);
+            entries[group].group() == outer
+                && outer.and_then(|at| at.checked_sub(1)).map(word) == Some("Some")
+        });
+        if head && tuple {
             replays.push((entry.line(), class));
         }
         let made = entry
@@ -294,10 +299,13 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
         let form = format!("as Ending::Suspect({class:?}.into())");
         assert!(suspects.contains(&class), "{}", alone(class, &form));
     }
-    let form = "as (\"replay differs\", Some(..))";
-    assert!(!replays.is_empty(), "{}", alone(REPLAY_DIFFERS, form));
+    let form = format!("as Some(({REPLAY_DIFFERS:?}, Some(..)))");
+    assert!(!replays.is_empty(), "{}", alone(REPLAY_DIFFERS, &form));
     for (line, class) in replays {
-        let other = format!("{class:?} at line {line} of {SEEDS} where the tools crate reads");
-        assert_eq!(class, REPLAY_DIFFERS, "{}", alone(&other, form));
+        assert_eq!(
+            class, REPLAY_DIFFERS,
+            "line {line} of {SEEDS} makes the class {class:?} as Some(({class:?}, Some(..))) where \
+             crates/kestrike-tools/src/plants/suspects.rs reads {REPLAY_DIFFERS:?}; {ROW}"
+        );
     }
 }

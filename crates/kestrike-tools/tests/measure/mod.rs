@@ -786,12 +786,13 @@ fn a_usage_fault_exits_2_with_no_output() {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
     let joined = text.replace('\n', " ");
-    let device = "fio runs the job file on DEVICE by the command line measure-judge's usage text \
-                  gives, fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE \
-                  JOBFILE. DEVICE and every directory of its path exist before fio starts: fio \
-                  makes the \
-                  missing directories of the path, with mode 0700, before it fails on an absent \
-                  file, and no option of the job file prevents that.";
+    let device = "fio runs the job file on DEVICE as   fio --filename=DEVICE --size=BYTES \
+                  --output-format=json --output=OUTPUT JOBFILE where BYTES is sizes.volume_gib * \
+                  2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
+                  the fio-job text. DEVICE and every \
+                  directory of its path exist before fio starts: fio makes the missing directories \
+                  of the path, with mode 0700, before it fails on an absent file, and no option of \
+                  the job file prevents that.";
     assert!(joined.contains(device), "{text}");
     let run = tool(&["fio", "--workload", workload]);
     let text = String::from_utf8_lossy(&run.stderr);

@@ -32,10 +32,12 @@ than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, with standard ou
 where a write of the tape or the duplication of standard output returns an error; standard output
 may then hold part of the tape.
 fio-job exits with the same statuses for its job file, and with 1 also for a workload whose job file
-cannot run as stated. fio runs the job file on DEVICE by the command line measure-judge's usage text
-gives, fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE. DEVICE and
-every directory of its path exist before fio starts: fio makes the missing directories of the path,
-with mode 0700, before it fails on an absent file, and no option of the job file prevents that.
+cannot run as stated. fio runs the job file on DEVICE as
+  fio --filename=DEVICE --size=BYTES --output-format=json --output=OUTPUT JOBFILE
+where BYTES is sizes.volume_gib * 2^30 in decimal digits, OUTPUT is the file measure-judge fio reads
+and JOBFILE is the fio-job text. DEVICE and every directory of its path exist before fio starts:
+fio makes the missing directories of the path, with mode 0700, before it fails on an absent file,
+and no option of the job file prevents that.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
