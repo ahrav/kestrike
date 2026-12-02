@@ -1328,31 +1328,41 @@ fn remapped_restart(
     (run, log, relock)
 }
 
-#[test]
-fn a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock() {
-    let (run, log, relock) = remapped_restart(true);
+fn refused_before_the_device_lock(
+    (run, log, relock): (
+        Result<(), crate::failover::single_reach::SingleReachCheck>,
+        Vec<Call>,
+        Result<(), std::io::ErrorKind>,
+    ),
+) {
     assert_eq!(
         run,
         Err(crate::failover::single_reach::SingleReachCheck::Attach(
             SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding)
-        ))
+        )),
+        "the refusal comes before the device lock"
     );
     assert_eq!(log, Vec::<Call>::new(), "no native call");
     assert_eq!(relock, Ok(()), "no device lock was taken");
 }
 
 #[test]
+fn a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock() {
+    refused_before_the_device_lock(remapped_restart(true));
+}
+
+#[test]
 #[should_panic(expected = "the refusal comes before the device lock")]
 fn negative_control_a_restart_attach_that_takes_no_record_reach_reaches_the_device_lock() {
-    let (run, _, _) = remapped_restart(false);
+    let planted = remapped_restart(false);
     assert_eq!(
-        run,
+        planted.0,
         Err(crate::failover::single_reach::SingleReachCheck::Driver(
             crate::failover::restart::Driver::LiveQueues
         )),
         "premise: the plain attach ends at the device lock the test holds"
     );
-    panic!("the refusal comes before the device lock: {run:?}");
+    refused_before_the_device_lock(planted);
 }
 
 #[test]
