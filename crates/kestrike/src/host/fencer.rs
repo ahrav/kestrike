@@ -20,17 +20,17 @@
 //!   refuses before its submit.
 //! - Two Report contracts. The takeover's `report` returns a Report's bytes once the driver's identity check passed.
 //!   The restart's and the fresh path's `report` return the bytes of every Report that completed with success,
-//!   through [`CommandTable::refused_report`] when that check refused, so the sequence's own parse judges an
+//!   through `CommandTable::refused_report` when that check refused, so the sequence's own parse judges an
 //!   own-host-ID alias or a second own record as observed evidence and keeps its flip.
 //! - NoWriteBeforeFB: the fresh path's activation-unit write and read pass the sequence's `Fenced` value to
-//!   [`CommandTable::admit_medium`] before the table submits them, so the driver admits a medium command only after
+//!   `CommandTable::admit_medium` before the table submits them, so the driver admits a medium command only after
 //!   the fencing boundary. A `Fenced` value for another pair, or a unit other than the activation unit, refuses before the
 //!   admission.
 //! - DEVICE-FAILURE-HOLD: a command that ends without success, or whose wait ends before a poll delivers its
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
 //!   [`CommandTable::timeout_report`]; its late terminal ends custody and exposes status alone.
-//! - NoPredecessorEffectAfterFB: [`Fencer::release`] returns the driver through [`CommandTable::release_idle`] only
+//! - NoPredecessorEffectAfterFB: [`Fencer::release`] returns the driver through `CommandTable::release_idle` only
 //!   after the fencer's table has received every command's terminal. If a command remains outstanding,
 //!   `Fencer::release` returns the `CommandTable` with admission closed so the caller can stop the driver, and every
 //!   step refuses before its submit.
@@ -43,15 +43,21 @@
 //! the reading falls below the previous reading or exceeds the deadline. A step waits inside one call, so a timeout
 //! requires the clock to advance past the deadline across reads.
 
+use crate::bind::NvmeBinding;
+use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh;
 use crate::failover::identity::Exhid;
+use crate::failover::records::Reach;
 use crate::failover::restart::{self, Driver, Failed};
+use crate::failover::single_reach::{self, SingleReachCheck, Start, Statement};
 use crate::failover::takeover;
 use crate::host::HostGate;
+use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
-use crate::storage::device::connect::ConnectError;
 pub use crate::storage::device::connect::Connected;
+use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
+use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism, reach_of};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReservationCommand, ReservationLimits,
@@ -80,13 +86,76 @@ fn kept<D: Disk>(mut table: CommandTable<'_, D>, ordinal: u64) -> CommandTable<'
 /// The device half of one recovery sequence while the sequence's volume is unattached.
 pub struct Fencer<'a, P: Platform, D: Disk, C> {
     arena: &'a BufferArena<P>,
-    clock: &'a dyn ServingClock,
-    limits: ReservationLimits,
+    mode: Mode<'a>,
     /// The latest clock reading of any step.
     last: Option<u64>,
     /// The ordinal of the next reservation submission; each submission takes a higher one.
     ordinal: u64,
     state: State<'a, D, C>,
+    /// The single-reach fencer's admission of the attach, which reads the mappings and the assignment and issues no
+    /// device command.
+    admit: Option<Admit<'a>>,
+    built: Option<NvmeBinding>,
+    admitted: Option<FreshAdmission>,
+}
+
+/// The attach's admission a single-reach fencer runs at `Device::admit`.
+pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<FreshAdmission, SpdkAttachError> + 'a>;
+
+pub enum Kept {
+    Admission(FreshAdmission),
+    Built(NvmeBinding),
+}
+
+pub trait Connect<D> {
+    const TAKES_ADMITTED: bool;
+
+    fn connect(self, kept: Option<Kept>) -> Connected<D>;
+}
+
+impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
+    const TAKES_ADMITTED: bool = false;
+
+    fn connect(self, _: Option<Kept>) -> Connected<D> {
+        self()
+    }
+}
+
+/// A single-reach connector: its closure takes the fencer's [`Kept`] and returns the [`SingleConnected`] of
+/// `connect_single_fresh` or `connect_single_restart`. The [`Connect`] implementation for `Admitted` requires that
+/// return type:
+///
+/// ```compile_fail,E0277
+/// # use kestrike::host::fencer::{Admitted, Connect, Connected};
+/// fn connector<D>(plain: impl FnOnce() -> Connected<D>) -> impl Connect<D> {
+///     Admitted(move |_kept| plain())
+/// }
+/// ```
+pub struct Admitted<F>(pub F);
+
+impl<D, F: FnOnce(Kept) -> SingleConnected<D>> Connect<D> for Admitted<F> {
+    const TAKES_ADMITTED: bool = true;
+
+    fn connect(self, kept: Option<Kept>) -> Connected<D> {
+        match kept {
+            Some(kept) => (self.0)(kept).map(|(disk, pair, _)| (disk, pair)),
+            None => Err(ConnectError::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding,
+            ))),
+        }
+    }
+}
+
+/// A reserving fencer times reservation commands on `clock` under `limits`. A single-reach fencer connects and
+/// waits for ready.
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Reserving {
+        clock: &'a dyn ServingClock,
+        limits: ReservationLimits,
+    },
+    /// `reach` is the reach the mapped device entry the fencer was built from classifies as.
+    SingleReach { reach: Reach },
 }
 
 enum State<'a, D: Disk, C> {
@@ -103,6 +172,11 @@ enum State<'a, D: Disk, C> {
     },
     Ready {
         table: CommandTable<'a, D>,
+        pair: Pair,
+    },
+    /// A single-reach fencer's ready wait read the driver's single-reach statement for `pair`.
+    Stated {
+        disk: D,
         pair: Pair,
     },
 }
@@ -141,7 +215,7 @@ enum Ended {
     Read(Vec<u8>),
 }
 
-impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> {
+impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// A fencer that runs `connect` at the sequence's first device call with the obligations [`Connected`] states,
     /// builds its table over `arena` for a driver that reports `limits`, the validated limits its sequence holds, and
     /// times each step on `clock`. The fencer only reads `clock`. A latched suspend makes `clock` return `None`. If a
@@ -156,12 +230,58 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     ) -> Self {
         Self {
             arena,
-            clock,
-            limits,
+            mode: Mode::Reserving { clock, limits },
             last: None,
             ordinal: 0,
             state: State::Unconnected(Some(connect)),
+            admit: None,
+            built: None,
+            admitted: None,
         }
+    }
+
+    /// The single-reach fencer runs `admit` at the fresh sequence's admission step, ahead of its bump, and `connect`
+    /// at the sequence's first device call. Its start refuses a sequence whose record's reach differs from the reach
+    /// of `mapped`, before running `connect`. Its ready wait requires the connected driver's single-reach statement
+    /// for the connected pair.
+    ///
+    /// # Errors
+    ///
+    /// Construction succeeds when `mechanism(mapped.kind, Supply::Ownership)` is `Some(Mechanism::SingleReach)` and
+    /// `reach_of` classifies the entry's kind and PCI identity as `Instance` or `Attached`. Before running `connect`,
+    /// `single_reach` returns `SingleReachCheck::Statement(Statement::Limits)` on `Some(Mechanism::NvmeReservations)`
+    /// and `SingleReachCheck::Statement(Statement::Neither)` on each remaining result and on a `Shared` reach.
+    /// `Fencer::single_reach` requires the build to supply `mapped.kind`.
+    pub fn single_reach(
+        _gate: &HostGate,
+        mapped: &NvmeBinding,
+        (connect, admit): (C, Admit<'a>),
+        arena: &'a BufferArena<P>,
+    ) -> Result<Self, SingleReachCheck> {
+        match mechanism(mapped.kind, Supply::Ownership) {
+            Some(Mechanism::SingleReach) => {}
+            Some(Mechanism::NvmeReservations) => {
+                return Err(SingleReachCheck::Statement(Statement::Limits));
+            }
+            _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
+        }
+        let reach = reach_of(mapped.kind, mapped.pci);
+        if reach == Reach::Shared {
+            return Err(SingleReachCheck::Statement(Statement::Neither));
+        }
+        if !attaches_kind(mapped.kind) {
+            return Err(SingleReachCheck::Unsupplied);
+        }
+        Ok(Self {
+            arena,
+            mode: Mode::SingleReach { reach },
+            last: None,
+            ordinal: 0,
+            state: State::Unconnected(Some(connect)),
+            admit: Some(admit),
+            built: Some(mapped.clone()),
+            admitted: None,
+        })
     }
 
     /// The arena the fencer's table is built over: the one whose memory the connected driver registered.
@@ -172,7 +292,10 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     pub(super) fn holds_device(&self) -> bool {
         match &self.state {
             State::Unconnected(_) | State::Barred(_) => false,
-            State::Unready(_) | State::Connected { .. } | State::Ready { .. } => true,
+            State::Unready(_)
+            | State::Connected { .. }
+            | State::Ready { .. }
+            | State::Stated { .. } => true,
         }
     }
 
@@ -181,7 +304,9 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     pub fn release(self) -> Release<'a, D> {
         match self.state {
             State::Unconnected(_) | State::Barred(_) => Release::Unconnected,
-            State::Unready(disk) | State::Connected { disk, .. } => Release::Driver(disk),
+            State::Unready(disk) | State::Connected { disk, .. } | State::Stated { disk, .. } => {
+                Release::Driver(disk)
+            }
             State::Ready { table, .. } => {
                 #[cfg(test)]
                 let table = kept(table, self.ordinal);
@@ -200,15 +325,29 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     /// other attach error leaves the fencer unconnected, and a failed readiness step keeps the attached driver, so
     /// `ready` fails in both.
     fn start(&mut self) -> Result<(), Driver> {
+        match self.connect() {
+            Err(Start::Driver(driver)) => Err(driver),
+            Ok(()) | Err(Start::Attach(_)) => Ok(()),
+        }
+    }
+
+    /// When [`Driver::of_attach`] returns `None` for the attach error, `connect` returns [`Start::Attach`] and
+    /// [`Fencer::start`] returns `Ok(())`.
+    fn connect(&mut self) -> Result<(), Start> {
         let connect = match &mut self.state {
-            State::Barred(driver) => return Err(*driver),
+            State::Barred(driver) => return Err(Start::Driver(*driver)),
             State::Unconnected(connect) => connect.take(),
-            State::Unready(_) | State::Connected { .. } | State::Ready { .. } => None,
+            State::Unready(_)
+            | State::Connected { .. }
+            | State::Ready { .. }
+            | State::Stated { .. } => None,
         };
         let Some(connect) = connect else {
             return Ok(());
         };
-        match connect() {
+        let admitted = self.admitted.take().map(Kept::Admission);
+        let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
+        match connect.connect(kept) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
             Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
                 self.state = State::Unready(*disk);
@@ -216,8 +355,9 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
             Err(ConnectError::Attach(error)) => {
                 if let Some(driver) = Driver::of_attach(&error) {
                     self.state = State::Barred(driver);
-                    return Err(driver);
+                    return Err(Start::Driver(driver));
                 }
+                return Err(Start::Attach(error));
             }
         }
         Ok(())
@@ -229,11 +369,13 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
         let State::Connected { disk, .. } = &self.state else {
             return Err(Failed(None));
         };
-        if disk.reservation_limits() != Some(self.limits) {
+        let Mode::Reserving { limits, .. } = self.mode else {
+            return Err(Failed(None));
+        };
+        if disk.reservation_limits() != Some(limits) {
             return Err(Failed(None));
         }
-        let depth = self
-            .limits
+        let depth = limits
             .commands()
             .checked_add(1)
             .and_then(|depth| u16::try_from(depth).ok())
@@ -278,7 +420,10 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
 
     /// The fencer treats `None` or a reading below its previous reading as a clock fault.
     fn read_clock(&mut self) -> Option<u64> {
-        let now = self.clock.now_us()?;
+        let Mode::Reserving { clock, .. } = self.mode else {
+            return None;
+        };
+        let now = clock.now_us()?;
         if self.last.is_some_and(|last| now < last) {
             return None;
         }
@@ -297,7 +442,9 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
         if report.pending + report.abandoned > 0 {
             return Err(Failed(None));
         }
-        let limits = self.limits;
+        let Mode::Reserving { limits, .. } = self.mode else {
+            return Err(Failed(None));
+        };
         let (deadline, requested) = match step {
             Step::Reservation(command) if command.is_report() => {
                 (limits.report_timeout(), command.len(limits))
@@ -414,7 +561,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> restart::Device for Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> restart::Device for Fencer<'_, P, D, C> {
     fn start(&mut self) -> Result<(), Driver> {
         Fencer::start(self)
     }
@@ -444,7 +591,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> restart::Device for Fenc
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> takeover::Device for Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> takeover::Device for Fencer<'_, P, D, C> {
     fn start(&mut self) -> Result<(), Driver> {
         Fencer::start(self)
     }
@@ -470,7 +617,7 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> takeover::Device for Fen
     }
 }
 
-impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer<'_, P, D, C> {
+impl<P: Platform, D: Disk, C: Connect<D>> fresh::Device for Fencer<'_, P, D, C> {
     /// The fresh path's first device call: the connect, the table and the host-ID check.
     fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
         self.start().map_err(|_| Failed(None))?;
@@ -504,5 +651,94 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer
             Ended::Read(bytes) => Ok(bytes),
             Ended::Done => Err(Failed(None)),
         }
+    }
+}
+
+impl<P: Platform, D: Disk, C: Connect<D>> Fencer<'_, P, D, C> {
+    /// A single-reach fencer refuses a record's `reach` other than the reach of the mapping it was built from.
+    fn reaches(&self, reach: Reach) -> Result<(), Start> {
+        match self.mode {
+            Mode::SingleReach { reach: mapped } if mapped != reach => Err(Start::Attach(
+                SpdkAttachError::Authority(AdmissionError::Binding),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn statement<D: Disk>(disk: &D, pair: Pair, own: Pair) -> (Statement, Option<Reach>) {
+    let stated = disk
+        .single_reach()
+        .filter(|reach| pair == own && reach.own() == pair);
+    let statement = Statement::of(disk.reservation_limits().is_some(), stated.is_some());
+    (statement, stated.map(|reach| reach.reach()))
+}
+
+impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P, D, C> {
+    fn built(&self) -> Statement {
+        match self.mode {
+            Mode::Reserving { .. } => Statement::Limits,
+            Mode::SingleReach { .. } => Statement::SingleReach,
+        }
+    }
+
+    /// A single-reach fencer whose mapped reach differs from `reach` refuses with
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no admission.
+    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+        self.reaches(reach)?;
+        if let Some(admit) = &mut self.admit {
+            let entry = admit(reach).map_err(Start::Attach)?;
+            if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
+                return Err(Start::Attach(SpdkAttachError::Authority(
+                    AdmissionError::Binding,
+                )));
+            }
+            self.admitted = Some(entry);
+        }
+        Ok(())
+    }
+
+    /// A single-reach fencer whose mapped reach differs from `reach` refuses with
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no connect.
+    fn start(&mut self, reach: Reach) -> Result<(), Start> {
+        self.reaches(reach)?;
+        if self.built.is_some() && !C::TAKES_ADMITTED {
+            return Err(Start::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding,
+            )));
+        }
+        self.connect()
+    }
+
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
+        let stated = match &self.state {
+            State::Connected { disk, pair } | State::Stated { disk, pair } => {
+                statement(disk, *pair, own)
+            }
+            _ => return Err(Failed(None)),
+        };
+        let admitted = stated.0 == Statement::SingleReach
+            && matches!(self.mode, Mode::SingleReach { reach } if stated.1 == Some(reach));
+        self.state = match std::mem::replace(&mut self.state, State::Unconnected(None)) {
+            State::Connected { disk, pair } if admitted => State::Stated { disk, pair },
+            State::Stated { disk, pair } if !admitted => State::Connected { disk, pair },
+            other => other,
+        };
+        Ok(stated)
+    }
+
+    fn mint(&self, _: &crate::storage::Session, own: Pair, expected: Reach) -> Option<Fenced> {
+        let State::Stated { disk, pair } = &self.state else {
+            return None;
+        };
+        let Mode::SingleReach { reach: kept } = self.mode else {
+            return None;
+        };
+        let reach = disk.single_reach()?;
+        let single =
+            *pair == own && reach.own() == own && reach.reach() == kept && expected == kept;
+        (single && disk.reservation_limits().is_none())
+            .then(|| Fenced::single_reach(&reach, own))
+            .flatten()
     }
 }
