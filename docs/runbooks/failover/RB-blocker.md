@@ -106,8 +106,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   reads `entries.hold` `clear` and class `withdrawn`, which `withdrawn-unverified` tickets, and step 3 routes it
   by the withdrawal label whatever the hold reads. While
   `entries.recovery.outcome` reads `completed`: the sequence reached its fencing boundary and the bring-up after it
-  ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported`, `slot-unreadable`
-  or `unloadable`, or `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends
+  ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported`, `slot-unreadable`,
+  `unloadable`, `other-device` or `blank-device`, or `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends
   `unloadable` is part of that bring-up: only the sequence's step 9 builds its source (`Restarted::complete` in
   `failover/restart.rs`).
 - **Timeout:** none.
@@ -1021,18 +1021,23 @@ validation of the sections above and ahead of any device write (`decide_under` a
 request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
 
 - `entries.metadata` `other-device` (`MetadataOutcome::OtherDevice`): a valid root carries another format ID than
-  the label, or the record holds no label and a slot holds a valid root. Under no label or a pending one this is
-  no loss evidence: the device holds roots of another enrollment. The remedy is to clear the device's two root
+  the label, or the record holds no label and a slot holds a valid root; on a warm open it is also every pair
+  under no label or a pending one, since only a committed label admits a warm source. Under no label or a pending
+  one this is no loss evidence. Where a valid root carries another format ID than the label, or the record holds
+  no label, the device holds roots of another enrollment, and the remedy is to clear the device's two root
   slots, after which the next attempt enrolls the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this
-  build clears root slots); escalate to `{escalation_owner}` with the entry and the record's label.
+  build clears root slots). A warm open under a pending label whose roots carry its ID retains the roots. In each
+  case escalate to `{escalation_owner}` with the entry and the record's label.
 - `entries.metadata` `blank-device` (`MetadataOutcome::BlankDevice`): the record holds a committed label and
-  neither slot holds a valid root, so the device that held the shard's saved state is gone or was wiped. Under a
+  both slots decode invalid (a slot of another version or layout reads its own validation code), so the device that held the shard's saved state is gone or was wiped. Under a
   committed label `other-device` and `blank-device` are evidence for a new generation, which this build does not
   start: escalate to `{escalation_owner}` with the entry and the record's label, and retain the record.
 
-A label write that the store refused or left unanswered also ends the bring-up held, with no device write; the
-entry then reads `entries.metadata` `unformatted` or `open` with `entries.phase` held, and the next incarnation
-decides again from the record and the roots with no operator act.
+A pending label write that the store refused or left unanswered ends the bring-up held before any device write,
+and the entry reads `entries.metadata` `unformatted`. A commit that the store refused or left unanswered ends it
+held behind both persisted RESET roots, with no further device write, replay or fill, and the entry reads
+`entries.metadata` `open`. In both, `entries.phase` reads held and the next incarnation decides again from the
+record and the roots with no operator act.
 
 ## A record read failed or a host-local refusal
 
