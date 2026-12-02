@@ -374,13 +374,9 @@ impl Tool {
         matches!(self.process, Process::Reaped(_) | Process::Released(_))
     }
 
-    fn confirm(&mut self) {
-        self.process = confirm(&mut self.child);
-    }
-
     /// Waits for the unsettled tool once without blocking, and settles it
     /// on a returned status or a failed wait.
-    fn wait(&mut self) {
+    fn settle_if_exited(&mut self) {
         match try_wait(&mut self.child) {
             Ok(Some(status)) => self.process = Process::Reaped(status),
             Ok(None) => {}
@@ -388,25 +384,25 @@ impl Tool {
         }
     }
 
-    /// Sends `SIGKILL` to the unsettled tool and returns whether a signal
-    /// went out. A tool without a confirmed descriptor first gets the open
-    /// again with its confirming wait, which may settle it, and then no
-    /// signal. A confirmed tool gets the signal through its descriptor, and
-    /// a tool whose open is refused again gets it by PID, directly behind
-    /// the wait that found it running.
+    /// `terminate` returns `true` when `signal` succeeds or `terminate` calls
+    /// `kill_by_pid`.
     fn terminate(&mut self) -> bool {
-        if !matches!(self.process, Process::Confirmed(_)) {
-            self.confirm();
+        debug_assert!(!self.settled(), "a settled tool gets no signal");
+        if let Process::Refused(_) = self.process {
+            self.process = confirm(&mut self.child);
         }
         match &self.process {
-            Process::Confirmed(descriptor) => {
-                let _sent = signal(descriptor);
-                true
-            }
+            Process::Confirmed(descriptor) => match signal(descriptor) {
+                Ok(()) => true,
+                Err(error) => {
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        self.process = Process::Released(error);
+                    }
+                    false
+                }
+            },
             Process::Refused(_) => {
-                #[cfg(test)]
-                record(|acts| acts.pid_signals = acts.pid_signals.saturating_add(1));
-                let _killed = self.child.kill();
+                kill_by_pid(&mut self.child);
                 true
             }
             Process::Reaped(_) | Process::Released(_) => false,
@@ -433,8 +429,8 @@ impl Tool {
     /// error, or the error of the wait that settled the tool as released.
     fn exit(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
         match self.process {
-            Process::Confirmed(_) => self.wait(),
-            Process::Refused(_) => self.confirm(),
+            Process::Confirmed(_) => self.settle_if_exited(),
+            Process::Refused(_) => self.process = confirm(&mut self.child),
             Process::Reaped(_) | Process::Released(_) => {}
         }
         loop {
@@ -448,7 +444,7 @@ impl Tool {
                 return Ok(None);
             }
             let [exited] = poll([(Some(exited), libc::POLLIN)], left)?;
-            self.wait();
+            self.settle_if_exited();
             if exited && !self.settled() {
                 // The kernel reports a traced child's exit here before its
                 // tracer releases the status, and the descriptor stays
@@ -659,6 +655,12 @@ fn try_wait(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     child.try_wait()
 }
 
+fn kill_by_pid(child: &mut Child) {
+    #[cfg(test)]
+    record(|acts| acts.pid_signals = acts.pid_signals.saturating_add(1));
+    let _killed = child.kill();
+}
+
 fn again(error: &io::Error) -> io::Error {
     error.raw_os_error().map_or_else(
         || io::Error::new(error.kind(), error.to_string()),
@@ -676,13 +678,7 @@ pub(crate) struct Acts {
 
 #[cfg(test)]
 thread_local! {
-    static ACTS: std::cell::Cell<Acts> = const {
-        std::cell::Cell::new(Acts {
-            pid_signals: 0,
-            descriptor_signals: 0,
-            waits: 0,
-        })
-    };
+    static ACTS: std::cell::Cell<Acts> = std::cell::Cell::default();
 }
 
 #[cfg(test)]

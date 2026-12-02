@@ -132,8 +132,37 @@ fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() 
             );
             let ran = tool::acts();
             assert_eq!(ran.pid_signals, 0, "{ran:?}");
+            assert!(ran.descriptor_signals <= 1, "{ran:?}");
+            assert_eq!(ran.waits, 1, "{ran:?}");
             drop(running);
             assert_eq!(tool::acts(), ran, "the drop acted on a stopped tool");
+        },
+    );
+}
+
+/// When `SIGCHLD` is ignored, the kernel releases a tool that exits behind
+/// its confirmed descriptor, and the drop's signal through that descriptor
+/// fails with `ESRCH`.
+#[test]
+fn a_confirmed_tool_released_before_its_drop_gets_one_descriptor_signal_and_no_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_confirmed_tool_released_before_its_drop_gets_one_descriptor_signal_and_no_wait",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_released_at_exit("read line");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_release(pid);
+            drop(running);
+            assert_eq!(
+                tool::acts(),
+                Acts {
+                    pid_signals: 0,
+                    descriptor_signals: 1,
+                    waits: 1,
+                }
+            );
         },
     );
 }
@@ -146,9 +175,10 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
         "bind::tool_tests::a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_wait",
         CHILD_DEADLINE,
         || {
-            let past = spawn_sh("read line; head -c 1048577 /dev/zero");
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
             let held = spawn_sh("read line");
-            let (past_pid, held_pid) = (past.id(), held.id());
+            let quiet = spawn_sh("exec <&- >&- 2>&-; exec sleep 60");
+            let (past_pid, held_pid, quiet_pid) = (past.id(), held.id(), quiet.id());
             refuse_pidfd_open();
             let mut stopping = Running::new(past);
             stopping.feed("go\n");
@@ -158,6 +188,13 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
             let after_stop = tool::acts();
             drop(Running::new(held));
             let after_drop = tool::acts();
+            let mut outlived = Running::new(quiet);
+            let refused = outlived
+                .run()
+                .expect_err("the run of a tool past its pipes");
+            let after_run = tool::acts();
+            drop(outlived);
+            let after_last = tool::acts();
 
             assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
             let record = error
@@ -183,6 +220,24 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                 }
             );
             assert!(!is_child(held_pid), "the drop left {held_pid} unreaped");
+            assert_eq!(refused.raw_os_error(), Some(libc::ENOSYS), "{refused}");
+            assert_eq!(
+                after_run,
+                Acts {
+                    pid_signals: 2,
+                    descriptor_signals: 0,
+                    waits: 8,
+                }
+            );
+            assert_eq!(
+                after_last,
+                Acts {
+                    pid_signals: 3,
+                    descriptor_signals: 0,
+                    waits: 10,
+                }
+            );
+            assert!(!is_child(quiet_pid), "the drop left {quiet_pid} unreaped");
         },
     );
 }
@@ -213,24 +268,29 @@ fn refuse_pidfd_open() {
         len: u16::try_from(filter.len()).expect("four statements"),
         filter: filter.as_mut_ptr(),
     };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel
-    // copies the filter `program` points at during the call.
-    let (unprivileged, installed) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                0,
-                &raw const program,
-            ),
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes all four arguments as integer
+    // values.
+    let unprivileged = unsafe {
+        libc::prctl(
+            libc::PR_SET_NO_NEW_PRIVS,
+            libc::c_ulong::from(1_u8),
+            libc::c_ulong::from(0_u8),
+            libc::c_ulong::from(0_u8),
+            libc::c_ulong::from(0_u8),
         )
     };
-    assert!(
-        unprivileged == 0 && installed == 0,
-        "install the filter: {}",
-        std::io::Error::last_os_error()
-    );
+    assert_eq!(unprivileged, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the kernel copies the filter `program` points at during the
+    // call.
+    let installed = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0,
+            &raw const program,
+        )
+    };
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// `is_child` returns true for a running child of this process and for an

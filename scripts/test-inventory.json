@@ -332,6 +332,7 @@
             "bind::tool_tests::the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap",
             "bind::tool_tests::a_released_tool_fails_its_run_with_echild_and_its_drop_neither_signals_nor_waits",
             "bind::tool_tests::a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid",
+            "bind::tool_tests::a_confirmed_tool_released_before_its_drop_gets_one_descriptor_signal_and_no_wait",
             "bind::tool_tests::a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_wait",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
