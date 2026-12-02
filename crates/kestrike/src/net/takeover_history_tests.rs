@@ -762,7 +762,7 @@ impl World {
             "row unit {unit} at payload byte {} against object {n}'s captured cache version",
             row + VERSION_AT
         );
-        let mut bytes = intact.clone();
+        let mut bytes = intact;
         bytes[at] ^= 1;
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
