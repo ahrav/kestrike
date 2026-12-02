@@ -947,13 +947,27 @@ fn a_start_record_states_its_time_namespace_and_one_with_no_statement_gives_no_r
 #[test]
 fn the_host_time_namespace_is_known_by_its_fixed_inode() {
     let scratch = Scratch::new();
-    std::fs::create_dir_all(scratch.path().join("self/ns")).unwrap();
-    assert!(
-        in_host_time(scratch.path()).unwrap(),
+    let ns = scratch.path().join("self/ns");
+    let kind = |read: std::io::Result<bool>| read.map_err(|error| error.kind());
+    let absent = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(kind(in_host_time(scratch.path())), absent, "no proc root");
+    std::fs::create_dir_all(&ns).unwrap();
+    assert_eq!(kind(in_host_time(scratch.path())), absent, "no sibling");
+    std::fs::write(ns.join("uts"), "").unwrap();
+    assert_eq!(
+        kind(in_host_time(scratch.path())),
+        Ok(true),
         "a kernel with no time namespaces"
     );
-    std::fs::write(scratch.path().join("self/ns/time"), "").unwrap();
-    assert!(!in_host_time(scratch.path()).unwrap());
+    std::os::unix::fs::symlink("time:[4026531834]", ns.join("time")).unwrap();
+    assert_eq!(
+        kind(in_host_time(scratch.path())),
+        Err(std::io::ErrorKind::InvalidData),
+        "a time entry that names no file"
+    );
+    std::fs::remove_file(ns.join("time")).unwrap();
+    std::fs::write(ns.join("time"), "").unwrap();
+    assert_eq!(kind(in_host_time(scratch.path())), Ok(false));
     assert!(in_host_time(Path::new("/proc")).unwrap());
 }
 #[test]
