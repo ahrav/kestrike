@@ -549,6 +549,8 @@ pub(crate) struct Report {
     pub(crate) guarded: crate::storage::write_guard::Guarded,
     /// The row units the run tore or recorded torn, in order.
     pub(crate) torn: Vec<Torn>,
+    /// The history's damage rows in order: the unit each names, and `None` for a whole-volume row.
+    pub(crate) damage_rows: Vec<Option<u32>>,
 }
 
 impl Report {
@@ -2977,6 +2979,7 @@ impl Run<'_> {
             oracle: [judgment.other, judgment.retained.or(judgment.uncaptured)],
             guarded: world.guarded,
             torn: self.torn,
+            damage_rows: recorded,
         }
     }
 }

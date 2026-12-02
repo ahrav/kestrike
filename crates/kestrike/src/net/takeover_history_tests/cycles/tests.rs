@@ -592,6 +592,17 @@ fn control_a_damage_row_on_an_intact_row_unit_fails_containment_by_the_loss_repo
     };
     assert_eq!(at, "cycle 1: 0 failed units");
     assert_eq!(report.cycles[1].failed_units, 0);
+    let recorded = planted(Plant::RecordedTear, 2);
+    let [drawn] = recorded.torn[..] else {
+        panic!("one recorded tear: {:?}", recorded.torn);
+    };
+    assert_eq!(
+        report.damage_rows,
+        [Some(drawn.unit)],
+        "the history's damage rows against the row unit both plants draw at cycle 1"
+    );
+    assert!(report.safety.passed(), "{}", report.summary());
+    assert!(report.torn.is_empty(), "{:?}", report.torn);
 }
 
 #[test]
@@ -634,21 +645,33 @@ fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
         torn: true,
         ..Config::discovery(1, TORN_CYCLES)
     });
-    let shape = |report: &Report| {
-        (report.cycles.iter())
-            .map(|cycle| {
-                (
-                    cycle.recovery,
-                    cycle.class,
-                    cycle.failed_units,
-                    cycle.eligible,
-                )
-            })
-            .collect::<Vec<_>>()
+    let undamaged = |report: &Report| {
+        let mut report = report.clone();
+        for cycle in &mut report.cycles {
+            cycle.first_damage = None;
+        }
+        report
     };
-    assert_eq!(shape(&report), shape(&flipped));
-    assert_eq!(report.composed.recoveries, flipped.composed.recoveries);
-    assert_eq!(report.composed.damaged, flipped.composed.damaged);
+    let sibling = Report {
+        identity: flipped.identity.clone(),
+        config: Config {
+            torn: false,
+            ..report.config
+        },
+        composed: Composed {
+            torn: 0,
+            ..report.composed
+        },
+        torn: Vec::new(),
+        ..undamaged(&report)
+    };
+    assert_eq!(
+        sibling,
+        undamaged(&flipped),
+        "the torn run against its flipped sibling; the identity, the torn switch, the tear's count and its records \
+         are left out, since they are the tear's own, and each recovery's first damage, since a tear fails the \
+         chunk checksum where a flip fails the header"
+    );
     assert!(flipped.torn.is_empty(), "{:?}", flipped.torn);
     assert_eq!(flipped.composed.torn, 0);
     assert_eq!(report.composed.torn, 1);
