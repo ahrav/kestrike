@@ -796,10 +796,13 @@ fn a_usage_fault_exits_2_with_no_output() {
     }
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let device = "The job file writes the whole span of DEVICE, the prefill first; its data is lost. \
+                  fio truncates the file it is given under --output. \
                   fio runs the job file on DEVICE as fio --filename=DEVICE --size=BYTES \
                   --output-format=json --output=OUTPUT JOBFILE where BYTES is sizes.volume_gib * \
                   2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
-                  the fio-job text. fio truncates the file it is given under --output. \
+                  the fio-job text. DEVICE is one path: no colon unless a backslash stands right \
+                  before it, no ';', '#' or control byte, no white space at either end, and not \
+                  '-'; measure-judge fio refuses an output that names another. \
                   measure-judge fio judges the output of fio 3.32 alone: its fio version reads \
                   exactly fio-3.32. DEVICE and every \
                   directory of its path exist before fio starts: fio makes the missing directories \
