@@ -31,8 +31,8 @@ fn limits() -> Result<ReservationLimits, Refused> {
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
     reservation_commands: u32,
-) -> Result<serde_json::Value, Refused> {
-    Ok(serde_json::json!({
+) -> serde_json::Value {
+    serde_json::json!({
         "table_depth": DEPTH,
         "queue_depth_requested": CONFIG.queue_depth,
         "read_ops": storage.read_ops,
@@ -41,7 +41,7 @@ pub(crate) fn io_shape(
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
         "buffer_bytes": BUFFER_BYTES,
-    }))
+    })
 }
 
 fn noted(step: &str, detail: &dyn std::fmt::Debug) {
@@ -121,19 +121,11 @@ pub(crate) fn authorities(
 ) -> VecDeque<Result<crate::soak::Draw, Refused>> {
     (0..count)
         .map(|_| {
-            let pair = pair()?;
+            let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| crate::soak::draw(&mut lock.0, pair)))
                 .map_err(|_| Refused::new("store"))
         })
         .collect()
-}
-
-fn pair() -> Result<crate::failover::evidence::Pair, Refused> {
-    Ok(crate::failover::evidence::Pair {
-        exhid: crate::failover::identity::Exhid::new([1; 16]).map_err(|_| Refused::new("pair"))?,
-        key: crate::failover::identity::Key::decode((1 << 32) | 1)
-            .map_err(|_| Refused::new("pair"))?,
-    })
 }
 
 /// Ends the environment, then releases the arena.
@@ -206,7 +198,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = limits()?;
-        let pair = pair()?;
+        let pair = crate::storage::gate_fixture::own();
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
@@ -343,7 +335,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = io_shape(storage, reserved).ok();
+        self.io = Some(io_shape(storage, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
         let mut budget = EngineBudget::new(1 << 28);
         match Volume::attach(

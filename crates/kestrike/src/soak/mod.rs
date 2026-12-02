@@ -927,16 +927,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn readiness(&self) -> crate::storage::Readiness {
-        self.volume.readiness()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn format_id(&self) -> Option<crate::storage::FormatId> {
-        self.volume.format_id()
-    }
-
     /// The soak volume's metadata outcome.
     #[cfg(test)]
     pub(crate) fn metadata_outcome(&self) -> MetadataOutcome {
@@ -953,7 +943,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let outcome = match self.volume.metadata_outcome() {
             MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
-            MetadataOutcome::Unformatted => self.format(records),
+            MetadataOutcome::Unformatted => {
+                self.format(records);
+                None
+            }
             // The soak subscribes to its storage's own feed from its first position once the RESET path's load completes.
             MetadataOutcome::Open
                 if self.volume.readiness() == crate::storage::Readiness::Loaded =>
@@ -969,13 +962,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    fn format(&mut self, records: Option<&mut Renewal<'_>>) -> Option<MetadataOutcome> {
+    fn format(&mut self, records: Option<&mut Renewal<'_>>) {
         match open::format(&mut self.volume, records) {
             Ok(()) => self.formatted = true,
-            Err(SoakFailure::Metadata { outcome }) => return Some(outcome),
             Err(failure) => self.fail(failure),
         }
-        None
     }
 
     fn replay(&mut self, records: Option<&mut Renewal<'_>>) {

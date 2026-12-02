@@ -157,7 +157,7 @@ fn run_with(
     };
     drive(&mut scene, lock);
     let Scene { soak, records, .. } = scene;
-    let (readiness, format) = (soak.readiness(), soak.format_id());
+    let (readiness, format) = (soak.volume.readiness(), soak.volume.format_id());
     let (ended, witnesses, windows) = match looped {
         Some(run) => {
             let ended = super::bound::soaked(soak, run, Some(records));
@@ -310,11 +310,15 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
             scene.step();
         }
         assert_eq!(scene.soak.metadata_outcome(), MetadataOutcome::Open);
-        assert_eq!(scene.soak.readiness(), Readiness::Loaded, "held short");
+        assert_eq!(
+            scene.soak.volume.readiness(),
+            Readiness::Loaded,
+            "held short"
+        );
         assert_eq!(scene.soak.failure(), None);
         drop(planted);
         scene.step();
-        assert_eq!(scene.soak.readiness(), Readiness::Live);
+        assert_eq!(scene.soak.volume.readiness(), Readiness::Live);
         for _ in 0..200 {
             scene.step();
         }
@@ -350,7 +354,7 @@ fn a_report_basis_soak_begins_replay_with_no_record_read() {
         let _ = soak.step();
     }
     assert_eq!(soak.failure(), None);
-    assert_eq!(soak.readiness(), Readiness::Live);
+    assert_eq!(soak.volume.readiness(), Readiness::Live);
     let ended = soak.close();
     assert_eq!(ended.failure, None);
     assert!(code(&lifecycle(&ended.receipt), "opened fresh"));
@@ -363,7 +367,7 @@ fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
     let (state, mut lock) = scratch("reach-withdrawn");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live), "the first read opens the window");
         assert_eq!(scene.soak.failure(), None);
         let successor = open(lock, &nvme()).unwrap();
@@ -402,7 +406,7 @@ fn the_loop_reads_the_shard_record_once_a_report_period_of_the_serving_clock() {
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         assert_eq!(scene.records.sent_at(), None);
         scene.now.set(7);
-        let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         assert_eq!(scene.records.sent_at(), Some(7), "one read at the crossing");
         for (now, sent) in [
@@ -734,12 +738,16 @@ fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until
         }
         super::open::AT_COMMIT.with_borrow_mut(Option::take);
         assert!(fired.get(), "the run committed its label");
-        assert_eq!(scene.soak.readiness(), Readiness::Loaded, "held short");
+        assert_eq!(
+            scene.soak.volume.readiness(),
+            Readiness::Loaded,
+            "held short"
+        );
         assert_eq!(scene.soak.failure(), None);
         let label = shard_now(lock).label.map(|label| label.state);
         assert_eq!(label, Some(LabelState::Committed));
         scene.step();
-        assert_eq!(scene.soak.readiness(), Readiness::Live);
+        assert_eq!(scene.soak.volume.readiness(), Readiness::Live);
         for _ in 0..200 {
             scene.step();
         }
@@ -763,7 +771,7 @@ fn paused_for_fifty_turns(
     scene: &mut Scene<'_, '_, '_, '_>,
     close: impl FnOnce(&mut Scene<'_, '_, '_, '_>),
 ) {
-    let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+    let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
     assert!(scene.until(400, live));
     for _ in 0..200 {
         scene.step();
@@ -854,7 +862,7 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
     let (state, mut lock) = scratch("reach-unrenewed-bound");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         shard_mode(lock, 0o644);
         for read in 1..=u64::from(super::CLOSED_READS) {
