@@ -3,6 +3,7 @@
 //! receipts the report writes.
 
 use std::sync::LazyLock;
+use std::thread;
 
 use super::{bound_text, ticket};
 use crate::hit_gate::{Kind, Refusal, render};
@@ -27,6 +28,15 @@ const UNPRINTABLE: &str = "a value of the receipt holds a character that is not 
                            could add a line to the ticket block";
 
 const CONTROL: &str = "a resolved target and a regression";
+
+/// The nesting of the list that the small-stack case puts in two bound entries.
+const DEEP: usize = 100_000;
+
+/// The stack of the thread that builds and drops the receipt nested [`DEEP`] lists deep.
+const BUILD_STACK: usize = 64 << 20;
+
+/// The stack of the thread that calls [`ticket`] on that receipt.
+const SMALL_STACK: usize = 128 << 10;
 
 fn rows(section: &str) -> &'static [Value] {
     items(at(&RECORDED, section))
@@ -88,7 +98,60 @@ fn each_recorded_receipt_and_head_gives_the_scripts_block_or_sentence() {
             other => panic!("{case} records a block or a refusal, not {other:?}"),
         }
     }
-    assert_eq!(counts, (20, 64));
+    assert_eq!(counts, (21, 64));
+}
+
+/// A member key that holds `|` writes its pipe into the row as it is, so the row holds one more
+/// cell than the header.
+#[test]
+fn a_member_key_with_a_pipe_is_written_into_its_row_as_it_is() {
+    let lines = renders("a member key with a pipe").splitlines();
+    let row = Text::from("| x | PASS | no judge | | | INCONCLUSIVE |");
+    assert!(lines.contains(&row), "{lines:?}");
+}
+
+fn nested() -> Value {
+    let mut value = Value::Null;
+    for _ in 0..DEEP {
+        value = Value::Array(vec![value]);
+    }
+    value
+}
+
+/// The selected columns and named members determine the block, so adding deep lists at `rto.aa`
+/// and `unread` preserves the control's block.
+#[test]
+fn deep_data_in_bound_entries_the_block_does_not_read_renders_on_a_small_stack() {
+    let control = row(CONTROL);
+    let digest = text_of(at(control, "receipt_sha256"));
+    let head = text_of(at(control, "head"));
+    let block = thread::scope(|outer| {
+        thread::Builder::new()
+            .stack_size(BUILD_STACK)
+            .spawn_scoped(outer, || {
+                let mut receipt = at(control, "receipt").clone();
+                let idle = at_mut(
+                    at_mut(at_mut(at_mut(&mut receipt, "comparison"), "bounds"), WARM),
+                    IDLE,
+                );
+                object(at_mut(idle, "rto")).insert("aa", nested());
+                object(idle).insert("unread", nested());
+                let block = thread::scope(|inner| {
+                    thread::Builder::new()
+                        .stack_size(SMALL_STACK)
+                        .spawn_scoped(inner, || ticket(&receipt, digest, head))
+                        .expect("the small-stack thread starts")
+                        .join()
+                        .expect("ticket returns on the small stack")
+                });
+                drop(receipt);
+                block
+            })
+            .expect("the building thread starts")
+            .join()
+            .expect("the building thread returns")
+    });
+    assert_eq!(block.as_ref(), Ok(text_of(at(control, "block"))));
 }
 
 #[test]

@@ -222,10 +222,10 @@ fn the_aws_safety_manifest_and_the_campaign_authority_bound_the_campaign() {
         literal(r#"["i-ref", "i-h1", "vol-h1", "vol-cal"]"#),
     );
     manifest.insert("preexisting", literal(r#"["vol-h1"]"#));
-    assert_eq!(
-        reasons_of(section(&report(&mut campaign, &records, &log))),
-        ["the campaign touched preexisting resources ['vol-h1']"]
-    );
+    let touched = "the campaign touched preexisting resources ['vol-h1']";
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(reasons_of(section(&receipt)), [touched]);
+    assert_withheld(&receipt, touched);
     safety(&mut campaign).insert("preexisting", literal("[]"));
     let over = "the safety manifest's host_hours 11 is not within the campaign authority's 10";
     for (hours, expected) in [("10", Vec::new()), ("11", vec![over])] {

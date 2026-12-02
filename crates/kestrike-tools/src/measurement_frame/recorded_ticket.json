@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "672134206dd42914d6147d0dfafaa500f8130909",
+  "commit": "43f961568eaf160acc94649f48c7c62cf32647d5",
   "python": "3.9.25",
   "machine": "aarch64"
  },
@@ -2476,6 +2476,95 @@
    "receipt_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
    "head": "cccccccccccccccccccccccccccccccccccccccc",
    "block": "Target: cell [\"measure-0000000000000000\", \"rto\"] of campaign artifact eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee (receipt dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd)\nBound verdict: UNACCEPTABLE_REGRESSION\nMerges as a performance change: no\nCandidate: cccccccccccccccccccccccccccccccccccccccc patch e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nBaseline: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb patch aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n| member | low | high | tolerance | verdict |\n| --- | --- | --- | --- | --- |\n| hit_latency | hit gate | | | PASS |\n| request_tail | no judge | | | INCONCLUSIVE |\n| warm-takeover/idle/rto | 0.0123457 | 0.105361 | 0.105361 | UNACCEPTABLE_REGRESSION |\n| warm-takeover/idle/held_capacity | unbounded | -1e-07 | 1.23457e+08 | PASS |\n| warm-takeover/idle/goodput | -0 | unbounded | 0.5 | INCONCLUSIVE |\n| warm-takeover/idle/origin_demand | -2.5 | 3 | unscored | PASS |\n| warm-takeover/idle/skipped | no judge | | | INCONCLUSIVE |\n\nReasons:\n- the first reason\n- the second reason\n\nRequalification:\n- requalify the hit gate\n- requalify the store\n\nFrozen Step 8 rules kept:\n- frozen rule one\n- frozen rule two\n\nRetained receipt SHA-256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\nGate head: cccccccccccccccccccccccccccccccccccccccc\n"
+  },
+  {
+   "case": "a member key with a pipe",
+   "receipt": {
+    "envelope": "e",
+    "comparison": {
+     "contrast": "revision",
+     "revision": {
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+     },
+     "baseline": {
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+     },
+     "bounds": {
+      "warm-takeover": {
+       "idle": {
+        "rto": {
+         "bound": [
+          0.0123456789,
+          0.1053605156578263
+         ],
+         "tolerance": 0.1053605156578263
+        },
+        "held_capacity": {
+         "bound": [
+          null,
+          -1e-07
+         ],
+         "tolerance": 123456789.0
+        },
+        "goodput": {
+         "bound": [
+          -0.0,
+          null
+         ],
+         "tolerance": 0.5
+        },
+        "origin_demand": {
+         "bound": [
+          -2.5,
+          3.0
+         ],
+         "tolerance": null
+        },
+        "skipped": null
+       }
+      }
+     },
+     "ticket": {
+      "target": {
+       "campaign_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "receipt_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+       "cell": "[\"measure-0000000000000000\", \"rto\"]",
+       "class": "warm-takeover",
+       "field": "rto",
+       "stratum": "recovery"
+      },
+      "verdict": "UNACCEPTABLE_REGRESSION",
+      "merges": false,
+      "members": {
+       "hit_latency": "PASS",
+       "request_tail": "INCONCLUSIVE",
+       "warm-takeover/idle/rto": "UNACCEPTABLE_REGRESSION",
+       "warm-takeover/idle/held_capacity": "PASS",
+       "warm-takeover/idle/goodput": "INCONCLUSIVE",
+       "warm-takeover/idle/origin_demand": "PASS",
+       "warm-takeover/idle/skipped": "INCONCLUSIVE",
+       "x | PASS": "INCONCLUSIVE"
+      },
+      "requalification": [
+       "requalify the hit gate",
+       "requalify the store"
+      ],
+      "frozen": [
+       "frozen rule one",
+       "frozen rule two"
+      ],
+      "reasons": [
+       "the first reason",
+       "the second reason"
+      ]
+     }
+    }
+   },
+   "receipt_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "head": "cccccccccccccccccccccccccccccccccccccccc",
+   "block": "Target: cell [\"measure-0000000000000000\", \"rto\"] of campaign artifact eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee (receipt dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd)\nBound verdict: UNACCEPTABLE_REGRESSION\nMerges as a performance change: no\nCandidate: cccccccccccccccccccccccccccccccccccccccc patch e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nBaseline: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb patch e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\n| member | low | high | tolerance | verdict |\n| --- | --- | --- | --- | --- |\n| hit_latency | hit gate | | | PASS |\n| request_tail | no judge | | | INCONCLUSIVE |\n| warm-takeover/idle/rto | 0.0123457 | 0.105361 | 0.105361 | UNACCEPTABLE_REGRESSION |\n| warm-takeover/idle/held_capacity | unbounded | -1e-07 | 1.23457e+08 | PASS |\n| warm-takeover/idle/goodput | -0 | unbounded | 0.5 | INCONCLUSIVE |\n| warm-takeover/idle/origin_demand | -2.5 | 3 | unscored | PASS |\n| warm-takeover/idle/skipped | no judge | | | INCONCLUSIVE |\n| x | PASS | no judge | | | INCONCLUSIVE |\n\nReasons:\n- the first reason\n- the second reason\n\nRequalification:\n- requalify the hit gate\n- requalify the store\n\nFrozen Step 8 rules kept:\n- frozen rule one\n- frozen rule two\n\nRetained receipt SHA-256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\nGate head: cccccccccccccccccccccccccccccccccccccccc\n"
   },
   {
    "case": "a head refused ahead of a baseline with a third key",
