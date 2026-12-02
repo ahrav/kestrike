@@ -1,7 +1,9 @@
 //! The cases read `inputs_recorded.json`, whose rows judge the commit and script that its `recorded`
 //! member names, using the context identified by `recorded.context_sha256`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use super::record_support::{CONTEXT, CONTEXT_FILE, context, record};
@@ -120,20 +122,35 @@ pub(crate) fn evidence() -> &'static Object {
 static RECORD: LazyLock<Object> = LazyLock::new(|| {
     let mut record = Value::Object(record());
     apply(&mut record, passing_member("record"));
-    members(&record).clone()
+    into_object(record)
 });
+
+fn into_object(value: Value) -> Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
 
 pub(crate) fn passing_steps() -> &'static Object {
     members(passing_member("context"))
 }
 
+/// `passing_digests` maps each of the six members of the script's passing context to the SHA-256
+/// of its `json.dumps` text.
+pub(crate) fn passing_digests() -> &'static Object {
+    members(passing_member("digests"))
+}
+
 static PASSING_CONTEXT: LazyLock<Context> = LazyLock::new(stepped_context);
 
 /// `passing_context` returns the recorded context with each member's passing steps applied:
-/// `files`, `acceptance`, `acceptance_cited`, `catalog`, `fis` and `gamedays`. It panics on a step
-/// member outside those six.
-pub(crate) fn passing_context() -> Context {
-    PASSING_CONTEXT.clone()
+/// `files`, `acceptance`, `acceptance_cited`, `catalog`, `fis` and `gamedays`, and with `root` as
+/// its root. It panics on a step member outside those six.
+pub(crate) fn passing_context(root: &Path) -> Context {
+    let mut ctx = PASSING_CONTEXT.clone();
+    ctx.root = root.to_path_buf();
+    ctx
 }
 
 fn stepped_context() -> Context {
@@ -146,7 +163,7 @@ fn stepped_context() -> Context {
             Some("catalog") => {
                 let mut catalog = Value::Object(std::mem::take(&mut ctx.catalog));
                 apply(&mut catalog, steps);
-                ctx.catalog = members(&catalog).clone();
+                ctx.catalog = into_object(catalog);
             }
             Some("fis") => apply(&mut ctx.fis, steps),
             Some("gamedays") => {
@@ -169,6 +186,11 @@ fn apply_to_cited(cited: &mut Cited, steps: &Value) {
     let mut value = Value::Object(value);
     apply(&mut value, steps);
     let value = members(&value);
+    assert_eq!(
+        value.len(),
+        2,
+        "the cited index holds sources and cited alone"
+    );
     let texts = |key: &str| runbook_ids(value.get(key).expect("the cited index keeps its members"));
     *cited = Cited {
         sources: texts("sources"),
@@ -189,6 +211,11 @@ fn apply_to_files(files: &mut [(&'static str, Option<Vec<u8>>)], steps: &Value) 
     let mut texts = Value::Object(texts);
     apply(&mut texts, steps);
     let texts = members(&texts);
+    assert_eq!(
+        texts.len(),
+        files.len(),
+        "the steps keep the pinned files' keys"
+    );
     for (key, data) in files.iter_mut() {
         *data = match texts.get(key) {
             Some(Value::Null) => None,
@@ -204,35 +231,45 @@ fn apply_to_files(files: &mut [(&'static str, Option<Vec<u8>>)], steps: &Value) 
 }
 
 /// `arranged` returns the `check_inputs` arguments in order: inputs, record, context, and runbook
-/// ids. The context is [`passing_context`]. Row steps update inputs, record, and `ctx.fis` when
-/// their keys are present. `runbook_ids` defaults to the passing ids.
-pub(crate) fn arranged(row: &Value) -> (Value, Object, Context, BTreeSet<Text>) {
+/// ids. The context is the passing context under the checkout's top, borrowed where the row holds
+/// no `fis` steps. Row steps update inputs, record, and `ctx.fis` when their keys are present. A
+/// row's `runbook_ids` replace the passing ids as the argument alone, and the context keeps the
+/// passing index.
+pub(crate) fn arranged(row: &Value) -> (Value, Object, Cow<'static, Context>, BTreeSet<Text>) {
     let row = members(row);
     let mut inputs = passing_member("inputs").clone();
     if let Some(steps) = row.get("inputs") {
         apply(&mut inputs, steps);
     }
-    let mut record = Value::Object(RECORD.clone());
-    if let Some(steps) = row.get("record") {
-        apply(&mut record, steps);
-    }
-    let mut ctx = passing_context();
-    if let Some(steps) = row.get("fis") {
-        apply(&mut ctx.fis, steps);
-    }
+    let record = match row.get("record") {
+        Some(steps) => {
+            let mut record = Value::Object(RECORD.clone());
+            apply(&mut record, steps);
+            into_object(record)
+        }
+        None => RECORD.clone(),
+    };
+    let ctx = match row.get("fis") {
+        Some(steps) => {
+            let mut ctx = PASSING_CONTEXT.clone();
+            apply(&mut ctx.fis, steps);
+            Cow::Owned(ctx)
+        }
+        None => Cow::Borrowed(&*PASSING_CONTEXT),
+    };
     let ids = row.get("runbook_ids").map_or_else(passing_ids, runbook_ids);
-    (inputs, members(&record).clone(), ctx, ids)
+    (inputs, record, ctx, ids)
 }
 
 /// `accepted` panics if `row` lacks the `accepted` key. It returns `None` for null, and otherwise
-/// applies the row's steps to the recorded evidence's acceptance receipt.
+/// applies the row's steps to the recorded acceptance evidence.
 pub(crate) fn accepted(row: &Value) -> Option<Value> {
     match members(row).get("accepted") {
         Some(Value::Null) => None,
         Some(steps) => {
             let mut accepted = evidence()
                 .get("acceptance")
-                .expect("the evidence holds the acceptance receipt")
+                .expect("the evidence holds the acceptance evidence")
                 .clone();
             apply(&mut accepted, steps);
             Some(accepted)

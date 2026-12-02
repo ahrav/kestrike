@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 use crate::hit_gate::Kind;
 use crate::json;
@@ -94,62 +96,89 @@ fn expected_sentence(row: &Value) -> Option<&Text> {
     ))
 }
 
-/// The expected value as the library writes it: a row marked `unassigned` holds the script's
-/// `repr` escape `\u0378` of a code point that Unicode 13.0 leaves unassigned, where the library's
-/// `repr` writes the code point itself.
-fn as_written(row: &Value, expected: &Value) -> Value {
-    if !matches!(members(row).get("unassigned"), Some(Value::Bool(true))) {
-        return expected.clone();
+/// `as_written` returns the row's recorded outcome in the library's writing: a row marked
+/// `unassigned` holds, in its refusal's sentence or its grade's reason, the script's `repr` escape
+/// `\u0378` of a code point that Unicode 13.0 leaves unassigned, where the library's `repr` writes
+/// the code point itself.
+fn as_written(row: &Value) -> Cow<'_, Value> {
+    let expected = field(row, "expected");
+    if !unassigned(row) {
+        return Cow::Borrowed(expected);
     }
-    match expected {
-        Value::String(text) => Value::String(text.replace(
-            &Text::from("\\u0378"),
-            &Text::from_code_points([0x378]).expect("a code point"),
-        )),
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| as_written(row, item)).collect())
+    let mut outcome = members(expected).clone();
+    match (outcome.get("refusal"), outcome.get("value")) {
+        (Some(sentence), None) => {
+            let sentence = written(string(sentence));
+            outcome.insert("refusal", Value::String(sentence));
         }
-        Value::Object(object) => {
-            let mut written = Object::new();
-            for (key, member) in object.iter() {
-                written.insert(key.clone(), as_written(row, member));
+        (None, Some(grade)) => {
+            let mut grade = members(grade).clone();
+            let reason = written(string(grade.get("reason").expect("a grade's reason")));
+            grade.insert("reason", Value::String(reason));
+            outcome.insert("value", Value::Object(grade));
+        }
+        _ => panic!("{}: a marked row records a sentence or a grade", name(row)),
+    }
+    Cow::Owned(Value::Object(outcome))
+}
+
+fn unassigned(row: &Value) -> bool {
+    matches!(members(row).get("unassigned"), Some(Value::Bool(true)))
+}
+
+/// `written` reads each `repr` escape `\u0378` of `escaped` as the code point U+0378. A backslash
+/// that escapes a backslash consumes the code point behind it, so the escaped text `\\u0378`
+/// stays as it is.
+fn written(escaped: &Text) -> Text {
+    let escape: Vec<u32> = "u0378".chars().map(u32::from).collect();
+    let codes: Vec<u32> = escaped.code_points().collect();
+    let mut kept = Vec::with_capacity(codes.len());
+    let mut at = 0;
+    while at < codes.len() {
+        if codes[at] == u32::from('\\') {
+            if codes[at + 1..].starts_with(&escape) {
+                kept.push(0x378);
+                at += 1 + escape.len();
+                continue;
             }
-            Value::Object(written)
+            kept.extend(codes.get(at..at + 2).unwrap_or(&codes[at..]));
+            at += 2;
+            continue;
         }
-        other => other.clone(),
+        kept.push(codes[at]);
+        at += 1;
     }
+    Text::from_code_points(kept).expect("the code points of a text")
 }
 
 fn assert_row(row: &Value) {
     let found = outcome(row);
-    let expected = members(field(row, "expected"));
+    let written = as_written(row);
+    let expected = members(&written);
     let named = name(row);
-    let sentence = expected_sentence(row).map(|sentence| {
-        match as_written(row, &Value::String(sentence.clone())) {
-            Value::String(sentence) => sentence,
-            _ => unreachable!("as_written keeps a text a text"),
-        }
-    });
+    let sentence = members(row)
+        .get("library")
+        .or_else(|| expected.get("refusal"));
     match (expected.get("value"), sentence, expected.get("fault")) {
         (Some(value), None, None) => {
             assert_eq!(
-                found.as_ref().ok(),
-                Some(&as_written(row, value)),
+                found.as_ref().ok().map(json::line),
+                Some(json::line(value)),
                 "{named}: {found:?}"
             )
         }
         (None, Some(sentence), None) => match &found {
             Err(refusal) => {
                 assert_eq!(refusal.kind(), Kind::Refused, "{named}: {refusal}");
-                assert_eq!(refusal.sentence(), &sentence, "{named}");
+                assert_eq!(refusal.sentence(), string(sentence), "{named}");
             }
-            Ok(value) => panic!("{named}: passed with {value:?}, not {sentence}"),
+            Ok(value) => panic!("{named}: passed with {value:?}, not {sentence:?}"),
         },
-        (None, None, Some(_)) => match &found {
+        (None, None, Some(Value::String(class))) if !class.is_empty() => match &found {
             Err(refusal) => assert_eq!(refusal.kind(), Kind::Fault, "{named}: {refusal}"),
             Ok(value) => panic!("{named}: passed with {value:?}, not a fault"),
         },
-        _ => panic!("{named} records one outcome"),
+        _ => panic!("{named} records one outcome, a fault by its class's name"),
     }
 }
 
@@ -186,17 +215,25 @@ fn the_rows_file_names_another_context_as_refused() {
     assert_ne!(named, ROWS);
     let refused = admitted(&named, CONTEXT).expect_err("another context commit");
     assert!(refused.contains("context_commit"), "{refused}");
+    let dropped = ROWS.replacen(
+        "\"context_commit\": \"fb5eb21674ef48188a8ad726825696081420d71c\", ",
+        "",
+        1,
+    );
+    assert_ne!(dropped, ROWS);
+    let refused = admitted(&dropped, CONTEXT).expect_err("no context commit");
+    assert!(refused.contains("context_commit"), "{refused}");
 }
 
 #[test]
 fn the_rows_hold_each_function_s_recorded_count() {
     let counts = [
-        ("check_inputs", 260),
+        ("check_inputs", 267),
         ("graded", 2),
-        ("unusable", 21),
-        ("bound", 28),
-        ("acceptance_stop", 7),
-        ("acceptance_cell", 61),
+        ("unusable", 22),
+        ("bound", 32),
+        ("acceptance_stop", 8),
+        ("acceptance_cell", 67),
         ("dated_source", 20),
         ("worst", 8),
     ];
@@ -217,20 +254,19 @@ fn the_rows_hold_each_function_s_recorded_count() {
 /// it is; each such row's U+0377 control matches the script's sentence byte for byte.
 #[test]
 fn an_unassigned_code_point_is_written_as_it_is() {
-    let marked: Vec<_> = rows()
-        .iter()
-        .filter(|row| matches!(members(row).get("unassigned"), Some(Value::Bool(true))))
-        .collect();
-    assert_eq!(marked.len(), 3);
+    let marked: Vec<_> = rows().iter().filter(|row| unassigned(row)).collect();
+    assert_eq!(marked.len(), 5);
     for row in marked {
         let expected = field(row, "expected");
-        assert_ne!(&as_written(row, expected), expected, "{}", name(row));
+        assert_ne!(
+            json::line(&as_written(row)),
+            json::line(expected),
+            "{}",
+            name(row)
+        );
         assert_row(row);
         let control = row_named(string(field(row, "control")));
-        assert!(!matches!(
-            members(control).get("unassigned"),
-            Some(Value::Bool(true))
-        ));
+        assert!(!unassigned(control));
         assert_row(control);
     }
 }
@@ -255,10 +291,10 @@ fn each_row_differs_from_its_control() {
         let Some(control) = members(each).get("control") else {
             continue;
         };
-        let control = row(string(control).to_str().expect("a row name"));
+        let control = row_named(string(control));
         assert_ne!(
-            field(each, "expected"),
-            field(control, "expected"),
+            json::line(field(each, "expected")),
+            json::line(field(control, "expected")),
             "{} and its control {}",
             name(each),
             name(control)
@@ -366,20 +402,14 @@ fn each_sentence_of_check_inputs_fires_alone_beside_a_passing_control() {
         let alone = rows().iter().find(|each| {
             expected_sentence(each).is_some_and(|sentence| sentence.starts_with(&opening))
                 && members(each).get("control").is_some_and(|control| {
-                    members(field(
-                        row(string(control).to_str().expect("a name")),
-                        "expected",
-                    ))
-                    .get("value")
+                    members(field(row_named(string(control)), "expected")).get("value")
                         == Some(&passes)
                 })
         });
         let alone = alone
             .unwrap_or_else(|| panic!("a row refuses with {opening} beside a passing control"));
         assert_row(alone);
-        assert_row(row(string(field(alone, "control"))
-            .to_str()
-            .expect("a name")));
+        assert_row(row_named(string(field(alone, "control"))));
     }
 }
 
@@ -444,15 +474,18 @@ fn null_evidence_reads_as_absent_evidence() {
     assert!(matches!(acceptance_stop(None, &revision), Ok(Some(_))));
 }
 
-/// The test requires `trace-replay` in `acceptance.unrun` for the recorded context only, and each
+/// The test requires `trace-replay` in `acceptance.unrun` for the recorded context only; each
 /// member whose passing steps are not empty differs from the recorded context while the others
-/// equal it.
+/// equal it; each member's `json.dumps` text has the SHA-256 the recorder took of the script's
+/// passing context; and `passing_context` keeps its `root` argument in `passing.root`.
 #[test]
 fn the_passing_context_holds_every_passing_step() {
     use crate::hit_gate::test_support::top;
-    use crate::readiness::inputs_support::{passing_context, passing_steps};
+    use crate::readiness::inputs_support::{passing_context, passing_digests, passing_steps};
     use crate::readiness::record_support::context;
-    let (passing, recorded) = (passing_context(), context(top()));
+    let root = top().join("crates");
+    let (passing, recorded) = (passing_context(&root), context(top()));
+    assert_eq!(passing.root, root);
     let unrun = |ctx: &Context| {
         members(members(&ctx.acceptance).get("unrun").expect("unrun"))
             .get("trace-replay")
@@ -478,6 +511,45 @@ fn the_passing_context_holds_every_passing_step() {
         };
         assert_eq!(same, !stepped, "{name}");
     }
+    let digests = passing_digests();
+    let shown = shown(&passing);
+    assert_eq!(digests.len(), shown.len());
+    for (name, member) in shown.iter() {
+        assert_eq!(
+            digests.get_text(name),
+            Some(&Value::String(Text::from(python::hexdigest(
+                json::line(member).as_bytes()
+            )))),
+            "{name}"
+        );
+    }
+}
+
+/// `shown` returns the six members of `ctx` in the recorder's representation: each pinned file as
+/// its text or null, and the cited index's two sets as arrays in code point order.
+fn shown(ctx: &Context) -> Object {
+    let listed =
+        |texts: &BTreeSet<Text>| Value::Array(texts.iter().cloned().map(Value::String).collect());
+    let mut files = Object::new();
+    for (key, data) in &ctx.files {
+        let data = data.as_ref().map_or(Value::Null, |data| {
+            Value::String(Text::from(
+                String::from_utf8(data.clone()).expect("a pinned file is UTF-8"),
+            ))
+        });
+        files.insert(*key, data);
+    }
+    let mut cited = Object::new();
+    cited.insert("sources", listed(&ctx.acceptance_cited.sources));
+    cited.insert("cited", listed(&ctx.acceptance_cited.ids));
+    let mut shown = Object::new();
+    shown.insert("files", Value::Object(files));
+    shown.insert("acceptance", ctx.acceptance.clone());
+    shown.insert("acceptance_cited", Value::Object(cited));
+    shown.insert("catalog", Value::Object(ctx.catalog.clone()));
+    shown.insert("fis", ctx.fis.clone());
+    shown.insert("gamedays", ctx.gamedays.clone().unwrap_or(Value::Null));
+    shown
 }
 
 #[test]
