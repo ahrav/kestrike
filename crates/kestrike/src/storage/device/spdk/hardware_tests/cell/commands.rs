@@ -139,7 +139,9 @@ fn binder(base: &Base) -> Binder {
     Binder::new(Host::system(), base.state.clone())
 }
 
+/// `Owner` supplies the operations that `owner`, `start` and `stop` need beyond [`Steps`].
 pub(crate) trait Owner: Steps {
+    /// `admitted` checks the standing record under `lock` against `pair`, `serial` and, when given, `whole`.
     fn admitted(
         &self,
         lock: &OwnerLock,
@@ -151,6 +153,10 @@ pub(crate) trait Owner: Steps {
     fn case(&self) -> &'static str;
 
     fn passed(&self) -> Vec<(String, String)>;
+
+    fn releases_whole(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Owner>, String>;
@@ -176,6 +182,10 @@ impl Owner for Binder {
 
     fn passed(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    fn releases_whole(&self) -> bool {
+        false
     }
 }
 
@@ -323,14 +333,15 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
 }
 
 fn settled(
-    base: &Base,
-    serial: &str,
     binder: &dyn Steps,
+    serial: &str,
+    whole: Option<&Recorded>,
     limit_us: u64,
 ) -> (String, Result<(), String>) {
+    let dir = binder.state_dir();
     settled_by(
-        settle_by(&base.state, binder.host().instance_and_boot(), binder),
-        || release(serial, None, binder, || limit_us),
+        settle_by(dir, binder.host().instance_and_boot(), binder),
+        || release(serial, whole, binder, || limit_us),
         || unrecorded_read(binder, serial),
         (&mut clock_us, limit_us),
     )
@@ -374,8 +385,8 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(base: &Base, binder: &dyn Steps, serial: &str, limit_us: u64) -> bool {
-    let settled = settled(base, serial, binder, limit_us);
+fn released(binder: &dyn Steps, serial: &str, whole: Option<&Recorded>, limit_us: u64) -> bool {
+    let settled = settled(binder, serial, whole, limit_us);
     released_by(settled, &mut std::io::stdout().lock())
 }
 
@@ -559,13 +570,13 @@ fn tenure(
         let line = open_record(base, ordinal, record);
         state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
     };
-    let handed = |lock: OwnerLock, marked: bool| {
+    let handed = |lock: OwnerLock, marked: bool, whole: Option<&Recorded>| {
         if marked && no_iommu_allowed() {
             refused_cleared(dir, ordinal, boot_id());
         }
         drop(lock);
         let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
-        let released = release(serial, None, binder, deadline);
+        let released = release(serial, whole, binder, deadline);
         if let Err(error) = released {
             eprintln!("cell: {error}");
         }
@@ -588,11 +599,12 @@ fn tenure(
         Ok(binding) => binding,
         Err(refused) => {
             noted(&refusal(&refused.code));
-            handed(lock, false);
+            handed(lock, false, None);
             return false;
         }
     };
     drop(lock);
+    let whole = binder.releases_whole().then_some(&binding);
     let (mut lock, env) = match binder.bound(dir, &binding, &boot) {
         Ok(bound) => bound,
         Err(untenured) if untenured.is_marked() => {
@@ -604,7 +616,7 @@ fn tenure(
             let code = untenured.why();
             noted(&refusal(code));
             if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(dir)) {
-                handed(lock, false);
+                handed(lock, false, whole);
             }
             return false;
         }
@@ -613,7 +625,7 @@ fn tenure(
         eprintln!("cell: {}", refused.why());
         noted(&refusal("custody"));
         match (unbound(env), refused.is_marked()) {
-            (Ok(()), false) => handed(lock, false),
+            (Ok(()), false) => handed(lock, false, whole),
             (Ok(()), true) => drop(lock),
             (Err(unfinished), _) => eprintln!("cell: {unfinished}"),
         }
@@ -625,7 +637,7 @@ fn tenure(
         Err(refused) => {
             noted(&refusal(&refused.code));
             match unbound(env) {
-                Ok(()) => handed(lock, true),
+                Ok(()) => handed(lock, true, whole),
                 Err(unfinished) => eprintln!("cell: {unfinished}"),
             }
             return false;
@@ -684,7 +696,7 @@ fn tenure(
         },
     };
     let freed = || {
-        let freed = binder.release(serial, None);
+        let freed = binder.release(serial, whole);
         freed.map(drop).map_err(|error| format!("release: {error}"))
     };
     let custody = (Some(boot), no_iommu_allowed());
@@ -769,6 +781,24 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
 
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
 /// `Standing::Unrestored`.
+/// When `whole` is true and `bound` holds a [`Standing::Misbound`] refusal, `rebound` passes the record the bind wrote
+/// to `release` once and returns `Some(1)`. All other cases return `None`.
+pub(crate) fn rebound<T>(
+    bound: &Result<T, (String, Standing)>,
+    whole: bool,
+    release: impl FnOnce(&Recorded) -> bool,
+) -> Option<i32> {
+    let Err((why, Standing::Misbound(wrote))) = bound else {
+        return None;
+    };
+    if !whole {
+        return None;
+    }
+    eprintln!("cell: {why}");
+    release(wrote);
+    Some(1)
+}
+
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
@@ -915,11 +945,17 @@ fn launched(
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     let bound = bind(&device, manifest, &*binder, lock, clock, base);
     let custody = || marked(dir, &boot);
-    let handed = || {
+    let handed = |whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(base, &*binder, &device.serial, limit))
+            .is_some_and(|limit| released(&*binder, &device.serial, whole, limit))
     };
-    if let Some(exit) = prelaunch(bound, custody, handed) {
+    if let Some(exit) = rebound(&bound, binder.releases_whole(), |wrote| handed(Some(wrote))) {
+        return exit;
+    }
+    let wrote = (bound.as_ref().ok())
+        .filter(|_| binder.releases_whole())
+        .cloned();
+    if let Some(exit) = prelaunch(bound, custody, || handed(wrote.as_ref())) {
         return exit;
     }
     let mut env = unit_env(var, ordinal);
@@ -942,7 +978,7 @@ fn launched(
         eprintln!("cell: {error}");
     }
     if let Some(limit) = window(&mut clock_us, base.limit_s) {
-        released(base, &*binder, &device.serial, limit);
+        released(&*binder, &device.serial, wrote.as_ref(), limit);
     }
     1
 }
@@ -956,19 +992,28 @@ pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
     };
-    let binder = match kind(binder(&base)) {
+    let mut units = Systemd::new(base.limit_s);
+    let caller = (own_euid(), &Host::system());
+    stop_by(&base, (0, caller), kind, &mut units, &mut clock_us)
+}
+
+pub(crate) fn stop_by(
+    base: &Base,
+    (owner, caller): (u32, (u32, &Host)),
+    kind: Kind<'_>,
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> i32 {
+    if let Err(reason) = ruled(base, owner, caller) {
+        return usage(&reason);
+    }
+    let binder = match kind(binder(base)) {
         Ok(binder) => binder,
         Err(reason) => return usage(&reason),
     };
-    let mut units = Systemd::new(base.limit_s);
-    let caller = (own_euid(), &Host::system());
-    stop_as(
-        &base,
-        (0, caller),
-        &mut units,
-        &mut clock_us,
-        |serial, limit| released(&base, &*binder, serial, limit),
-    )
+    stop_run(base, units, clock, |serial, limit| {
+        released(&*binder, serial, None, limit)
+    })
 }
 
 /// `stop_as` returns exit 2 where `ruled` refuses the caller, ahead of any call of `units` or `release`.

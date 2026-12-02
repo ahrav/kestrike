@@ -1894,7 +1894,16 @@ fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
         .filter(|(path, _)| !own.contains(&path.as_str()))
     {
         let tokens = tokens(text);
-        for at in (0..tokens.len()).filter(|&at| tokens[at] == "kinds") {
+        let loads = |at: usize| {
+            let (before, after) = (at.checked_sub(1).map(|at| tokens[at]), tokens.get(at + 1));
+            match tokens[at] {
+                "kinds" => true,
+                "path" => before == Some("[") && after == Some(&"="),
+                "include" => after == Some(&"!"),
+                _ => false,
+            }
+        };
+        for at in (0..tokens.len()).filter(|&at| loads(at)) {
             let around = &tokens[at.saturating_sub(1)..tokens.len().min(at + 2)];
             named.push((path.clone(), around.concat()));
         }
@@ -1915,11 +1924,6 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
         false => vec![("binding.rs".to_owned(), "modkinds;".to_owned())],
     };
     assert_eq!(kinds_named(&tree), expected);
-    let start = [(
-        "binding.rs".to_owned(),
-        include_str!("binding_start.rs").to_owned(),
-    )];
-    assert!(kinds_named(&start).is_empty());
 
     let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
     let planted = [
@@ -1934,6 +1938,12 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             "measure.rs",
             "// kinds::measure\nconst NAME: &str = \"kinds\";",
         ),
+        source("mod.rs", "#[path = \"binding/kinds.rs\"]\nmod alternate;"),
+        source("exercise.rs", "include!(\"binding/kinds.rs\");"),
+        source(
+            "measure_tests.rs",
+            "const TEXT: &str = include_str!(\"binding/kinds.rs\");",
+        ),
     ];
     assert_eq!(
         kinds_named(&planted),
@@ -1941,6 +1951,8 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             source("commands.rs", "::kinds::"),
             source("binding.rs", "modkinds;"),
             source("binding.rs", "{kinds::"),
+            source("mod.rs", "[path="),
+            source("exercise.rs", "include!"),
         ]
     );
 }

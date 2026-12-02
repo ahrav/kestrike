@@ -1753,3 +1753,164 @@ fn the_ebs_owner_admits_through_the_binding_file_and_names_the_commands_owner_ca
     let other = binder.admitted(&lock, pair, "vol0123456789abcdef9", None);
     assert!(other.is_err());
 }
+
+#[test]
+fn the_ebs_owner_refuses_a_whole_record_at_another_address_and_leaves_the_record() {
+    use super::binding::{Binder, Check, Host, moved};
+    use super::commands::Owner;
+    use super::measure_steps_tests::freed;
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let mappings = Record::sample();
+    mappings.write(state);
+    let path = super::binding::mappings_path(state);
+    let before = std::fs::read(&path).unwrap();
+    let binder = Binder::new(Host::system(), state.to_owned());
+    let lock = freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    let pair = mappings.pair();
+    let (recorded, _) = mappings.standing(Check::Current).unwrap();
+    let elsewhere = moved(&recorded, "0000:00:1e.0");
+    assert_eq!(elsewhere.serial(), recorded.serial());
+    assert_ne!(elsewhere, recorded);
+    let refused = binder.admitted(&lock, pair, recorded.serial(), Some(&elsewhere));
+    assert_eq!(
+        refused.map_err(|refused| refused.code),
+        Err("mappings-volume".to_owned())
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn the_ebs_owner_releases_by_serial_and_every_other_kind_holds_the_whole_record() {
+    use super::binding::{Binder, Host};
+    use super::commands::Owner;
+    let binder = Binder::new(Host::system(), "/nonexistent".into());
+    assert!(!binder.releases_whole());
+    let source = include_str!("commands.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let owner = &source[source.find("pub(crate) trait Owner: Steps {").unwrap()..];
+    let owner = tokens(&owner[..owner.find("\n}\n").unwrap()]);
+    assert!(
+        owner.ends_with("fnreleases_whole(&self)->bool{true}"),
+        "{owner}"
+    );
+    let tenure = &source[source.find("\nfn tenure(").unwrap()..];
+    let tenure = tokens(&tenure[..tenure.find("\n}\n").unwrap()]);
+    let whole = "letwhole=binder.releases_whole().then_some(&binding);";
+    assert_eq!(tenure.matches(whole).count(), 1);
+    let admitted = tenure
+        .find("binder.admitted(&lock,(&instance,&boot),serial,None)")
+        .unwrap();
+    assert!(admitted < tenure.find(whole).unwrap());
+    assert_eq!(tenure.matches("handed(lock,false,None)").count(), 1);
+    assert_eq!(tenure.matches("handed(lock,false,whole)").count(), 2);
+    assert_eq!(tenure.matches("handed(lock,true,whole)").count(), 1);
+    assert_eq!(
+        tenure
+            .matches("release(serial,whole,binder,deadline)")
+            .count(),
+        1
+    );
+    assert_eq!(tenure.matches("binder.release(serial,whole)").count(), 1);
+    assert_eq!(tenure.matches("None,binder").count(), 0);
+}
+
+#[test]
+fn a_misbound_start_hands_the_written_record_back_once_where_its_kind_holds_the_whole_record() {
+    use super::binding::Check;
+    use super::commands::rebound;
+    let (recorded, _) = Record::sample().standing(Check::Current).unwrap();
+    let misbound: Result<(), _> = Err((
+        "bind: misbound".to_owned(),
+        Standing::Misbound(Box::new(recorded.clone())),
+    ));
+    let mut handed = Vec::new();
+    let exit = rebound(&misbound, true, |wrote| {
+        handed.push(wrote.clone());
+        true
+    });
+    assert_eq!((exit, handed), (Some(1), vec![recorded.clone()]));
+    let unasked = |_: &_| -> bool { panic!("no release") };
+    assert_eq!(rebound(&misbound, false, unasked), None);
+    for standing in [
+        Standing::None,
+        Standing::Stale,
+        Standing::Published,
+        Standing::Unread,
+        Standing::Unrestored,
+    ] {
+        let refused: Result<(), _> = Err(("bind".to_owned(), standing.clone()));
+        assert_eq!(rebound(&refused, true, unasked), None, "{standing:?}");
+    }
+    assert_eq!(
+        rebound(&Ok::<_, (String, Standing)>(()), true, unasked),
+        None
+    );
+}
+
+#[test]
+fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_its_variables() {
+    let source = include_str!("commands.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let launched = &source[source.find("\nfn launched(").unwrap()..];
+    let launched = tokens(&launched[..launched.find("\n}\n").unwrap()]);
+    let at = |text: &str| {
+        assert_eq!(launched.matches(text).count(), 1, "{text}");
+        launched.find(text).unwrap()
+    };
+    let order = [
+        "letbinder=matchkind(binder(base)){",
+        "Err(reason)=>returnusage(&reason),",
+        "prepared_by(base,0)",
+        "letmutenv=unit_env(var,ordinal);",
+        "env.extend(binder.passed());",
+        "cased_words(&unit,base.limit_s,&env,&executable,binder.case())",
+        "units.run(&words)",
+    ];
+    let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+    for absent in ["run_words", "OWNER_CASE"] {
+        assert!(!launched.contains(absent), "{absent}");
+    }
+}
+
+#[test]
+fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, stop_by};
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let host = Host::system();
+    let made = std::cell::Cell::new(0);
+    let kind = |binder: Binder| -> Result<Box<dyn Owner>, String> {
+        made.set(made.get() + 1);
+        Ok(Box::new(binder))
+    };
+    let mut units = Counted(0);
+    let exit = stop_by(
+        &base,
+        (euid(), (1000, &host)),
+        &kind,
+        &mut units,
+        &mut counting(),
+    );
+    assert_eq!((exit, made.get(), units.0), (2, 0, 0));
+    let refusing = |_: Binder| -> Result<Box<dyn Owner>, String> {
+        made.set(made.get() + 1);
+        Err("a refused kind".to_owned())
+    };
+    if ruled(&base, euid(), (euid(), &host)).is_ok() {
+        let exit = stop_by(
+            &base,
+            (euid(), (euid(), &host)),
+            &refusing,
+            &mut units,
+            &mut counting(),
+        );
+        assert_eq!((exit, made.get(), units.0), (2, 1, 0));
+    }
+}

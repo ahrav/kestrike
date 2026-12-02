@@ -233,7 +233,6 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }
 
-/// The command uses `Reads` to inspect device state before `bind` and after `release`.
 pub(crate) trait Reads {
     fn host(&self) -> &Host;
 
