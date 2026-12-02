@@ -50,7 +50,7 @@ pub(super) struct Metadata<'a> {
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
     pub(super) staged: u32,
     pub(super) phase: Phase,
-    /// When a cold root probe meets a longer recorded unit, `wider` holds its reads in progress; `phase` identifies the slot.
+    /// `wider` holds a cold probe's wider read while it awaits a read: slot A's fold once its first block begins one, and a slot B candidate from the step that stages its first read; `phase` identifies the slot.
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
@@ -157,6 +157,16 @@ pub(super) enum Target {
 
 fn invalid(probe: &Probed) -> bool {
     matches!(probe, Some(Err(Undecodable::Invalid)))
+}
+
+/// A `None` return advances the slot B scan to the next candidate; `Some(outcome)` ends the bootstrap with `outcome`.
+pub(super) fn scan_step(pair: &(Probed, Probed), candidate: Probed) -> Option<MetadataOutcome> {
+    match candidate {
+        Some(Err(Undecodable::Invalid)) => None,
+        Some(Err(whole)) => Some(beside(&pair.0, &pair.1, whole)),
+        Some(Ok(_)) => Some(MetadataOutcome::FormatMismatch),
+        None => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+    }
 }
 
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
@@ -447,6 +457,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return 0;
         }
+        // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
         // At submission, slot and checkpoint-unit commands and probe reads staged from `wider` charge their byte counts
         // against the recovery I/O share. If the share has insufficient capacity, the command keeps its staged buffer.
         // Device rejection releases the charge.
@@ -756,16 +767,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Before writing a RESET or returning `Unformatted`, a sealed cold bootstrap probes slot B candidates for a whole root. The scan advances on `Invalid`. A verified root triggers the refusal from `beside`; a root that decodes under this layout triggers `FormatMismatch`.
-    pub(super) fn scanned(&mut self, candidate: Probed) {
+    fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block } = std::mem::replace(&mut self.metadata.phase, Phase::Ended)
         else {
             unreachable!("a candidate's probe follows the scan's start")
         };
-        match candidate {
-            Some(Err(Undecodable::Invalid)) => self.scan(pair, block),
-            Some(Err(whole)) => self.end(beside(&pair.0, &pair.1, whole)),
-            Some(Ok(_)) => self.end(MetadataOutcome::FormatMismatch),
-            None => self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+        match scan_step(&pair, candidate) {
+            None => self.scan(pair, block),
+            Some(outcome) => self.end(outcome),
         }
     }
 
