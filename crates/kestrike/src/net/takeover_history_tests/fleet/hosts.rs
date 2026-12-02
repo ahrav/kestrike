@@ -2452,7 +2452,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // The successor's restart after the stall: the shard's last recovery is by a host other than its first owner
     // and its sweep received every object.
     let succeeded = |shard: u32| {
-        let (_, versions) = &report.evidence.histories[shard as usize - 1];
+        let versions = history_at(report, shard as usize - 1);
         let last = report.shards[shard as usize - 1].recoveries.last();
         (versions.first().zip(last)).is_some_and(|(first, last)| {
             last.host != first.owner
@@ -2544,7 +2544,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let blocked = (recon.runs.iter()).any(|&(shard, blocker, from, _)| {
                 shard == s2 && blocker == Blocker::QuorumUnreachable && outage(from)
             });
-            let (_, versions) = &report.evidence.histories[QUORUM_CELL];
+            let versions = history_at(report, QUORUM_CELL);
             let standby = versions.first().and_then(|first| first.standby);
             let moved = standby.is_some_and(|host| taken.contains(&(s2, host.get())));
             // The standby holds no tenure of s2 before its takeover, and recoveries are logged in run order, so its
@@ -2595,7 +2595,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let shard = ATTACH_CELL as u32 + 1;
             let volume = report.shards[ATTACH_CELL].placement.volume;
             let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
-            let (_, records) = &report.evidence.histories[ATTACH_CELL];
+            let records = history_at(report, ATTACH_CELL);
             let third =
                 (records.first()).and_then(|first| super::oracles::third_attach(versions, first));
             // The third attach's host is reclaimed whole: the loop's `End` step and an in-place `Ended` commit, the
@@ -3086,6 +3086,15 @@ fn drop_of<'d>(
     };
     let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
     (refused && matched).then_some(drop)
+}
+
+fn history_at(report: &super::Report, at: usize) -> &[ShardRecord] {
+    let id = (report.shards.get(at)).map(|shard| shard.placement.shard);
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| Some(*of) == id);
+    match (histories.next(), histories.next()) {
+        (Some((_, versions)), None) => versions,
+        _ => &[],
+    }
 }
 
 fn stored_versions(
@@ -5522,7 +5531,7 @@ pub(crate) fn moved_in_stall(
     report: &super::Report,
     (shard, from, until): (u32, usize, Option<usize>),
 ) -> usize {
-    let (_, versions) = &report.evidence.histories[shard as usize - 1];
+    let versions = history_at(report, shard as usize - 1);
     let until = until.unwrap_or(versions.len()).min(versions.len());
     let pairs = versions[..until].windows(2).skip(from.saturating_sub(1));
     let changes = pairs

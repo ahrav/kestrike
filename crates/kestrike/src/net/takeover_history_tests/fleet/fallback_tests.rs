@@ -360,6 +360,16 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
     reordered.evidence.retention.swap(FAULTED, other);
     reordered.evidence.histories.swap(FAULTED, other);
     assert_eq!(hosts::situations(&reordered), hosts::situations(&legal));
+    let mut moved = legal.clone();
+    let standby = moved.shards[FAULTED].standby;
+    let last = moved.evidence.histories[FAULTED].1.last_mut();
+    last.expect("a version").owner = standby;
+    let stall = (FAULTED as u32 + 1, 0, None);
+    assert_eq!(hosts::moved_in_stall(&moved, stall), 1);
+    moved.evidence.histories.swap(FAULTED, other);
+    assert_eq!(hosts::moved_in_stall(&moved, stall), 1);
+    moved.evidence.histories.remove(other);
+    assert_eq!(hosts::moved_in_stall(&moved, stall), 0);
     let mut unlisted = legal.clone();
     unlisted.evidence.retention.remove(FAULTED);
     assert_eq!(
