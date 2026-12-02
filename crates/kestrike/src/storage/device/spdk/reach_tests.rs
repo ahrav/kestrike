@@ -2,9 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
-use super::attach_tests::{CONFIG, bind_driver};
+use super::super::identify_tests::SERIAL;
+use super::attach_tests::{CONFIG, bind_driver, configure, script};
+use super::checks::IdentityPart;
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
+use super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, ready_masks};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, OwnerLock};
 use crate::native::{
@@ -936,4 +938,50 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
         "a rollback that detaches releases the device lock"
     );
     drop(seed);
+}
+
+#[test]
+fn a_refused_configure_keeps_its_device_counted_only_behind_a_detach_that_failed() {
+    type Refusal = (&'static str, fn(&mut Script), SpdkAttachError);
+    let refusals: [Refusal; 3] = [
+        (
+            "namespace",
+            |script| script.no_namespace = true,
+            SpdkAttachError::Identity(IdentityPart::Namespace),
+        ),
+        (
+            "host-id",
+            |script| script.feature_host_id = *b"another-host-id!",
+            SpdkAttachError::HostIdMismatch,
+        ),
+        (
+            "qpair",
+            |script| script.no_qpair = true,
+            SpdkAttachError::Qpair,
+        ),
+    ];
+    for (name, refuse, error) in refusals {
+        for detach in [0, -libc::EBUSY] {
+            let kept = detach != 0;
+            let bdf = format!("scripted:count-{name}-{kept}");
+            SCRIPT.take();
+            script(&bdf, SERIAL, 9);
+            SCRIPT.with_borrow_mut(|script| {
+                refuse(script);
+                script.detach.push_back(detach);
+            });
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let seed = registration.device_attached();
+            let before = registration.devices();
+            let refused = configure(&bdf, &mut registration).err();
+            assert_eq!(refused, Some(error.clone()), "{bdf}");
+            assert_eq!(
+                (registration.devices(), attached().contains(&bdf)),
+                (before + u32::from(kept), kept),
+                "{bdf}: the count and the address stay only behind a detach that failed"
+            );
+            drop(seed);
+        }
+    }
 }
