@@ -2430,8 +2430,8 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
     );
 }
 
-/// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach reads slot A at its
-/// recorded unit. If both nominal slots are invalid, the attach checks each longer layout's slot B candidate. When all
+/// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach whose two nominal slots
+/// are invalid reads slot A at its recorded unit and checks each longer layout's slot B candidate. When all
 /// candidates are blank, the attach returns `MetadataOutcome::BlankDevice` for `Labeled::Committed` and
 /// `MetadataOutcome::OtherDevice` for the other two. A whole 8192-byte root at either slot ends the attach with the
 /// cold attach's validation refusal, and a failed candidate read yields `MetadataOutcome::SlotUnreadable { slot:
@@ -2497,6 +2497,14 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         attach(&store, Labeled::Committed(own), None),
         (MetadataOutcome::Open, nominal.clone())
     );
+    let headed = media(super::super::super::volume_fixture::MEDIA);
+    headed.borrow_mut().copy_from_slice(&store.borrow());
+    headed.borrow_mut()[..4096].copy_from_slice(&wide_root(8192, false, Slot::A)[..4096]);
+    assert_eq!(
+        attach(&headed, Labeled::Committed(own), None),
+        (MetadataOutcome::Open, nominal.clone()),
+        "a slot A header of a longer unit beside the valid slot B reads nothing more"
+    );
     let blank = |store: &Media| {
         let blank = media(super::super::super::volume_fixture::MEDIA);
         blank.borrow_mut().copy_from_slice(&store.borrow());
@@ -2532,7 +2540,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         let at_b = blank(&store);
         at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, other_version, Slot::B));
         let cases = [
-            (&at_a, Slot::A, [0, 4096, 8192].as_slice()),
+            (&at_a, Slot::A, [0, 4096, 4096, 8192].as_slice()),
             (&at_b, Slot::B, [0, 4096, 8192, 12_288].as_slice()),
         ];
         for (medium, slot, reads) in cases {

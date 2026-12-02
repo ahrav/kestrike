@@ -7,7 +7,7 @@
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
 //! - The probe reads slot A and then slot B and writes nothing before both reads ended; on a cold bootstrap a read that ends in a failure or a refusal for good while the device stays live, or that a stop ends within a tick, refuses `SlotUnreadable`, and so does a warm bootstrap's read of a wider root or of a slot B candidate; a submit refused `DeviceLost` or `DeviceGone` loses the volume and keeps the outcome.
-//! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, the warm bootstrap reads slot A at its recorded unit and, behind two invalid nominal slots, each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome.
+//! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit and each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome; a pair with a valid root takes the two nominal reads alone.
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain.
 
 use std::sync::atomic::Ordering;
@@ -55,6 +55,8 @@ pub(super) struct Metadata<'a> {
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
+    /// `held` stores the longer slot A read deferred by a warm probe.
+    pub(super) held: Option<Wide>,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -190,6 +192,8 @@ pub(super) enum Phase {
         block: u64,
         warm: Option<MetadataOutcome>,
     },
+    /// After both nominal probes return invalid results, `Widen` retains slot B's result `b` while the warm bootstrap rereads slot A at its recorded unit.
+    Widen { b: Probed },
     /// A warm bootstrap's root pair showed no volume of another format; the next metadata step begins the read of the
     /// named slot.
     Rooted,
@@ -224,6 +228,7 @@ impl<'a> Metadata<'a> {
             },
             wider: None,
             wide_a: None,
+            held: None,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -264,6 +269,7 @@ impl<'a> Metadata<'a> {
                 | Phase::ProbeA
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
+                | Phase::Widen { .. }
                 | Phase::Rooted
                 | Phase::Warm
                 | Phase::Unformatted
@@ -349,9 +355,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         || (metadata.warm.as_ref()).is_some_and(|warm| warm.pending())
                         || (metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::busy)
                 }
-                Phase::ProbeA | Phase::ProbeB(_) | Phase::Scan { .. } | Phase::Reset { .. } => {
-                    metadata.commands[ROOT].is_none()
-                }
+                Phase::ProbeA
+                | Phase::ProbeB(_)
+                | Phase::Scan { .. }
+                | Phase::Widen { .. }
+                | Phase::Reset { .. } => metadata.commands[ROOT].is_none(),
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
                 Phase::Unformatted | Phase::Ended => false,
@@ -557,7 +565,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Stages the bootstrap phase's command into a maintenance buffer: the read of the slot being probed, or the RESET root of the slot being written; staging requires an available maintenance buffer.
     fn stage(&mut self) {
         let (slot, written) = match &self.metadata.phase {
-            Phase::ProbeA => (Slot::A, None),
+            Phase::ProbeA | Phase::Widen { .. } => (Slot::A, None),
             Phase::ProbeB(_) | Phase::Scan { .. } => (Slot::B, None),
             &Phase::Reset {
                 slot,
@@ -617,7 +625,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.report.metadata_failed += 1;
         }
         let warm = self.warm_rooting();
-        let wide = !warm || self.authority.label != Labeled::Shared;
+        let held = warm && self.authority.label != Labeled::Shared;
         let metadata = &mut self.metadata;
         let cell = cell as usize;
         let Some(command) = metadata.commands[cell].as_mut() else {
@@ -653,8 +661,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
-                    None => probe(self.crc, &metadata.area, block, slot, wide),
+                    None => probe(self.crc, &metadata.area, block, slot, !warm),
                 };
+                if held
+                    && slot == Slot::A
+                    && matches!(metadata.phase, Phase::ProbeA)
+                    && let Probe::Read(wide) = probe(self.crc, &metadata.area, block, slot, true)
+                {
+                    metadata.held = Some(wide);
+                }
                 if let (Probe::Read(wide), Slot::A, None) = (&step, slot, metadata.wide_a) {
                     let unit = wide.unit().map_or(0, u64::from);
                     metadata.wide_a = Some(unit / u64::from(metadata.area.layout().unit));
@@ -737,6 +752,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (Phase::ProbeB(_), Slot::B) => {}
             (Phase::Scan { .. }, Slot::B) => return self.scanned(probed),
+            (Phase::Widen { .. }, Slot::A) => return self.widened(probed),
             _ => return,
         }
         let Phase::ProbeB(a) = std::mem::replace(&mut self.metadata.phase, Phase::Ended) else {
@@ -747,6 +763,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.warm_rooting() {
             let gated = warm_gate_under(&a, &probed, label);
             if sealed && label != Labeled::Shared && invalid(&a) && invalid(&probed) {
+                if let Some(wide) = self.metadata.held.take() {
+                    let unit = wide.unit().map_or(0, u64::from);
+                    self.metadata.wide_a = Some(unit / u64::from(self.metadata.area.layout().unit));
+                    self.metadata.wider = Some(wide);
+                    self.metadata.phase = Phase::Widen { b: probed };
+                    return;
+                }
                 return self.scan(Box::new((a, probed)), Slot::B.block(), gated);
             }
             match gated {
@@ -797,6 +820,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(beside(&pair.0, &pair.1, whole));
         }
         self.scan(pair, block, warm);
+    }
+
+    /// A valid wider slot A result and a recorded `wide_a` block place slot B's probe at the corresponding layout offset. Otherwise, `warm_gate_under` uses the wider A result, the nominal B result, and the authority label to gate the scan.
+    fn widened(&mut self, a: Probed) {
+        let Phase::Widen { b } = std::mem::replace(&mut self.metadata.phase, Phase::Ended) else {
+            unreachable!("a wider slot A read follows the nominal probes")
+        };
+        match (invalid(&a), self.metadata.wide_a) {
+            (false, Some(block)) => {
+                self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                self.metadata.phase = Phase::ProbeB(a);
+            }
+            _ => {
+                let gated = warm_gate_under(&a, &b, self.authority.label);
+                self.scan(Box::new((a, b)), Slot::B.block(), gated);
+            }
+        }
     }
 
     fn decided(&mut self, a: &Probed, b: &Probed) {

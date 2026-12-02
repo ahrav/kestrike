@@ -702,8 +702,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   root, so the warm attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold
   attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
-  On a shard of single reach the warm attach reads slot A at its recorded unit as the cold attach does and, where
-  both slots read invalid, each slot B candidate of the cold attach's scan: a whole root of a longer unit ends the
+  On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at its recorded unit
+  as the cold attach does and each slot B candidate of the cold attach's scan: a whole root of a longer unit ends the
   attach with the code the cold attach reads for it, with no write and no read past the root area, and a failed
   candidate read ends it `slot-unreadable` at slot B
   (`volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank`).
