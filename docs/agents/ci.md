@@ -1852,16 +1852,20 @@ checks the directory the pathname resolves to at that moment. The following
 `mkdir` resolves the path again. A push that adds no worktree
 under the scratch directory does not end for a path that names no directory. A default `/tmp` that is sticky and reports root as its owner
 passes. The cases of the tools crate's `tools` test executable make their
-scratch directories under `tmp` of Cargo's target directory, and Cargo makes
-both directories with the mode the run's umask leaves, which the group can
-write under a umask of 002, so the first case of a run that takes that root
-(`scratch_root` in `crates/kestrike-tools/tests/scratch_support.rs`) clears
-the group's and other users' write bits of the two, each where the run's
-user owns it and it has no sticky bit, and changes no other bit and no other
-directory: the run's user loses no access, another user of a group that
-shares the target directory can then create no entry in those two
-directories, and a checkout whose top, or a directory above it, its group or
-other users can write stays refused by these tests and by the cases' own.
+scratch directories in the directory `CARGO_TARGET_TMPDIR` names, `tmp` of
+the target directory in Cargo's default layout. Cargo makes it and the
+directory that holds it with the mode the run's umask leaves, which the
+group can write under a umask of 002, so the first case of a run that takes
+that root (`scratch_root` in `crates/kestrike-tools/tests/scratch_support.rs`)
+clears the group's and other users' write bits of those two directories,
+each where the run's user owns it and it has no sticky bit, and asks for no
+other change; the kernel also clears the set-group-ID bit of a directory
+whose group the run's user is not in. The run's user loses no access, and
+another user of a group that shares the holding directory can then create no
+entry in those two directories. Every directory above the two keeps its
+mode: where the group or other users can write one that is not sticky, the
+scratch check of this section and the cases' own guards still refuse a
+scratch directory below it, and the cases that make one there fail.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in

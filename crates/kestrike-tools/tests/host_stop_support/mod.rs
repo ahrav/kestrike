@@ -260,14 +260,17 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     /// A fresh directory named for `label`, the process and a counter, under the directory chosen
-    /// once for the process: the temporary directory, or else `host-stop` of Cargo's directory for
-    /// the tests' scratch files. A name that is taken is left as it is.
+    /// once for the process: the temporary directory, or else Cargo's directory for the tests'
+    /// scratch files. On a name collision, `new` retries with a fresh counter value.
     pub(crate) fn new(label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
         let parent = PARENT.get_or_init(|| {
-            let own = crate::scratch_support::scratch_root().join("host-stop");
-            direct_scratch(&[std::env::temp_dir(), own], takes_o_direct)
+            let temporary = std::env::temp_dir();
+            direct_scratch(std::slice::from_ref(&temporary), takes_o_direct).or_else(|_| {
+                let own = crate::scratch_support::scratch_root().to_path_buf();
+                direct_scratch(&[temporary, own], takes_o_direct)
+            })
         });
         let parent = parent
             .as_deref()

@@ -812,10 +812,9 @@ impl Fixture {
     /// whose head adds `two`, an untracked `Cargo.lock`, and the `cargo` stand-in.
     pub fn new(name: &str) -> Self {
         let real_git = prepare_host();
-        let parent = crate::scratch_support::scratch_root().join("mutants-diff");
-        fs::create_dir_all(&parent).expect("the scratch parent is made");
-        let prefix = format!("{name}-");
-        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, &parent)
+        let prefix = format!("mutants-diff-{name}-");
+        let root = crate::scratch_support::scratch_root();
+        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, root)
             .expect("the state directory is made");
         let cargo = state.join("cargo");
         executable(&cargo, CARGO);

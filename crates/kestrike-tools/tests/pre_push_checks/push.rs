@@ -291,34 +291,33 @@ pub fn directory(path: &Path, mode: u32) {
     }
 }
 
-/// `refusal` starts the built tool with a `TMPDIR` of its own below `root` and returns the line of the
-/// tool's standard error that opens with `pre-push: the scratch directory `.
-pub fn refusal(root: &Path) -> Option<String> {
+/// `probe` starts the built tool with a `TMPDIR` of its own below `root` and an empty list of ref
+/// lines, and returns the tool's run.
+pub fn probe(root: &Path) -> Run {
     let probe = fresh(root, "scratch-root-");
-    let ran = Command::new(BINARY)
-        .arg(&probe)
+    let mut tool = Command::new(BINARY);
+    tool.arg(&probe)
         .args(["pre-push-checks", "origin", "url"])
         .env("TMPDIR", &probe)
-        .current_dir(&probe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the tool starts");
+        .current_dir(&probe);
+    let ran = finished(spawn_with_input(&mut tool, ""));
     fs::remove_dir_all(&probe).expect("the probe's directory is removed");
-    let stderr = String::from_utf8_lossy(&ran.stderr);
-    let mut lines = stderr.lines();
-    let refusal = lines.find(|line| line.starts_with("pre-push: the scratch directory "));
-    refusal.map(str::to_owned)
+    ran
 }
 
-/// `scratch_root()` returns the cases' scratch root. It caches a probe without a [`refusal`] and
-/// panics with the refusal line when [`refusal`] returns `Some`.
+/// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
+/// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
+/// with a message that includes the matching line.
 pub fn scratch_root() -> &'static Path {
     static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let root = crate::scratch_support::scratch_root();
     CHECKED.get_or_init(|| {
-        if let Some(refusal) = refusal(root) {
+        let ran = probe(root);
+        let refusal = ran
+            .stderr
+            .lines()
+            .find(|line| line.starts_with("pre-push: the scratch directory "));
+        if let Some(refusal) = refusal {
             panic!(
                 "the tool refuses every scratch directory below the cases' root {}, so no started \
                  case can run: {refusal}",

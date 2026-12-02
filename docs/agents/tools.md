@@ -191,11 +191,12 @@ row to [Rules held twice](#rules-held-twice).
 4. Add an integration case under `crates/kestrike-tools/tests/`: a file `<case>.rs`, or a directory
    `<case>/` with `mod.rs` and its helpers beside it. A file case declares no module file, since
    its `mod h;` would read `tests/h.rs`, itself a case; an inline `mod h { ... }` is fine. A helper
-   that several cases share is a case directory of its own, which the others reach as `crate::<helper>`.
+   that several cases share is a case of its own, which the others reach as `crate::<helper>`.
    A case takes the directory for its scratch files from `scratch_root` of
    `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there; a case of
-   that file fails where another file outside `crates/kestrike-tools/tests/measure/` reads
-   `CARGO_TARGET_TMPDIR` itself.
+   that file fails where another file outside `crates/kestrike-tools/tests/measure/` names
+   `CARGO_TARGET_TMPDIR` in a string. The cases of that directory read the variable themselves, so in
+   a first run under a umask of 002 they pass only once another case has called `scratch_root`.
    Every case is a module of the one test executable `tools`, built from
    `crates/kestrike-tools/tests/tools.rs`, so a test `<rest>` of a case has the id `<case>::<rest>`, and
    one process runs every case: the tests of all cases run as threads of one libtest process, so a setting
