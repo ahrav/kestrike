@@ -98,7 +98,22 @@ static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
 static RUN: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A {0,3}(?:`{3,}[^`]*|~{3,}.*)\z"));
 
-/// [`continued`] uses two readings: [`Reading::Spanning`] reads a comment through its first `-->`,
+#[cfg(test)]
+thread_local! {
+    /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_COPIED` counts the tails
+    /// whose kept range [`Tails::continued`] copies, and `TAIL_BYTES` counts the bytes it returns.
+    /// The cases that bound the work of [`hidden`] read all three.
+    static MARKS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAILS_COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAIL_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn counted(count: &'static std::thread::LocalKey<std::cell::Cell<u64>>, more: usize) {
+    count.with(|held| held.set(held.get() + more as u64));
+}
+
+/// [`Tails`] uses two readings: [`Reading::Spanning`] reads a comment through its first `-->`,
 /// line ends included, and a tag through its first `>`; [`Reading::Quoting`] reads a tag with its
 /// quoted values whole and returns `None` at `<!--`.
 #[derive(Clone, Copy)]
@@ -107,7 +122,7 @@ enum Reading {
     Quoting,
 }
 
-/// The two orders in which [`hidden`] tries the readings of [`continued`].
+/// The two orders in which [`hidden`] tries the readings of [`Tails`].
 const READINGS: [[Reading; 2]; 2] = [
     [Reading::Spanning, Reading::Quoting],
     [Reading::Quoting, Reading::Spanning],
@@ -119,6 +134,8 @@ impl Reading {
     /// `at` ends at a `-->` that starts at `at + 4` or later; when `last` is `None` or less than
     /// `at + 4`, [`Reading::Spanning`] uses [`SPANNING_TAG_AT`], whose search ends at the next `<` or `>`.
     fn at(self, content: &str, at: usize, last: Option<usize>) -> Option<usize> {
+        #[cfg(test)]
+        counted(&MARKS_READ, 1);
         let text = &content[at..];
         match self {
             Self::Spanning if last.is_some_and(|last| last >= at + 4) => {
@@ -261,40 +278,153 @@ pub fn named(text: &str) -> bool {
     EXTENSION.is_match(text) || text.contains('<') && EXTENSION.is_match(&untagged(text))
 }
 
-/// `continued` reads a logical line from `content` at byte offset `start`, removing matched comments
-/// and tags. At the first `<` before a line ending, `continued` selects the first of `readings` that
-/// matches there. It copies the text before `<`, skips the match, and resumes after it, even if the
-/// match spans a line ending. If `continued` finds a `<` that no reading matches, it copies the
-/// remaining text up to the line ending or end of input and returns. `last` is `content.rfind("-->")`.
-fn continued(
-    content: &str,
-    mut start: usize,
+/// `Stops` holds the byte offsets of the `<` bytes of one text and of its `\r` and `\n` bytes, each
+/// list in ascending order.
+struct Stops {
+    opens: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+impl Stops {
+    fn of(content: &str) -> Self {
+        let (mut opens, mut ends) = (Vec::new(), Vec::new());
+        for (at, byte) in content.bytes().enumerate() {
+            match byte {
+                b'<' => opens.push(at),
+                b'\r' | b'\n' => ends.push(at),
+                _ => {}
+            }
+        }
+        Self { opens, ends }
+    }
+
+    /// `end` returns the offset of the first `\r` or `\n` at or after `from`, or `length`, the
+    /// text's length, where none follows.
+    fn end(&self, from: usize, length: usize) -> usize {
+        let at = self.ends.partition_point(|&end| end < from);
+        self.ends.get(at).copied().unwrap_or(length)
+    }
+
+    /// `next` returns the offset of the first `<`, `\r` or `\n` at or after `from`, or `length`, the
+    /// text's length, where none follows, and whether that byte is a `<`.
+    fn next(&self, from: usize, length: usize) -> (usize, bool) {
+        let end = self.end(from, length);
+        let at = self.opens.partition_point(|&open| open < from);
+        match self.opens.get(at) {
+            Some(&open) if open < end => (open, true),
+            _ => (end, false),
+        }
+    }
+}
+
+/// A `Tail` is what one order of the readings keeps from a `<` to the end of its logical line, held
+/// as ranges of the text. `kept` is the first range: the text between the match at the `<` and the
+/// next `<` or line end, or, where no reading matches at the `<`, the text from the `<` to the line
+/// end. `next` is the index of the tail at the `<` that ends `kept`, and `None` where `kept` ends the
+/// logical line. `solid` is the index of the first tail, from this one on along `next`, whose `kept`
+/// is not empty.
+struct Tail {
+    kept: Range<usize>,
+    next: Option<usize>,
+    solid: Option<usize>,
+}
+
+/// `Tails` reads logical lines of `content` under one order of the two readings and keeps a [`Tail`]
+/// for each `<` it has read. `known` maps the offset of such a `<` to the index of its tail in
+/// `tails`, so a `<` is read once however many logical lines' reads reach it, and the tails hold
+/// ranges of `content` and indexes alone. `last` is `content.rfind("-->")`.
+struct Tails<'a> {
+    content: &'a str,
     readings: [Reading; 2],
     last: Option<usize>,
-) -> String {
-    let mut kept = String::new();
-    loop {
-        let Some(at) = content[start..]
-            .find(['<', '\r', '\n'])
-            .map(|found| start + found)
-        else {
-            kept.push_str(&content[start..]);
-            return kept;
-        };
-        let length = (content.as_bytes()[at] == b'<').then(|| {
-            readings
+    known: HashMap<usize, usize>,
+    tails: Vec<Tail>,
+}
+
+impl<'a> Tails<'a> {
+    fn new(content: &'a str, readings: [Reading; 2], last: Option<usize>) -> Self {
+        Self {
+            content,
+            readings,
+            last,
+            known: HashMap::new(),
+            tails: Vec::new(),
+        }
+    }
+
+    /// `tail` returns the index of the tail at `open`, the offset of a `<`. It reads that `<` and
+    /// each `<` the logical line resumes at until it reaches one in `known` or the line's end, and
+    /// then links the new tails from the last to the first. At a `<` it takes the first of the
+    /// readings that matches there; the line resumes after the match, even if the match spans a line
+    /// ending.
+    fn tail(&mut self, stops: &Stops, open: usize) -> usize {
+        let (first, length) = (self.tails.len(), self.content.len());
+        let mut at = open;
+        let mut next = loop {
+            if let Some(&index) = self.known.get(&at) {
+                break Some(index);
+            }
+            self.known.insert(at, self.tails.len());
+            let read = self
+                .readings
                 .iter()
-                .find_map(|reading| reading.at(content, at, last))
-        });
-        let Some(Some(length)) = length else {
-            let stop = content[at..]
-                .find(['\r', '\n'])
-                .map_or(content.len(), |end| at + end);
-            kept.push_str(&content[start..stop]);
-            return kept;
+                .find_map(|reading| reading.at(self.content, at, self.last));
+            let (kept, resumed) = match read {
+                Some(read) => {
+                    let (stop, open) = stops.next(at + read, length);
+                    (at + read..stop, open.then_some(stop))
+                }
+                None => (at..stops.end(at, length), None),
+            };
+            self.tails.push(Tail {
+                kept,
+                next: None,
+                solid: None,
+            });
+            let Some(resumed) = resumed else {
+                break None;
+            };
+            at = resumed;
         };
-        kept.push_str(&content[start..at]);
-        start = at + length;
+        for index in (first..self.tails.len()).rev() {
+            let solid = if self.tails[index].kept.is_empty() {
+                next.and_then(|next| self.tails[next].solid)
+            } else {
+                Some(index)
+            };
+            let tail = &mut self.tails[index];
+            (tail.next, tail.solid) = (next, solid);
+            next = Some(index);
+        }
+        next.expect("the loop ends at a known tail or pushes one")
+    }
+
+    /// `continued` reads a logical line from `content` at byte offset `start`, removing matched
+    /// comments and tags. It keeps the text before the first `<` ahead of a line ending and then the
+    /// ranges of the [`Tail`] at that `<`: the text after each match up to the next `<` or the end
+    /// of the logical line, and, from a `<` that no reading matches, the remaining text up to the
+    /// line ending or end of input. It passes over the tails that keep nothing, so one call costs two
+    /// binary searches of `stops`, the reading of each `<` that no earlier call reached, and the
+    /// bytes of the text it returns.
+    fn continued(&mut self, stops: &Stops, start: usize) -> String {
+        let (stop, open) = stops.next(start, self.content.len());
+        let mut kept = self.content[start..stop].to_owned();
+        let mut at = if open {
+            let index = self.tail(stops, stop);
+            self.tails[index].solid
+        } else {
+            None
+        };
+        while let Some(index) = at {
+            #[cfg(test)]
+            counted(&TAILS_COPIED, 1);
+            let tail = &self.tails[index];
+            kept.push_str(&self.content[tail.kept.clone()]);
+            at = tail.next.and_then(|next| self.tails[next].solid);
+        }
+        #[cfg(test)]
+        counted(&TAIL_BYTES, kept.len());
+        kept
     }
 }
 
@@ -562,17 +692,26 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 }
 
 /// `hidden` adds a one-based line number to `unread` when a multiline comment or tag opens after a
-/// nonblank prefix. The prefix and a nonblank suffix from [`continued`] must together name a source
-/// file under at least one of the two reading orders, either as written or as decoded with blanks.
-/// `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s; a match of [`QUOTING`] that is a
-/// bare `<!--` holds no line end, so the line-end test passes over it. It calls [`continued`] twice for
-/// each match containing a line end whose opening line has a nonblank prefix and whose line number is
-/// absent from `unread`. Each call reads to the end of the match's logical line, so for `k` such
-/// matches on one logical line of `n` bytes, the `2k` calls read O(k·n) bytes in total, quadratic in
-/// `k` where `n` grows in proportion to `k`.
+/// nonblank prefix. The prefix and a nonblank suffix from [`Tails::continued`] must together name a
+/// source file under at least one of the two reading orders, either as written or as decoded with
+/// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s; a match of [`QUOTING`]
+/// that is a bare `<!--` holds no line end, so the line-end test passes over it. For each match
+/// containing a line end whose opening line has a nonblank prefix and whose line number is absent
+/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order.
+///
+/// For a text of `n` bytes the scans, the line starts and the [`Stops`] cost O(n), and each match
+/// with a line end costs O(log n) for its searches of them. Each order reads a `<` once, with at most
+/// two searches, each as long as the match it finds or the bytes it reads before it fails, however
+/// many suffixes pass that `<`. For `k` such matches on one logical line of `m` bytes, the suffixes
+/// and the joined texts that [`named`] and [`decoded`] read hold O(k·m) bytes in total: quadratic in
+/// `k` where the suffixes grow in proportion to `k`, and O(k) where each prefix and suffix has a
+/// bounded length. `hidden` holds the `Stops`, the two `Tails`, up to two suffixes and one joined
+/// text at a time, O(n) bytes.
 fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let mut starts: Option<Vec<usize>> = None;
+    let mut stops: Option<Stops> = None;
     let last = content.rfind("-->");
+    let mut tails = READINGS.map(|readings| Tails::new(content, readings, last));
     let spanning = matched(content, &SPANNING, &SPANNING_TAG);
     let quoting = QUOTING.find_iter(content).map(|found| found.range());
     for found in spanning.into_iter().chain(quoting) {
@@ -589,9 +728,10 @@ fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
         if strip_str(before).is_empty() || unread.contains(&(at + 1)) {
             continue;
         }
-        let afters: BTreeSet<String> = READINGS
-            .into_iter()
-            .map(|readings| continued(content, found.end, readings, last))
+        let stops = stops.get_or_insert_with(|| Stops::of(content));
+        let afters: BTreeSet<String> = tails
+            .iter_mut()
+            .map(|tails| tails.continued(stops, found.end))
             .collect();
         for after in afters {
             if strip_str(&after).is_empty() {

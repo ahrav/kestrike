@@ -8,19 +8,21 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    Citations, DEFINED, EXTENSION, LOCAL, OPENED, QUOTING, QUOTING_AT, READINGS, RUN, SOURCE,
-    SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, TAG, TAG_ONLY, cited_sources,
-    continued, hidden, linked_source, matched, named, named_sources, production, source_citations,
-    source_files, sourced, untagged, urlsplit,
+    Citations, DEFINED, EXTENSION, LOCAL, MARKS_READ, OPENED, QUOTING, QUOTING_AT, READINGS, RUN,
+    Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, Stops, TAG,
+    TAG_ONLY, TAIL_BYTES, TAILS_COPIED, Tails, cited_sources, decoded, hidden, line_ends,
+    linked_source, matched, named, named_sources, production, source_citations, source_files,
+    sourced, strip_str, untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
-use crate::hit_gate::Kind;
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::tests::with_cpu_time;
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, git, starts};
 use crate::paths::tests::Scratch;
+use crate::readiness::INPUT_LIMIT;
 use crate::readiness::documents_support::{self, text, text_of};
 use crate::readiness::scan::lines;
 use crate::text::{Text, is_line_break};
@@ -102,6 +104,49 @@ fn optional_text(found: Option<regex::Match<'_>>) -> Value {
     found.map_or(Value::Null, |found| text(found.as_str()))
 }
 
+/// `continued` reads a logical line from `content` at byte offset `start`, removing matched comments
+/// and tags, and searches the text again on every call. At the first `<` before a line ending it
+/// selects the first of `readings` that matches there, copies the text before `<`, skips the match,
+/// and resumes after it, even if the match spans a line ending. At a `<` that no reading matches, it
+/// copies the remaining text up to the line ending or end of input and returns. `last` is
+/// `content.rfind("-->")`. The tests compare the output of [`Tails::continued`] with the output of
+/// `continued`.
+fn continued(
+    content: &str,
+    mut start: usize,
+    readings: [Reading; 2],
+    last: Option<usize>,
+) -> String {
+    let mut kept = String::new();
+    loop {
+        let Some(at) = content[start..]
+            .find(['<', '\r', '\n'])
+            .map(|found| start + found)
+        else {
+            kept.push_str(&content[start..]);
+            return kept;
+        };
+        let length = (content.as_bytes()[at] == b'<').then(|| {
+            readings
+                .iter()
+                .find_map(|reading| reading.at(content, at, last))
+        });
+        let Some(Some(length)) = length else {
+            let stop = content[at..]
+                .find(['\r', '\n'])
+                .map_or(content.len(), |end| at + end);
+            kept.push_str(&content[start..stop]);
+            return kept;
+        };
+        kept.push_str(&content[start..at]);
+        start = at + length;
+    }
+}
+
+fn kept(content: &str, start: usize, readings: [Reading; 2]) -> String {
+    Tails::new(content, readings, content.rfind("-->")).continued(&Stops::of(content), start)
+}
+
 fn found_of(citations: &Citations) -> Value {
     Value::Array(
         citations
@@ -163,7 +208,7 @@ fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
         "continued" => Value::Array(
             READINGS
                 .into_iter()
-                .map(|readings| text(&continued(input, 0, readings, input.rfind("-->"))))
+                .map(|readings| text(&kept(input, 0, readings)))
                 .collect(),
         ),
         "source_citations" => listed_citations(
@@ -604,7 +649,7 @@ fn unclosed_comment_openers_are_read_in_linear_time() {
         assert_eq!(unread, BTreeSet::from([1]));
         for readings in READINGS {
             for text in [format!("a{openers}b"), format!("a{openers}\n-->b")] {
-                assert_eq!(continued(&text, 0, readings, text.rfind("-->")), "ab");
+                assert_eq!(kept(&text, 0, readings), "ab");
             }
         }
     });
@@ -627,6 +672,238 @@ fn many_comments_ahead_of_a_long_tail_are_read_in_linear_time() {
     read.expect("no decoding faults");
     assert_eq!(unread, BTreeSet::from([1]));
     assert!(spent < Duration::from_secs(5), "the read took {spent:?}");
+}
+
+/// `reread` returns the lines [`hidden`] leaves unread where each suffix comes from `continued`,
+/// which rescans the suffix in both reading orders after each multiline match whose starting line
+/// has a nonblank prefix and is still unmarked.
+fn reread(content: &str) -> Result<BTreeSet<usize>, Refusal> {
+    let mut unread = BTreeSet::new();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(line_ends(content).into_iter().map(|end| end.end))
+        .collect();
+    let last = content.rfind("-->");
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG);
+    let quoting = QUOTING.find_iter(content).map(|found| found.range());
+    for found in spanning.into_iter().chain(quoting) {
+        if !content[found.clone()].contains(['\n', '\r']) {
+            continue;
+        }
+        let at = starts.partition_point(|&start| start <= found.start) - 1;
+        let before = &content[starts[at]..found.start];
+        if strip_str(before).is_empty() || unread.contains(&(at + 1)) {
+            continue;
+        }
+        let afters: BTreeSet<String> = READINGS
+            .into_iter()
+            .map(|readings| continued(content, found.end, readings, last))
+            .collect();
+        for after in afters {
+            if strip_str(&after).is_empty() {
+                continue;
+            }
+            let joined = format!("{before}{after}");
+            if named(&joined) || named(&decoded(&joined, true)?) {
+                unread.insert(at + 1);
+                break;
+            }
+        }
+    }
+    Ok(unread)
+}
+
+fn left(content: &str) -> Result<BTreeSet<usize>, Refusal> {
+    let mut unread = BTreeSet::new();
+    hidden(content, &mut unread).map(|()| unread)
+}
+
+/// `agrees` asserts, for both orders of the readings, that one [`Tails`] asked at each of `offsets`
+/// in the supplied order and another asked in reverse order return what `continued` returns there,
+/// so a tail linked to one read earlier and a tail read first both give the text of a fresh search.
+/// It then asserts that [`hidden`] gives the unread lines, or the fault, of `reread`.
+fn agrees(content: &str, offsets: &[usize]) {
+    let (last, stops) = (content.rfind("-->"), Stops::of(content));
+    for readings in READINGS {
+        let expected: Vec<String> = offsets
+            .iter()
+            .map(|&start| continued(content, start, readings, last))
+            .collect();
+        let mut forward = Tails::new(content, readings, last);
+        for (&start, expected) in offsets.iter().zip(&expected) {
+            assert_eq!(
+                &forward.continued(&stops, start),
+                expected,
+                "{content:?} from {start}, in order"
+            );
+        }
+        let mut backward = Tails::new(content, readings, last);
+        for (&start, expected) in offsets.iter().zip(&expected).rev() {
+            assert_eq!(
+                &backward.continued(&stops, start),
+                expected,
+                "{content:?} from {start}, in reverse"
+            );
+        }
+    }
+    assert_eq!(left(content), reread(content), "{content:?}");
+}
+
+/// The offsets [`hidden`] resumes at: the end of each match of [`SPANNING`] and of [`QUOTING`], with
+/// the start of the text.
+fn resumes(content: &str) -> Vec<usize> {
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG);
+    let quoting = QUOTING.find_iter(content).map(|found| found.range());
+    let ends: BTreeSet<usize> = spanning
+        .into_iter()
+        .chain(quoting)
+        .map(|found| found.end)
+        .chain([0])
+        .collect();
+    ends.into_iter().collect()
+}
+
+/// The two readings end the multiline tag with a quoted `>` at different bytes, and two adjacent
+/// fragments can complete the path `scripts/hit-gate.py`.
+const FRAGMENTS: [&str; 14] = [
+    "<b\n>",
+    "<!--x\n-->",
+    "<i>",
+    "<!--x-->",
+    "<!--",
+    "<b t=\">\"\n>",
+    "<",
+    "See scripts/hit-gate.p",
+    "y",
+    " ",
+    "\n",
+    "\r",
+    "-->",
+    "\"",
+];
+
+/// `sequences` returns each text of one to `most` of `fragments` in a row.
+fn sequences(fragments: &[&str], most: u32) -> Vec<String> {
+    let mut texts = Vec::new();
+    for count in 1..=most {
+        for mut pick in 0..fragments.len().pow(count) {
+            let mut text = String::new();
+            for _ in 0..count {
+                text.push_str(fragments[pick % fragments.len()]);
+                pick /= fragments.len();
+            }
+            texts.push(text);
+        }
+    }
+    texts
+}
+
+/// 173 of the texts hold an unread line, and in 6,621 the order of the readings changes the suffix
+/// kept from offset zero.
+#[test]
+fn tails_keep_from_every_offset_of_a_built_text_what_a_fresh_search_keeps() {
+    let texts = sequences(&FRAGMENTS, 4);
+    assert_eq!(texts.len(), 14 + 196 + 2744 + 38416);
+    let (mut unread, mut read, mut differing) = (0, 0, 0);
+    for content in &texts {
+        let offsets: Vec<usize> = content
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([content.len()])
+            .collect();
+        agrees(content, &offsets);
+        match left(content) {
+            Ok(lines) if lines.is_empty() => read += 1,
+            Ok(_) => unread += 1,
+            Err(fault) => panic!("{content:?}: {fault:?}"),
+        }
+        let [first, second] = READINGS.map(|readings| kept(content, 0, readings));
+        differing += usize::from(first != second);
+    }
+    assert_eq!((unread, read, differing), (173, 41197, 6621));
+}
+
+/// A 4,301-digit decimal reference triggers a decoding fault.
+#[test]
+fn tails_and_a_fresh_search_give_one_fault_or_one_set_of_unread_lines() {
+    let reference = format!("&#{}121;", "0".repeat(4298));
+    let fragments = [
+        "See scripts/hit-gate.p",
+        "<b\n>",
+        "<b t=\">\"\n>",
+        "y",
+        "\n",
+        reference.as_str(),
+    ];
+    let texts = sequences(&fragments, 3);
+    let (mut faults, mut lists) = (0, 0);
+    for content in &texts {
+        agrees(content, &resumes(content));
+        match left(content) {
+            Ok(_) => lists += 1,
+            Err(fault) => {
+                assert_eq!(fault.kind(), Kind::Fault);
+                faults += 1;
+            }
+        }
+    }
+    assert_eq!((faults, lists), (16, 242));
+}
+
+#[test]
+fn tails_keep_over_each_recorded_text_what_a_fresh_search_keeps() {
+    let body = text_of(Some(member("body"))).expect("the body is a text");
+    let mut texts: Vec<String> = documents_support::rows(&VALUES)
+        .iter()
+        .map(|row| row.input.to_owned())
+        .collect();
+    for (name, lead) in [("cited", body), ("anchored", "")] {
+        let Value::Array(rows) = member(name) else {
+            panic!("the rows of {name} are an array");
+        };
+        texts.extend(rows.iter().map(|row| format!("{lead}{}", carried(row).0)));
+    }
+    texts.extend(documents_support::documents().map(|(_, document)| document.to_owned()));
+    assert_eq!(texts.len(), 285 + 337 + 5 + 29);
+    let mut marked = 0;
+    for content in &texts {
+        agrees(content, &resumes(content));
+        marked += usize::from(left(content).is_ok_and(|lines| !lines.is_empty()));
+    }
+    assert_eq!(marked, 35);
+}
+
+/// `counted` returns the result of `work` with three counts of the calling thread's work meanwhile:
+/// the readings tried at a `<`, the tails copied into a suffix and the bytes of the suffixes built.
+fn counted<T>(work: impl FnOnce() -> T) -> (T, [u64; 3]) {
+    let counts = || [MARKS_READ.get(), TAILS_COPIED.get(), TAIL_BYTES.get()];
+    let before = counts();
+    let result = work();
+    let after = counts();
+    (result, [0, 1, 2].map(|at| after[at] - before[at]))
+}
+
+/// For each `share` in `[16, 8, 4, 2, 1]`, the test prints one line per unit. Each input repeats its
+/// unit `INPUT_LIMIT / share / unit.len()` times.
+#[test]
+#[ignore = "a measurement, run by name"]
+fn hidden_reports_its_work_over_marks_that_each_hold_a_line_end() {
+    let limit = usize::try_from(INPUT_LIMIT).expect("the limit fits a usize");
+    for share in [16, 8, 4, 2, 1] {
+        for unit in ["<\n>", "x<\n>"] {
+            let marks = limit / share / unit.len();
+            let content = unit.repeat(marks);
+            let mut unread = BTreeSet::new();
+            let started = std::time::Instant::now();
+            let (read, [readings, tails, bytes]) = counted(|| hidden(&content, &mut unread));
+            let seconds = started.elapsed().as_secs_f64();
+            read.expect("no decoding faults");
+            println!(
+                "hidden over {unit:?} repeated: {} bytes, {marks} marks, {readings} readings tried, {tails} tails copied, {bytes} tail bytes built, {} lines unread, {seconds:.3} s",
+                content.len(),
+                unread.len()
+            );
+        }
+    }
 }
 
 fn number(number: usize) -> Value {
