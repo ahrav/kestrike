@@ -160,7 +160,10 @@ fn the_drop_writes_the_cleared_record_and_refuses_on_its_rule() {
 #[test]
 fn negative_control_a_drop_that_keeps_the_checkpoint_fails_the_cleared_record() {
     let _planted = Planted::new(Break::KeepsCheckpoint);
-    assert!(the_drop_clears_the_refused_manifest_and_keeps_every_other_field().is_err());
+    assert!(
+        the_drop_clears_the_refused_manifest_and_keeps_every_other_field().is_err(),
+        "a drop that keeps the checkpoint fails the cleared record"
+    );
 }
 
 #[test]
@@ -486,7 +489,10 @@ fn a_record_with_no_checkpoint_at_or_below_the_capturing_e_is_no_clear() {
 #[test]
 fn negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back_one() {
     let _planted = Planted::new(Break::AdmitsUnnamed);
-    assert!(an_unnamed_record_at_the_capturing_tenure_regresses().is_err());
+    assert!(
+        an_unnamed_record_at_the_capturing_tenure_regresses().is_err(),
+        "a rule that admits every unnamed record passes a rolled-back one"
+    );
 }
 
 #[test]
