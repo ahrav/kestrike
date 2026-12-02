@@ -1,17 +1,16 @@
-//! A PUT RESULT that arrives after the upload's deadline decided it `Unknown` settles the upload
-//! `Published`.
+//! A PUT RESULT that arrives after the upload ended `Unknown` settles the upload `Published`.
 //!
-//! Property: a PUT RESULT that matches an upload and arrives after the upload's deadline decided it
-//! `Unknown` settles the upload `Published`. The rule this file judges is UNRESOLVED below.
+//! Property: a PUT RESULT that matches an upload and arrives after the upload ended `Unknown` settles
+//! the upload `Published`. The rule this file judges is UNRESOLVED below.
 //!
 //! Both histories run one upload of version B under key 1 from the uploading client of the single-owner world.
 //!
 //! - `ru1-put-result-after-unknown`: a link rule delays every PUT RESULT toward the client by
-//!   the request's wait, so the upload's deadline decides it `Unknown` while its RESULT is in flight. The
-//!   history marks that, records how many RESULT frames the client's uploads had accepted, and waits until
-//!   that count rose or the owner's retention of the result passed. The count rising is a premise: a run in
-//!   which the delayed RESULT never reached the client ends unsuccessful under its name. With the RESULT
-//!   accepted, an outcome other than `Published` is the rule.
+//!   the request's wait, so the client's PREPARE resends run out and the upload ends `Unknown` while its
+//!   RESULT is in flight. The history marks that, records how many RESULT frames the client's uploads had
+//!   accepted, and waits until that count rose or the owner's retention of the result passed. The count
+//!   rising is a premise: a run in which the delayed RESULT never reached the client ends unsuccessful under
+//!   its name. With the RESULT accepted, an outcome other than `Published` is the rule.
 //! - `ru1-put-result-before-unknown`: the same steps with no rule armed. The upload is
 //!   decided by its first RESULT without going `Unknown`, and the same judgment finds it `Published`.
 //! - `ru1-put-result-left-unknown` is a control: the first history's steps, whose judgment is handed a
