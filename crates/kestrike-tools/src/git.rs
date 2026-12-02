@@ -183,6 +183,7 @@ fn prepared(
 /// `PATH` of `environ`, or along [`DEFAULT_PATH`] where `environ` holds none. A start by that path
 /// executes the selected path directly. The standard library forks the calling process to search a
 /// `PATH` that differs from its own.
+#[cfg(target_os = "linux")]
 pub(crate) fn located(environ: &Environ, program: &OsStr) -> PathBuf {
     let along = environ.iter().find(|(name, _)| name == "PATH");
     let along = along.map_or(OsStr::new(DEFAULT_PATH), |(_, path)| path.as_os_str());

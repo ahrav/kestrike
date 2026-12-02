@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::environ::Environ;
+#[cfg(target_os = "linux")]
+use crate::git::located;
 use crate::git::{
     Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ,
-    executable, git, label, located, merge_base, prepared, replies, resolved,
-    without_pathspec_modes,
+    executable, git, label, merge_base, prepared, replies, resolved, without_pathspec_modes,
 };
 use crate::paths::tests::Scratch;
 use crate::text::strip_str;
@@ -514,6 +515,7 @@ fn a_search_selects_the_first_executable_file_then_a_denied_entry_then_the_first
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_program_is_located_along_the_first_path_of_the_environment_or_along_the_default_path() {
     let scratch = Scratch::new("git-located");
