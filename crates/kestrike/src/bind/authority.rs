@@ -558,12 +558,12 @@ impl crate::failover::restart::LocalSource for FreshRecords<'_> {
     fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
         self.own_record(record)
             .map_err(|_| crate::failover::restart::Local::Binding)?;
-        self.lock.hold_stands(record)
+        crate::failover::restart::LocalSource::held(self.lock, record)
     }
 
     fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.own_record(record)?;
-        self.lock.discard_hold(record)
+        crate::failover::restart::LocalSource::release_held(self.lock, record)
     }
 }
 
@@ -649,7 +649,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
 
     fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.own_record(record)?;
-        self.lock.discard_hold(record)
+        crate::failover::restart::LocalSource::release_held(self.lock, record)
     }
 
     fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {

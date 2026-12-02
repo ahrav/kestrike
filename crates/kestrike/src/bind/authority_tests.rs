@@ -3255,6 +3255,14 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
             Err(AdmissionError::Binding),
             "the stored record is B's, so a release for A is refused"
         );
+        let mut fresh = owner_records(&setup);
+        assert_eq!(fresh.held(&own), Err(Local::Binding));
+        assert_eq!(
+            LocalSource::release_held(&fresh, &own),
+            Err(AdmissionError::Binding),
+            "the fresh records are A's and the stored record is B's"
+        );
+        assert_eq!(fresh.release_hold(&own), Err(AdmissionError::Binding));
         assert_eq!(hold_files(&setup), 2, "neither hold was removed");
         assert_eq!(fs::read(&theirs).unwrap(), [0x5a; 64]);
         assert_eq!(
