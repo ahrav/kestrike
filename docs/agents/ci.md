@@ -97,7 +97,8 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  226 harnesses, the deploy gate's `room` harness among them, which verifies
+  226 harnesses at that measurement and 227 with the single-reach generation
+  proof, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -165,7 +166,10 @@ when the step's test selection or the nightly pin changes.
   with the build cached. With the single-reach generation proof, at weight 1,
   and the budget raised from 41 to 42 to hold it, the profile holds 46
   harnesses in four batches of 16, 4, 14 and 12, so each proof of weight 14
-  keeps its batch. Under the runner's limits, alone on a 32-vCPU Graviton4
+  keeps its batch. Every measured cut holds two proofs of weight 14 in one
+  batch at most, and `scripts/test-judge-kani.py` refuses a cut that puts
+  three in one; the budget of 42 would admit three, so a harness that moves
+  the cut that far needs three measured `pr` runs first. Under the runner's limits, alone on a 32-vCPU Graviton4
   share, four runs peaked at 8.85, 7.14, 7.14 and 7.83 GiB in 1,028, 882,
   895 and 898 seconds with no memory-high event; the first built the crate
   inside its memory scope, and the fourth, at the head that declares the

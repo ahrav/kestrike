@@ -461,17 +461,19 @@ mod verification {
         kani::cover!(next == stale && checkpoint_alone);
         kani::cover!(next == stale && owner_alone);
         let successor = matches!(writer, Writer::Successor { .. });
+        let names_active =
+            matches!(writer, Writer::Successor { volume, .. } if volume == read.active);
+        let last = read.generation.get() + 1 >= u64::from(u32::MAX);
+        let format_four = read.spare.is_none()
+            && read.standby.is_none()
+            && read.checkpoint.is_some()
+            && read.label.is_some()
+            && read.binding.is_some();
         kani::cover!(next.is_ok() && successor && populated && read.label.is_some());
-        kani::cover!(
-            next.is_ok()
-                && successor
-                && read.standby.is_none()
-                && read.checkpoint.is_some()
-                && read.label.is_some()
-                && read.binding.is_some()
-        );
-        kani::cover!(next == Err(Refused::Flip(FlipRefusal::Shared)));
-        kani::cover!(next == Err(Refused::Flip(FlipRefusal::Active)));
+        kani::cover!(next.is_ok() && successor && format_four && read.reach == Reach::Instance);
+        kani::cover!(next.is_ok() && successor && format_four && read.reach == Reach::Attached);
+        kani::cover!(next == Err(Refused::Flip(FlipRefusal::Shared)) && names_active && last);
+        kani::cover!(next == Err(Refused::Flip(FlipRefusal::Active)) && last);
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)) && successor);
         let pending = matches!(writer, Writer::LabelPending { .. });
         let committing = matches!(writer, Writer::LabelCommitted { .. });

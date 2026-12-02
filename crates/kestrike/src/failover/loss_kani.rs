@@ -45,7 +45,7 @@ mod verification {
     use super::super::zone_loop::evidence::{InstanceState, VolumeJudgement};
     use super::super::zone_loop::observe::ShardRecords;
     use crate::net::ownership::ShardGeneration;
-    use crate::storage::{FormatId, GateRefusal, LoadRefusal, MetadataOutcome, Slot};
+    use crate::storage::{FormatId, GateRefusal, GateStep, LoadRefusal, MetadataOutcome, Slot};
 
     fn health() -> Health {
         let health = match kani::any::<u8>() % 3 {
@@ -136,17 +136,83 @@ mod verification {
         Outcome(MetadataOutcome),
         Volume {
             whole: bool,
+            lost: bool,
             complete: bool,
             run: bool,
             short: bool,
+            floor: bool,
             unread: bool,
         },
+    }
+
+    fn gate_refusal() -> GateRefusal {
+        let step = match kani::any::<u8>() % 3 {
+            0 => GateStep::Register,
+            1 => GateStep::Acquire,
+            _ => GateStep::Report,
+        };
+        match step {
+            GateStep::Register | GateStep::Acquire | GateStep::Report => {}
+        }
+        let refusal = match kani::any::<u8>() % 9 {
+            0 => GateRefusal::Unsupported,
+            1 => GateRefusal::CommandFailed(step),
+            2 => GateRefusal::AuthorityLost,
+            3 => GateRefusal::ReportUnreadable,
+            4 => GateRefusal::ReservationType,
+            5 => GateRefusal::ForeignHolder,
+            6 => GateRefusal::ForeignRegistrant,
+            7 => GateRefusal::DuplicateOwnRecord,
+            _ => GateRefusal::NotHolder,
+        };
+        match refusal {
+            GateRefusal::Unsupported
+            | GateRefusal::CommandFailed(_)
+            | GateRefusal::AuthorityLost
+            | GateRefusal::ReportUnreadable
+            | GateRefusal::ReservationType
+            | GateRefusal::ForeignHolder
+            | GateRefusal::ForeignRegistrant
+            | GateRefusal::DuplicateOwnRecord
+            | GateRefusal::NotHolder => refusal,
+        }
+    }
+
+    fn load_refusal() -> LoadRefusal {
+        let refusal = match kani::any::<u8>() % 12 {
+            0 => LoadRefusal::Limits,
+            1 => LoadRefusal::Memory,
+            2 => LoadRefusal::Bounds,
+            3 => LoadRefusal::Key,
+            4 => LoadRefusal::Slot,
+            5 => LoadRefusal::Overlap,
+            6 => LoadRefusal::Units,
+            7 => LoadRefusal::Entries,
+            8 => LoadRefusal::StaleWrite,
+            9 => LoadRefusal::Unreadable,
+            10 => LoadRefusal::Unrestorable,
+            _ => LoadRefusal::OtherEncoding,
+        };
+        match refusal {
+            LoadRefusal::Limits
+            | LoadRefusal::Memory
+            | LoadRefusal::Bounds
+            | LoadRefusal::Key
+            | LoadRefusal::Slot
+            | LoadRefusal::Overlap
+            | LoadRefusal::Units
+            | LoadRefusal::Entries
+            | LoadRefusal::StaleWrite
+            | LoadRefusal::Unreadable
+            | LoadRefusal::Unrestorable
+            | LoadRefusal::OtherEncoding => refusal,
+        }
     }
 
     fn outcome() -> MetadataOutcome {
         let slot = if kani::any() { Slot::A } else { Slot::B };
         let version: u16 = kani::any();
-        match kani::any::<u8>() % 16 {
+        let outcome = match kani::any::<u8>() % 16 {
             0 => MetadataOutcome::Bootstrapping,
             1 => MetadataOutcome::Unformatted,
             2 => MetadataOutcome::Open,
@@ -155,14 +221,32 @@ mod verification {
             5 => MetadataOutcome::FormatMismatch,
             6 => MetadataOutcome::TiedRoots,
             7 => MetadataOutcome::StaleSession,
-            8 => MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            8 => MetadataOutcome::Unfenced(gate_refusal()),
             9 => MetadataOutcome::EntropyUnavailable,
             10 => MetadataOutcome::MetadataFailed,
             11 => MetadataOutcome::Collided,
             12 => MetadataOutcome::ForeignFormat { slot, version },
-            13 => MetadataOutcome::Unloadable(LoadRefusal::Memory),
+            13 => MetadataOutcome::Unloadable(load_refusal()),
             14 => MetadataOutcome::OtherDevice,
             _ => MetadataOutcome::BlankDevice,
+        };
+        match outcome {
+            MetadataOutcome::Bootstrapping
+            | MetadataOutcome::Unformatted
+            | MetadataOutcome::Open
+            | MetadataOutcome::SlotUnreadable { .. }
+            | MetadataOutcome::Unsupported { .. }
+            | MetadataOutcome::FormatMismatch
+            | MetadataOutcome::TiedRoots
+            | MetadataOutcome::StaleSession
+            | MetadataOutcome::Unfenced(_)
+            | MetadataOutcome::EntropyUnavailable
+            | MetadataOutcome::MetadataFailed
+            | MetadataOutcome::Collided
+            | MetadataOutcome::ForeignFormat { .. }
+            | MetadataOutcome::Unloadable(_)
+            | MetadataOutcome::OtherDevice
+            | MetadataOutcome::BlankDevice => outcome,
         }
     }
 
@@ -278,9 +362,11 @@ mod verification {
                 made.map(|made| (Made::Volume(lost, judged.others, beside), made))
                     .ok_or(Absent::Volume {
                         whole,
+                        lost: judged.health == Some(Health::Lost),
                         complete: judged.complete,
                         run,
-                        short: judged.streak >= 2 && judged.streak < ticks,
+                        short: judged.streak >= 2 && judged.streak.checked_add(1) == Some(ticks),
+                        floor: judged.streak < 2 && judged.streak >= ticks,
                         unread: unread != 0,
                     })
             }
@@ -296,6 +382,35 @@ mod verification {
                 kani::cover!(matches!(
                     absent,
                     Absent::Outcome(MetadataOutcome::FormatMismatch)
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Outcome(MetadataOutcome::Unfenced(GateRefusal::CommandFailed(
+                        GateStep::Report
+                    )))
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Outcome(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding))
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        lost: true,
+                        complete: false,
+                        run: true,
+                        unread: false,
+                        ..
+                    }
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        whole: true,
+                        floor: true,
+                        unread: false,
+                        ..
+                    }
                 ));
                 kani::cover!(matches!(
                     absent,
@@ -365,17 +480,24 @@ mod verification {
         };
         assert_eq!(decision, reference);
         let provisions = matches!(decision, Decision::Provision(_));
-        kani::cover!(provisions && matches!(made, Made::Opened(..)));
+        let usable = next < u64::from(u32::MAX);
+        let opened = matches!(made, Made::Opened(..));
+        kani::cover!(provisions && opened && record.reach == Reach::Instance);
+        kani::cover!(provisions && opened && record.reach == Reach::Attached);
         kani::cover!(provisions && matches!(made, Made::Instance(..)));
         kani::cover!(provisions && matches!(made, Made::Volume(..)));
-        kani::cover!(decision == Decision::Hold(None));
+        kani::cover!(decision == Decision::Hold(None) && opened);
+        kani::cover!(decision == Decision::Hold(None) && matches!(made, Made::Instance(..)));
+        kani::cover!(decision == Decision::Hold(None) && matches!(made, Made::Volume(..)));
         kani::cover!(
             decision == Decision::Retain
+                && usable
                 && matches!(made, Made::Instance(binding, InstanceState::Stopping) if record.binding == Some(binding))
                 && record.reach == Reach::Instance
         );
         kani::cover!(
             decision == Decision::Retain
+                && usable
                 && record.reach == Reach::Instance
                 && matches!(
                     made,
@@ -385,14 +507,28 @@ mod verification {
                         })
                 )
         );
-        kani::cover!(decision == Decision::Retain && record.reach == Reach::Shared);
         kani::cover!(
             decision == Decision::Retain
+                && usable
+                && record.reach == Reach::Shared
+                && matches!(
+                    made,
+                    Made::Opened(label, tenure)
+                        if record.label == label
+                            && label.is_some_and(|label| label.state == LabelState::Committed)
+                            && Target::of(&record) == tenure
+                )
+        );
+        kani::cover!(
+            decision == Decision::Retain
+                && usable
                 && record.reach == Reach::Attached
                 && matches!(
                     made,
                     Made::Volume(lost, 0, beside)
-                        if lost == record.active && beside.attempts != record.attempts
+                        if lost == record.active
+                            && (beside.generation, beside.owner) == (record.generation, record.owner)
+                            && beside.attempts != record.attempts
                 )
         );
         if provisions {
