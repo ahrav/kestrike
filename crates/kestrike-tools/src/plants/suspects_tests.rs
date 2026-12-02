@@ -318,9 +318,9 @@ impl<'a> Source<'a> {
         let mut bodies = Vec::new();
         let named = |name: &usize| self.word(name - 1) == "fn" && self.word(*name) == function;
         for name in (1..entries.len()).filter(named) {
-            let behind = self.inside(entries[name].group());
-            let behind = behind.iter().skip_while(|&&at| at <= name);
-            let closed = behind
+            let siblings = self.inside(entries[name].group());
+            let after = siblings.iter().skip_while(|&&at| at <= name);
+            let closed = after
                 .copied()
                 .find(|&at| self.braced(at) || self.word(at) == ";");
             bodies.extend(closed.filter(|&at| self.braced(at)));
@@ -332,12 +332,12 @@ impl<'a> Source<'a> {
                 bodies.len()
             ));
         };
-        let shape = rust_tokens::read(pattern).expect("the pattern lexes");
-        let shape = Source {
+        let tokens = rust_tokens::read(pattern).expect("the pattern lexes");
+        let wanted = Source {
             text: pattern,
-            tokens: shape,
+            tokens,
         };
-        let shape = shape.words(&shape.inside(None));
+        let shape = wanted.words(&wanted.inside(None));
         let end = entries[body].range().end;
         let mut arms = Vec::new();
         for arrow in (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end) {
@@ -364,15 +364,15 @@ impl<'a> Source<'a> {
         };
         let mut result = match behind.first() {
             Some(&block) if self.braced(block) => {
-                let mut result = self.inside(Some(block));
-                if result.last().is_some_and(|&last| self.word(last) == ";") {
-                    result.pop();
+                let mut braced = self.inside(Some(block));
+                if braced.last().is_some_and(|&last| self.word(last) == ";") {
+                    braced.pop();
                 }
-                result
+                braced
             }
             _ => {
-                let end = behind.iter().position(|&at| self.word(at) == ",");
-                behind[..end.unwrap_or(behind.len())].to_vec()
+                let comma = behind.iter().position(|&at| self.word(at) == ",");
+                behind[..comma.unwrap_or(behind.len())].to_vec()
             }
         };
         if result
@@ -413,8 +413,8 @@ impl<'a> Source<'a> {
                 match &self.listed(*call)[..] {
                     [tuple] if self.word(*tuple).starts_with('(') => match &self.listed(*tuple)[..]
                     {
-                        [head, comma, some, payload]
-                            if self.words(&[*comma, *some]) == [",", "Some"]
+                        [head, comma, inner, payload]
+                            if self.words(&[*comma, *inner]) == [",", "Some"]
                                 && self.word(*payload).starts_with('(') =>
                         {
                             self.literal(&[*head])
