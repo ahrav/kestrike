@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use super::ledger::{Ledger, Line};
+use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened};
 use super::pattern::{Act, Pattern};
@@ -93,7 +93,9 @@ impl Opening {
             generation,
             session,
             owner_file,
-            run: object.get("run")?.as_str()?.to_owned(),
+            run: (object.get("run")?.as_str())
+                .filter(|run| named(run))?
+                .to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
         };

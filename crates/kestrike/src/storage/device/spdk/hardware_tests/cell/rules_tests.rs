@@ -1080,6 +1080,54 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
 }
 
 #[test]
+fn a_run_outside_the_names_form_is_refused_in_the_open_record_and_the_ledgers_header() {
+    let record = |run: &str| {
+        format!(
+            "{{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":{},\"generation\":3,\"open\":\"cold\",\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"{run}\",\"session\":12884901890}}\n",
+            crate::storage::recovery::BLOCK_VERSION
+        )
+    };
+    let header = |run: &str| format!("{}\n", serde_json::json!(Header::new(run, 4, SEED, KEYS)));
+    let longest = "r".repeat(64);
+    for run in ["made-run-1", "A.z_0-9", "r", longest.as_str()] {
+        assert_eq!(
+            Opening::parse(&record(run)).map(|read| read.run),
+            Some(run.to_owned()),
+            "{run:?}"
+        );
+        let ledger = Ledger::parse(&header(run), None).unwrap();
+        assert_eq!(ledger.header.run, run);
+    }
+    let past = "r".repeat(65);
+    let outside = ["", past.as_str(), "made run", "made/run", "m\u{e4}de"];
+    let refused: Vec<(bool, bool)> = (outside.iter())
+        .map(|run| {
+            (
+                Opening::parse(&record(run)).is_none(),
+                Ledger::parse(&header(run), None).is_err(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        vec![(true, true); outside.len()],
+        "the open record and the ledger's header, for each of {outside:?}"
+    );
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    for run in outside {
+        let made = Book::create(scratch.path(), &Header::new(run, 4, SEED, KEYS));
+        assert!(made.is_err(), "{run:?}");
+        assert!(
+            !scratch.path().join(LEDGER).exists(),
+            "a run outside the form creates no ledger: {run:?}"
+        );
+    }
+    let made = Book::create(scratch.path(), &Header::new(&longest, 4, SEED, KEYS));
+    assert!(made.is_ok());
+}
+
+#[test]
 fn a_case_refuses_answers_and_records_its_rules_cannot_judge() {
     let pattern = pattern();
     let acts = pattern.acts();

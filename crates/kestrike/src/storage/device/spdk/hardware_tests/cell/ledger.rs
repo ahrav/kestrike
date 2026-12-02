@@ -17,6 +17,7 @@ use crate::storage::Session;
 
 pub(crate) const LEDGER: &str = "ledger";
 pub(crate) const MAX_LEDGER: u64 = 1 << 32;
+const RUN: &str = "the ledger's header names a run outside 1 to 64 of A-Z a-z 0-9 . _ -";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +39,11 @@ impl Header {
             keys,
         }
     }
+}
+
+pub(crate) fn named(run: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+    (1..=64).contains(&run.len()) && run.bytes().all(word)
 }
 
 /// Each `Line` records one acknowledged fill or invalidation.
@@ -93,7 +99,7 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// `parse` requires a whole header row. Each whole row decodes as a JSON object of `Header` or `Line`. The header matches `FORM` and, when supplied, `expected`. Each line's `seq` equals its index and `admissible(&line, header.keys)` holds.
+    /// `parse` requires a whole header row whose form is `FORM`, whose run passes `named`, and which equals `expected` when supplied. Each later whole row is a `Line` whose `seq` equals its index and for which `admissible(&line, header.keys)` holds.
     pub(crate) fn parse(text: &str, expected: Option<&Header>) -> Result<Self, String> {
         let whole = text.rfind('\n').map_or(0, |at| at + 1);
         let mut rows = text[..whole].lines();
@@ -102,6 +108,9 @@ impl Ledger {
             object(first).map_err(|error| format!("the ledger's header: {error}"))?;
         if header.form != FORM || expected.is_some_and(|expected| *expected != header) {
             return Err("the ledger is of another form, run, cycle, seed or key count".to_owned());
+        }
+        if !named(&header.run) {
+            return Err(RUN.to_owned());
         }
         let mut lines = Vec::new();
         for (at, row) in rows.enumerate() {
@@ -174,11 +183,14 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `create` returns `Err` on `header.form != FORM`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
+    /// `create` returns `Err` on `header.form != FORM`, a run that fails `named`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
+        }
+        if !named(&header.run) {
+            return Err(RUN.to_owned());
         }
         let line = serde_json::to_string(header).map_err(|error| error.to_string())?;
         let nanos = SystemTime::now()
