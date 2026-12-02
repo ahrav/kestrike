@@ -19,8 +19,19 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         &["python3", "scripts/test-select-tests.py"],
         &["python3", "scripts/verify-receipts.py", "admit"],
         &["python3", "scripts/judge-verus.py", "reconcile"],
-        &["python3", "scripts/model-links.py", "check"],
-        &["python3", "scripts/test-model-links.py"],
+        &["bash", "scripts/tool.sh", "model-links", "check"],
+        &[
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "links::",
+            "model_links::",
+        ],
         &[
             "python3",
             "-I",
@@ -66,10 +77,20 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     assert_eq!(argvs, expected);
     for (at, row) in ORDER.iter().enumerate() {
         assert_eq!(row.check as usize, at);
-        assert_eq!(row.image, row.check == Check::Replay, "{:?}", row.check);
+        assert_eq!(
+            row.image,
+            matches!(row.check, Check::Links | Check::Replay),
+            "{:?}",
+            row.check
+        );
         if row.image {
+            let words = if row.check == Check::Links { 2 } else { 1 };
             let tool = row.argv.strip_prefix(&LAUNCHER[..]);
-            assert!(tool.is_some_and(|tool| tool.len() == 1), "{:?}", row.argv);
+            assert!(
+                tool.is_some_and(|tool| tool.len() == words),
+                "{:?}",
+                row.argv
+            );
         }
     }
 }
@@ -224,8 +245,6 @@ fn a_malformed_verus_inventory_reads_as_none_for_each_shape() {
 fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
     let base = [
         "verification/models/links.json",
-        "scripts/model-links.py",
-        "scripts/test-model-links.py",
         "tla/check.py",
         "scripts/judge-verus.py",
         "scripts/judge-rc11.py",
@@ -296,7 +315,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 6, "{held:?}");
+    assert_eq!(held.len(), 7, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -313,8 +332,14 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (Check::SelectTests, None),
             (Check::Admit, None),
             (Check::Reconcile, None),
-            (Check::Links, Some("scripts/model-links.py")),
-            (Check::LinksSelfTest, None),
+            (
+                Check::Links,
+                Some("crates/kestrike-tools/src/tools/model_links/mod.rs")
+            ),
+            (
+                Check::LinksSelfTest,
+                Some("crates/kestrike-tools/tests/model_links/mod.rs")
+            ),
             (Check::Contract, Some("chaos/ledger.json")),
             (Check::Replay, Some("chaos/ledger.json")),
             (Check::Judges, Some("chaos/tests/test_judges.py")),
@@ -406,20 +431,25 @@ fn a_verus_source_change_runs_reconciliation() {
     assert_eq!(selected(&[], None, None), []);
 }
 
-/// A path the registry names runs the links check, a script the check loads also runs its self-test, and a
-/// registry that could not be read runs the check on any change.
+/// A path the registry names and a script the check loads select the links check, and a registry that
+/// could not be read selects it on any change. A change at or under the tools crate's library sources
+/// selects `Check::Links`, because that directory holds the check's own code and the crate modules it
+/// calls; where the path is also one of the links module, its tool root or the module's unit cases, it
+/// selects `Check::LinksSelfTest` beside it. A change at or under the links cases' directories selects
+/// only `Check::LinksSelfTest`, and a path that shares only a textual prefix with the library's directory
+/// or with a cases' directory selects an empty list.
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
-    let links = members(&["tla/M.tla", "scripts/model-links.py"]);
+    let links = members(&["tla/M.tla", "tla/check.py"]);
     assert_eq!(
         selected(&["tla/M.tla"], Some(&none), Some(&links)),
         [Check::Links]
     );
     assert_eq!(selected(&["tla/Other.tla"], Some(&none), Some(&links)), []);
     assert_eq!(
-        selected(&["scripts/model-links.py"], Some(&none), Some(&links)),
-        [Check::Links, Check::LinksSelfTest]
+        selected(&["tla/check.py"], Some(&none), Some(&links)),
+        [Check::SelectTests, Check::Admit, Check::Links]
     );
     assert_eq!(
         selected(&["scripts/judge-rc11.py"], Some(&none), Some(&none)),
@@ -429,10 +459,51 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         selected(&["crates/plain.rs"], Some(&none), None),
         [Check::Links]
     );
-    assert_eq!(
-        selected(&["scripts/test-model-links.py"], Some(&none), None),
-        [Check::Links, Check::LinksSelfTest]
-    );
+    for path in [
+        "crates/kestrike-tools/src/links",
+        "crates/kestrike-tools/src/links/check.rs",
+        "crates/kestrike-tools/src/links_tests.rs",
+        "crates/kestrike-tools/src/tools/model_links",
+        "crates/kestrike-tools/src/tools/model_links/command.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&links)),
+            [Check::Links, Check::LinksSelfTest],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/tests/links/support.rs",
+        "crates/kestrike-tools/tests/model_links/mod.rs",
+        "crates/kestrike-tools/tests/process_support/mod.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&links)),
+            [Check::LinksSelfTest],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src",
+        "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/linksx/check.rs",
+        "crates/kestrike-tools/src/links_tests.rs.orig",
+        "crates/kestrike-tools/src/tools/model_linksx/a.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&links)),
+            [Check::Links],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/srcx/classes.rs",
+        "crates/kestrike-tools/Cargo.toml",
+        "crates/kestrike-tools/tests/model_links.rs",
+        "crates/kestrike-tools/tests/linksx/a.rs",
+    ] {
+        assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
+    }
 }
 
 #[test]

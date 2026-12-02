@@ -1760,13 +1760,20 @@ fn counted_at(
 }
 
 /// The failure of a run whose control-plane windows are not its script's: each names the zone of a plane-outage
-/// episode of the run's script ([`windowed`]) and, once healed, healed that episode's rounds after it fired, and no
-/// two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver logged that
-/// episode's trigger holding, and fired and healed inside its run and, under the drawn cycles, inside the span of
-/// its drawn round ([`window_fired_by_trigger`]), or else it fails [`UNFIRED`]. A `Scenario::Cycles` run whose
-/// log or installed script is not its root's drawn rounds' fails first ([`uninstalled`]), one whose log lacks a
-/// drawn round reads no failure here ([`windowed`]), and one that holds no outage for a plane-outage episode its
-/// drawn rounds define fails.
+/// episode of the run's script ([`windowed`]) and, once healed, healed that episode's rounds after it fired, a
+/// drawn-cycles outage that never healed names an episode with no heal, and no two name one episode, or else it
+/// fails [`UNSCRIPTED`]; and each fired in the round the driver logged that episode's trigger holding, and fired
+/// and healed inside its run and, under the drawn cycles, inside the span of its drawn round
+/// ([`window_fired_by_trigger`]), or else it fails [`UNFIRED`]. Each outage the drawn rounds define holds a heal
+/// ([`drawn_script`]) and a run's host loop ends only once the heal of every fired episode ran, so a drawn-cycles
+/// report holds no outage its run ended in, where a report of another scenario that ends in its outage is judged
+/// to the end of the run (`plane_verdict`). A drawn-cycles outage also holds the zone double's requests of its
+/// first recovery window, or else it fails [`UNCOUNTED`]: the host loop ends no sooner than `hosts::TAIL_ROUNDS`
+/// rounds after the last firing or heal of its script, which is longer than that window, so the fleet closes the
+/// window in every drawn run, and an outage held without it gives the heal's listing bound nothing to read
+/// (`plane_verdict`). A `Scenario::Cycles` run whose log or installed script is not its root's drawn rounds'
+/// fails first ([`uninstalled`]), one whose log lacks a drawn round reads no failure here ([`windowed`]), and one
+/// that holds no outage for a plane-outage episode its drawn rounds define fails.
 fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = uninstalled(report) {
         return Some(failed);
@@ -1781,11 +1788,17 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
         })
         .collect();
     let triggers = triggers(report);
+    let drawn = report.config.scenario == super::hosts::Scenario::Cycles;
     for plane in &report.degraded.planes {
-        // A healed outage healed its episode's rounds after it fired.
+        // A healed outage healed its episode's rounds after it fired, and a drawn one that the report holds
+        // unhealed is its episode's only where the episode has no heal.
         let timed = |heal: &Option<u64>| {
             let lasted = plane.healed.map(|healed| healed.checked_sub(plane.fired));
-            lasted.is_none_or(|lasted| lasted.is_some() && lasted == *heal)
+            match lasted {
+                Some(lasted) => lasted.is_some() && lasted == *heal,
+                None if drawn => heal.is_none(),
+                None => true,
+            }
         };
         let of_plane =
             |(_, zone, heal): &(usize, u16, Option<u64>)| *zone == plane.zone && timed(heal);
@@ -1802,9 +1815,12 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
             return Some(fail(UNFIRED, format!("{at}: episode {episode}")));
         };
         zones.remove(found);
+        // A drawn run ends after the first recovery window of each outage, whose requests the heal's bound reads.
+        if drawn && plane.first.is_none() {
+            return Some(fail(UNCOUNTED, format!("{at}: no first recovery window")));
+        }
     }
     // Every drawn round fires, so each plane outage the drawn rounds define has its window.
-    let drawn = report.config.scenario == super::hosts::Scenario::Cycles;
     let (_, zone, _) = zones.first().filter(|_| drawn)?;
     Some(fail(UNSCRIPTED, format!("zone {zone}: no outage")))
 }
@@ -1818,9 +1834,12 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 /// reads its own window against its scenario first (`owner_verdict`). Each store window the drawn rounds define
 /// holds a heal ([`drawn_script`]) and a run's host loop ends only once the heal of every fired episode ran, so a
 /// drawn-cycles report holds no store window its run ended in, where a report of another scenario that ends in its
-/// window is judged to the end of the run (`window_verdict`). A drawn-cycles report whose log lacks a drawn round
-/// reads no failure here ([`windowed`]), and one that holds no window for a store-window episode its drawn rounds
-/// define fails.
+/// window is judged to the end of the run (`window_verdict`). A drawn-cycles window also holds the counts of its
+/// first recovery window, or else it fails [`UNCOUNTED`]: the host loop ends no sooner than `hosts::TAIL_ROUNDS`
+/// rounds after the last firing or heal of its script, which is longer than that window, so the fleet closes the
+/// window in every drawn run, and a window held without it gives the heal bound no span to read
+/// (`window_verdict`). A drawn-cycles report whose log lacks a drawn round reads no failure here ([`windowed`]),
+/// and one that holds no window for a store-window episode its drawn rounds define fails.
 fn unscripted_window(report: &super::Report) -> Option<Verdict> {
     let script = windowed(report)?;
     let triggers = triggers(report);
@@ -1845,6 +1864,10 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
         let rounds = (window.fired, window.healed());
         if !window_fired_by_trigger(report, &triggers, window.episode, rounds) {
             return Some(fail(UNFIRED, format!("{at}: episode {}", window.episode)));
+        }
+        // A drawn run ends after the first recovery window of each store window, whose counts the heal bound reads.
+        if drawn && window.first().is_none() {
+            return Some(fail(UNCOUNTED, format!("{at}: no first recovery window")));
         }
     }
     // Every drawn round fires, so each store window the drawn rounds define has its window.
@@ -2005,7 +2028,11 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// firing's; a provider call between the firing and the closing reading fails [`PLANE_CALL`];
 /// and a census entry of the firing that the closing census lacks, whose host does not own the shard then, fails
 /// [`CENSUS_DROPPED`]; and more instance listings or more volume listings in the first recovery window than the
-/// loop's ticks in it, counted and read a tick period apart as the outage's are, fail [`PLANE_HEAL_BOUND`]. The census is read at the firing and at the close alone, so an
+/// loop's ticks in it, counted and read a tick period apart as the outage's are, fail [`PLANE_HEAL_BOUND`], and
+/// fewer of either than those ticks fail [`UNCOUNTED`]: a tick's survey lists the zone's instances once and its
+/// volumes once, so a first recovery window with fewer listings than the log's ticks in it, an empty one among
+/// them, is no record of that window. A window in which the log holds no tick of the zone's loop is held to
+/// neither count. The census is read at the firing and at the close alone, so an
 /// entry dropped and restored between them passes. The report holds no record of the hosts' enrollment checks in
 /// the first recovery window, so that window's attachment listings are counted and not bounded.
 fn plane_verdict(plane: &super::degraded::Plane, report: &super::Report) -> Option<Verdict> {
@@ -2114,6 +2141,13 @@ fn plane_verdict(plane: &super::degraded::Plane, report: &super::Report) -> Opti
         if instances > ticks || volumes > ticks {
             let over = format!("{at}: {instances} and {volumes} over {ticks}");
             return Some(fail(PLANE_HEAL_BOUND, over));
+        }
+        // Each tick's survey lists the zone's instances and its volumes once, so a window that holds fewer
+        // listings of a kind than the ticks the log holds in it is no record of that window's requests.
+        if instances < ticks || volumes < ticks {
+            let under =
+                format!("{at}: first recovery window: {instances} and {volumes} under {ticks}");
+            return Some(fail(UNCOUNTED, under));
         }
     }
     None
@@ -2260,12 +2294,20 @@ fn faulted(
 /// whole run, so two ticks of one period that the heal parts fail [`FAULT_BOUND`], and two that the end of the first
 /// recovery window parts fail [`HEAL_BOUND`]. An outage stops every request of an actor it reaches, so a request of
 /// a faulted reconciler that passed its reach in the fault span of an outage fails [`FAULT_BOUND`]. A window the
-/// report holds open fails [`UNCOUNTED`].
+/// report holds open fails [`UNCOUNTED`]. Behind those bounds, a first recovery window that counts fewer reads,
+/// writes or stopped requests of an actor and a key than the ticks the log holds in its rounds sent on them fails
+/// [`UNCOUNTED`] too: the window's counts are every actor's and the fleet logs every reconciler's ticks, so the
+/// counts of a window the fleet took hold each tick's requests, whichever actors the window faults. A later
+/// snapshot equal to the snapshot of the heal, a window of no request, fails there wherever a reconciler ticked
+/// in the window's rounds. The serving duties' and the owner processes' rows of that window stand beside no log
+/// of their rounds and are read against none.
 fn window_verdict(
     window: &super::faults::Window,
     report: &super::Report,
     members: u32,
 ) -> Option<Verdict> {
+    use crate::storage::store::Key;
+    use crate::storage::store::sim::Sent;
     let log = &report.degraded;
     let Some(during) = window.during() else {
         let at = format!("{:?} fired {}", window.action, window.fired);
@@ -2326,7 +2368,34 @@ fn window_verdict(
             _ => {}
         }
     }
-    None
+    // The first recovery window's counts are every actor's, so they hold each request a reconciler's tick logged in
+    // the window's rounds, whichever reconciler ticked.
+    let (rounds, sent) = first?;
+    let mut ticked: BTreeMap<(u32, Key), Sent> = BTreeMap::new();
+    for tick in (log.ticks.iter()).filter(|tick| rounds.contains(&tick.round)) {
+        for (key, sent) in &tick.sent {
+            let sum = ticked.entry((tick.actor, *key)).or_default();
+            sum.reads = sum.reads.saturating_add(sent.reads);
+            sum.writes = sum.writes.saturating_add(sent.writes);
+            sum.stopped = sum.stopped.saturating_add(sent.stopped);
+        }
+    }
+    let counted = |at: &(u32, Key)| {
+        let row = sent.iter().find(|(of, _)| of == at);
+        row.map(|(_, sent)| *sent).unwrap_or_default()
+    };
+    let (&(actor, key), logged) = ticked.iter().find(|(at, logged)| {
+        let counted = counted(at);
+        counted.reads < logged.reads
+            || counted.writes < logged.writes
+            || counted.stopped < logged.stopped
+    })?;
+    let at = format!("{:?} fired {}", window.action, window.fired);
+    let under = format!(
+        "{at}: first recovery window: actor {actor} {key:?}: {:?} under the ticks' {logged:?}",
+        counted(&(actor, key))
+    );
+    Some(fail(UNCOUNTED, under))
 }
 
 /// The dependency-fault judgments of a run, in order. A request count above [`COUNT_CEILING`] fails [`UNCOUNTED`]
@@ -2342,13 +2411,16 @@ fn window_verdict(
 /// the cells' judgments, so a cell fails such a row of its owner processes by its own bound; a control-plane window
 /// of a zone its script fires no outage for, by [`UNSCRIPTED`], or one that fired in another round than its
 /// episode's logged firing, or that fired or healed past the run's end or outside its drawn round's span, by
-/// [`UNFIRED`] ([`unscripted_plane`], [`window_fired_by_trigger`]); each control-plane window's contract and
-/// listing bound
-/// (`plane_verdict`); each store window's request bounds for the reconcilers it faults (`window_verdict`); each
+/// [`UNFIRED`] ([`unscripted_plane`], [`window_fired_by_trigger`]), or a drawn-cycles one that holds no first
+/// recovery window, by [`UNCOUNTED`] ([`unscripted_plane`]); each control-plane window's contract and
+/// listing bound, and a first recovery window with fewer listings than its ticks, by [`UNCOUNTED`]
+/// (`plane_verdict`); each store window's request bounds for the reconcilers it faults, and a first recovery
+/// window that counts fewer requests than its rounds' ticks logged, by [`UNCOUNTED`] (`window_verdict`); each
 /// store window's contract, request bounds and release for the serving duties it faults (`owner_verdict`); a store
 /// window that is not its script's episode, by [`UNSCRIPTED`], or one that fired in another round than its
 /// episode's logged firing, or that fired or healed past the run's end or outside its drawn round's span, by
-/// [`UNFIRED`] ([`unscripted_window`], [`window_fired_by_trigger`]); the stuck-enrollment
+/// [`UNFIRED`] ([`unscripted_window`], [`window_fired_by_trigger`]), or a drawn-cycles one that holds no first
+/// recovery window, by [`UNCOUNTED`] ([`unscripted_window`]); the stuck-enrollment
 /// scenario's host window (`enroll_verdict`); ticks of one round and actor whose steps, in log order, are not that
 /// round's and actor's outcome rows, an outcome row outside a tick, or a count of reservations or census releases
 /// other than the rows that advanced, by [`UNPLANNED`] ([`unplanned`]); behind those judgments, a tick under an

@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 60 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 61 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -308,6 +308,10 @@ mod cases {
             HANDOFF,
             seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts,
         ),
+        (
+            COLLISION,
+            a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
+        ),
         #[cfg(protocol_contract)]
         (contract::NAME, contract::every_form_parses),
     ];
@@ -370,12 +374,16 @@ mod cases {
     const HANDOFF: &str =
         "handoff::seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts";
 
+    /// The long-run lane selects `COLLISION` with `--ignored`.
+    const COLLISION: &str =
+        "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
+
     /// The cases of [`CASES`] a run reports ignored unless `--ignored` or
     /// `--include-ignored` selects them, as libtest treats an ignore
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 16] = [
+    pub(super) const IGNORED: [&str; 17] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -392,6 +400,7 @@ mod cases {
         FLEET_DELAYS,
         FLEET_ERRORS,
         FLEET_RECONCILERS,
+        COLLISION,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -5952,6 +5961,16 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     fn seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts()
     -> Result<(), String> {
         for line in crate::host::duties::transfer_tests::handoff_cycles(1..=16, 8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// On roots 1 to 16, reading an unpublished key that shares the resident object's fingerprint returns `Missing`.
+    /// On root 1, the test also reads the unpublished key when the two fingerprints differ and counts no false positive.
+    #[ignore = "the fingerprint-collision scenario on 16 roots and root 1 with the keys apart; the long-run lane runs it with --ignored"]
+    fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
+        for line in crate::net::world_tests::boundary::tests::collision_lines()? {
             println!("{line}");
         }
         Ok(())
