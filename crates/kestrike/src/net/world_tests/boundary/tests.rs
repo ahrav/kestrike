@@ -306,7 +306,7 @@ fn apart_line(roots: usize, plan: super::super::Plan) -> Result<String, String> 
 /// every other error begins with `root {root}: `.
 #[allow(
     dead_code,
-    reason = "the long-run case of the simulation worker calls it, and the library's test build holds no caller"
+    reason = "its one caller, the simulation worker's case `a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`, builds in the `sim_worker` target alone"
 )]
 pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
     const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
@@ -523,7 +523,7 @@ fn a_run_edited_out_of_the_collision_turn_order_fails_the_witness() {
     );
 }
 
-/// This test checks the closing line of `collision_lines` with a single
+/// This test checks `apart_line`'s 16-root closing line using one
 /// scenario run. The long-run case
 /// `boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`
 /// in `worker.rs` covers roots 1 through 16.
