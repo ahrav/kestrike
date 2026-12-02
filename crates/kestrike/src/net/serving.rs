@@ -116,6 +116,8 @@ impl Serving {
     /// - `installed_on` returns the `pthread_sigmask` error number as a `std::io::Error`.
     ///   Dropping `serving` restores the saved action and releases `ACTIVE`.
     pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
+        #[cfg(test)]
+        let start = Instant::now();
         if ACTIVE.swap(true, Ordering::Relaxed) {
             return Err(std::io::Error::other(
                 "one serving loop owns SIGTERM at a time",
@@ -141,7 +143,7 @@ impl Serving {
         }
         let mut serving = Self {
             #[cfg(test)]
-            start: Instant::now(),
+            start,
             #[cfg(test)]
             limit: Duration::MAX,
             #[cfg(test)]
