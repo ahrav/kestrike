@@ -2,7 +2,9 @@ use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
-use super::recover::{Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role};
+use super::recover::{
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -20,6 +22,7 @@ use crate::failover::restart::tests::{host as owner_host, shard_record, store, v
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::restart::{self as restart_seq, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach::tests::execution_bytes;
 use crate::failover::takeover::tests::{
     b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
 };
@@ -290,13 +293,18 @@ pub(crate) fn restarted_as<'a>(
     ),
     serving: Box<dyn crate::storage::ServingClock>,
 ) -> Recovery<'a, TestPlatform, Reserving> {
-    restarted_over(identity, store.clone(), device, serving)
+    restarted_over(
+        identity,
+        (store.clone(), reached_over(store)),
+        device,
+        serving,
+    )
 }
 
 /// [`restarted_as`] whose store client reaches the store through `store`.
 pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     identity: Identity,
-    store: S,
+    (store, reached): (S, Reached),
     (disk, arena, clock): (
         Reserving,
         &'a BufferArena<TestPlatform>,
@@ -309,7 +317,7 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        Role::Restart,
+        (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
             client: &mut Client::open(store, MemLog::default()).unwrap(),
@@ -354,7 +362,7 @@ pub(super) fn recovered_on<'a>(
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        role,
+        (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
@@ -422,6 +430,20 @@ fn driver(registry: &Control) -> (Reserving, SimControl) {
 /// A driver over `registry` for the fresh path's pair.
 fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, fresh_tests::own(), 1)
+}
+
+/// The selector the role read's record gives over `store`, read without consuming the store's scheduled arms. A store
+/// whose shard record is absent or fails to decode returns no record to select by, so the selector is
+/// [`Reached::unread`], and the reservation sequence's own first read then reports the store's state.
+pub(crate) fn reached_over(store: &Shared) -> Reached {
+    let stored = store
+        .0
+        .borrow()
+        .current(&Key::Shard(shard()))
+        .and_then(|current| ShardRecord::decode(&current.value).ok());
+    stored.map_or_else(Reached::unread, |record| {
+        Reached::of(&record, execution_bytes())
+    })
 }
 
 /// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the
@@ -866,7 +888,7 @@ where
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
-        role,
+        (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
             client: &mut client,
@@ -1732,7 +1754,8 @@ fn commit_total(store: &Shared) -> usize {
 }
 
 #[test]
-fn an_owned_single_reach_record_parks_refused_behind_the_role_reads_with_no_bump() {
+fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_reserving_fencer_with_no_bump()
+ {
     use crate::failover::records::{Execution, Reach, TenureBinding};
     use crate::failover::takeover::tests::rewrite;
     let bound = TenureBinding {
@@ -1755,6 +1778,7 @@ fn an_owned_single_reach_record_parks_refused_behind_the_role_reads_with_no_bump
                 });
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
                 let commits = commit_total(&store);
+                let shard_commits = store.0.borrow().commit_count(&key);
                 let (mut client, recorder) = traced_client(&store);
                 let read = role(&mut client, shard(), inputs().holder()).unwrap();
                 let (registry, pair) = match fresh {
@@ -1765,7 +1789,7 @@ fn an_owned_single_reach_record_parks_refused_behind_the_role_reads_with_no_bump
                 let fencer = fencer_of(disk, pair, &arena, &clock);
                 let recovery = recover(
                     &HostGate::qualified(),
-                    read,
+                    (read, reached_over(&store)),
                     (&inputs(), &[]),
                     Sources {
                         client: &mut client,
@@ -1779,18 +1803,42 @@ fn an_owned_single_reach_record_parks_refused_behind_the_role_reads_with_no_bump
                 let Recovery::Ended(ended) = recovery else {
                     panic!("{context}: the recovery did not end");
                 };
-                assert_eq!(read, Role::SingleReach, "{context}");
-                assert_eq!(ended.exit, Exit::Refused(Refusal::SingleReach), "{context}");
-                assert!(ended.exit.parks(), "{context}");
-                assert!(ended.refusal.is_none(), "{context}");
-                assert!(matches!(ended.device, Release::Unconnected), "{context}");
-                assert_eq!(commands(&registry), Vec::<&str>::new(), "{context}");
+                let (role, exit, next) = match fresh {
+                    true => (
+                        Role::Fresh,
+                        Exit::Rerun(Rerun::Unactivated),
+                        RecoveryNext::Stop,
+                    ),
+                    false => (
+                        Role::Restart,
+                        Exit::Held {
+                            recovery: Target::of(&shard_now(&store)),
+                        },
+                        RecoveryNext::Hold,
+                    ),
+                };
+                assert_eq!(read, role, "{context}");
+                assert_eq!(ended.exit, exit, "{context}");
                 assert_eq!(
-                    super::wait_tests::keyed(&recorder),
-                    reads_of(inputs().holder().volume),
+                    class_of(ended.refusal),
+                    Some((RecoveryCheck::Driver, next)),
                     "{context}"
                 );
-                assert_eq!(commit_total(&store), commits, "{context}");
+                assert!(matches!(ended.device, Release::Unconnected), "{context}");
+                assert_eq!(commands(&registry), Vec::<&str>::new(), "{context}");
+                let keyed = super::wait_tests::keyed(&recorder);
+                assert_eq!(
+                    keyed[..2],
+                    reads_of(inputs().holder().volume)[..],
+                    "{context}"
+                );
+                assert_eq!(
+                    store.0.borrow().commit_count(&key),
+                    shard_commits,
+                    "{context}: no bump"
+                );
+                let volume_writes = usize::from(fresh);
+                assert_eq!(commit_total(&store), commits + volume_writes, "{context}");
                 let now = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(
                     (now.version, now.value),
@@ -1829,24 +1877,30 @@ fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
 }
 
 #[test]
-fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_reach_check() {
+fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_its_owner_s_fresh_or_restart_role()
+ {
     use crate::failover::records::Reach;
     use crate::failover::takeover::tests::rewrite;
     let elsewhere = VolumeId::new("vol-0c").unwrap();
     let cases = [
-        (volume_id(), VolumeState::Retired, Role::Retired),
-        (volume_id(), VolumeState::Deleted, Role::Retired),
-        (elsewhere, VolumeState::Active, Role::Retired),
-        (elsewhere, VolumeState::Retired, Role::Retired),
-        (elsewhere, VolumeState::Fresh, Role::Unnamed),
-        (elsewhere, VolumeState::Provisioning, Role::Unnamed),
-        (volume_id(), VolumeState::Active, Role::SingleReach),
-        (volume_id(), VolumeState::Fresh, Role::SingleReach),
-        (volume_id(), VolumeState::Provisioning, Role::SingleReach),
+        (volume_id(), VolumeState::Retired, Some(Role::Retired)),
+        (volume_id(), VolumeState::Deleted, Some(Role::Retired)),
+        (elsewhere, VolumeState::Active, Some(Role::Retired)),
+        (elsewhere, VolumeState::Retired, Some(Role::Retired)),
+        (elsewhere, VolumeState::Fresh, Some(Role::Unnamed)),
+        (elsewhere, VolumeState::Provisioning, Some(Role::Unnamed)),
+        (volume_id(), VolumeState::Active, None),
+        (volume_id(), VolumeState::Fresh, None),
+        (volume_id(), VolumeState::Provisioning, None),
     ];
     for reach in [Reach::Instance, Reach::Attached] {
         for attempts in [0, 4] {
-            for (active, state, expected) in cases {
+            let owned = match attempts {
+                0 => Role::Fresh,
+                _ => Role::Restart,
+            };
+            for (active, state, by_state) in cases {
+                let expected = by_state.unwrap_or(owned);
                 let held = VolumeRecord { state, ..with_c() };
                 let named = ShardRecord {
                     active,
@@ -1863,10 +1917,7 @@ fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_rea
                 let context = format!("{reach:?} E {attempts} {active:?} {state:?}");
                 assert_eq!(read, Ok(expected), "{context}");
                 assert_eq!(calls, two_reads(), "{context}");
-                let unnamed = match expected {
-                    Role::SingleReach => Role::Unnamed,
-                    other => other,
-                };
+                let unnamed = by_state.unwrap_or(Role::Unnamed);
                 for other in [b_host(), c_host()] {
                     let (read, calls) = traced_role(&store, &holder_of(other));
                     assert_eq!(read, Ok(unnamed), "{context} {other:?}");

@@ -122,7 +122,10 @@ fn gate_refusal_not_holder() {
     let _gated = super::super::gated();
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = device_with(7, BUFFER);
-    control.state_single_reach(super::super::gate_fixture::foreign());
+    control.state_single_reach(
+        super::super::gate_fixture::foreign(),
+        crate::failover::records::Reach::Instance,
+    );
     let mut volume = attach(&storage, &arena, disk);
     ticks(&mut volume, &control, 8);
     let refused = MetadataOutcome::Unfenced(GateRefusal::NotHolder);
@@ -339,6 +342,32 @@ const ROWS: &[(&str, &str)] = &[
         "a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_holds_with_nothing_written",
     ),
     ("OpenReason::OwnerLock", "a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_command"),
+    ("SingleReachCheck::Records", "single_reach_check_records_reruns_on_an_unread_record"),
+    ("SingleReachCheck::Deposed", "single_reach_check_deposed_on_another_owner"),
+    ("SingleReachCheck::Reach", "single_reach_check_reach_on_a_record_of_another_reach"),
+    ("SingleReachCheck::Fresh", "single_reach_check_fresh_at_e_zero"),
+    ("SingleReachCheck::Restart", "single_reach_check_restart_above_e_zero"),
+    ("SingleReachCheck::Volume", "single_reach_check_volume_on_a_retired_volume"),
+    ("SingleReachCheck::AttachPending", "single_reach_check_attach_pending_reruns_until_the_first_attach_lands"),
+    ("SingleReachCheck::Exhausted", "single_reach_check_exhausted_at_attempts_max"),
+    ("SingleReachCheck::SuffixOnly", "single_reach_check_suffix_only_without_a_checkpoint"),
+    ("SingleReachCheck::Origin", "single_reach_check_origin_ends_with_its_code"),
+    ("SingleReachCheck::Local", "single_reach_check_local_on_an_absent_local_record"),
+    ("SingleReachCheck::Persist", "single_reach_check_persist_on_a_failed_local_write"),
+    ("SingleReachCheck::EnrollRefused", "single_reach_check_enroll_refused_for_an_altered_pair"),
+    ("SingleReachCheck::EnrollWrite", "single_reach_check_enroll_write_on_an_unacknowledged_enrollment"),
+    ("SingleReachCheck::Driver", "a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump"),
+    ("SingleReachCheck::Ready", "single_reach_check_ready_on_a_failed_ready_wait"),
+    ("SingleReachCheck::Statement", "each_pair_of_reach_and_statement_ends_with_the_sequences_code"),
+    ("SingleReachCheck::Mapped", "a_restart_over_a_device_that_maps_another_single_reach_refuses_before_its_bump"),
+    ("SingleReachCheck::Bump", "single_reach_check_bump_on_a_moved_record"),
+    ("SingleReachCheck::Mint", "single_reach_check_mint_when_the_statement_ends_after_the_bump"),
+    ("SingleReachCheck::Confirm", "single_reach_check_confirm_on_an_unavailable_store"),
+    ("SingleReachCheck::Reread", "single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails"),
+    ("SingleReachCheck::Superseded", "single_reach_check_superseded_when_another_tenure_moves_the_record"),
+    ("SingleReachCheck::Named", "single_reach_check_named_when_a_checkpoint_appears"),
+    ("SingleReachCheck::Coverage", "single_reach_check_coverage_on_a_newer_fence"),
+    ("SingleReachCheck::Unsupplied", "single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of"),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -372,13 +401,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Metadata(_) => listed::<MetadataOutcome>(),
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
+        OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 14] {
+fn samples() -> [OpenReason; 15] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -391,6 +421,7 @@ fn samples() -> [OpenReason; 14] {
         OpenReason::Metadata(MetadataOutcome::Open),
         OpenReason::Load(LoadRefusal::Memory),
         OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock),
+        OpenReason::SingleReach(crate::failover::single_reach::SingleReachCheck::Mint),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -427,6 +458,7 @@ fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value(
         wraps::<DeriveRefusal>(),
         wraps::<SupplyRefusal>(),
         wraps::<MetadataOutcome>(),
+        wraps::<crate::failover::single_reach::SingleReachCheck>(),
     ]
     .concat();
     assert_eq!(
@@ -438,6 +470,7 @@ fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value(
             "SupplyRefusal::Derive",
             "MetadataOutcome::Unfenced",
             "MetadataOutcome::Unloadable",
+            "SingleReachCheck::Attach",
         ]
     );
     let codes = codes();
@@ -563,7 +596,14 @@ fn carrying<E: super::Coded + super::Listed>() -> (usize, Vec<String>) {
 fn printed() -> Vec<(OpenReason, &'static str)> {
     use crate::bind::{DeviceKind, IdentityError};
     use crate::failover::admission::AdmissionError;
+    use crate::failover::records::{Enrollment, Reach};
+    use crate::failover::restart::{Driver, Failed, Local};
+    use crate::failover::retire::Trigger;
+    use crate::failover::single_reach::{SingleReachCheck as Check, Statement};
+    use crate::storage::SessionRefusal;
+    use crate::storage::page_coverage::FenceRefused;
     use crate::storage::portable::ClockScale;
+    use crate::storage::store::StoreError;
     use crate::storage::{
         AreaRefusal, EngineBudgetExceeded, HostIdFailure, IdentifyMalformed, IdentityPart,
         LimitsError, SpdkAttachError, TableError,
@@ -582,6 +622,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
     let attach = |error, text| (OpenReason::Attach(error), text);
     let atomics = |refusal, text| (OpenReason::Atomics(refusal), text);
     let metadata = |outcome, text| (OpenReason::Metadata(outcome), text);
+    let single = |check, text| (OpenReason::SingleReach(check), text);
     #[rustfmt::skip]
     let printed = vec![
         identity(IdentityError::KindModel { kind: nvme, read: model }, "IdentityError::KindModel kind=nvme read=Some(\"Amazon\")"),
@@ -629,6 +670,22 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         metadata(MetadataOutcome::SlotUnreadable { slot: Slot::A }, "MetadataOutcome::SlotUnreadable slot=A"),
         metadata(MetadataOutcome::Unsupported { slot: Slot::B, version: 1 }, "MetadataOutcome::Unsupported slot=B version=1"),
         metadata(MetadataOutcome::ForeignFormat { slot: Slot::A, version: 2 }, "MetadataOutcome::ForeignFormat slot=A version=2"),
+        single(Check::Records(StoreError::Unavailable), "SingleReachCheck::Records error=Unavailable"),
+        single(Check::Reach(Reach::Shared), "SingleReachCheck::Reach reach=Shared"),
+        single(Check::Volume(Trigger::VolumeState), "SingleReachCheck::Volume trigger=VolumeState"),
+        single(Check::Exhausted(SessionRefusal::AttemptsExhausted), "SingleReachCheck::Exhausted refusal=AttemptsExhausted"),
+        single(Check::Local(Local::Absent), "SingleReachCheck::Local local=Absent"),
+        single(Check::Persist(AdmissionError::Retained), "SingleReachCheck::Persist error=Retained"),
+        single(Check::EnrollRefused(Enrollment::Unattached), "SingleReachCheck::EnrollRefused refusal=Unattached"),
+        single(Check::EnrollWrite(StoreError::Unknown), "SingleReachCheck::EnrollWrite error=Unknown"),
+        single(Check::Driver(Driver::LiveQueues), "SingleReachCheck::Driver driver=LiveQueues"),
+        single(Check::Ready(Failed(None)), "SingleReachCheck::Ready failed=Failed(None)"),
+        single(Check::Statement(Statement::Limits), "SingleReachCheck::Statement statement=Limits"),
+        single(Check::Mapped(Reach::Attached), "SingleReachCheck::Mapped reach=Attached"),
+        single(Check::Bump(StoreError::Unknown), "SingleReachCheck::Bump error=Unknown"),
+        single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
+        single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
+        single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
     ];
     printed
@@ -651,6 +708,7 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
         carrying::<GateRefusal>(),
         carrying::<MetadataOutcome>(),
         carrying::<LoadRefusal>(),
+        carrying::<crate::failover::single_reach::SingleReachCheck>(),
     ];
     let variants = listed.iter().map(|(count, _)| count).sum::<usize>();
     assert_eq!(

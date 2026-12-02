@@ -439,11 +439,20 @@ runs from: the document with the commit record of the build to sweep. It
 stores the copy at `assignments/<sha256>.json` in its state directory and
 records that SHA-256 in `state.json` after the copy is synced, then
 removes every other copy. A copy whose encoding would pass 1,052,672
-bytes (1 MiB plus 4 KiB) is refused and the previous copy stays in force. A read that fails
+bytes (1 MiB plus 4 KiB), or that cannot be stored, is refused and the
+previous copy stays in force. A read that fails
 or does not parse leaves the copy that `state.json` names in force, and
-the health record names the error under `assignment_error`. A copy that
+the health record names the error under `assignment_error` until a read
+parses. A read still running after the 15 seconds goes on beside the
+stint, and when it then fails, its error reaches the health file with the
+next write of the record, up to 60 seconds later while the runner's poll
+runs. A copy that
 is missing or differs from its digest is written again from the next
-read. The read at start gives the stint length of the waits the runner
+read. A refusal, and a stored copy that did not load at start, stay named
+under `assignment_error` until the runner accepts a copy, in the
+`stopped` record too, whatever the reads in between return; beside a
+read's error the record names the two joined by `; `, the copy's first.
+The read at start gives the stint length of the waits the runner
 sets on its roots after a restart.
 
 | Field | Meaning |
