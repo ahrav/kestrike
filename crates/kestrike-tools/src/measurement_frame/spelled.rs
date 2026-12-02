@@ -110,21 +110,40 @@ struct Pending {
 /// component that holds a surrogate outside U+DC80 to U+DCFF, and an error without an OS code for a
 /// link whose target leads back to it and for links that nest more than [`DEPTH`] deep.
 pub(super) fn resolved(root: &Path, path: &Text) -> io::Result<Text> {
-    walked(root, path, &|file| std::fs::symlink_metadata(file))
+    let steps = Steps {
+        status: &|file| std::fs::symlink_metadata(file),
+        target: &|file| std::fs::read_link(file),
+    };
+    walked(root, path, &steps)
 }
 
-type Status<'s> = &'s dyn Fn(&Path) -> io::Result<std::fs::Metadata>;
-
-/// `walked` uses `status` for the `lstat` of [`resolved`]. A `..` component updates the prefix
-/// directly. For each other component whose text encodes to a path, `walked` calls `status` before
-/// it looks for a link's first resolution, so it reuses that resolution only for a name that
-/// `status` still reports as a link.
-fn walked(root: &Path, path: &Text, status: Status<'_>) -> io::Result<Text> {
+/// `below` returns the text of `path` joined to `root`: the root's text, a slash unless that text
+/// ends in one, and `path`. `path` is relative.
+pub fn below(root: &Path, path: &Text) -> Text {
     let root = Text::from_os(root.as_os_str());
-    let joined = if absolute(path) || root.is_empty() {
-        path.clone()
+    if root.as_bytes().ends_with(b"/") {
+        text!(root, path)
     } else {
         text!(root, "/", path)
+    }
+}
+
+/// The two file-system calls of the walk: `status` is the `lstat` of a component and `target` the
+/// `readlink` of a link.
+struct Steps<'s> {
+    status: &'s dyn Fn(&Path) -> io::Result<std::fs::Metadata>,
+    target: &'s dyn Fn(&Path) -> io::Result<std::path::PathBuf>,
+}
+
+/// `walked` is [`resolved`] over `steps`. A `..` component updates the prefix directly. For each
+/// other component whose text encodes to a path, `walked` calls `steps.status` before it looks for
+/// a link's first resolution, so it reuses that resolution only for a name that the status still
+/// reports as a link, and it calls `steps.target` only for a link without one.
+fn walked(root: &Path, path: &Text, steps: &Steps<'_>) -> io::Result<Text> {
+    let joined = if absolute(path) || root.as_os_str().is_empty() {
+        path.clone()
+    } else {
+        below(root, path)
     };
     let mut found = Prefix {
         rooted: absolute(&joined),
@@ -157,7 +176,7 @@ fn walked(root: &Path, path: &Text, status: Status<'_>) -> io::Result<Text> {
         let file = next
             .to_os()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "surrogates not allowed"))?;
-        if !status(Path::new(&file))?.file_type().is_symlink() {
+        if !(steps.status)(Path::new(&file))?.file_type().is_symlink() {
             found.parts.push(name);
             continue;
         }
@@ -178,7 +197,7 @@ fn walked(root: &Path, path: &Text, status: Status<'_>) -> io::Result<Text> {
                 shown()
             )));
         }
-        let target = Text::from_os(std::fs::read_link(&file)?.as_os_str());
+        let target = Text::from_os((steps.target)(Path::new(&file))?.as_os_str());
         if absolute(&target) {
             found = Prefix {
                 rooted: true,

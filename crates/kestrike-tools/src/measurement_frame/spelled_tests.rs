@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{components, resolved, walked};
+use super::{Steps, below, components, resolved, walked};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -159,7 +159,7 @@ fn a_link_met_again_is_tested_before_its_first_resolution_is_reused() {
         fs::create_dir(scratch.0.join("real")).expect("the folder is made");
         fs::write(scratch.0.join("real/x"), "x").expect("the file is written");
         symlink("real", &alias).expect("the link is made");
-        let visits = Cell::new(0);
+        let (visits, reads) = (Cell::new(0), Cell::new(0));
         let status = |file: &Path| {
             if file == alias {
                 visits.set(visits.get() + 1);
@@ -173,12 +173,21 @@ fn a_link_met_again_is_tested_before_its_first_resolution_is_reused() {
             }
             fs::symlink_metadata(file)
         };
-        let found = walked(&scratch.0, &Text::from("alias/../alias/x"), &status);
+        let target = |file: &Path| {
+            reads.set(reads.get() + 1);
+            fs::read_link(file)
+        };
+        let steps = Steps {
+            status: &status,
+            target: &target,
+        };
+        let found = walked(&scratch.0, &Text::from("alias/../alias/x"), &steps);
         assert_eq!(
             visits.get(),
             2,
             "{change}: each visit of the link is tested"
         );
+        assert_eq!(reads.get(), 1, "{change}: the link's target is read once");
         let found = found.map_err(|error| error.kind());
         let expected = match change {
             "none" => Ok(text("<dir>/real/x", &scratch.0)),
@@ -186,6 +195,18 @@ fn a_link_met_again_is_tested_before_its_first_resolution_is_reused() {
             _ => Ok(text("<dir>/alias/x", &scratch.0)),
         };
         assert_eq!(found, expected, "{change}");
+    }
+}
+
+#[test]
+fn a_path_is_joined_to_its_root_by_one_slash() {
+    let path = Text::from("src/lib.rs");
+    for (root, joined) in [
+        ("/", "/src/lib.rs"),
+        ("/repo", "/repo/src/lib.rs"),
+        ("/repo/", "/repo/src/lib.rs"),
+    ] {
+        assert_eq!(below(Path::new(root), &path), Text::from(joined), "{root}");
     }
 }
 
@@ -221,7 +242,7 @@ fn a_relative_path_is_looked_up_from_the_working_directory_and_made_absolute_by_
 }
 
 #[test]
-fn a_missing_first_component_ends_the_walk_whatever_follows_it() {
+fn a_missing_first_component_ends_the_walk_with_its_error_before_a_long_rest() {
     let scratch = Scratch::new("spelled-early");
     let cited = Text::from(format!("missing/{}", "a/".repeat(1 << 20)).as_str());
     let error = resolved(&scratch.0, &cited).expect_err("the path does not resolve");

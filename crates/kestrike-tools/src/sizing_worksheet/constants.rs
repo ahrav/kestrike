@@ -281,8 +281,9 @@ fn production(
 /// file at `path`, in the lister's row order: `path` as given, and the declaration's value text or
 /// `None` for a declaration without a `value` row. A production declaration is a `const` item of a
 /// build without `test` for which [`resolve`] returns no problem; an item with a problem is left
-/// out. `path` is the text of an absolute, resolved path below the root of `sources`, with each
-/// component as the input's anchor spells it, as `spelled_path` of the measurement frame gives it;
+/// out. `path` is the text of an absolute, resolved path below the root of `sources`, as
+/// `spelled_path` of the measurement frame gives it: a component of the input's anchor that
+/// survives the resolution keeps the anchor's spelling, and a link gives its target's decoded text.
 /// [`resolve`] places the file by that text. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
@@ -738,8 +739,8 @@ fn value(
 
 /// `constant` returns the value of the Rust constant `name` as the file at `path` names it, from
 /// the single production declaration that [`declared`] finds in that file. `path` is the text of an
-/// absolute, resolved path below the root of `sources`, with each component as the input's anchor
-/// spells it, as `spelled_path` of the measurement frame gives it. A relative or
+/// absolute, resolved path below the root of `sources`, as `spelled_path` of the measurement frame
+/// gives it for the input's anchor. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. Each
 /// read of a Rust file stands under the blob limit of `sources`. A bare name in a value
