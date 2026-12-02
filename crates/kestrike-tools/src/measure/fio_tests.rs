@@ -2102,6 +2102,14 @@ fn the_percentiles_of_one_latency_sample_are_one_value_in_each_job_that_can_hold
             Err(Refusal::Order(job)),
             "{job}: one sample whose p99 alone differs"
         );
+        let lowered = format!("\"50.000000\" : {}", p99 - 1);
+        let lowered = percentile(&level, job, side, "50.000000", &lowered);
+        let judged = judge(workload, lowered.as_bytes());
+        assert_eq!(
+            judged,
+            Err(Refusal::Order(job)),
+            "{job}: one sample whose p50 alone differs"
+        );
     }
 }
 
