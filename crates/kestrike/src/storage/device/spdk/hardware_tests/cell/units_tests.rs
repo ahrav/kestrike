@@ -267,7 +267,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
 }
 
 #[test]
-fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
+fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_refuse() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let last = u64::MAX;
@@ -278,9 +278,16 @@ fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
         &start_record(&base, last, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
-    std::fs::write(dir.join("cell-open.03"), "no record\n").unwrap();
-    std::fs::write(dir.join("cell-open.0"), "no record\n").unwrap();
-    assert_eq!(stop_exit(dir, &base, false), Ok(0), "names stop skips");
+    for name in ["cell-open.03", "cell-open.0"] {
+        std::fs::write(dir.join(name), "no record\n").unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(refused.contains("InvalidData"), "{name}: {refused}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::create_dir(dir.join("cell-open.2")).unwrap();
+    let refused = stop_exit(dir, &base, false).unwrap_err();
+    assert!(refused.contains("InvalidData"), "a directory: {refused}");
+    std::fs::remove_dir(dir.join("cell-open.2")).unwrap();
     publish(
         dir,
         "open",

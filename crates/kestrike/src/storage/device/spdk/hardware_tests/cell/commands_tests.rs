@@ -770,6 +770,39 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
 }
 
 #[test]
+fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_exits_1() {
+    for name in ["", "cell-open.03", "cell-open.0", "cell-end.2"] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        let line = super::record::identity(&base, "vol-held", "nvme1n1");
+        state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+        started(dir, 1);
+        let open = open_record(&base, 1, &opened(Opened::Warm));
+        state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+        let end = end_record(1, Ended::Clean);
+        state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+        if name == "cell-end.2" {
+            std::fs::create_dir(dir.join(name)).unwrap();
+        } else if !name.is_empty() {
+            std::fs::write(dir.join(name), "no record\n").unwrap();
+        }
+        let mut units = Fake {
+            live: vec!["made-run-1-4-1".to_owned()],
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let mut released = None;
+        let exit = stop_run(&base, &mut units, &mut counting(), |serial, _| {
+            released = Some(serial.to_owned());
+            true
+        });
+        assert_eq!(exit, i32::from(!name.is_empty()), "{name:?}");
+        assert_eq!(units.stopped, ["made-run-1-4-1"], "{name}: the unit's end");
+        assert_eq!(released.as_deref(), Some("vol-held"), "{name}: the release");
+    }
+}
+
+#[test]
 fn one_start_of_a_state_directory_holds_its_start_lock() {
     let scratch = Scratch::new();
     let dir = scratch.path();

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use super::exercise::{end_status, last_start, opening, record_name, started};
+use super::exercise::{end_status, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::rules::Opening;
@@ -519,26 +519,10 @@ fn unread(error: std::io::Error) -> String {
     format!("the state directory: {:?}", error.kind())
 }
 
-fn records(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
-    let prefix = format!("cell-{kind}.");
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        let ordinal = (name.to_str())
-            .and_then(|name| name.strip_prefix(prefix.as_str()))
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|&ordinal| ordinal > 0)
-            .filter(|&ordinal| name.to_str() == Some(&record_name(kind, ordinal)));
-        found.extend(ordinal);
-    }
-    found.sort_unstable();
-    Ok(found)
-}
-
 /// `none_above` rejects open or end records with ordinals greater than `last`.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
     for kind in ["open", "end"] {
-        let found = records(dir, kind).map_err(unread)?;
+        let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
             return Err(format!("{name} stands above the last start {last}"));
@@ -560,7 +544,7 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     if ended_now {
         return Ok(1);
     }
-    for ordinal in records(dir, "open").map_err(unread)? {
+    for ordinal in ordinals(dir, "open").map_err(unread)? {
         if opening(dir, ordinal, base)?.is_some() {
             return Ok(1);
         }

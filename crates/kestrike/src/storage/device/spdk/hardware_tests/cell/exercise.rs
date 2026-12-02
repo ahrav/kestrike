@@ -56,7 +56,8 @@ refuses or the channel ends. stop exits 0 in three cases, each with the device r
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands: the owner writes it ahead of its attach on a host with no IOMMU and
-behind an unproven driver stop on every host, and a proven stop removes it. stop exits 1 otherwise.
+behind an unproven driver stop on every host, and a proven stop removes it. A state directory whose records
+the commands refuse ends stop with 1 behind the unit's end and the release. stop exits 1 otherwise.
 check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
 last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
 or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
