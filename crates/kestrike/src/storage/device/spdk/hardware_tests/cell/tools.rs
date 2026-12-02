@@ -272,7 +272,7 @@ pub(crate) fn piped() -> io::Result<(PipeReader, PipeWriter)> {
 }
 
 /// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout and for a `poll` that a signal interrupted.
-fn readable(pipe: &PipeReader) -> io::Result<bool> {
+pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: pipe.as_raw_fd(),
         events: libc::POLLIN,

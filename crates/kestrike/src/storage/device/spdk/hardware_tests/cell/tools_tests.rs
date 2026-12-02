@@ -18,7 +18,7 @@ use super::record::ended;
 use super::tape::Tape;
 use super::tools::{
     Hashed, IMAGE_BYTES, Output, Tools, Unpinned, Watched, anonymous, children_awaited, drained,
-    imaged, limits_as_errors, memory_file, parsed, piped, read_apart, relayed, sha256_of,
+    imaged, limits_as_errors, memory_file, parsed, piped, read_apart, readable, relayed, sha256_of,
     sha256_through, sha256_within, taped, tool, turn, watched,
 };
 
@@ -86,6 +86,58 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     assert!(open, "the read returned behind the writer's close");
     let last = drained(&mut pipe, &mut stage, &mut left).ok();
     assert_eq!((last, left), (Some(Output::Ended), 9));
+}
+
+fn status_flags(fd: &str) -> libc::c_int {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
+    let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+    libc::c_int::from_str_radix(flags.unwrap().trim(), 8).unwrap()
+}
+
+/// The stand-in waits for `go` so its standard output still identifies the pipe when `clock` samples the capture's descriptors.
+#[test]
+fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
+    let body = format!(
+        "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out",
+        own.display(),
+        go.display()
+    );
+    stand_in(&inputs, &body);
+    let (mut turns, mut held) = (0, None);
+    let mut clock = || {
+        turns += 1;
+        let pid = std::fs::read_to_string(&own).unwrap_or_default();
+        if held.is_none() && pid.ends_with('\n') {
+            let output = std::fs::read_link(format!("/proc/{}/fd/1", pid.trim())).unwrap();
+            let flags = |entry: std::fs::DirEntry| {
+                let on_it = std::fs::read_link(entry.path()).ok()? == output;
+                on_it.then(|| status_flags(entry.file_name().to_str().unwrap()))
+            };
+            let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+            held = Some(
+                fds.filter_map(|entry| flags(entry.ok()?))
+                    .collect::<Vec<_>>(),
+            );
+            std::fs::write(&go, "").unwrap();
+        }
+        Some(turns)
+    };
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &sh()),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, 120_000),
+    );
+    assert_eq!(ended, Ok((0, "out\n".to_owned())));
+    let reader = libc::O_RDONLY | libc::O_NONBLOCK;
+    let held: Vec<_> = (held.unwrap().iter())
+        .map(|flags| flags & (libc::O_ACCMODE | libc::O_NONBLOCK))
+        .collect();
+    assert_eq!(held, [reader]);
 }
 
 extern "C" fn noted(_signal: libc::c_int) {}
