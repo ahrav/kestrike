@@ -305,13 +305,32 @@ pub(crate) fn restarted_as<'a>(
 pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     identity: Identity,
     (store, reached): (S, Reached),
-    (disk, arena, clock): (
+    device: (
         Reserving,
         &'a BufferArena<TestPlatform>,
         &'a dyn crate::storage::ServingClock,
     ),
     serving: Box<dyn crate::storage::ServingClock>,
 ) -> Recovery<'a, TestPlatform, Reserving> {
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    restarted_through(identity, (&mut client, reached), device, serving)
+}
+
+/// The caller can inspect `client`'s watermark and log after recovery returns.
+pub(crate) fn restarted_through<'a, S, L>(
+    identity: Identity,
+    (client, reached): (&mut Client<S, L>, Reached),
+    (disk, arena, clock): (
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+    ),
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> Recovery<'a, TestPlatform, Reserving>
+where
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+{
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::holding(&log, (identity.local)());
     let fencer = fencer_of(disk, identity.pair, arena, clock);
@@ -320,7 +339,7 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
         (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
-            client: &mut Client::open(store, MemLog::default()).unwrap(),
+            client,
             local: &mut local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
