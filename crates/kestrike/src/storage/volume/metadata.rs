@@ -1002,7 +1002,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.outcome = MetadataOutcome::Open;
     }
 
-    /// Ends a bootstrap the volume's loss or a stop cut short and closes the storage's admission; the outcome stays as it was, `Bootstrapping` or `Unformatted`, because a lost or stopped command's persistence remains uncertain.
+    /// `Volume::stop` ends an interrupted bootstrap and closes storage admission. Outside an atomic area scan, the outcome remains `Bootstrapping` or `Unformatted` because a lost or stopped command may have persisted. During the scan, a stop leaves the read position unverified, so the scan reports `SlotUnreadable` at slot B.
     pub(super) fn stop(&mut self) {
         self.cancel_helpers();
         if matches!(self.metadata.phase, Phase::Scan { .. })
