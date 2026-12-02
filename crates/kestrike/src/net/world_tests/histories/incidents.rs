@@ -7600,7 +7600,8 @@ const I11: &[Obligation] = &[Obligation::Progress];
 /// readings with the session left as it is. A premise that does not form
 /// ends the run unsuccessful under its name. `i14-known-result-changed` is a
 /// control: the first history's steps, with the second reading judged as
-/// `Failed(TimedOut)`.
+/// `Failed(TimedOut)`. `i14-known-result-dropped` is a second control: the
+/// same steps, with the second reading judged as absent.
 const I14_FIRST_PUBLISHED: &str = "the first reading was Published";
 const I14_OPENED: &str = "a fresh session opened";
 const I14_REPLACED: &str = "the session was replaced";

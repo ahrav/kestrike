@@ -809,7 +809,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 70] = [
+const CHECKS: [(&str, Obligation); 71] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -904,6 +904,10 @@ const CHECKS: [(&str, Obligation); 70] = [
     (
         "the deferred upload ended at its one deadline",
         Obligation::Resources,
+    ),
+    (
+        "the deferred upload ended at its one deadline",
+        Obligation::History,
     ),
     ("charges reconciled by peer", Obligation::Resources),
     ("B progressed beside A's capped share", Obligation::Progress),
@@ -1006,7 +1010,6 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&deferred_deadlines::CHECKS)
         .chain(&displaced_charges::CHECKS)
         .chain(&healed_pools::CHECKS)
-        .chain(&deferred_outcomes::CHECKS)
         .chain(&share_charges::CHECKS)
         .chain(&peer_charges::CHECKS)
         .chain(&rekeys::CHECKS)

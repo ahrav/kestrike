@@ -42,9 +42,14 @@
 //!   and in the place of `REPLAYED` nothing: the step `row` requires
 //!   `UNBOUND` alone.
 //!
-//! The world issues the plan's own GETs for the same client during both
-//! histories. The link rules name the third GET's identity alone, so the
-//! link delays no answer to those GETs in either history.
+//! During either history the script alone issues GETs: a scripted history
+//! declares no action kind, so the world proposes none, and the plan
+//! budgets none. Beside the third GET, the client's link carries the two
+//! saturating GETs of the step `saturate` and a GET of key 9 that the
+//! scene's setup issued and left undecided, its first frame cleared from
+//! the link before the owner polled. The link rules name the third GET's
+//! identity alone, so the link delays no answer to those GETs in either
+//! history.
 //!
 //! A premise that does not form ends the run unsuccessful under its name.
 //!
@@ -398,7 +403,7 @@ pub(super) const REFUSED_GETS: [History; 4] = [
             JUDGED,
             Expect::Pass,
         ),
-        [0, 3],
+        [0, 0],
     ),
     getting(
         history(
@@ -408,7 +413,7 @@ pub(super) const REFUSED_GETS: [History; 4] = [
             JUDGED,
             Expect::Pass,
         ),
-        [0, 3],
+        [0, 0],
     ),
     control(
         getting(
@@ -419,7 +424,7 @@ pub(super) const REFUSED_GETS: [History; 4] = [
                 JUDGED,
                 Expect::Violation(Obligation::Resources, ADMITTED),
             ),
-            [0, 3],
+            [0, 0],
         ),
         &[REFUSED, RESENT],
     ),
@@ -432,7 +437,7 @@ pub(super) const REFUSED_GETS: [History; 4] = [
                 JUDGED,
                 Expect::Violation(Obligation::Resources, UNSETTLED),
             ),
-            [0, 3],
+            [0, 0],
         ),
         &[REFUSED, ONCE],
     ),
