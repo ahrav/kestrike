@@ -187,6 +187,12 @@ impl Watchdog {
     pub(crate) fn shared(&self) -> Shared {
         Arc::clone(&self.shared)
     }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        let state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        !state.done && !state.expired
+    }
 }
 
 /// One watchdog worker that every recovery episode reuses by rearming its

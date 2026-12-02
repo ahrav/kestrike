@@ -252,6 +252,16 @@ ROW_LINES = {
         "cycles: discovery: 16 seeds of 32 cycles, unpowered; every run passed its four verdicts and its quiescent conservation, "
         "and no run is a confirmation",
     ],
+    "torn-row-units": [
+        *(f"cycles: seed {seed} cycles 6: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
+          f"publish-aligned conservation inconclusive [no checkpoint or frontier publication follows a quiescent boundary]; "
+          f"plateau inconclusive [no accepted plateau band]; identity {identity}"
+          for seed, identity in ((1, "a7cf6b64d59c1df4"), (8, "6b7ea9e9db09ab55"), (11, "cda07ef286b40c31"))),
+        *(f"cycles: torn: seed {seed} tore one row unit before cycle {cycle}; every later recovery counted 1 failed unit and "
+          "exposed none of its 41 entries"
+          for seed, cycle in ((1, 1), (8, 2), (11, 4))),
+        "cycles: torn: 3 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation",
+    ],
     "publishing-cycles": [
         "publishing: seed 1 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 5ab696ba1ee89fca",
         "publishing: seed 2 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 378c0418eced25bb",
@@ -308,6 +318,11 @@ ROW_LINES = {
         "handoff: seed 15 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 4; restarts 4; fills 37; removals 36; checks 108; identity 004e8d0980edded7",
         "handoff: seed 16 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 6; restarts 2; fills 37; removals 37; checks 108; identity b57cd57c9c490c94",
         "handoff: 16 seeds of 8 planned exits; transfers 62; restarts 66; fills 570; removals 554; checks 1728",
+    ],
+    "collision-roots": [
+        *(f"boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+          for root in range(1, 17)),
+        "boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive",
     ],
     "fleet-replay": [
         *(f"fleet: pinned {member}: credit pass; digest {'f1' * 32}"
@@ -2054,6 +2069,39 @@ class SelectTests(unittest.TestCase):
                 code, report, blocked = self.blocked("long-run", lines=others + edited)
                 self.assertEqual((code, list(blocked)), (4, ["warm-cycles"]), report)
 
+    def test_an_edited_torn_row_unit_line_blocks_only_its_row(self):
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "torn-row-units" for line in ROW_LINES[row["id"]]]
+        torn = ROW_LINES["torn-row-units"]
+        summaries, tears, closing = torn[:3], torn[3:6], torn[6]
+        verdicts = ("safety", "containment", "retention", "progress", "quiescent conservation")
+        edits = [(f"a failed {verdict} verdict of {line.split(' cycles ')[0]}", line,
+                  line.replace(f"{verdict} pass", f"{verdict} FAIL [a rule] at cycle 1"))
+                 for line in summaries for verdict in verdicts]
+        for line in tears:
+            seed = line.split(" tore ")[0]
+            cycle = line.split("before cycle ")[1].split(";")[0]
+            edits += [(f"another cycle of {seed}", line, line.replace(f"before cycle {cycle};", f"before cycle {int(cycle) + 1};")),
+                      (f"a loss of 2 units of {seed}", line, line.replace("counted 1 failed unit", "counted 2 failed unit")),
+                      (f"a loss of 0 units of {seed}", line, line.replace("counted 1 failed unit", "counted 0 failed unit")),
+                      (f"an exposed entry of {seed}", line, line.replace("exposed none", "exposed 1")),
+                      (f"another entry count of {seed}", line, line.replace("its 41 entries", "its 40 entries"))]
+        edits.append(("a seed fewer", closing, closing.replace("3 seeds", "2 seeds")))
+        for name, before, after in edits:
+            with self.subTest(edit=name):
+                self.assertNotEqual(before, after)
+                edited = [after if line == before else line for line in torn]
+                code, report, blocked = self.blocked_in_row("long-run", "torn-row-units", others, edited)
+                self.assertEqual((code, list(blocked)), (4, ["torn-row-units"]), report)
+
+    def test_the_torn_row_unit_record_alone_names_the_rows_case(self):
+        case = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11"
+        row = next(row for row in INVENTORY["qualified"]["long-run"]["rows"] if row["id"] == "torn-row-units")
+        self.assertEqual(row["tests"], [case])
+        naming = [(record["id"], record["job"], record["tests"]) for record in CATALOG["records"]
+                  if case in record["tests"] or record["id"] == "warm-cycles-expose-no-entry-of-a-torn-row-unit"]
+        self.assertEqual(naming, [("warm-cycles-expose-no-entry-of-a-torn-row-unit", "long-run", [case])])
+
     def test_an_edited_publishing_cycle_line_blocks_only_its_row(self):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         others = [line for row in rows if row["id"] != "publishing-cycles" for line in ROW_LINES[row["id"]]]
@@ -2869,6 +2917,34 @@ class SelectTests(unittest.TestCase):
         first = INVENTORY["qualified"]["campaigns"]["rows"][1]["members"][0]
         code, report, blocked = self.blocked("campaigns", lines=ROW_LINES["worker-campaigns"] + ROW_LINES["history-cohorts"][1:] + ROW_LINES["fleet-replay"])
         self.assertEqual((code, blocked), (4, {"history-cohorts": [f"skipped members ['{first}']"]}), report)
+
+    def test_a_collision_line_left_out_repeated_or_outside_its_form_blocks_only_collision_roots(self):
+        """`collision-roots` credits one line a root from 1 to 16, each ending `false positives 0 to 1`, and one closing
+        line that counts 16 roots: a root's line left out, printed twice, of a seventeenth root or with another count,
+        and a closing line left out, printed twice or counting 15 roots, each block that row alone."""
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "collision-roots" for line in ROW_LINES[row["id"]]]
+        roots = ROW_LINES["collision-roots"]
+        self.assertEqual(len(roots), 17)
+        witness, = next(row for row in rows if row["id"] == "collision-roots")["witnesses"]
+        code, report, blocked = self.blocked("long-run", lines=others + roots)
+        self.assertEqual((code, blocked), (0, {}), report)
+        for name, lines, reason in (
+            ("a skipped root", roots[:15] + roots[16:], "skipped members ['root 16']"),
+            ("a repeated root", roots + roots[3:4], "repeated members ['root 4']"),
+            ("a seventeenth root", roots + [roots[0].replace("root 1:", "root 17:")], "unexpected members ['root 17']"),
+            ("a count that rose to two", [roots[0].replace("false positives 0 to 1", "false positives 0 to 2"), *roots[1:]],
+             "skipped members ['root 1']"),
+            ("a count with no rise", [roots[0].replace("false positives 0 to 1", "false positives 1"), *roots[1:]],
+             "skipped members ['root 1']"),
+            ("no closing line", roots[:16], f"missing witness {witness!r}"),
+            ("a closing line of 15 roots", [*roots[:16], roots[16].replace("16 roots", "15 roots")], f"missing witness {witness!r}"),
+            ("a second closing line", roots + roots[16:], f"repeated witness {witness!r}"),
+        ):
+            with self.subTest(edit=name):
+                self.assertNotEqual(lines, roots)
+                code, report, blocked = self.blocked_in_row("long-run", "collision-roots", others, lines)
+                self.assertEqual((code, blocked), (4, {"collision-roots": [reason]}), report)
 
     def test_a_row_line_printed_by_another_rows_case_blocks_only_that_row(self):
         rows = INVENTORY["qualified"]["campaigns"]["rows"]
