@@ -7,10 +7,12 @@
 //! body runs only where the marker names it. A child started through
 //! [`ExactChild::spawn_under`] runs under a wrapper program and also passes
 //! `--include-ignored`, so it runs an ignored case. The parent owns the
-//! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline, and a child
-//! still running at that deadline, or when its [`ExactChild`] drops,
-//! including during a panic's unwind, is killed and waited for. Credit
-//! comes only from a child that exits after completing its one test, and
+//! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline
+//! and attempts to kill and reap a child still running at it. Dropping an
+//! unsettled [`ExactChild`] attempts to kill and reap the child, including
+//! during panic unwinding.
+//! Credit comes only from a child that exits after completing its one
+//! test, and
 //! the parent's own test result is the credited one. A signal that ends the
 //! parent without unwinding skips this cleanup, and the child can outlive
 //! the parent.
@@ -322,10 +324,10 @@ impl ExactChild {
     pub(crate) fn kill(mut self) -> Outcome {
         self.signal()
             .unwrap_or_else(|error| panic!("kill child {}: {error}", self.child.id()));
-        let status = self.child.wait();
+        let waited = self.child.wait();
         self.settled = true;
         let status =
-            status.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.child.id()));
+            waited.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.child.id()));
         self.exited(status).0
     }
 
