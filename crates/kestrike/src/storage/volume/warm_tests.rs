@@ -4013,9 +4013,9 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
     }
     let cases: [Case; 14] = [
         (
-            "a saved verdict under an untrusted clock",
+            "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
-            true,
+            false,
             LoadRefusal::Key,
             Some(Saved),
             (0, 0, 0),
