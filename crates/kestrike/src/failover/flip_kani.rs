@@ -41,7 +41,7 @@ mod verification {
     use super::super::symbolic_kani::values::{
         binding_of_either_instance, host, shard, shard_record, target,
     };
-    use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
     use crate::storage::FormatId;
 
     /// A tenure writer of the shard record.
@@ -235,14 +235,16 @@ mod verification {
                 stale.then_some(Refused::Tenure(TenureRefusal::Target))
             }
             Writer::Dropped { target, refused } => {
-                let epoch = u64::from(refused.session as u32);
+                let (generation, epoch) = (refused.session >> 32, refused.session as u32);
                 let stale = Target::of(read) != target
                     || read.attempts == 0
                     || read.checkpoint != Some(refused)
-                    || refused.session >> 32 != read.generation.get()
+                    || generation != read.generation.get()
+                    || generation == u64::from(u32::MAX)
                     || epoch == 0
                     || epoch % 2 == 1
-                    || 2 * u64::from(read.attempts) <= epoch;
+                    || epoch > ActivatedEpoch::MAX
+                    || 2 * u64::from(read.attempts) <= u64::from(epoch);
                 stale.then_some(Refused::Tenure(TenureRefusal::Target))
             }
         }
@@ -475,6 +477,57 @@ mod verification {
         let dropping = matches!(writer, Writer::Dropped { .. });
         kani::cover!(next.is_ok() && dropping && populated);
         kani::cover!(next == stale && dropping && read.checkpoint.is_some());
+        if let Writer::Dropped { target, refused } = writer {
+            let (generation, epoch) = (refused.session >> 32, refused.session as u32);
+            let tenure = Target::of(&read) == target;
+            let attempted = read.attempts > 0;
+            let held = read.checkpoint == Some(refused);
+            let own = generation == read.generation.get();
+            let reserved = generation == u64::from(u32::MAX);
+            let activated = epoch != 0 && epoch % 2 == 0 && epoch <= ActivatedEpoch::MAX;
+            let older = 2 * u64::from(read.attempts) > u64::from(epoch);
+            let captured = own && !reserved && activated && older;
+            let eligible = tenure && attempted && held;
+            let renamed = read
+                .checkpoint
+                .is_some_and(|named| named != refused && named.session == refused.session);
+            kani::cover!(next == stale && !tenure && attempted && held && captured);
+            kani::cover!(
+                next == stale && tenure && !attempted && held && own && !reserved && activated
+            );
+            kani::cover!(
+                next == stale && tenure && attempted && read.checkpoint.is_none() && captured
+            );
+            kani::cover!(next == stale && tenure && attempted && renamed && captured);
+            kani::cover!(
+                next == stale
+                    && eligible
+                    && !own
+                    && generation != 0
+                    && !reserved
+                    && activated
+                    && older
+            );
+            kani::cover!(next == stale && eligible && own && reserved && activated && older);
+            kani::cover!(next == stale && eligible && own && !reserved && epoch == 0);
+            kani::cover!(next == stale && eligible && own && !reserved && epoch % 2 == 1 && older);
+            kani::cover!(
+                next == stale && eligible && own && !reserved && epoch == u32::MAX - 1 && older
+            );
+            kani::cover!(
+                next == stale
+                    && eligible
+                    && own
+                    && !reserved
+                    && activated
+                    && 2 * u64::from(read.attempts) == u64::from(epoch)
+            );
+            let single_reach = read.reach != Reach::Shared
+                && read.standby.is_none()
+                && read.spare.is_none()
+                && read.attempts <= ATTEMPTS_MAX;
+            kani::cover!(next.is_ok() && single_reach);
+        }
         let overlap = match writer {
             Writer::Takeover { target, successor } => {
                 Target::of(&read) != target && read.standby == Some(successor)

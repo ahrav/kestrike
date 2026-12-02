@@ -793,3 +793,95 @@ fn a_plain_replace_over_a_flipped_record_names_no_checkpoint_of_the_generation_b
     assert_eq!(published.value().checkpoint, Some(own));
     assert_eq!(stored(&store), naming(own));
 }
+
+type Cleared = Result<Option<NamedCheckpoint>, StoreError>;
+
+fn a_capture_at_generation(generation: u32) -> (Result<(), StoreError>, Cleared, Cleared) {
+    let generation = ShardGeneration::new(u64::from(generation)).unwrap();
+    let captured = NamedCheckpoint {
+        session: (generation.get() << 32) | 2,
+        ..NAMED
+    };
+    let store = seeded();
+    put(
+        &store,
+        ShardRecord {
+            generation,
+            checkpoint: Some(captured),
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..named_record()
+        },
+    );
+    let log = MemLog::default();
+    let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let committed = owner.bump(&read).unwrap().committed().clone();
+    let target = Target::of(committed.value());
+    assert_eq!(
+        (committed.value().attempts, committed.value().checkpoint),
+        (2, Some(captured)),
+        "{generation:?}"
+    );
+    let unnamed = cleared_of(committed.value());
+    let requests = store.0.borrow().requests(&key());
+    let dropped = owner.drop_checkpoint(&committed, target, captured);
+    assert_eq!(
+        dropped.is_ok(),
+        cleared(&captured, &unnamed),
+        "the writer and the predicate agree at {generation:?}"
+    );
+    match &dropped {
+        Ok(written) => assert_eq!((*written.value(), stored(&store)), (unnamed, unnamed)),
+        Err(_) => {
+            assert_eq!(
+                store.0.borrow().requests(&key()),
+                requests,
+                "the refusal comes before any request"
+            );
+            assert_eq!(stored(&store), *committed.value());
+        }
+    }
+    let floor = stored(&store);
+    put(&store, unnamed);
+    assert!(crate::storage::store_tests::stored(&store).0 > committed.version());
+    assert_eq!((floor.generation, floor.attempts), (generation, 2));
+    let mut reopened = Client::open(store.clone(), log).unwrap();
+    let observed = |client: &mut Client<Shared, MemLog>| {
+        (client.read::<ShardRecord>(key())).map(|read| read.value().checkpoint)
+    };
+    let live = observed(&mut owner);
+    (dropped.map(drop), live, observed(&mut reopened))
+}
+
+#[test]
+fn a_checkpoint_of_the_reserved_generation_is_neither_dropped_nor_cleared_for_a_client() {
+    let regressed = Err(StoreError::Regression(Regression::Checkpoint(shard())));
+    assert_eq!(
+        a_capture_at_generation(u32::MAX),
+        (
+            Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
+            regressed,
+            regressed
+        ),
+        "no session activates at the reserved generation"
+    );
+    for ordinary in [3, u32::MAX - 1] {
+        assert_eq!(
+            a_capture_at_generation(ordinary),
+            (Ok(()), Ok(None), Ok(None)),
+            "generation {ordinary}"
+        );
+    }
+    let above = ShardRecord {
+        attempts: u32::MAX,
+        ..cleared_of(&named_record())
+    };
+    for (epoch, admitted) in [(0xFFFF_FFFC, true), (0xFFFF_FFFE, false)] {
+        let captured = NamedCheckpoint {
+            session: (3 << 32) | epoch,
+            ..NAMED
+        };
+        assert_eq!(cleared(&captured, &above), admitted, "epoch {epoch:#x}");
+    }
+}

@@ -30,7 +30,7 @@ use super::records::{
 };
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::FormatId;
+use crate::storage::{FormatId, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlipRefusal {
@@ -256,19 +256,20 @@ pub fn label_committed(
 
 /// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, `named`'s
 /// capturing epoch is a nonzero even number `2E`, and `after` holds an `E` above that `E`.
+///
+/// A clear requires a capturing session value that [`Session::activate`] can return.
 pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
     #[cfg(test)]
     if plant::set(plant::Break::AdmitsUnnamed) {
         return after.checkpoint.is_none();
     }
-    let captured = (named.session >> 32, u64::from(named.session as u32));
+    let (generation, epoch) = (named.session >> 32, u64::from(named.session as u32));
     after.checkpoint.is_none()
         && after.cut == 0
         && after.ancestry.as_slice().is_empty()
-        && captured.0 == after.generation.get()
-        && captured.1 != 0
-        && captured.1 % 2 == 0
-        && 2 * u64::from(after.attempts) > captured.1
+        && Session::is_activated(named.session)
+        && generation == after.generation.get()
+        && 2 * u64::from(after.attempts) > epoch
 }
 
 /// On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field.
