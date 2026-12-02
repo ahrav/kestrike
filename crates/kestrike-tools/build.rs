@@ -172,9 +172,9 @@ fn judges(package: &Path) -> Result<String, String> {
                 }
                 _ => {
                     return Err(format!(
-                        "{shown}: a hashed path is UTF-8 and holds no backslash or line feed, which \
+                        "{path:?}: a hashed path is UTF-8 and holds no backslash or line feed, which \
                          sha256sum escapes, no carriage return, which splits the line a reader compares, \
-                         and no trailing whitespace, which Cargo trims from a watched path"
+                         and no trailing whitespace, which Cargo trims from a watched path; rename it"
                     ));
                 }
             }

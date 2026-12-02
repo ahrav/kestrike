@@ -283,7 +283,10 @@ impl<'a> Walk<'a> {
                 .is_some_and(|&word| words.iter().any(|name| self.is(word, name)))
         };
         let assigned = opens(&["let", "const", "static", "type", "use"], first)
-            && !opens(&["fn", "unsafe", "async", "extern"], first + 1);
+            && !opens(&["fn", "unsafe", "async", "extern"], first + 1)
+            && group
+                .get(first + 1)
+                .is_none_or(|&next| self.bracket(next) != Some(Bracket::Brace));
         let (mut angles, mut bounded) = (0usize, false);
         for (place, &index) in group.iter().enumerate().skip(at) {
             if self.is(index, ";") {
@@ -312,7 +315,14 @@ impl<'a> Walk<'a> {
             {
                 angles += 1;
             } else if self.is(index, ">") {
-                angles = angles.saturating_sub(1);
+                if angles == 0
+                    && place.checked_sub(1).is_some_and(|before| {
+                        self.range(group[before]).end == self.range(index).start
+                    })
+                {
+                    return self.range(index).start;
+                }
+                angles -= angles.min(1);
             }
             bounded |= self.is(index, "where");
             if angles == 0 && !bounded && self.is(index, ",") {
@@ -359,17 +369,6 @@ impl<'a> Walk<'a> {
     }
 
     fn targets(&self) -> Result<Vec<Target>, (usize, Form)> {
-        let top = self.siblings.get(&None).map_or(&[][..], Vec::as_slice);
-        for at in 0..top.len() {
-            if self.is(top[at], "#")
-                && top.get(at + 1).is_some_and(|&bang| self.is(bang, "!"))
-                && let Some(&brackets) = top.get(at + 2)
-                && self.bracket(brackets) == Some(Bracket::Square)
-                && matches!(self.attribute(brackets), Some("cfg" | "cfg_attr"))
-            {
-                return Err((self.line(top[at]), Form::Inner));
-            }
-        }
         let (tests, guards) = self.skipped();
         let (mut test, mut test_end) = (0, 0);
         let (mut guard, mut guard_end) = (0, None::<(usize, Form)>);
@@ -390,6 +389,15 @@ impl<'a> Walk<'a> {
             }
             if start < test_end {
                 continue;
+            }
+            let (group, at) = self.around(index);
+            if self.is(index, "#")
+                && group.get(at + 1).is_some_and(|&bang| self.is(bang, "!"))
+                && let Some(&brackets) = group.get(at + 2)
+                && self.bracket(brackets) == Some(Bracket::Square)
+                && matches!(self.attribute(brackets), Some("cfg" | "cfg_attr"))
+            {
+                return Err((self.line(index), Form::Inner));
             }
             let guarded = guard_end
                 .filter(|(end, _)| start < *end)
@@ -448,6 +456,13 @@ impl<'a> Walk<'a> {
                 break;
             }
             let brackets = group[before - 1];
+            if self
+                .inside(brackets)
+                .first()
+                .is_some_and(|&first| self.is(first, "$"))
+            {
+                return Err((line, Form::Module));
+            }
             match self.attribute(brackets) {
                 Some("path") => path = Some(self.path(brackets).ok_or((line, Form::Argument))?),
                 Some("cfg") => return Err((line, Form::Cfg)),
@@ -455,6 +470,14 @@ impl<'a> Walk<'a> {
                 _ => {}
             }
             before -= 2;
+        }
+        if before >= 1
+            && (["$", "*", "+", "?"]
+                .iter()
+                .any(|sign| self.is(group[before - 1], sign))
+                || (before >= 2 && self.is(group[before - 2], "$")))
+        {
+            return Err((line, Form::Module));
         }
         let name = self.spelled(name).trim_start_matches("r#");
         let directory = parent(self.file);
@@ -691,19 +714,25 @@ fn faults(
     faults
 }
 
+fn rooted(directory: &str) -> Result<(), String> {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for directory in ["src", directory] {
+        if !fs::symlink_metadata(package.join(directory)).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(format!(
+                "{directory}: no directory, which stops the build script"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_hashed_set_is_the_production_set() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let (mut found, mut every, mut others) = (Vec::new(), Vec::new(), Vec::new());
     for judge in NAMES {
         let directory = format!("src/{judge}");
-        let real = ["src", directory.as_str()].map(|directory| {
-            fs::symlink_metadata(package.join(directory))
-                .is_ok_and(|metadata| metadata.is_dir())
-                .then_some(())
-                .ok_or_else(|| format!("{directory}: no directory, which stops the build script"))
-        });
-        if let Some(Err(fault)) = real.into_iter().find(Result::is_err) {
+        if let Err(fault) = rooted(&directory) {
             found.push(fault);
             continue;
         }
@@ -818,6 +847,7 @@ fn the_digest_of_two_files_is_what_sha256sum_printed() {
 #[test]
 fn each_digest_is_derived_again_from_the_checkout() {
     for judge in NAMES {
+        rooted(&format!("src/{judge}")).unwrap_or_else(|fault| panic!("{fault}"));
         let files: Vec<(&str, Vec<u8>)> = judges::files(judge)
             .expect("each name of NAMES has files")
             .iter()
@@ -1431,6 +1461,97 @@ const ROWS: &[Row] = &[
         files: &[("mod.rs", b"m!(mod a);\n"), ("a.rs", b"")],
         outcome: Err(("mod.rs", 1, Form::Module)),
         control: Some("a module declared in a macro's body"),
+    },
+    Row {
+        name: "a module behind a macro's visibility",
+        files: &[("mod.rs", b"macro_rules! m {\n    ($v:vis) => {\n        $v mod a;\n    };\n}\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 3, Form::Module)),
+        control: Some("a module declared in a macro's body"),
+    },
+    Row {
+        name: "a module behind a macro's attribute",
+        files: &[("mod.rs", b"macro_rules! m {\n    ($m:meta) => {\n        #[$m]\n        mod a;\n    };\n}\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 4, Form::Module)),
+        control: Some("a module declared in a macro's body"),
+    },
+    Row {
+        name: "a module behind a macro's repeated attributes",
+        files: &[("mod.rs", b"macro_rules! m {\n    ($(#[$m:meta])*) => {\n        $(#[$m])*\n        mod a;\n    };\n}\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 4, Form::Module)),
+        control: Some("a module declared in a macro's body"),
+    },
+    Row {
+        name: "an inline const block under cfg(test) ends at its block",
+        files: &[
+            ("mod.rs", b"fn f() {\n    #[cfg(test)]\n    const { include_str!(\"t.json\") }\n    include_str!(\"a_recorded.json\");\n}\n"),
+            ("a_recorded.json", b""),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "a generic parameter under cfg(test) ends at the closing angle bracket",
+        files: &[
+            ("mod.rs", b"fn f<#[cfg(test)] T>() {\n    include_str!(\"a_recorded.json\");\n}\n"),
+            ("a_recorded.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json"]),
+        control: None,
+    },
+    Row {
+        name: "an inner allow heads a function body",
+        files: &[
+            ("mod.rs", b"fn t() {\n    #![allow(unused)]\n    include_str!(\"t.json\");\n}\n"),
+            ("t.json", b""),
+        ],
+        outcome: Ok(&["mod.rs", "t.json"]),
+        control: None,
+    },
+    Row {
+        name: "an inner cfg heads a function body",
+        files: &[
+            ("mod.rs", b"fn t() {\n    #![cfg(test)]\n    include_str!(\"t.json\");\n}\n"),
+            ("t.json", b""),
+        ],
+        outcome: Err(("mod.rs", 2, Form::Inner)),
+        control: Some("an inner allow heads a function body"),
+    },
+    Row {
+        name: "plain spellings of an include_bytes, a path and cfg(test)",
+        files: &[
+            ("mod.rs", b"static A: &[u8] = include_bytes!(\"a_recorded.json\");\n#[path = \"g.rs\"]\nmod x;\n#[cfg(test)]\nmod t;\n"),
+            ("a_recorded.json", b""),
+            ("g.rs", b""),
+            ("t.rs", b""),
+            ("x.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json", "g.rs"]),
+        control: None,
+    },
+    Row {
+        name: "raw spellings of an include_bytes, a path and cfg(test)",
+        files: &[
+            ("mod.rs", b"static A: &[u8] = r#include_bytes!(\"a_recorded.json\");\n#[r#path = \"g.rs\"]\nmod x;\n#[r#cfg(r#test)]\nmod t;\n"),
+            ("a_recorded.json", b""),
+            ("g.rs", b""),
+            ("t.rs", b""),
+            ("x.rs", b""),
+        ],
+        outcome: Ok(&["mod.rs", "a_recorded.json", "g.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a raw include macro named other than in its call",
+        files: &[("mod.rs", b"use std::r#include_str as load;\nconst A: &str = load!(\"a.rs\");\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 1, Form::Include)),
+        control: Some("include_str of a file"),
+    },
+    Row {
+        name: "a raw cfg_attr on a module",
+        files: &[("mod.rs", b"#[r#cfg_attr(unix, path = \"a.rs\")]\nmod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::CfgAttr)),
+        control: Some("a path attribute on a module"),
     },
     Row {
         name: "a path that steps back through a hidden directory",
