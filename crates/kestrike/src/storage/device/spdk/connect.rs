@@ -113,10 +113,16 @@ pub fn connect_single_restart<'l, N: Native>(
     lock: &'l OwnerLock,
     registration: &mut ArenaRegistration<'_>,
     config: SpdkConfig,
-    held: (LocalRecord, crate::failover::records::Reach),
+    held: (
+        LocalRecord,
+        crate::failover::records::Reach,
+        &crate::bind::NvmeBinding,
+    ),
     limits: ReservationLimits,
 ) -> Connected<SpdkDisk<'l, N>> {
+    let (record, reach, built) = held;
     let disk = attach_or_hold(registration, |registration| {
+        let held = (record, reach, built);
         SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
     })
     .map_err(ConnectError::Attach)?;

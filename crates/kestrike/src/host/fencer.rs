@@ -102,28 +102,33 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
 pub type Admit<'a> = Box<dyn FnMut(Reach) -> Result<FreshAdmission, SpdkAttachError> + 'a>;
 
+pub enum Kept {
+    Admission(FreshAdmission),
+    Built(NvmeBinding),
+}
+
 pub trait Connect<D> {
     const TAKES_ADMITTED: bool;
 
-    fn connect(self, admitted: Option<FreshAdmission>) -> Connected<D>;
+    fn connect(self, kept: Option<Kept>) -> Connected<D>;
 }
 
 impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
     const TAKES_ADMITTED: bool = false;
 
-    fn connect(self, _: Option<FreshAdmission>) -> Connected<D> {
+    fn connect(self, _: Option<Kept>) -> Connected<D> {
         self()
     }
 }
 
 pub struct Admitted<F>(pub F);
 
-impl<D, F: FnOnce(FreshAdmission) -> Connected<D>> Connect<D> for Admitted<F> {
+impl<D, F: FnOnce(Kept) -> Connected<D>> Connect<D> for Admitted<F> {
     const TAKES_ADMITTED: bool = true;
 
-    fn connect(self, admitted: Option<FreshAdmission>) -> Connected<D> {
-        match admitted {
-            Some(entry) => (self.0)(entry),
+    fn connect(self, kept: Option<Kept>) -> Connected<D> {
+        match kept {
+            Some(kept) => (self.0)(kept),
             None => Err(ConnectError::Attach(SpdkAttachError::Authority(
                 AdmissionError::Binding,
             ))),
@@ -330,7 +335,9 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let Some(connect) = connect else {
             return Ok(());
         };
-        match connect.connect(self.admitted.take()) {
+        let admitted = self.admitted.take().map(Kept::Admission);
+        let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
+        match connect.connect(kept) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
             Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
                 self.state = State::Unready(*disk);
@@ -685,6 +692,11 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no connect.
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
+        if self.built.is_some() && !C::TAKES_ADMITTED {
+            return Err(Start::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding,
+            )));
+        }
         self.connect()
     }
 

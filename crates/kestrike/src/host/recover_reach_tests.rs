@@ -107,13 +107,8 @@ fn recovered<'a>(
     let (role, _, record) = survey(&mut client(store), shard(), &holder).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
-    let recovery = match role {
-        Role::Fresh => {
-            let connect = super::fencer::Admitted(move |_| Ok((disk, own)));
-            recovered_through(store, (role, record), connect, arena)
-        }
-        _ => recovered_through(store, (role, record), move || Ok((disk, own)), arena),
-    };
+    let connect = super::fencer::Admitted(move |_| Ok((disk, own)));
+    let recovery = recovered_through(store, (role, record), connect, arena);
     (recovery, control)
 }
 
@@ -313,11 +308,11 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
         &gate,
         &mapped(DeviceKind::Nvme),
         (
-            || {
+            super::fencer::Admitted(|_| {
                 Err(crate::storage::device::connect::ConnectError::Attach(
                     crate::storage::SpdkAttachError::Config,
                 ))
-            },
+            }),
             admitted(),
         ),
         &arena,
@@ -915,7 +910,10 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
     let mut fencer = single_fencer(
         &gate,
         &mapped(DeviceKind::Nvme),
-        (move || Ok((disk, own)), admitted()),
+        (
+            super::fencer::Admitted(move |_| Ok((disk, own))),
+            admitted(),
+        ),
         &arena,
     )
     .expect("nvme is recorded as single-reach");
@@ -1160,7 +1158,10 @@ fn the_fencer_s_ready_wait_counts_a_statement_for_the_local_record_s_pair_alone_
         let fencer = single_fencer(
             &gate,
             &mapped(DeviceKind::Nvme),
-            (move || Ok((disk, connected_as)), admitted()),
+            (
+                super::fencer::Admitted(move |_| Ok((disk, connected_as))),
+                admitted(),
+            ),
             &arena,
         )
         .expect("nvme is recorded as single-reach");
@@ -1231,7 +1232,10 @@ fn a_restart_over_a_fencer_whose_driver_states_another_pair_refuses_its_statemen
         let mut fencer = single_fencer(
             &gate,
             &mapped(DeviceKind::Nvme),
-            (move || Ok((disk, connected_as)), admitted()),
+            (
+                super::fencer::Admitted(move |_| Ok((disk, connected_as))),
+                admitted(),
+            ),
             &arena,
         )
         .expect("nvme is recorded as single-reach");
@@ -1275,7 +1279,10 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
         let fencer = single_fencer(
             &gate,
             &mapped(DeviceKind::Nvme),
-            (move || Ok((disk, own)), admitted()),
+            (
+                super::fencer::Admitted(move |_| Ok((disk, own))),
+                admitted(),
+            ),
             &arena,
         )
         .expect("nvme is recorded as single-reach");
@@ -1485,6 +1492,90 @@ fn a_fencer_whose_admission_returned_an_entry_refuses_a_connector_that_takes_non
 }
 
 #[test]
+fn a_single_reach_restart_s_connector_takes_the_entry_the_fencer_was_built_from() {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::single_reach::tests::restart_for;
+    use crate::storage::SpdkAttachError;
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let own = crate::failover::restart::tests::own();
+    let gate = HostGate::qualified();
+    let holder = crate::failover::restart::tests::restart().holder;
+    let entry = mapped_at(instance());
+
+    let store = restart_store(record);
+    let (disk, control) = disk_over(&device, Some(instance()), own);
+    let handed = Rc::new(std::cell::RefCell::new(None));
+    let seen = Rc::clone(&handed);
+    let mut fencer = single_fencer(
+        &gate,
+        &entry,
+        (
+            super::fencer::Admitted(move |kept| {
+                *seen.borrow_mut() = Some(match kept {
+                    super::fencer::Kept::Built(built) => Ok(built),
+                    super::fencer::Kept::Admission(_) => Err("an admission"),
+                });
+                Ok((disk, own))
+            }),
+            admitted(),
+        ),
+        &arena,
+    )
+    .expect("nvme is recorded as single-reach");
+    restart_for(holder, instance())
+        .run(
+            &mut client(&store),
+            &crate::failover::restart::tests::sample(),
+            &mut fencer,
+        )
+        .map(drop)
+        .expect("the restart reaches the fencing boundary");
+    assert_eq!(
+        handed.borrow().clone(),
+        Some(Ok(entry.clone())),
+        "the restart runs no admission, so its connector takes the fencer's own entry"
+    );
+    assert_eq!(medium(&control), 0);
+
+    let store = restart_store(record);
+    let (disk, control) = disk_over(&device, Some(instance()), own);
+    let connected = Rc::new(std::cell::Cell::new(false));
+    let called = Rc::clone(&connected);
+    let mut fencer = single_fencer(
+        &gate,
+        &entry,
+        (
+            move || {
+                called.set(true);
+                Ok((disk, own))
+            },
+            admitted(),
+        ),
+        &arena,
+    )
+    .expect("nvme is recorded as single-reach");
+    let refused = restart_for(holder, instance())
+        .run(
+            &mut client(&store),
+            &crate::failover::restart::tests::sample(),
+            &mut fencer,
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Attach(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "a connector that takes no entry cannot compare the mapping it attaches with the fencer's"
+    );
+    assert!(!connected.get(), "the connector stays uncalled");
+    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert_eq!(shard_now(&store), record, "no bump");
+    assert_eq!(medium(&control), 0);
+}
+
+#[test]
 fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     use crate::failover::single_reach::tests::restart_for;
     let record = single(crate::failover::restart::tests::shard_record(3), instance());
@@ -1497,7 +1588,10 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     let mut fencer = single_fencer(
         &gate,
         &mapped_at(instance()),
-        (move || Ok((disk, own)), admitted()),
+        (
+            super::fencer::Admitted(move |_| Ok((disk, own))),
+            admitted(),
+        ),
         &arena,
     )
     .expect("nvme is recorded as single-reach");

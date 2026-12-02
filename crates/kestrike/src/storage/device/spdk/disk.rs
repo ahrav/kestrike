@@ -485,16 +485,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (record, reach): (
+        (record, reach, built): (
             crate::failover::record::LocalRecord,
             crate::failover::records::Reach,
+            &NvmeBinding,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if reach == crate::failover::records::Reach::Shared {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        let held = (record, Some(reach));
+        let held = (record, Some((reach, built)));
         Self::restart_reaching(host, lock, registration, config, held, reservation_limits)
     }
 
@@ -540,9 +541,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (record, reach): (
+        (record, single): (
             crate::failover::record::LocalRecord,
-            Option<crate::failover::records::Reach>,
+            Option<(crate::failover::records::Reach, &NvmeBinding)>,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
@@ -556,8 +557,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .restart_authority(host, record)
             .map_err(|_| SpdkAttachError::Mappings)?
             .map_err(SpdkAttachError::Authority)?;
-        if let Some(reach) = reach {
-            single_entry(authority.mapped(), reach)?;
+        if let Some((reach, built)) = single {
+            if authority.mapped() != built {
+                return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+            }
+            single_entry(built, reach)?;
         }
         #[cfg(test)]
         if let Some(step) = BETWEEN_RESTART_READS.take() {
