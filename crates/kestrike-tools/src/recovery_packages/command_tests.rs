@@ -377,16 +377,29 @@ fn a_refused_manifest_is_refused_ahead_of_the_campaign() {
             "recovery-packages: refused: malformed packages: repeats is a count from 1 to 64 or null\n"
         )
     );
+    let control = held("check_manifest_given");
+    assert_eq!(
+        (control.exit, control.out),
+        (0, held(&format!("{CARRIED}/2")).out)
+    );
+}
+
+#[test]
+fn the_campaign_is_read_ahead_of_the_packages_check() {
+    let packages = held("judge_refused_packages");
+    assert_eq!(
+        (packages.exit, packages.out.as_str(), packages.err.as_str()),
+        (
+            2,
+            "",
+            "recovery-packages: refused: malformed packages: repeats is a count from 1 to 64 or null\n"
+        )
+    );
     held_to(
         "judge_refused_packages_absent_campaign",
         " is unreadable: ",
         "recovery-packages: refused: campaign '{dir}/absent.json' is unreadable: No such file or \
          directory\n",
-    );
-    let control = held("check_manifest_given");
-    assert_eq!(
-        (control.exit, control.out),
-        (0, held(&format!("{CARRIED}/2")).out)
     );
 }
 
@@ -626,6 +639,8 @@ fn a_full_standard_output_exits_120_on_either_side_of_the_scripts_buffer() {
         let name = string(field(row, "name"));
         let found = exits_on(row, Stream::Fails, Stream::Buffer);
         assert_eq!(found, (120, String::new(), line.to_owned()), "{name}");
+        let printed = exits_on(row, Stream::Buffer, Stream::Buffer);
+        assert_eq!(printed.1.len() as u64, bytes, "{name}");
     }
     assert_eq!(
         sides,
