@@ -15,7 +15,8 @@
 //!   The prefix stays 0 while that write is pending and reads 1 after its terminal was delivered, and the
 //!   unit on the media then decodes to the one INSERT.
 //! - `a_suffix_block_whose_write_succeeded_advances_the_prefix_after_one_write`: the control. The same steps
-//!   with no fault: one write, and the prefix reads 1 once its terminal was applied.
+//!   with no fault: one write, the prefix stays 0 while that write is pending, and it reads 1 once the write's
+//!   terminal was applied.
 //! - `reading_the_words_leaves_the_published_due_time_as_it_was`: `words`, which `observe` calls between
 //!   ticks, leaves the pool's published due time unchanged, so the second write follows a due time the delta
 //!   stage published.
@@ -77,6 +78,11 @@ fn delivered(control: &SimControl, token: CommandToken) -> bool {
         .any(|event| matches!(*event, Captured::Delivered { token: ended, .. } if ended == token))
 }
 
+/// Whether `words` hold a durable prefix or a prefix word above 0 while the terminal of `token` is undelivered.
+fn early((durable, prefix, _): Words, control: &SimControl, token: CommandToken) -> bool {
+    (durable > 0 || prefix > 0) && !delivered(control, token)
+}
+
 /// The bytes of the block's unit as the media holds them.
 fn unit_on_media(control: &SimControl) -> Vec<u8> {
     let media = control.shared_media();
@@ -123,8 +129,8 @@ struct Observed {
     after_first: (Words, Vec<u8>),
     /// The second write's unit, its bytes while it was pending, and the words read beside them.
     second: Option<(u64, Option<Vec<u8>>, Words)>,
-    /// Whether the durable prefix or the prefix word was above 0 at a tick before the last write's terminal was
-    /// delivered.
+    /// Whether the durable prefix or the prefix word was above 0 at a tick before the first write's terminal or
+    /// the last write's terminal was delivered.
     advanced_early: bool,
     /// Whether the log drained inside the test's tick bound.
     drained: bool,
@@ -159,9 +165,12 @@ fn observe(fault: bool) -> Observed {
         (dev.control).fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
     }
 
-    // The first write's terminal, then the delta stage that takes its result.
+    // The first write's terminal, then the delta stage that takes its result. The words are read before each
+    // tick, the first time while the write is pending.
+    let mut advanced_early = false;
     let mut first_applied = false;
     for _ in 0..8 {
+        advanced_early |= early(words(&storage, &dev), &dev.control, first);
         tick(&mut dev.volume, &dev.control);
         if delivered(&dev.control, first) && dev.volume.metadata.delta.is_none() {
             first_applied = true;
@@ -186,10 +195,10 @@ fn observe(fault: bool) -> Observed {
     let last = second.as_ref().map_or(first, |(token, ..)| *token);
 
     // Ticks until the log drained, watching for a prefix that moves before the last write's terminal.
-    let (mut advanced_early, mut drained) = (false, false);
+    let mut drained = false;
     for _ in 0..64 {
-        let (durable, prefix, queued) = words(&storage, &dev);
-        advanced_early |= (durable > 0 || prefix > 0) && !delivered(&dev.control, last);
+        let read @ (_, _, queued) = words(&storage, &dev);
+        advanced_early |= early(read, &dev.control, last);
         if !queued && dev.volume.metadata.delta.is_none() {
             drained = true;
             break;
@@ -295,7 +304,7 @@ fn a_suffix_block_whose_write_failed_stays_queued_and_is_written_again_with_the_
     );
     assert!(
         !seen.advanced_early,
-        "the prefix moved before the second write's terminal was delivered"
+        "the prefix moved before the first write's terminal or the second write's terminal was delivered"
     );
     assert!(seen.drained, "the log drains once the block persisted");
     let (units, words_end, media_end) = seen.end;

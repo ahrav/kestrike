@@ -1982,7 +1982,8 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
 /// count, owner or generation, fails the rule. The record the retake read is the one the store held:
 /// a reply with another attempt count, owner or generation whose target the witnesses name, a reply with another
 /// checkpoint cut or standby, and a stored version, with the reply alike, that names another host standby or holds
-/// another generation than the target the retake returned, each fail the rule.
+/// another generation than the target the retake returned, each fail the rule at that clause's place, and so does
+/// the retake logged with no returned target, its ending and the shard's activation as they are.
 fn retake_altered(report: &Report) {
     use super::restarting::Takeover;
     let text = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
@@ -2378,10 +2379,6 @@ fn retake_altered(report: &Report) {
         &|record| record.cut += 1,
         &|record| record.standby = None,
     ];
-    for (clause, alter) in replies.into_iter().enumerate() {
-        let unheld = rule(&|r| reread(r, retake, false, alter));
-        assert_eq!(unheld, Some(oracles::TAKEOVER_RETAKEN), "{clause}");
-    }
     // The stored version altered as the reply is: the reply is then the record the store held, and a version that
     // names another host standby, or one of another generation than the target the retake returned, fails the rule.
     let elsewhere = report.shards[0].owner;
@@ -2389,9 +2386,28 @@ fn retake_altered(report: &Report) {
         [&|record| record.standby = Some(elsewhere), &|record| {
             record.generation = above(record.generation)
         }];
-    for (clause, alter) in stored.into_iter().enumerate() {
-        let unnamed = rule(&|r| reread(r, retake, true, alter));
-        assert_eq!(unnamed, Some(oracles::TAKEOVER_RETAKEN), "{clause}");
+    // Every clause of the rule returns one text, so these eight controls name their clause by the failure's place.
+    // The place states the clause's whole condition: the reply of a stored control is the version the store held,
+    // and the clause reads the returned target ahead of the stored version.
+    let unheld = format!(
+        "no returned target, or the reply is not the last version at attempt count {}, or that version names another standby than host {} or another generation than that target",
+        retaking.from, retaking.host
+    );
+    // The retake logged with no returned target: its ending and the shard's activation still name its tenure, so
+    // no rule ahead of this one fails.
+    let mut unreturned = report.clone();
+    unreturned.degraded.restarts.incarnations[retake].returned = None;
+    let (failed, at) = failed_at(&unreturned);
+    assert_eq!(failed, oracles::TAKEOVER_RETAKEN);
+    assert!(at.ends_with(&unheld), "{at}");
+    let replies = replies.into_iter().map(|alter| (false, alter));
+    let stored = stored.into_iter().map(|alter| (true, alter));
+    for (clause, (stored, alter)) in replies.chain(stored).enumerate() {
+        let mut altered = report.clone();
+        reread(&mut altered, retake, stored, alter);
+        let (failed, at) = failed_at(&altered);
+        assert_eq!(failed, oracles::TAKEOVER_RETAKEN, "{clause}");
+        assert!(at.ends_with(&unheld), "{clause}: {at}");
     }
     // A retake from another record, the version one attempt below the predecessor's: its reply is that version, its
     // tenure is one attempt above it, and the target it returned, the shard's activation and each witness for s2 by
