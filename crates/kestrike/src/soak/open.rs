@@ -159,7 +159,7 @@ fn enrolled_for<P: Platform, D: Disk>(
         Some(read) if names(read.value(), volume.tenure()) => {}
         Some(_) => return Err(SoakFailure::Label),
     }
-    match records.enrolled_own() {
+    match records.enrolled_own(|record| names(record, volume.tenure())) {
         Ok(true) => Ok(true),
         Ok(false) => Err(SoakFailure::Label),
         Err(error) => Err(self::records(&error)),
