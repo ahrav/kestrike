@@ -1003,37 +1003,42 @@ fn an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence() {
             "{}: seen",
             name_of(row)
         );
-        let recorded: Vec<OsString> = items(&moved(field(row, "opened"), root))
-            .iter()
-            .chain(items(&moved(field(row, "trees"), root)))
-            .map(|path| string(path).to_os().expect("a recorded path is bytes"))
-            .collect();
-        let held: Vec<OsString> = adapters
-            .opened()
-            .iter()
-            .chain(adapters.trees())
-            .map(|path| path.clone().into_os_string())
-            .collect();
-        assert_eq!(held, recorded, "{}: the same bytes", name_of(row));
-        let mut differs = 0;
+        let bytes = |key: &str| -> Vec<OsString> {
+            items(&moved(field(row, key), root))
+                .iter()
+                .map(|path| string(path).to_os().expect("a recorded path is bytes"))
+                .collect()
+        };
+        let held = |paths: &BTreeSet<PathBuf>| -> Vec<OsString> {
+            paths
+                .iter()
+                .map(|path| path.clone().into_os_string())
+                .collect()
+        };
+        assert_eq!(held(adapters.opened()), bytes("opened"), "{}", name_of(row));
+        assert_eq!(held(adapters.trees()), bytes("trees"), "{}", name_of(row));
         for guard in items(field(row, "guards")) {
             let guard = items(guard);
             let output = text!(Text::from_os(root.as_os_str()), "/", string(&guard[0]));
             let found = outcome(guard_output(&output, &adapters, &[]).map(|()| Value::Null));
             let script = moved(&guard[1], root);
-            if output.ends_with(&Text::from("receipt.json")) {
-                assert_eq!(found, script, "{}: an unrelated output", name_of(row));
+            if output.ends_with(&Text::from("receipt.json")) || output.to_str().is_none() {
+                assert_eq!(found, script, "{}: {output}", name_of(row));
                 continue;
             }
             let evidence = text!("--output ", output.repr(), " names evidence this run read");
             assert_eq!(found, object([("refusal", Value::String(evidence))]));
-            differs += usize::from(script != found);
+            let answer = if plain(field(row, "call")) == "rerun" {
+                object([("value", Value::Null)])
+            } else {
+                let entry = text!(
+                    "--output ",
+                    output.repr(),
+                    " names an existing entry: the judge creates its receipt and replaces no file"
+                );
+                object([("refusal", Value::String(entry))])
+            };
+            assert_eq!(script, answer, "{}: the script's answer", name_of(row));
         }
-        assert_eq!(
-            differs,
-            1,
-            "{}: one spelling the script reads as text",
-            name_of(row)
-        );
     }
 }

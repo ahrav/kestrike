@@ -355,7 +355,9 @@ pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
     }
     let walked = paths::realpath(Path::new(&ahead)).map_err(failed)?;
     let mut rest: Vec<u32> = Text::from_os(walked.as_os_str()).code_points().collect();
-    rest.push(u32::from(b'/'));
+    if rest.last() != Some(&u32::from(b'/')) {
+        rest.push(u32::from(b'/'));
+    }
     rest.extend_from_slice(&codes[start..]);
     let (root, names) = normalized(&rest);
     let surviving = names.concat();
