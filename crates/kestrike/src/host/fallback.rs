@@ -99,7 +99,8 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    let target = owner.tenure().target();
+    let session = owner.tenure();
+    let target = session.target();
     if *exit != (Exit::Held { recovery: target }) {
         return Fallback::Kept;
     }
@@ -107,8 +108,9 @@ where
         return Fallback::Kept;
     };
     let record = read.value();
+    let own = record.shard == session.shard() && record.active == session.active();
     let named = match record.checkpoint {
-        Some(named) if Target::of(record) == target => named,
+        Some(named) if own && Target::of(record) == target => named,
         _ => return Fallback::Kept,
     };
     let warm = owner.recovery_report().warm;

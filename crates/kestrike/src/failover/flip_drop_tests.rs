@@ -333,8 +333,9 @@ fn floor_holds() -> Result<(), String> {
         ..NAMED
     };
     let reslotted = NamedCheckpoint { slot: 2, ..NAMED };
+    let resized = NamedCheckpoint { units: 5, ..NAMED };
     for (at, (name, client)) in clients.iter_mut().enumerate() {
-        let named = [older, reslotted][at % 2];
+        let named = [older, reslotted, resized][at % 3];
         put(
             &store,
             ShardRecord {
@@ -349,6 +350,33 @@ fn floor_holds() -> Result<(), String> {
         put(&store, cleared);
     }
     Ok(())
+}
+
+#[test]
+fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() {
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let namespace = store.0.borrow().namespace;
+    store.0.borrow_mut().namespace = crate::storage::store_tests::other_namespace();
+    assert_eq!(
+        owner.read::<ShardRecord>(key()).map(drop),
+        Err(StoreError::Namespace)
+    );
+    store.0.borrow_mut().namespace = namespace;
+    let requests = store.0.borrow().requests(&key());
+    for refused in [NAMED, NamedCheckpoint { slot: 9, ..NAMED }] {
+        assert_eq!(
+            owner.drop_checkpoint(&committed, target, refused).map(drop),
+            Err(StoreError::Withdrawn),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(store.0.borrow().requests(&key()), requests);
+    assert_eq!(stored(&store), *committed.value());
+    let mut fresh = client(&store);
+    let read = fresh.read::<ShardRecord>(key()).unwrap();
+    assert!(fresh.drop_checkpoint(&read, target, NAMED).is_ok());
 }
 
 #[test]

@@ -462,18 +462,65 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
         assert!(reopened.read::<ShardRecord>(key).is_ok(), "{row}");
         assert_eq!(reopened.alarm(), Alarm::Clear, "{row}");
         let store = store.0.borrow();
-        let names: Vec<bool> = (store.versions(&key).iter())
+        let names: Vec<_> = (store.versions(&key).iter())
             .map(|item| {
                 use crate::failover::records::Record;
-                ShardRecord::decode(&item.value).unwrap().checkpoint == named
+                ShardRecord::decode(&item.value).unwrap().checkpoint
             })
             .collect();
-        let first_clear = names.iter().position(|named| !named).expect("a clear");
+        let first_clear = (names.iter()).position(Option::is_none).expect("a clear");
         assert!(
-            names[first_clear..].iter().all(|named| !named),
+            names[first_clear..].iter().all(Option::is_none),
             "{row}: {names:?}"
         );
     }
+}
+
+#[test]
+fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Store, Write};
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    let own = crate::storage::store_tests::shard();
+    let other = crate::net::ownership::Shard::new(own.get() + 1).unwrap();
+    let key = Key::Shard(other);
+    let seed = ShardRecord {
+        shard: other,
+        ..crate::storage::store_tests::record()
+    };
+    client(&store).create_shard(seed).expect("the second shard");
+    incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let read = read.expect("a restart returns its committed read");
+        let twin = ShardRecord {
+            shard: other,
+            ..*read.value()
+        };
+        let expect = store.0.borrow().current(&key).unwrap().version;
+        let write = Write::Exact {
+            expect,
+            value: twin.encode(),
+        };
+        let outcome = store.clone().write(&key, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+        let foreign = client(&store)
+            .read::<ShardRecord>(key)
+            .expect("the second shard's read");
+        assert_eq!(*foreign.value(), twin);
+        let at = (commits(&store), store.0.borrow().commit_count(&key));
+        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(&foreign));
+        assert_eq!(fallen, Fallback::Kept);
+        let after = (commits(&store), store.0.borrow().commit_count(&key));
+        assert_eq!(after, at);
+        let after = client(&store).read::<ShardRecord>(key).unwrap();
+        assert_eq!(*after.value(), twin, "the other shard keeps its checkpoint");
+        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(read));
+        assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    });
 }
 
 fn overlong_volume() -> (Shared, Media, u32) {

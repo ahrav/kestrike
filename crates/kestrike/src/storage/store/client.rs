@@ -610,6 +610,13 @@ impl Tracked for Receipt {
 /// }
 /// ```
 ///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::drop_checkpoint;
+/// }
+/// ```
+///
 /// Callers outside the crate can name `Client::bump`:
 ///
 /// ```
@@ -1165,7 +1172,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
     /// Some(refused)` or the replacement fails `cleared`.
-    pub fn drop_checkpoint(
+    pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
         target: Target,
