@@ -6,17 +6,24 @@
 //! Every test starts from the reads of one check in which each source is read. Those reads show the desired state; in
 //! the retirement test the listing also holds one foreign attachment, and in the deposition test the shard record
 //! deposes the holder. A case replaces one or more sources by sources that are no observation, or none in the first
-//! case of those two tests, and compares the verdict with the one the rule names. The owner's poll serves `vol-0a` at
-//! `E = 1` with one bound standby attached; the spare check holds `vol-0b` as the shard's spare; the fresh check
-//! holds `vol-0a` at `E = 0`. A record of another volume is the check's own record under the ID `vol-0c`: once as it
-//! is, and once retired with a layout below the floor, which would retire or depose the holder if it were judged. The
-//! control runs the three checks on the full reads that show the desired state and sees them continue.
+//! case of those two tests, and compares the verdict with the one the rule names. The last case of the spare check and
+//! of the fresh check in the unobserved test leaves the shard record unread beside a foreign listed attachment and the
+//! holder's own retired record, two sources that would retire or depose the holder if the check evaluated them. The
+//! last unobserved case of the owner's poll passes another volume's record beside a Report that lists one registrant
+//! the record does not enroll, which would retire the holder if the record were its own. The case behind it is the
+//! control of that Report: beside the holder's own record the same Report retires the holder. The owner's poll serves
+//! `vol-0a` at `E = 1` with one bound standby attached; the spare check holds `vol-0b` as the shard's spare; the fresh
+//! check holds `vol-0a` at `E = 0`. A record of another volume is the check's own record under the ID `vol-0c`: once as
+//! it is, and once retired with a layout below the floor, which would retire or depose the holder if it were judged.
+//! The control test runs the three checks on the full reads that show the desired state and sees them continue.
 
 use super::attachments::{InstanceId, Mismatch, Peer};
 use super::evidence::NotSole;
-use super::poll::{Holder, Reads, Verdict, fresh, spare};
+use super::evidence_tests::entry;
+use super::poll::{Holder, Reads, Verdict, fresh, poll, spare};
 use super::poll_tests::{
-    FOREIGN, STANDBY, idle, listed, owner, polled, retired, serving, standby, standby_host, volume,
+    FOREIGN, STANDBY, idle, listed, own_entry, own_pair, owner, polled, report_of, retired,
+    serving, standby, standby_host, standby_pair, volume, wide,
 };
 use super::records::{
     AttachmentEvent, ERA, EventKind, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -204,7 +211,11 @@ fn a_full_clean_observation_continues_every_check() {
 /// NO-OBSERVATION for the owner's poll: with no trigger, each of an unread shard record, an unread volume record,
 /// another volume's record, an unreadable Report, an unread listing, an empty listing and a listing that holds the
 /// bound standby without the own record is `Unobserved`. Another volume's retired record is no observation without
-/// the shard record either, where the holder's own retired record would depose it.
+/// the shard record either, where the holder's own retired record would depose it. Another volume's record is no
+/// observation of the registrants either: beside it, a Report in which the own pair holds beside one registrant the
+/// record does not enroll is `Unobserved`, where the same record under the holder's own ID would retire on that
+/// registrant. The control is the last case: the same Report beside the holder's own record retires on
+/// `ForeignRegistrant`, so the case before it is `Unobserved` for the record's ID alone.
 #[test]
 fn the_owners_poll_is_unobserved_on_each_source_that_is_no_observation() {
     let o = Owner::new();
@@ -293,18 +304,59 @@ fn the_owners_poll_is_unobserved_on_each_source_that_is_no_observation() {
         polled(&o.holder, target, Err(NotSole::Unreadable), &full),
         Verdict::Unobserved,
     ));
+    let beside = [own_entry(), entry(2, standby_pair(), false)];
+    let reads = Reads {
+        volume: Some(&other),
+        ..full
+    };
+    cases.push((
+        "an unrecorded registrant beside another volume's record".to_owned(),
+        poll(
+            &o.holder,
+            target,
+            own_pair(),
+            Some(0),
+            Ok(&report_of(&beside)),
+            &reads,
+            &wide(),
+        ),
+        Verdict::Unobserved,
+    ));
+    cases.push((
+        "control: the same Report beside the holder's own record".to_owned(),
+        poll(
+            &o.holder,
+            target,
+            own_pair(),
+            Some(0),
+            Ok(&report_of(&beside)),
+            &full,
+            &wide(),
+        ),
+        retired(
+            &o.holder,
+            Role::Active,
+            target,
+            Trigger::Report(NotSole::ForeignRegistrant),
+        ),
+    ));
     let failed = refuted(cases);
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// NO-OBSERVATION for the spare and the fresh check: with no trigger, each of an unread volume record, another
 /// volume's record, an unread listing and an empty listing is `Unobserved`. Without the shard record the check
-/// evaluates no other source, so it is `Unobserved` beside a foreign listed attachment and a retired record too.
+/// evaluates no other source, so it is `Unobserved` beside a foreign listed attachment and the holder's own retired
+/// record too.
 #[test]
 fn the_spare_and_fresh_checks_are_unobserved_on_each_source_that_is_no_observation() {
     let (s, f) = (Standby::new(), Fresh::new());
     let mut cases: Vec<Case> = Vec::new();
     let (other, gone) = (of_another_volume(&s.idle), retired_elsewhere(&s.idle));
+    let retired_own = VolumeRecord {
+        state: VolumeState::Retired,
+        ..s.idle.clone()
+    };
     let full = s.full();
     for (what, reads) in [
         (
@@ -350,10 +402,10 @@ fn the_spare_and_fresh_checks_are_unobserved_on_each_source_that_is_no_observati
             },
         ),
         (
-            "an unread shard record beside a foreign attachment and a retired record",
+            "an unread shard record beside a foreign attachment and the holder's own retired record",
             Reads {
                 shard: None,
-                volume: Some(&gone),
+                volume: Some(&retired_own),
                 listed: Some(&s.foreign),
                 ..full
             },
@@ -366,6 +418,10 @@ fn the_spare_and_fresh_checks_are_unobserved_on_each_source_that_is_no_observati
         ));
     }
     let (other, gone) = (of_another_volume(&f.clean), retired_elsewhere(&f.clean));
+    let retired_own = VolumeRecord {
+        state: VolumeState::Retired,
+        ..f.clean.clone()
+    };
     let full = f.full();
     for (what, reads) in [
         (
@@ -411,10 +467,10 @@ fn the_spare_and_fresh_checks_are_unobserved_on_each_source_that_is_no_observati
             },
         ),
         (
-            "an unread shard record beside a foreign attachment and a retired record",
+            "an unread shard record beside a foreign attachment and the holder's own retired record",
             Reads {
                 shard: None,
-                volume: Some(&gone),
+                volume: Some(&retired_own),
                 listed: Some(&f.foreign),
                 ..full
             },

@@ -8,6 +8,7 @@ mod admission;
 pub(crate) mod binding;
 mod campaign;
 mod cell;
+mod command;
 mod constants;
 mod documents;
 mod generator;
@@ -30,6 +31,7 @@ pub use admission::{Admitted, Lane, admit};
 pub use binding::{Bound, bound_samples};
 pub use campaign::{Counts, Position, campaign_id, campaign_seed, draw, schedule};
 pub use cell::{compare, judge_cell, pacing, worst};
+pub use command::run;
 pub use constants::{
     ADMITTED, ATTEMPTED, DIGEST, DigestPattern, END, ENVELOPE, GAMMA, GATED, HEADER_KEYS, INTENDED,
     MANIFEST, MAX_CELL_SAMPLES, MAX_REQUESTS, MAX_RUNS, NOMINAL, OBLIGATIONS, OPT_LEVEL, PHASES,

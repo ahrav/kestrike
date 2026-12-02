@@ -10,6 +10,7 @@ mod decode;
 pub(crate) mod documents_support;
 mod effect;
 mod entry;
+mod fis_grade;
 mod gameday_grade;
 mod gamedays;
 mod inputs;
@@ -23,6 +24,7 @@ mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
 mod rerun;
+mod runbooks;
 mod scan;
 mod sections;
 mod sources;
@@ -43,6 +45,7 @@ pub use effect::{
     readings, routed, shown, stated_effect, unlived,
 };
 pub use entry::{check_entry, check_rehearsal, read_index};
+pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
 pub use inputs::{
@@ -70,6 +73,7 @@ pub use record::{
     pin_digests, runbook_slug, same_person,
 };
 pub use rerun::{ended, judged_record, rerun};
+pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
