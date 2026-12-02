@@ -170,7 +170,8 @@ pub enum Done {
     /// wrote nothing, and whether this call opened the suffix log. `false` follows a record that names no checkpoint,
     /// an unsettled floor, a busy or poisoned capture mutex, closed storage, invalid bounds, or a log already open or
     /// used. An Open over the returned read and set with no `ends` reuses a committed reservation with no store
-    /// request. An error can follow writes that committed. `false` also follows a storage that returns `None` for its
+    /// request. After a first call that committed no reservation, the returned read holds no suffix of the tenure's
+    /// session, and that Open sends the reservation's write. An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
     Open {
         possible: PossiblyNamed,
