@@ -3848,7 +3848,7 @@ fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_re
     for verdict in [None, Some(atomic)] {
         let s = storage(4, &index_config(&[4], (1, 1), 2));
         if let Some(write) = verdict {
-            s.set_block_write(write);
+            s.set_block_write(write).unwrap();
         }
         assert_eq!(s.block_write(), verdict);
         let (store, mut host, own) = tenure(2, &[predecessor]);
