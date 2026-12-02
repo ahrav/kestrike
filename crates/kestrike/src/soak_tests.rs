@@ -1106,6 +1106,18 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     assert!(stale.contains("restore the store"), "{stale}");
     assert!(stale.contains("is replaced"), "{stale}");
     assert!(stale.contains("new state directory"), "{stale}");
+    assert!(remedy.contains("BlankDevice"), "{remedy}");
+    let blank = SoakFailure::Metadata {
+        outcome: MetadataOutcome::BlankDevice,
+    }
+    .remedy()
+    .expect("a blank device under a committed label names its remedy");
+    assert!(blank.contains("committed label"), "{blank}");
+    assert!(blank.contains("new state directory"), "{blank}");
+    assert!(
+        blank.contains("sessions a new store would issue again"),
+        "{blank}"
+    );
     for failure in [
         SoakFailure::Metadata {
             outcome: MetadataOutcome::MetadataFailed,

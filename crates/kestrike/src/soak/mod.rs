@@ -332,7 +332,12 @@ impl SoakFailure {
             Self::Metadata {
                 outcome: MetadataOutcome::FormatMismatch,
             } => Some(
-                "the volume's root slots record another metadata layout or format. Zeroing both root slots, the volume's first two metadata blocks, discards its recovery state and every object its payload holds, so zero them only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory",
+                "the volume's root slots record another metadata layout or format. Zeroing both root slots, the volume's first two metadata blocks, discards its recovery state and every object its payload holds, so zero them only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory. On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal",
+            ),
+            Self::Metadata {
+                outcome: MetadataOutcome::BlankDevice,
+            } => Some(
+                "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
             ),
             Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,
