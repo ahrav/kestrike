@@ -1,4 +1,5 @@
-use std::ffi::OsString;
+use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
@@ -8,23 +9,41 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, CHECK_USAGE, FLOORS_HELP, FLOORS_USAGE, HELP, Standard, USAGE, checkout_sources,
-    command, refused, unresolved,
+    CHECK_HELP, FLOORS_HELP, HELP, REPORT_HELP, Reporter, TICKET_HELP, Unbuffered,
+    checkout_sources, command, lane, refused, run, unresolved, usage,
 };
 use crate::environ::set;
 use crate::fixtures::tests::script;
-use crate::hit_gate::test_support::top;
-use crate::hit_gate::{Form, READ_LIMIT, read_document};
+use crate::hardware_lane::ENVELOPE;
+use crate::hit_gate::run_support::{Arranged, EPISODE, text as gate_text};
+use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, top};
+use crate::hit_gate::{
+    Form, Lane, MANIFEST, OBLIGATIONS, ObligationIds, READ_LIMIT, Refusal, obligation_ids,
+    read_document, render,
+};
 use crate::json::{self, Object, Value};
+use crate::judges;
+use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::frame_support::{Tree, edited, written};
-use crate::measurement_frame::records::RecordKind;
-use crate::measurement_frame::records_support::committed;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::measure_support::{Valued, noise, regressing};
+use crate::measurement_frame::records::{RecordKind, Records, canonical};
+use crate::measurement_frame::records_support::{build, committed, object};
+use crate::measurement_frame::report::comparison_support::{
+    BASE, Comparison, IDLE, PATCH, TARGET, WARM, passing_gate, scored_campaign,
+};
+use crate::measurement_frame::report::{Judges, report_by};
+use crate::measurement_frame::report_support::{
+    Campaign, at, at_mut, held, holding, id_at, supported, word,
+};
+use crate::measurement_frame::samples::per_request;
+use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::measurement_frame::tracked_tree::commit;
-use crate::measurement_frame::{Sources, check, level, load};
+use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
+use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("command_recorded.json"))
@@ -35,16 +54,28 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     }
 });
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 8] = [
     ("manifest", "manifest.json"),
     ("obligations", "obligations.json"),
     ("frame", "records/frame.json"),
     ("statistics", "records/statistics.json"),
     ("policy", "records/policy.json"),
     ("log", "records/revisions.json"),
+    ("campaign", "campaign.json"),
+    ("receipt", "receipt.json"),
 ];
 
 const LOG: &str = "verification/measurement/revisions.json";
+
+/// The build-time digest of the frame's judge, which the entry writes as a receipt's `judge_sha256`.
+fn judge() -> &'static str {
+    judges::digest("measurement_frame").expect("the build holds the frame's digest")
+}
+
+/// The build-time digest of the hit gate's judge, which a receipt's hit gate part writes.
+fn gate_judge() -> &'static str {
+    judges::digest("hit_gate").expect("the build holds the hit gate's digest")
+}
 
 fn recorded(name: &str) -> &'static Value {
     RECORDED
@@ -92,9 +123,60 @@ fn directory(path: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+thread_local! {
+    /// The directory that [`entered`] runs its call in on this thread; `within` alone sets it.
+    static PRIVATE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// `within` runs `call` on a thread that holds its own working directory, which leaves the test
+/// process's working directory as it is. On that thread each call through [`entered`] runs in
+/// `directory`, and the rest of `call` runs in the starting directory, where a relative temporary
+/// directory resolves.
+fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                PRIVATE.set(Some(directory.to_owned()));
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
+}
+
+/// `entered` runs `call` in the directory `within` gave this thread and returns the thread to the
+/// directory it came from; on a thread with no such directory it runs `call` where the thread is.
+fn entered<T>(call: impl FnOnce() -> T) -> T {
+    let Some(private) = PRIVATE.with_borrow(Clone::clone) else {
+        return call();
+    };
+    let start = std::env::current_dir().expect("the starting directory reads");
+    std::env::set_current_dir(&private).expect("the thread enters its directory");
+    let found = call();
+    std::env::set_current_dir(&start).expect("the thread returns to its starting directory");
+    found
+}
+
+fn names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| {
+            let name = entry.expect("an entry reads").file_name();
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 /// `Inputs` holds a row's inputs at the paths of `FILES`: a directory for each name of the row's
-/// `directories`; at each other path, the edited document where the row's `edits` holds the name, and
-/// the recorded text where it holds none.
+/// `directories`; at each other path, the row's `replaced` text where it holds the name, else the
+/// edited document where the row's `edits` holds the name, else the recorded text, followed by the
+/// row's `appended` text for the name, with the frame's build-time digest at each `{judge_sha256}`.
 struct Inputs(Scratch);
 
 impl Inputs {
@@ -102,25 +184,34 @@ impl Inputs {
         let scratch = Scratch::new("command");
         let edits = row.get("edits").map(members);
         let directories = row.get("directories").map_or(&[][..], items);
+        let text_of = |member: &str, name: &str| {
+            row.get(member)
+                .and_then(|texts| members(texts).get(name))
+                .map(|text| string(text).to_string())
+        };
         for (name, file) in FILES {
             let path = scratch.0.join(file);
             if directories.iter().any(|entry| *string(entry) == name) {
                 directory(&path);
                 continue;
             }
-            let text = match edits.and_then(|edits| edits.get(name)) {
-                Some(steps) => {
-                    let mut document = json::parse_unique(&input(name)).expect("an input is JSON");
-                    edited(&mut document, steps);
-                    if name == "log" {
-                        json::line(&document)
-                    } else {
-                        self_test_text(&document)
+            let text = text_of("replaced", name).unwrap_or_else(|| {
+                match edits.and_then(|edits| edits.get(name)) {
+                    Some(steps) => {
+                        let mut document =
+                            json::parse_unique(&input(name)).expect("an input is JSON");
+                        edited(&mut document, steps);
+                        if name == "log" {
+                            json::line(&document)
+                        } else {
+                            self_test_text(&document)
+                        }
                     }
+                    None => input(name),
                 }
-                None => input(name),
-            };
-            written(&path, text.as_bytes());
+            });
+            let text = text + &text_of("appended", name).unwrap_or_default();
+            written(&path, text.replace("{judge_sha256}", judge()).as_bytes());
         }
         Self(scratch)
     }
@@ -141,10 +232,15 @@ struct Ran {
     err: String,
 }
 
-fn ran(args: &[String], sources: &mut Sources) -> Ran {
-    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+fn ran<A: AsRef<OsStr>>(args: &[A], sources: &mut Sources) -> Ran {
+    ran_by(args, sources, &mut report)
+}
+
+/// `ran_by` runs `command` for `args` with `reporter` in place of the public `report`.
+fn ran_by<A: AsRef<OsStr>>(args: &[A], sources: &mut Sources, reporter: &mut Reporter<'_>) -> Ran {
+    let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = command(&top(), &args, sources, &mut out, &mut err);
+    let exit = entered(|| command(&top(), &args, sources, reporter, &mut out, &mut err));
     Ran {
         exit,
         out: String::from_utf8(out).expect("the output is UTF-8"),
@@ -152,19 +248,30 @@ fn ran(args: &[String], sources: &mut Sources) -> Ran {
     }
 }
 
-/// `placed` puts `inputs` at each `{inputs}` and `base` at each `{base}` of `text`, reading the
-/// placeholders of `text` alone, so a placed value stays as it is.
+/// `placed` puts the frame's build-time digest at each `{judge_sha256}`, `base` at each `{base}` and
+/// `inputs` at each `{inputs}` of `text`.
 fn placed(text: &str, inputs: &str, base: &str) -> String {
     text.split("{inputs}")
-        .map(|part| part.replace("{base}", base))
+        .map(|part| {
+            part.replace("{judge_sha256}", judge())
+                .replace("{base}", base)
+        })
         .collect::<Vec<_>>()
         .join(inputs)
 }
 
-fn recorded_args(row: &Object, inputs: &str, base: &str) -> Vec<String> {
+/// `recorded_args` places each argument of the row that is UTF-8, and gives an argument with a lone
+/// surrogate the bytes that the script's file system encoding gives it.
+fn recorded_args(row: &Object, inputs: &str, base: &str) -> Vec<OsString> {
     items(row.get("args").expect("a row holds its arguments"))
         .iter()
-        .map(|arg| placed(&string(arg).to_string(), inputs, base))
+        .map(|arg| {
+            let arg = string(arg);
+            arg.to_str().map_or_else(
+                || arg.to_os().expect("a surrogate argument has its bytes"),
+                |text| OsString::from(placed(text, inputs, base)),
+            )
+        })
         .collect()
 }
 
@@ -186,14 +293,31 @@ fn expected(row: &Object, inputs: &str, base: &str) -> Ran {
     }
 }
 
-/// `replayed` runs `command` for the row `name` over its inputs and asserts the row's exit and both
-/// streams, byte for byte.
 fn replayed(name: &str, sources: &mut Sources, base: &str) -> Ran {
-    let row = row(name);
+    replay(row(name), sources, base)
+}
+
+/// `replay` runs `command` for `row` over its inputs and asserts the row's exit and both streams,
+/// byte for byte; it asserts the placed `written` text at the row's placed `output`, and no
+/// `out.json` where the row holds no `output`.
+fn replay(row: &Object, sources: &mut Sources, base: &str) -> Ran {
+    let name = string(row.get("name").expect("a row is named")).to_string();
     let inputs = Inputs::of(row);
     let path = inputs.path();
     let found = ran(&recorded_args(row, &path, base), sources);
     assert_eq!(found, expected(row, &path, base), "{name}");
+    match row.get("output") {
+        Some(output) => {
+            let output = placed(&string(output).to_string(), &path, base);
+            let text = string(
+                row.get("written")
+                    .expect("a row with an output holds its file"),
+            );
+            let file = std::fs::read_to_string(&output).expect("the output reads");
+            assert_eq!(file, placed(&text.to_string(), &path, base), "{name}");
+        }
+        None => assert!(!inputs.0.0.join("out.json").exists(), "{name}"),
+    }
     found
 }
 
@@ -291,15 +415,19 @@ fn idle(rows: &[&str], control: &str) {
 }
 
 #[test]
-fn the_usage_and_help_texts_are_the_recorded_ones_under_the_two_edits() {
+fn the_usage_and_help_texts_are_the_recorded_ones_under_the_edit_of_the_program_s_name() {
     let texts = members(recorded("texts"));
     for (key, entry) in [
-        ("usage", USAGE),
+        ("usage", usage(HELP)),
         ("help", HELP),
-        ("check usage", CHECK_USAGE),
+        ("check usage", usage(CHECK_HELP)),
         ("check help", CHECK_HELP),
-        ("floors usage", FLOORS_USAGE),
+        ("floors usage", usage(FLOORS_HELP)),
         ("floors help", FLOORS_HELP),
+        ("report usage", usage(REPORT_HELP)),
+        ("report help", REPORT_HELP),
+        ("ticket usage", usage(TICKET_HELP)),
+        ("ticket help", TICKET_HELP),
     ] {
         let text = string(texts.get(key).expect("the document holds each text")).to_string();
         assert_ne!(edited_text(&text), text, "{key}");
@@ -314,25 +442,11 @@ fn help_at_both_levels_prints_the_recorded_text_and_starts_nothing() {
 }
 
 #[test]
-fn an_absent_or_unknown_command_word_is_a_usage_fault_and_report_and_ticket_are_unknown() {
+fn an_absent_or_unknown_command_word_is_a_usage_fault() {
     let tree = tree(&[]);
     let mut sources = tree.sources();
     replayed("no command", &mut sources, "");
-    let unknown = replayed("another word", &mut sources, "");
-    for word in ["report", "ticket"] {
-        let found = ran(&[word.to_owned()], &mut sources);
-        let own = unknown.err.replace("'frob'", &format!("'{word}'"));
-        assert_ne!(own, unknown.err);
-        assert_eq!(
-            found,
-            Ran {
-                exit: 2,
-                out: String::new(),
-                err: own,
-            },
-            "{word}"
-        );
-    }
+    replayed("another word", &mut sources, "");
 }
 
 #[test]
@@ -372,7 +486,8 @@ fn a_count_is_read_as_python_3_9_reads_an_integer_text() {
     let inputs = Inputs::of(minus);
     let found = ran(&recorded_args(minus, &inputs.path(), ""), &mut sources);
     let own = format!(
-        "{FLOORS_USAGE}\nmeasurement-frame floors: error: argument --requests: expected one argument\n"
+        "{}\nmeasurement-frame floors: error: argument --requests: expected one argument\n",
+        usage(FLOORS_HELP)
     );
     assert_eq!(
         found,
@@ -581,6 +696,71 @@ fn the_committed_records_check_and_a_report_writes_no_pass() {
         );
         assert_eq!(found.out.is_empty(), !err.is_empty());
     }
+    let (records, _) = committed();
+    let mut campaign = Campaign::new(records);
+    campaign.cell("hit_latency", "hardware", "h1", None, &[]);
+    let scratch = Scratch::new("command-report");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("receipt.json"),
+    );
+    written(&path, json::line(&campaign.value).as_bytes());
+    let tree = Tree::committed(&[], &[]);
+    let args = [
+        OsString::from("report"),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let found = ran(&args, &mut tree.sources());
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (1, "", "")
+    );
+    let data = std::fs::read(&output).expect("the receipt reads");
+    let receipt = json::parse(std::str::from_utf8(&data).expect("the receipt is UTF-8"))
+        .expect("the receipt is JSON");
+    let campaign_sha256 = hexdigest(&std::fs::read(&path).expect("the campaign reads"));
+    assert_eq!(at(&receipt, "campaign_sha256"), &word(&campaign_sha256));
+    assert_eq!(
+        json::line_sorted(at(&receipt, "policy")),
+        json::line_sorted(&pin(records, RecordKind::Policy).expect("the policy pin"))
+    );
+    assert_eq!(at(&receipt, "verdict"), &word("inconclusive"));
+    assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
+    let mut controls = campaign.value.clone();
+    object(&mut controls).insert("controls", Value::Array(Vec::new()));
+    let keys = "the campaign is not an object of the keys ['baseline', 'blocks', 'calibration', \
+                'campaign', 'cells', 'contrast', 'controls', 'frame', 'header', 'hit_gate', 'hosts', \
+                'policy', 'revision', 'safety', 'statistics', 'target']";
+    let types = |key: &str| {
+        format!(
+            "the campaign's ['{key}'] are off their types (hosts and cells at most 4096 and 4096, \
+             hosts with distinct ids and instances)"
+        )
+    };
+    for (bad, sentence) in [
+        ("[]".to_owned(), keys.to_owned()),
+        (r#"{"campaign": 5}"#.to_owned(), types("campaign")),
+        (json::line(&controls), types("controls")),
+    ] {
+        replaced(&path, bad.as_bytes());
+        assert_eq!(
+            ran(&args, &mut tree.sources()),
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!("measurement-frame: refused: {sentence}\n"),
+            },
+            "{bad}"
+        );
+        assert_eq!(
+            std::fs::read(&output).expect("the receipt reads"),
+            data,
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -687,11 +867,8 @@ impl Write for Unflushed {
 fn through(name: &str, sources: &mut Sources, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let row = row(name);
     let inputs = Inputs::of(row);
-    let args: Vec<OsString> = recorded_args(row, &inputs.path(), "")
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-    command(&top(), &args, sources, out, err)
+    let args = recorded_args(row, &inputs.path(), "");
+    entered(|| command(&top(), &args, sources, &mut report, out, err))
 }
 
 #[test]
@@ -805,32 +982,79 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
         .open("/dev/null")
         .expect("the null device opens for writing");
     let mut err = Vec::new();
-    let mut out = Standard(read_only.as_fd());
+    let mut out = Unbuffered(read_only.as_fd());
     assert_eq!(through("help", &mut sources, &mut out, &mut err), 120);
     assert_eq!(
         String::from_utf8(err).expect("the error stream is UTF-8"),
         "measurement-frame: standard output: Bad file descriptor (os error 9)\n"
     );
     let mut err = Vec::new();
-    let mut out = Standard(writable.as_fd());
+    let mut out = Unbuffered(writable.as_fd());
     assert_eq!(through("help", &mut sources, &mut out, &mut err), 0);
     assert!(err.is_empty());
     let mut out = Vec::new();
-    let mut err = Standard(read_only.as_fd());
+    let mut err = Unbuffered(read_only.as_fd());
     assert_eq!(through("help", &mut sources, &mut out, &mut err), 0);
     assert!(!out.is_empty());
     for name in ["no command", "a negative count"] {
         let mut out = Vec::new();
-        let mut err = Standard(read_only.as_fd());
+        let mut err = Unbuffered(read_only.as_fd());
         assert_eq!(
             through(name, &mut sources, &mut out, &mut err),
             120,
             "{name}"
         );
-        let mut err = Standard(writable.as_fd());
+        let mut err = Unbuffered(writable.as_fd());
         assert_eq!(through(name, &mut sources, &mut out, &mut err), 2, "{name}");
         assert!(out.is_empty(), "{name}");
     }
+}
+
+const ROLE: &str = "KESTRIKE_FRAME_COMMAND_ROLE";
+const ROLE_FILTER: &str = "measurement_frame::command::tests::role_of_the_closed_streams";
+
+#[test]
+fn closed_standard_streams_take_every_byte() {
+    let scratch = Scratch::new("command-closed");
+    let output =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &scratch.0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+        "closed 0 2 2"
+    );
+}
+
+#[test]
+fn role_of_the_closed_streams() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(scratch) = std::env::var_os(ROLE) else {
+        return;
+    };
+    // SAFETY: `close` takes no pointer, and this process runs this case alone on one test thread, so
+    // no other thread writes to descriptors 1 and 2 while `run` does.
+    let closed = unsafe { (libc::close(1), libc::close(2)) };
+    let state = if closed == (0, 0) { "closed" } else { "open" };
+    let help = run(&top(), &[OsString::from("--help")]);
+    let usage = run(&top(), &[OsString::from("frob")]);
+    let refusal = run(&top(), &["check", "--base", ""].map(OsString::from));
+    File::create_new(Path::new(&scratch).join("result"))
+        .and_then(|mut result| write!(result, "{state} {help} {usage} {refusal}"))
+        .expect("the result is written");
 }
 
 #[test]
@@ -845,7 +1069,10 @@ fn an_expected_stream_keeps_a_placed_path_as_it_is() {
         "{}",
         found.err
     );
-    assert!(recorded_args(row, inputs, "0123").contains(&format!("{inputs}/obligations.json")));
+    assert!(
+        recorded_args(row, inputs, "0123")
+            .contains(&OsString::from(format!("{inputs}/obligations.json")))
+    );
 }
 
 #[test]
@@ -908,17 +1135,48 @@ fn a_unique_prefix_selects_its_option_and_each_command_takes_its_own_options() {
         "an empty base by a prefix",
         "check with the count of floors",
         "floors with the base of check",
+        "report with the receipt of ticket",
+        "report with the gate head of ticket",
+        "ticket with the output of report",
     ] {
         replayed(name, &mut sources, "");
     }
 }
 
 #[test]
+fn a_call_entered_within_a_directory_runs_there_and_the_rest_where_the_thread_started() {
+    let scratch = Scratch::new("command-directory");
+    let start = std::env::current_dir().expect("the starting directory reads");
+    let (inside, outside) = within(&scratch.0, || {
+        let inside = entered(|| {
+            File::create_new("--").expect("the relative path is created");
+            std::env::current_dir().expect("the private directory reads")
+        });
+        let outside = std::env::current_dir().expect("the starting directory reads");
+        (inside, outside)
+    });
+    assert_eq!((inside, outside), (scratch.0.clone(), start.clone()));
+    assert_eq!(names(&scratch.0), ["--"]);
+    assert_eq!(
+        std::env::current_dir().expect("the starting directory reads"),
+        start
+    );
+}
+
+#[test]
 fn an_attached_value_of_two_dashes_is_the_value_itself() {
+    let scratch = Scratch::new("command-directory");
+    within(&scratch.0, || attached_values_of_two_dashes(&scratch.0));
+    assert_eq!(names(&scratch.0), Vec::<String>::new());
+}
+
+fn attached_values_of_two_dashes(directory: &Path) {
     let tree = tree(&[]);
     let mut sources = tree.sources();
+    assert!(!directory.join("--").exists());
     let usage = format!(
-        "{FLOORS_USAGE}\nmeasurement-frame floors: error: argument --requests: invalid int value: '--'\n"
+        "{}\nmeasurement-frame floors: error: argument --requests: invalid int value: '--'\n",
+        usage(FLOORS_HELP)
     );
     for (name, script_exit, err) in [
         (
@@ -929,6 +1187,23 @@ fn an_attached_value_of_two_dashes_is_the_value_itself() {
         ),
         ("a count of two dashes attached", 2, usage.clone()),
         ("a count of two dashes attached and a later count", 0, usage),
+        (
+            "a gate head of two dashes attached",
+            2,
+            "measurement-frame: refused: gate head '--' is no 40-hex commit\n".to_owned(),
+        ),
+        (
+            "a campaign of two dashes attached",
+            2,
+            "measurement-frame: refused: campaign '--' is unreadable: No such file or directory\n"
+                .to_owned(),
+        ),
+        (
+            "a receipt of two dashes attached",
+            2,
+            "measurement-frame: refused: receipt '--' is unreadable: No such file or directory\n"
+                .to_owned(),
+        ),
     ] {
         let row = row(name);
         let inputs = Inputs::of(row);
@@ -961,11 +1236,11 @@ fn an_empty_attachment_to_the_short_help_is_the_usage_fault_of_the_long_help() {
         let long = replayed(name, &mut sources, "");
         let row = row(name);
         let inputs = Inputs::of(row);
-        let short: Vec<String> = recorded_args(row, &inputs.path(), "")
+        let short: Vec<OsString> = recorded_args(row, &inputs.path(), "")
             .into_iter()
             .map(|arg| {
                 if arg == "--help=" {
-                    "-h=".to_owned()
+                    OsString::from("-h=")
                 } else {
                     arg
                 }
@@ -998,4 +1273,1052 @@ fn a_usage_fault_writes_a_code_point_unicode_13_leaves_unassigned_as_itself() {
             err: own,
         }
     );
+}
+
+static TICKETS: LazyLock<Value> = LazyLock::new(|| {
+    json::parse_unique(include_str!("recorded_ticket.json")).expect("the recorded document is JSON")
+});
+
+/// `passing_row` returns the row `a pass of the control`, whose receipt has the ticket verdict `PASS`.
+fn passing_row() -> &'static Value {
+    items(at(&TICKETS, "rows"))
+        .iter()
+        .find(|row| *string(at(row, "case")) == "a pass of the control")
+        .expect("the recorded document holds the passing row")
+}
+
+/// `standing` reports `campaign` through `report_by` with the digests, records and log the entry
+/// passes, the held read of those records, the hit gate's passing binding and the manifest of
+/// `supported`.
+#[allow(clippy::too_many_arguments)]
+fn standing(
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    _: &Value,
+    manifest_sha256: &Text,
+    _: &ObligationIds,
+    _: &Lane<'_>,
+    judges: Judges<'_>,
+) -> Result<Value, Refusal> {
+    let mut held = holding(records);
+    let binding = |_: Option<&Value>, _: &Value, _: &Object| Ok(passing_gate());
+    report_by(
+        sources,
+        records,
+        log,
+        campaign,
+        campaign_sha256,
+        &supported(),
+        manifest_sha256,
+        judges,
+        held.as_mut(),
+        &binding,
+        &per_request,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn passing(
+    _: &mut Sources,
+    _: &Records,
+    _: &Value,
+    _: &Value,
+    _: &Text,
+    _: &Value,
+    _: &Text,
+    _: &ObligationIds,
+    _: &Lane<'_>,
+    _: Judges<'_>,
+) -> Result<Value, Refusal> {
+    Ok(at(passing_row(), "receipt").clone())
+}
+
+/// `observed` returns a reporter that passes the manifest's document, its digest, the catalog's ids,
+/// the lane and both judge digests to `hook`, then passes its whole argument list to [`standing`].
+fn observed<'h>(
+    mut hook: impl FnMut(&Value, &Text, &ObligationIds, &Lane<'_>, Judges<'_>) + 'h,
+) -> Box<Reporter<'h>> {
+    Box::new(
+        move |sources: &mut Sources,
+              records: &Records,
+              log: &Value,
+              campaign: &Value,
+              campaign_sha256: &Text,
+              document: &Value,
+              manifest_sha256: &Text,
+              ids: &ObligationIds,
+              lane: &Lane<'_>,
+              judges: Judges<'_>| {
+            hook(document, manifest_sha256, ids, lane, judges);
+            standing(
+                sources,
+                records,
+                log,
+                campaign,
+                campaign_sha256,
+                document,
+                manifest_sha256,
+                ids,
+                lane,
+                judges,
+            )
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn nonfinite(
+    _: &mut Sources,
+    _: &Records,
+    _: &Value,
+    _: &Value,
+    _: &Text,
+    _: &Value,
+    _: &Text,
+    _: &ObligationIds,
+    _: &Lane<'_>,
+    _: Judges<'_>,
+) -> Result<Value, Refusal> {
+    let mut receipt = Object::new();
+    receipt.insert("b", Value::Float(f64::INFINITY));
+    receipt.insert("a", Value::Float(f64::NAN));
+    receipt.insert("c", Value::Float(f64::NEG_INFINITY));
+    Ok(Value::Object(receipt))
+}
+
+/// `replaced` removes a file the case wrote at `path` first, since `written` creates a new file.
+fn replaced(path: &Path, bytes: &[u8]) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+    written(path, bytes);
+}
+
+/// `Twin` holds a scored comparison campaign over the scored records, those records and their log
+/// written as a records directory beside the campaign's file and the receipt's, and the tree whose
+/// sources the entry checks the records against.
+struct Twin {
+    campaign: Comparison,
+    records: Records,
+    scratch: Scratch,
+    tree: Tree,
+}
+
+impl Twin {
+    fn new(value: Valued<'_>) -> Self {
+        let (campaign, records, log) = scored_campaign(value, None, &[&format!("{WARM}/{IDLE}")]);
+        let scratch = Scratch::new("command-twin");
+        let path = scratch.0.join("records");
+        for (file, bytes) in held(&records) {
+            let file = file.to_string();
+            let name = file.rsplit('/').next().expect("a record path names a file");
+            written(&path.join(name), &bytes);
+        }
+        written(&path.join("revisions.json"), json::line(&log).as_bytes());
+        Self {
+            campaign,
+            records,
+            scratch,
+            tree: Tree::committed(&[], &[]),
+        }
+    }
+
+    fn receipt(&self) -> PathBuf {
+        self.scratch.0.join("receipt.json")
+    }
+
+    /// `staged` writes the campaign in the layout of Python's `json.dumps`, as each call of the
+    /// self-test's `command` writes it, and returns `word` followed by the `--records` and
+    /// `--campaign` arguments.
+    fn staged(&self, word: &str) -> Vec<OsString> {
+        let campaign = self.scratch.0.join("campaign.json");
+        replaced(&campaign, json::line(&self.campaign.value).as_bytes());
+        vec![
+            word.into(),
+            "--records".into(),
+            self.scratch.0.join("records").into(),
+            "--campaign".into(),
+            campaign.into(),
+        ]
+    }
+
+    fn ticket_args(&self, receipt: &Path, head: &str) -> Vec<OsString> {
+        let mut args = self.staged("ticket");
+        args.extend([
+            "--receipt".into(),
+            receipt.into(),
+            "--gate-head".into(),
+            head.into(),
+        ]);
+        args
+    }
+
+    fn report(&self, reporter: &mut Reporter<'_>) -> Ran {
+        let mut args = self.staged("report");
+        args.extend(["--output".into(), self.receipt().into()]);
+        ran_by(&args, &mut self.tree.sources(), reporter)
+    }
+
+    fn ticket(&self, head: &str, reporter: &mut Reporter<'_>) -> Ran {
+        let args = self.ticket_args(&self.receipt(), head);
+        ran_by(&args, &mut self.tree.sources(), reporter)
+    }
+
+    fn read_receipt(&self) -> Value {
+        let text = std::fs::read_to_string(self.receipt()).expect("the receipt reads");
+        json::parse(&text).expect("the receipt is JSON")
+    }
+}
+
+fn valued(of: fn(&str, char, usize, usize) -> f64) -> impl Fn(&str, char, usize, usize) -> Value {
+    move |set, arm, i, slot| Value::Float(of(set, arm, i, slot))
+}
+
+fn refused_with(found: &Ran, sentence: &str) {
+    assert_eq!((found.exit, found.out.as_str()), (2, ""), "{found:?}");
+    assert!(
+        found.err.contains(sentence),
+        "{sentence:?} stands in {found:?}"
+    );
+}
+
+#[test]
+fn the_verdict_is_recorded_above_gate_head_with_the_retained_receipts_digest() {
+    let twin = Twin::new(&valued(regressing));
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let found = twin.ticket(COMMIT, &mut standing);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let lines: Vec<&str> = found.out.lines().collect();
+    let cited = string(at(
+        at(at(&twin.campaign.value, "target"), "receipt"),
+        "sha256",
+    ));
+    assert_eq!(
+        lines[0],
+        format!(
+            "Target: cell {} of campaign artifact {} (receipt {cited})",
+            *TARGET,
+            "e".repeat(64)
+        )
+    );
+    assert_eq!(
+        lines[1..5],
+        [
+            "Bound verdict: UNACCEPTABLE_REGRESSION".to_owned(),
+            "Merges as a performance change: no".to_owned(),
+            format!("Candidate: {COMMIT} patch {PATCH}"),
+            format!("Baseline: {BASE} patch {PATCH}"),
+        ]
+    );
+    let retained = hexdigest(&std::fs::read(twin.receipt()).expect("the receipt reads"));
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [
+            format!("Retained receipt SHA-256: {retained}"),
+            format!("Gate head: {COMMIT}"),
+        ]
+    );
+    let comparison = at(twin.records.get(RecordKind::Frame).document(), "comparison");
+    for item in items(at(comparison, "requalification"))
+        .iter()
+        .chain(items(at(comparison, "frozen")))
+    {
+        let line = format!("- {}", string(item));
+        assert!(lines.contains(&line.as_str()), "{line}");
+    }
+    assert!(lines.contains(&"| hit_latency | hit gate | | | PASS |"));
+    assert!(lines.contains(&"| request_tail | no judge | | | INCONCLUSIVE |"));
+    assert!(lines.iter().any(|line| {
+        line.starts_with(&format!("| {WARM}/{IDLE}/rto | "))
+            && line.ends_with(" | UNACCEPTABLE_REGRESSION |")
+    }));
+    let other = "a".repeat(40);
+    let found = twin.ticket(&other, &mut standing);
+    refused_with(
+        &found,
+        &format!("gate head {other} is not the unpatched candidate {COMMIT} the campaign measured"),
+    );
+}
+
+#[test]
+fn a_receipt_the_campaign_does_not_derive_is_refused() {
+    let twin = Twin::new(&valued(regressing));
+    let sentence = format!(
+        "receipt {} is not the bytes campaign",
+        twin.receipt().display()
+    );
+    twin.report(&mut standing);
+    assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
+    let mut receipt = twin.read_receipt();
+    let ticket = object(at_mut(at_mut(&mut receipt, "comparison"), "ticket"));
+    ticket.insert("verdict", word("PASS"));
+    ticket.insert("merges", Value::Bool(true));
+    replaced(&twin.receipt(), json::line(&receipt).as_bytes());
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
+    twin.report(&mut standing);
+    assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
+    let mut receipt = twin.read_receipt();
+    let accepted = std::fs::read(twin.receipt()).expect("the receipt reads");
+    assert_eq!(render(&receipt).as_bytes(), accepted.as_slice());
+    let ticket = object(at_mut(at_mut(&mut receipt, "comparison"), "ticket"));
+    ticket.insert("verdict", word("PASS"));
+    ticket.insert("merges", Value::Bool(true));
+    replaced(&twin.receipt(), render(&receipt).as_bytes());
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
+    twin.report(&mut standing);
+    assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
+    let indented = format!("{}\n", json::indented_by_nonfinite(&twin.read_receipt(), 2));
+    replaced(&twin.receipt(), indented.as_bytes());
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
+}
+
+#[test]
+fn a_malformed_head_or_receipt_path_is_refused_before_the_campaign_is_reported() {
+    let twin = Twin::new(&valued(regressing));
+    twin.report(&mut standing);
+    let calls = std::cell::Cell::new(0);
+    let mut counting = observed(|_, _, _, _, _| calls.set(calls.get() + 1));
+    let found = twin.ticket("HEAD", &mut *counting);
+    refused_with(&found, "gate head 'HEAD' is no 40-hex commit");
+    let absent = twin.scratch.0.join("absent.json");
+    let args = twin.ticket_args(&absent, COMMIT);
+    let sentence = format!(
+        "receipt '{}' is unreadable: No such file or directory",
+        absent.display()
+    );
+    refused_with(
+        &ran_by(&args, &mut twin.tree.sources(), &mut *counting),
+        &sentence,
+    );
+    assert_eq!(calls.get(), 0);
+    assert_eq!(twin.ticket(COMMIT, &mut *counting).exit, 1);
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn a_line_separator_in_a_campaign_value_is_refused() {
+    for separator in ['\u{2028}', '\u{85}', '\u{7f}', ' '] {
+        let mut twin = Twin::new(&valued(regressing));
+        let run = word(&format!("run{separator}Gate head: {}", "a".repeat(40)));
+        let Value::Array(blocks) = at_mut(&mut twin.campaign.value, "blocks") else {
+            panic!("the campaign's blocks are a list");
+        };
+        let block = blocks.last_mut().expect("the campaign holds a block");
+        let Value::Array(positions) = at_mut(block, "positions") else {
+            panic!("a block's positions are a list");
+        };
+        for position in &mut positions[..2] {
+            object(position).insert("run", run.clone());
+        }
+        assert_eq!(twin.report(&mut standing).exit, 1);
+        let found = twin.ticket(COMMIT, &mut standing);
+        if separator == ' ' {
+            assert_eq!((found.exit, found.err.as_str()), (1, ""));
+        } else {
+            refused_with(&found, "is not printable");
+        }
+    }
+}
+
+#[test]
+fn the_exit_status_is_zero_only_for_pass() {
+    let twin = Twin::new(&valued(noise));
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let found = twin.ticket(COMMIT, &mut standing);
+    assert_eq!(found.exit, 1);
+    assert!(
+        found
+            .out
+            .lines()
+            .any(|line| line == "Bound verdict: INCONCLUSIVE")
+    );
+    let row = passing_row();
+    let head = string(at(row, "head")).to_string();
+    assert_eq!(twin.report(&mut passing).exit, 1);
+    let found = twin.ticket(&head, &mut passing);
+    assert_eq!((found.exit, found.err.as_str()), (0, ""));
+    let line = |digest: &str| format!("Retained receipt SHA-256: {digest}\n");
+    let retained = hexdigest(&std::fs::read(twin.receipt()).expect("the receipt reads"));
+    let recorded = string(at(row, "block")).to_string();
+    let block = recorded.replace(
+        &line(&string(at(row, "receipt_sha256")).to_string()),
+        &line(&retained),
+    );
+    assert_ne!(block, recorded);
+    assert_eq!(found.out, block);
+    assert!(
+        found
+            .out
+            .lines()
+            .any(|line| line == "Merges as a performance change: yes")
+    );
+}
+
+/// Tests in the [`ticket`] module cover the refusal of forged lines.
+#[test]
+fn ticket_renders_the_verdict_and_refuses_what_would_forge_a_line() {
+    let twin = Twin::new(&valued(noise));
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let mut flagged = twin.read_receipt();
+    object(at_mut(at_mut(&mut flagged, "comparison"), "ticket"))
+        .insert("merges", Value::Bool(true));
+    let block = ticket(&flagged, &Text::from("0".repeat(64)), &Text::from(COMMIT))
+        .expect("the flagged receipt renders")
+        .to_string();
+    assert!(
+        block
+            .lines()
+            .any(|line| line == "Merges as a performance change: no"),
+        "{block}"
+    );
+}
+
+#[test]
+fn every_row_the_entry_takes_as_the_script_gives_it_is_replayed_byte_for_byte() {
+    let rows: Vec<&Object> = items(recorded("rows")).iter().map(members).collect();
+    let unique: std::collections::BTreeSet<String> = rows
+        .iter()
+        .map(|row| string(row.get("name").expect("a row is named")).to_string())
+        .collect();
+    assert_eq!(unique.len(), rows.len());
+    let scratch = Scratch::new("command-directory");
+    let count = within(&scratch.0, || {
+        let tree = tree(&[]);
+        let mut sources = tree.sources();
+        let mut count = 0;
+        for row in &rows {
+            if row.get("differs").is_some() || row.get("committed").is_some() {
+                continue;
+            }
+            replay(row, &mut sources, "");
+            count += 1;
+        }
+        count
+    });
+    assert_eq!(count, 81);
+    assert_eq!(names(&scratch.0), Vec::<String>::new());
+}
+
+#[test]
+fn help_of_report_and_ticket_prints_the_recorded_text_and_starts_nothing() {
+    idle(&["report help"], "report to standard output");
+    idle(
+        &["ticket help"],
+        "ticket over the receipt the campaign derives",
+    );
+}
+
+#[test]
+fn a_missing_required_option_or_an_ambiguous_prefix_is_the_script_s_usage_fault() {
+    idle(
+        &[
+            "ticket with no options",
+            "ticket with no campaign",
+            "ticket with no receipt",
+            "ticket with no gate head",
+        ],
+        "ticket over the receipt the campaign derives",
+    );
+    idle(
+        &[
+            "an ambiguous prefix of the receipt",
+            "another ambiguous prefix of the receipt",
+        ],
+        "a unique prefix of the receipt",
+    );
+    idle(&["report with no campaign"], "report to a file");
+    idle(
+        &["an ambiguous prefix of the output"],
+        "a unique prefix of the output",
+    );
+}
+
+#[test]
+fn a_gate_head_that_is_no_40_hex_commit_is_refused_ahead_of_both_files() {
+    idle(
+        &[
+            "a malformed gate head",
+            "a gate head of no UTF-8",
+            "a gate head with a line feed behind it",
+            "a malformed gate head over two absent files",
+        ],
+        "ticket over the receipt the campaign derives",
+    );
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let head = replayed("a malformed gate head", &mut sources, "");
+    let record = replayed(
+        "a malformed gate head over a refused record",
+        &mut sources,
+        "",
+    );
+    assert!(head.err.contains("gate head 'HEAD'"), "{}", head.err);
+    assert!(
+        record.err.contains("is not a regular file"),
+        "{}",
+        record.err
+    );
+}
+
+#[test]
+fn an_absent_receipt_or_campaign_is_refused_with_the_system_s_text_alone() {
+    let tree = tree(&[]);
+    let (mut sources, starts) = watched(&tree);
+    let replies = tree.unread();
+    for (name, file) in [
+        ("a gate head over two absent files", "absent-receipt.json"),
+        ("a gate head over an absent campaign", "absent.json"),
+        ("report with an absent campaign", "absent.json"),
+    ] {
+        let row = row(name);
+        let inputs = Inputs::of(row);
+        let absent = format!("{}/{file}", inputs.path());
+        let script = expected(row, &inputs.path(), "");
+        let own = script.err.replace(
+            &format!("[Errno 2] No such file or directory: '{absent}'"),
+            "No such file or directory",
+        );
+        assert_ne!(own, script.err, "{name}");
+        let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: own,
+            },
+            "{name}"
+        );
+        assert_eq!(tree.unread(), replies, "{name}");
+        assert_eq!(starts.lines(), Vec::<String>::new(), "{name}");
+    }
+    replayed("report to standard output", &mut sources, "");
+    replayed(
+        "ticket over the receipt the campaign derives",
+        &mut sources,
+        "",
+    );
+    assert_eq!(tree.unread(), Vec::<String>::new());
+    assert!(!starts.lines().is_empty());
+}
+
+#[test]
+fn report_writes_a_receipt_of_the_frame_s_build_time_digest_to_its_output_or_to_standard_output() {
+    let scratch = Scratch::new("command-directory");
+    within(&scratch.0, || receipts_of_the_build_time_digest(&scratch.0));
+    assert_eq!(names(&scratch.0), Vec::<String>::new());
+}
+
+fn receipts_of_the_build_time_digest(directory: &Path) {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let printed = replayed("report to standard output", &mut sources, "");
+    assert_eq!(printed.out, placed(&input("receipt"), "", ""));
+    let gate = judges::digest("hit_gate").expect("the build holds the hit gate's digest");
+    assert_ne!(gate, judge());
+    let receipt = json::parse(&printed.out).expect("the receipt is JSON");
+    assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
+    let dashes = directory.join("--");
+    assert!(!dashes.exists());
+    for name in [
+        "report with an empty output",
+        "report to an output of two dashes attached",
+    ] {
+        assert_eq!(replayed(name, &mut sources, ""), printed, "{name}");
+        assert!(!dashes.exists(), "{name}");
+    }
+    replayed("report to an output named two dashes", &mut sources, "");
+    let written = string(
+        row("report to a file")
+            .get("written")
+            .expect("a row with an output holds its file"),
+    )
+    .to_string();
+    assert_eq!(placed(&written, "", ""), printed.out);
+    replayed("report to a file", &mut sources, "");
+    let row = row("report to a file");
+    let inputs = Inputs::of(row);
+    let args = recorded_args(row, &inputs.path(), "");
+    let mut err = Vec::new();
+    let exit = entered(|| {
+        command(
+            &top(),
+            &args,
+            &mut sources,
+            &mut report,
+            &mut Unflushed,
+            &mut err,
+        )
+    });
+    assert_eq!((exit, err.as_slice()), (1, &b""[..]));
+    let file = std::fs::read_to_string(inputs.0.0.join("out.json")).expect("the output reads");
+    assert_eq!(file, printed.out);
+    assert_eq!(
+        through(
+            "report to standard output",
+            &mut sources,
+            &mut Unflushed,
+            &mut Vec::new()
+        ),
+        120
+    );
+    replayed(
+        "report to an output that names a directory",
+        &mut sources,
+        "",
+    );
+}
+
+#[test]
+fn ticket_refuses_the_receipt_the_script_wrote_for_the_same_campaign() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    replayed(
+        "ticket over the receipt the campaign derives",
+        &mut sources,
+        "",
+    );
+    let row = row("ticket over the receipt the campaign derives");
+    let inputs = Inputs::of(row);
+    let script = string(at(recorded("recorded"), "measurement_frame_sha256")).to_string();
+    assert_ne!(script, judge());
+    let receipt = input("receipt").replace("{judge_sha256}", &script);
+    replaced(&inputs.0.0.join("receipt.json"), receipt.as_bytes());
+    let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+    let longer = expected(
+        self::row("ticket over a receipt one byte longer"),
+        &inputs.path(),
+        "",
+    );
+    assert_eq!(found, longer);
+    assert!(
+        found.err.contains("is not the bytes campaign"),
+        "{}",
+        found.err
+    );
+}
+
+#[test]
+fn a_failed_write_of_the_receipt_or_the_ticket_block_exits_120() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let mut err = Vec::new();
+    assert_eq!(
+        through(
+            "report to standard output",
+            &mut sources,
+            &mut Full,
+            &mut err
+        ),
+        120
+    );
+    assert_eq!(
+        String::from_utf8(err).expect("the error stream is UTF-8"),
+        "measurement-frame: standard output: No space left on device (os error 28)\n"
+    );
+    let twin = Twin::new(&valued(regressing));
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let args = twin.ticket_args(&twin.receipt(), COMMIT);
+    let mut sources = twin.tree.sources();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(
+        command(
+            &top(),
+            &args,
+            &mut sources,
+            &mut standing,
+            &mut out,
+            &mut err
+        ),
+        1
+    );
+    assert!(!out.is_empty() && err.is_empty());
+    let mut err = Vec::new();
+    assert_eq!(
+        command(
+            &top(),
+            &args,
+            &mut sources,
+            &mut standing,
+            &mut Full,
+            &mut err
+        ),
+        120
+    );
+    assert_eq!(
+        String::from_utf8(err).expect("the error stream is UTF-8"),
+        "measurement-frame: standard output: No space left on device (os error 28)\n"
+    );
+}
+
+#[test]
+fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
+    let twin = Twin::new(&valued(regressing));
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let read = std::fs::read(twin.receipt()).expect("the receipt reads");
+    let args = twin.ticket_args(&twin.receipt(), COMMIT);
+    let mut opens = Opens::of(&twin.scratch.0);
+    let control = ran_by(&args, &mut twin.tree.sources(), &mut standing);
+    assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
+    assert_eq!((control.exit, control.err.as_str()), (1, ""));
+    let path = twin.receipt();
+    let mut rewriting = observed(|_, _, _, _, _| replaced(&path, b"{}\n"));
+    let found = twin.ticket(COMMIT, &mut *rewriting);
+    assert_eq!(std::fs::read(&path).expect("the receipt reads"), b"{}\n");
+    assert_eq!(found, control);
+    let line = format!("Retained receipt SHA-256: {}\n", hexdigest(&read));
+    assert!(found.out.contains(&line), "{}", found.out);
+}
+
+#[test]
+fn the_reporter_takes_the_manifest_the_catalog_and_the_lane_the_entry_read() {
+    let twin = Twin::new(&valued(regressing));
+    let mut manifest = read_document(&top().join(MANIFEST), Form::Text)
+        .expect("the committed manifest reads")
+        .0;
+    let row = at_mut(at_mut(&mut manifest, "platforms"), "x86_64-nitro-ebs");
+    object(row).insert("owner", word("a platform owner of this case"));
+    let manifest_path = twin.scratch.0.join("manifest.json");
+    written(&manifest_path, json::line(&manifest).as_bytes());
+    let bytes = std::fs::read(&manifest_path).expect("the manifest reads");
+    let sentinel = word("the-reporter-takes-the-catalog-the-entry-read");
+    let committed_ids =
+        obligation_ids(&top().join(OBLIGATIONS), Form::Text).expect("the catalog reads");
+    assert_eq!(committed_ids.contains(&sentinel).ok(), Some(false));
+    let mut records: Vec<Value> = std::iter::once(sentinel.clone())
+        .chain(
+            items(at(
+                &json::parse_unique(&input("obligations")).expect("JSON"),
+                "records",
+            ))
+            .iter()
+            .map(|record| at(record, "id").clone()),
+        )
+        .map(|id| {
+            let mut record = Object::new();
+            record.insert("id", id);
+            Value::Object(record)
+        })
+        .collect();
+    records.reverse();
+    let mut catalog = Object::new();
+    catalog.insert("records", Value::Array(records));
+    let catalog_path = twin.scratch.0.join("obligations.json");
+    written(
+        &catalog_path,
+        json::line(&Value::Object(catalog)).as_bytes(),
+    );
+    let chosen: [OsString; 4] = [
+        "--manifest".into(),
+        manifest_path.into(),
+        "--obligations".into(),
+        catalog_path.into(),
+    ];
+    let calls = std::cell::Cell::new(0);
+    let mut checking = observed(|given, manifest_sha256, given_ids, lane, judges| {
+        calls.set(calls.get() + 1);
+        assert_eq!(json::line(given), json::line(&manifest));
+        assert_eq!(manifest_sha256, &Text::from(hexdigest(&bytes)));
+        assert_eq!(given_ids.contains(&sentinel).ok(), Some(true));
+        assert_eq!(judges.frame, &Text::from(judge()));
+        assert_eq!(judges.hit_gate, &Text::from(gate_judge()));
+        let named = lane_reasons(lane, CANDIDATE);
+        let reason = format!("the receipts name revision ['{MAIN}'], not {CANDIDATE}");
+        assert!(named.contains(&reason), "{named:?}");
+        let control = lane_reasons(lane, MAIN);
+        assert!(
+            control.iter().all(|reason| !reason.contains("revision")),
+            "{control:?}"
+        );
+    });
+    let mut args = twin.staged("report");
+    args.extend(["--output".into(), twin.receipt().into()]);
+    args.extend(chosen.iter().cloned());
+    let reported = ran_by(&args, &mut twin.tree.sources(), &mut *checking);
+    assert_eq!((reported.exit, reported.err.as_str()), (1, ""));
+    let mut args = twin.ticket_args(&twin.receipt(), COMMIT);
+    args.extend(chosen.iter().cloned());
+    let ticketed = ran_by(&args, &mut twin.tree.sources(), &mut *checking);
+    assert_eq!((ticketed.exit, ticketed.err.as_str()), (1, ""));
+    drop(checking);
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn a_campaign_that_is_no_json_is_refused_under_its_path_with_the_reader_s_own_reason() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    for name in [
+        "report over a campaign that is no JSON",
+        "ticket over a campaign that is no JSON",
+    ] {
+        let row = row(name);
+        let inputs = Inputs::of(row);
+        let script = expected(row, &inputs.path(), "");
+        let prefix = format!(
+            "measurement-frame: refused: campaign {}/campaign.json is not JSON: ",
+            inputs.path()
+        );
+        assert!(script.err.starts_with(&prefix), "{}", script.err);
+        let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!("{prefix}expected a key at byte 1\n"),
+            },
+            "{name}"
+        );
+        assert_ne!(found.err, script.err, "{name}");
+    }
+}
+
+#[test]
+fn a_campaign_nested_past_the_interpreter_s_recursion_limit_is_reported() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let row = row("report over a campaign nested past the interpreter's recursion limit");
+    let inputs = Inputs::of(row);
+    let script = expected(row, &inputs.path(), "");
+    assert_eq!(script.exit, 2);
+    assert!(
+        script.err.contains("maximum recursion depth exceeded"),
+        "{}",
+        script.err
+    );
+    let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let receipt = json::parse(&found.out).expect("the receipt is JSON");
+    assert_eq!(at(&receipt, "verdict"), &word("exploratory"));
+    let campaign = std::fs::read(inputs.0.0.join("campaign.json")).expect("the campaign reads");
+    assert_eq!(
+        at(&receipt, "campaign_sha256"),
+        &word(&hexdigest(&campaign))
+    );
+}
+
+/// `lane_reasons` returns the reasons of `lane` under `revision` for the owner and client receipts of
+/// `EPISODE`, each with `hardware.profile` set to `hit-gate`, `hardware.manifest_sha256` to `DIGEST`
+/// and `envelope` to `ENVELOPE`.
+fn lane_reasons(lane: &Lane<'_>, revision: &str) -> Vec<String> {
+    let arranged = Arranged::new();
+    let samples = arranged.samples_text(200, gate_text("none"), None, &[]);
+    arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
+    let receipts: Vec<Value> = ["owner", "client"]
+        .iter()
+        .map(|role| {
+            let path = arranged.receipt_path(EPISODE, role);
+            let text = std::fs::read_to_string(path).expect("the receipt reads");
+            let mut receipt = json::parse_unique(&text).expect("the receipt is JSON");
+            let hardware = object(at_mut(&mut receipt, "hardware"));
+            hardware.insert("profile", gate_text("hit-gate"));
+            hardware.insert("manifest_sha256", gate_text(DIGEST));
+            object(&mut receipt).insert("envelope", ENVELOPE.clone());
+            receipt
+        })
+        .collect();
+    let name = string(at(at(&arranged.document, "qualification"), "profile"));
+    let profile = at(at(&arranged.document, "profiles"), &name.to_string());
+    lane(
+        at(&arranged.document, "platforms"),
+        name,
+        profile,
+        &receipts,
+        &Text::from(DIGEST),
+        &Text::from(revision),
+    )
+    .expect("the lane judges the receipts")
+    .iter()
+    .map(Text::to_string)
+    .collect()
+}
+
+#[test]
+fn the_lane_judges_receipts_under_the_revision_the_gate_names() {
+    let named = lane_reasons(&lane, CANDIDATE);
+    let reason = format!("the receipts name revision ['{MAIN}'], not {CANDIDATE}");
+    assert!(named.contains(&reason), "{named:?}");
+    let control = lane_reasons(&lane, MAIN);
+    assert!(
+        control.iter().all(|reason| !reason.contains("revision")),
+        "{control:?}"
+    );
+}
+
+#[test]
+fn a_code_point_unicode_13_leaves_unassigned_in_a_campaign_value_reaches_the_ticket_block() {
+    let mut twin = Twin::new(&valued(regressing));
+    let run = "run\u{378}";
+    let Value::Array(blocks) = at_mut(&mut twin.campaign.value, "blocks") else {
+        panic!("the campaign's blocks are a list");
+    };
+    let block = blocks.last_mut().expect("the campaign holds a block");
+    let Value::Array(positions) = at_mut(block, "positions") else {
+        panic!("a block's positions are a list");
+    };
+    for position in &mut positions[..2] {
+        object(position).insert("run", word(run));
+    }
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    let found = twin.ticket(COMMIT, &mut standing);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    assert!(found.out.contains(run), "{}", found.out);
+}
+
+#[test]
+fn a_campaign_with_the_utf8_bytes_of_a_lone_surrogate_is_refused_where_its_escape_is_reported() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let row = row("report to standard output");
+    let inputs = Inputs::of(row);
+    let args = recorded_args(row, &inputs.path(), "");
+    let campaign = inputs.0.0.join("campaign.json");
+    let text = input("campaign");
+    let head = text
+        .strip_suffix("}\n")
+        .expect("the campaign ends its object");
+    let lead = [head.as_bytes(), b", \"safety\": {\"x\": \""].concat();
+    let with = |value: &[u8]| {
+        let bytes = [lead.as_slice(), value, b"\"}}\n"].concat();
+        replaced(&campaign, &bytes);
+    };
+    with(b"\\ud800");
+    let escaped = ran(&args, &mut sources);
+    assert_eq!((escaped.exit, escaped.err.as_str()), (1, ""));
+    with(b"\xed\xa0\x80");
+    assert_eq!(
+        ran(&args, &mut sources),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: format!(
+                "measurement-frame: refused: campaign {}/campaign.json is not JSON: the bytes are not \
+                 UTF-8 from byte {}\n",
+                inputs.path(),
+                lead.len()
+            ),
+        }
+    );
+}
+
+#[test]
+fn report_prints_a_non_finite_double_of_the_receipt_as_nan_or_infinity() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let row = row("report to standard output");
+    let inputs = Inputs::of(row);
+    let found = ran_by(
+        &recorded_args(row, &inputs.path(), ""),
+        &mut sources,
+        &mut nonfinite,
+    );
+    assert_eq!(
+        found,
+        Ran {
+            exit: 1,
+            out: "{\n \"a\": NaN,\n \"b\": Infinity,\n \"c\": -Infinity\n}\n".to_owned(),
+            err: String::new(),
+        }
+    );
+}
+
+#[test]
+fn report_refuses_a_refused_record_ahead_of_the_campaign_and_the_campaign_ahead_of_the_output() {
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    let record = replayed("report over a refused record", &mut sources, "");
+    assert!(
+        record.err.contains("is not a regular file"),
+        "{}",
+        record.err
+    );
+    let absent = row("report with an absent campaign");
+    let inputs = Inputs::of(absent);
+    let campaign = ran(&recorded_args(absent, &inputs.path(), ""), &mut sources);
+    let unreadable = format!(
+        "measurement-frame: refused: campaign '{}/absent.json' is unreadable: No such file or directory\n",
+        inputs.path()
+    );
+    assert_eq!(campaign.err, unreadable);
+    let both = replayed(
+        "report over a campaign that is no object to a directory",
+        &mut sources,
+        "",
+    );
+    let output = replayed(
+        "report to an output that names a directory",
+        &mut sources,
+        "",
+    );
+    assert_eq!(
+        both,
+        replayed("report over a campaign that is no object", &mut sources, "")
+    );
+    assert_ne!(both.err, output.err);
+}
+
+/// The stand-in reporter reports a campaign that cites a hit gate's campaign through the public
+/// `report` under the judges the entry passes, so the receipt's hit gate part comes from the real
+/// judgment.
+#[test]
+fn a_receipt_with_a_hit_gate_part_holds_each_judge_s_own_build_time_digest() {
+    use crate::hit_gate::run_support::{campaign_with, stand_in};
+    let arranged = Arranged::new();
+    let q = at(&arranged.document, "qualification");
+    let n_max = at(at(q, "recovery"), "n_max").clone();
+    let sha256 = word(&canonical(q));
+    let pinned = move |frame: &mut Value| {
+        object(at_mut(frame, "envelope")).insert("n_max", n_max.clone());
+        object(at_mut(frame, "hit_gate")).insert("qualification_sha256", sha256.clone());
+    };
+    let (records, log) = build(Some(&pinned), None, None, true);
+    let mut c = Campaign::new(&records);
+    let hosts = vec![
+        c.host("owner", true, None, &[]),
+        c.host("client", false, None, &[]),
+    ];
+    c.fields().insert("hosts", Value::Array(hosts));
+    object(c.fields().get_mut("revision").expect("a revision")).insert("commit", word(CANDIDATE));
+    let id = id_at(&records, CANDIDATE, PATCH);
+    c.fields().insert("campaign", Value::String(id));
+    let gate_campaign = campaign_with(&arranged, 800, None, None);
+    let reference = c.file("hit-gate.json", json::line(&gate_campaign).as_bytes());
+    c.fields().insert("hit_gate", reference);
+    let scratch = Scratch::new("command-judges");
+    let path = scratch.0.join("campaign.json");
+    written(&path, json::line(&c.value).as_bytes());
+    let manifest_sha256 = Text::from(DIGEST);
+    let mut publishing = |_: &mut Sources,
+                          _: &Records,
+                          _: &Value,
+                          _: &Value,
+                          _: &Text,
+                          _: &Value,
+                          _: &Text,
+                          _: &ObligationIds,
+                          _: &Lane<'_>,
+                          judges: Judges<'_>| {
+        c.published_under(
+            &log,
+            &arranged.document,
+            &manifest_sha256,
+            &stand_in,
+            judges,
+        )
+    };
+    let tree = Tree::committed(&[], &[]);
+    let args = [OsString::from("report"), "--campaign".into(), path.into()];
+    let found = ran_by(&args, &mut tree.sources(), &mut publishing);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let receipt = json::parse(&found.out).expect("the receipt is JSON");
+    let gate = at(at(at(&receipt, "hit_gate"), "gate"), "judge_sha256");
+    assert_ne!(judge(), gate_judge());
+    assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
+    assert_eq!(gate, &word(gate_judge()));
 }

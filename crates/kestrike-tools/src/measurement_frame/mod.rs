@@ -71,6 +71,7 @@ pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registrat
 pub use cell::{Summarized, judge_cell, platform_problem};
 pub use check::check;
 pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
+pub(crate) use command::unresolved;
 pub use command::{checkout_sources, run};
 pub use comparison::check_comparison;
 pub use declarations::python_declarations;
@@ -94,7 +95,7 @@ pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,
 };
-pub use report::report;
+pub use report::{Judges, report};
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
 pub use sources::{resolve, source_problem};
