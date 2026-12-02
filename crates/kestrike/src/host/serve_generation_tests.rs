@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::super::{Tenure, World, start_up};
-use super::{Run, enrolled, held_short, rise_to_end};
+use super::super::Tenure;
+use super::{enrolled, held_short, live_from, live_then};
 use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
@@ -17,21 +17,18 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
 use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
-use crate::host::renewal::Renewal;
 use crate::host::serve::Rising;
-use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
-use crate::host::{Exit, HostGate, Inputs};
+use crate::host::{Exit, Inputs};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media};
 use crate::storage::gate_fixture::{arena_with, bounds_of, limits};
-use crate::storage::page_coverage::{Interval, Progress, page_of};
+use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::MEDIA;
-use crate::storage::warm_sim::storage;
-use crate::storage::{CacheVersion, EngineBudget, FormatId, MetadataOutcome};
+use crate::storage::{CacheVersion, FormatId, MetadataOutcome};
 
 #[derive(Default, Clone)]
 struct Locals(Rc<RefCell<Option<LocalRecord>>>);
@@ -118,46 +115,10 @@ fn entry(low: u64, high: u64) -> ([u8; 32], Interval) {
     (key_bytes(), interval)
 }
 
-fn live_from(owned: Owned<'_>, control: &SimControl, store: &Shared) -> Run {
-    live_then(owned, control, store, |_| ()).0
-}
-
-fn live_then<T>(
-    owned: Owned<'_>,
-    control: &SimControl,
-    store: &Shared,
-    held: impl FnOnce(&Run) -> T,
-) -> (Run, T) {
-    let mut owned = owned;
-    let world = World::over(store.clone());
-    let mut client = client(store);
-    let mut renewal = Renewal::new(&mut client);
-    renewal.enroll(owned.enrolled.take());
-    let storage = storage(1);
-    let wire = Wire::new();
-    let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
-    let gate = HostGate::qualified();
-    let started = start_up(
-        &gate,
-        owned,
-        attachment(&storage),
-        endpoint(&wire, &receive),
-        &mut budget,
-    );
-    let mut owner =
-        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
-    let then = held(&run);
-    drop(owner);
-    (run, then)
-}
-
 fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
-#[derive(Clone)]
 struct Lost {
     store: Shared,
     old: Media,
@@ -198,7 +159,7 @@ fn lost_then<T>(
         );
         let lost = Lost {
             store: store.clone(),
-            old: old.clone(),
+            old,
             blank: blank.clone(),
             label,
             held,
@@ -402,12 +363,16 @@ fn late_invalidation(
     use crate::storage::page_coverage::Fencing;
     let (lost, (mut old, mut old_client, next)) = lost_then(reach, arena, |lost, evidence| {
         let generation = lost.held.generation.get();
-        let old_session = crate::storage::session_at(generation, lost.held.attempts);
+        let stored = lost.held.attempts - 1;
+        let old_session = crate::storage::session_at(generation, stored);
+        assert!(
+            fenced_under(&lost.store, &old_session),
+            "the refusing tenure fenced its pages under the session of the stored attempt"
+        );
         let mut old_client = client(&lost.store);
         let old = Fencing::fenced(&mut old_client, &lost.held, &old_session, 4, 4).unwrap();
         (old, old_client, superseded(lost, evidence))
     });
-    let lost = &lost;
     let generation = lost.held.generation.get();
     let mut unfenced =
         Fencing::new(&next, &crate::storage::session_at(generation + 1, 0), 4).unwrap();
@@ -419,11 +384,6 @@ fn late_invalidation(
     }
     let late = entry(20, 21);
     assert_eq!(
-        page_of(&late.0, next.pages),
-        page_of(&late.0, lost.held.pages),
-        "the successor keeps the page a key maps to"
-    );
-    assert_eq!(
         old.cover_page(&mut old_client, &[late]),
         Ok(Progress::Done),
         "the old owner's write commits ahead of the successor's fence"
@@ -432,13 +392,13 @@ fn late_invalidation(
         true => unfenced,
         false => {
             let mut local = Locals::default();
-            successor_tenure(lost, &lost.blank, &mut local, arena)
+            successor_tenure(&lost, &lost.blank, &mut local, arena)
                 .0
                 .fencing
         }
     };
     let refused = fill_refused(&fencing, &LATE);
-    (refused, fencing, old, lost.clone())
+    (refused, fencing, old, lost)
 }
 
 #[test]

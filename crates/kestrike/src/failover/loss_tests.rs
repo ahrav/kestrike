@@ -849,7 +849,7 @@ pub(crate) mod single_reach {
 
     #[test]
     fn an_open_outcome_is_evidence_only_as_other_device_or_blank_device() {
-        use crate::storage::{GateRefusal, LoadRefusal, Slot};
+        use crate::storage::{GateRefusal, GateStep, LoadRefusal, Slot};
         let loss = |outcome| match outcome {
             MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice => true,
             MetadataOutcome::Bootstrapping
@@ -878,11 +878,13 @@ pub(crate) mod single_reach {
             MetadataOutcome::TiedRoots,
             MetadataOutcome::StaleSession,
             MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Report)),
             MetadataOutcome::EntropyUnavailable,
             MetadataOutcome::MetadataFailed,
             MetadataOutcome::Collided,
             MetadataOutcome::ForeignFormat { slot, version },
             MetadataOutcome::Unloadable(LoadRefusal::Memory),
+            MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding),
             MetadataOutcome::OtherDevice,
             MetadataOutcome::BlankDevice,
         ];

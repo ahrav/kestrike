@@ -343,6 +343,19 @@ fn live_from(
     control: &SimControl,
     store: &crate::storage::store::sim::Shared,
 ) -> Run {
+    live_then(tenure, control, store, |_| ()).0
+}
+
+fn live_then<T>(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+    held: impl FnOnce(&Run) -> T,
+) -> (Run, T) {
     let mut tenure = tenure;
     let world = World::over(store.clone());
     let mut client = crate::storage::store_tests::client(store);
@@ -362,7 +375,10 @@ fn live_from(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world))
+    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
+    let then = held(&run);
+    drop(owner);
+    (run, then)
 }
 
 #[test]

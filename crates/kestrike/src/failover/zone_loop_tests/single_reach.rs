@@ -16,6 +16,7 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::ShardState;
 use crate::host::duties::tests::rewrite;
 use crate::storage::store::Key;
+use crate::storage::store::sim::Arm;
 
 use super::actuate::{Cell, census_of, hosts_of, owner};
 use super::config::config_of;
@@ -78,9 +79,7 @@ fn planned(survey: &Survey) -> Vec<String> {
 }
 
 fn judgement(survey: &Survey) -> VolumeJudgement {
-    let shards = &survey.observation.zone.as_ref().unwrap().shards;
-    let view = shards.iter().find(|view| view.shard == id(1)).unwrap();
-    view.records.as_ref().unwrap().as_ref().unwrap().judgement
+    records(survey, 1).judgement
 }
 
 fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)> {
@@ -99,10 +98,27 @@ fn records(survey: &Survey, number: u32) -> &ShardRecords {
     view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
 
-#[test]
-fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_for_that_shard_alone()
- {
-    let mut cell = Cell::new(HOSTS, 2);
+const AHEAD_OF_NEIGHBOR: usize = 5;
+
+fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
+    for _ in 0..AHEAD_OF_NEIGHBOR {
+        cell.store().schedule(Arm::Pass);
+    }
+    cell.store().schedule(Arm::Unavailable);
+    let survey = cell.tick().0;
+    cell.store().0.borrow_mut().unschedule();
+    let zone = survey.observation.zone.as_ref().unwrap();
+    let read: Vec<bool> = (zone.shards.iter())
+        .map(|view| view.records.is_ok())
+        .collect();
+    assert_eq!(read, [true, false], "premise: shard 2 alone is unread");
+    survey
+}
+
+fn attached_pair(loss_ticks: u32) -> Cell {
+    let mut config = config_of(8);
+    config.loss_ticks = loss_ticks;
+    let mut cell = Cell::with(HOSTS, 2, true, config.validate().unwrap());
     for shard in [1, 2] {
         rewrite::<ShardRecord>(cell.store(), Key::Shard(id(shard)), |record| ShardRecord {
             reach: Reach::Attached,
@@ -110,20 +126,48 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
         });
     }
     cell.fixture.world.volume(volume(1), error());
-    let ticks = cell.bounds.config().loss_ticks;
+    cell
+}
+
+fn view_of(survey: &Survey) -> (Option<Health>, bool, u32) {
+    let judged = judgement(survey);
+    (judged.health, judged.complete, judged.streak)
+}
+
+#[test]
+fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_for_that_shard_alone()
+ {
+    let ticks = 3;
+    let mut cell = attached_pair(ticks);
+    assert_eq!(cell.bounds.config().loss_ticks, ticks);
+    let lost = Some(Health::Lost);
     let first = cell.tick().0;
     assert!(
         loss_evidence(&first, ticks).is_none(),
         "one view is no complete run: {:?}",
         judgement(&first)
     );
-    let made = (0..TICKS).find_map(|_| {
-        let survey = cell.tick().0;
-        let neighbor = records(&survey, 2);
-        loss_evidence(&survey, ticks).map(|made| (made, neighbor.record, neighbor.judgement))
-    });
-    let ((record, evidence), neighbor, judged) =
-        made.expect("a complete isolated run gives evidence");
+    let unread = tick_with_neighbor_unread(&mut cell);
+    assert!(!view_of(&unread).1, "an unread neighbor ends the run");
+    assert!(loss_evidence(&unread, ticks).is_none());
+    for views in [1, 2] {
+        let short = cell.tick().0;
+        assert_eq!(
+            view_of(&short),
+            (lost, true, views),
+            "the listing's error run is complete and the run of complete views is short"
+        );
+        assert!(
+            loss_evidence(&short, ticks).is_none(),
+            "{views} complete views are no run of {ticks}"
+        );
+    }
+    let survey = cell.tick().0;
+    assert_eq!(view_of(&survey), (lost, true, ticks));
+    let neighbor = records(&survey, 2);
+    let (neighbor, judged) = (neighbor.record, neighbor.judgement);
+    let (record, evidence) =
+        loss_evidence(&survey, ticks).expect("the view that completes the run gives evidence");
     assert_eq!(record.active, volume(1));
     assert_eq!(
         (judged.health, judged.complete),
@@ -143,13 +187,28 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
         single_reach(&record, &evidence),
         Decision::Provision(request) if request.generation.get() == record.generation.get() + 1
     ));
-    cell.restart();
-    let restarted = cell.tick().0;
-    assert!(
-        loss_evidence(&restarted, ticks).is_none(),
-        "a restarted loop begins its run again: {:?}",
-        judgement(&restarted)
+    let unread = tick_with_neighbor_unread(&mut cell);
+    assert_eq!(
+        (view_of(&unread).0, view_of(&unread).1),
+        (lost, false),
+        "the volume stays lost while the neighbor is unread"
     );
+    assert!(
+        loss_evidence(&unread, ticks).is_none(),
+        "a tick with an unread shard gives no evidence"
+    );
+    cell.restart();
+    for view in 1..ticks {
+        let restarted = cell.tick().0;
+        assert!(
+            loss_evidence(&restarted, ticks).is_none(),
+            "a restarted loop begins its run again, view {view}: {:?}",
+            judgement(&restarted)
+        );
+    }
+    let rebuilt = cell.tick().0;
+    assert_eq!(view_of(&rebuilt), (lost, true, ticks));
+    assert!(loss_evidence(&rebuilt, ticks).is_some());
     cell.clean();
 }
 
@@ -196,6 +255,16 @@ fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
                     judgement(last).streak >= run,
                     "{reach:?}: {:?}",
                     judgement(last)
+                );
+                let row = last.plan.shards.iter().find(|plan| plan.shard == id(1));
+                let retained = match cell.shard(1).attempts {
+                    0 => ShardState::Initial,
+                    _ => ShardState::StandbyUnknown,
+                };
+                assert_eq!(
+                    (judgement(last).health, row.map(|row| row.state)),
+                    (Some(Health::Lost), Some(retained)),
+                    "{reach:?}: the row of a retained shard behind its complete loss run"
                 );
             }
             cell.clean();
