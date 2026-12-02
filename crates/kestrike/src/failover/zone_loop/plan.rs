@@ -17,7 +17,8 @@
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
 //!   enrollment, no takeover and no other step, and orders no rerun; `device_hold` reads the entry as no device hold.
 //! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. `Zone::protected` requires
-//!   a live attach between the named standby and the active volume. A census entry's host with no live attach whose
+//!   a live attach between the named standby and the active volume with its pair enrolled. A census entry's host with
+//!   no live attach whose
 //!   own entries admit no new attach of the active volume (`standbys::own_entry_closed`: a retained ended attach, or
 //!   a latest detach or force-detach) loses its census slot to another candidate regardless of its host evidence,
 //!   while a census host whose entry is gone or absent keeps
@@ -63,8 +64,9 @@
 //!   shards.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
 //!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
-//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards lacking a
-//!   live named standby, then shard; then releases by shard; then the `Replace` steps (REPLACE); and last the
+//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards past
+//!   `E = 0` lacking a live named standby whose pair is enrolled (`Zone::protected`), then shard; then releases
+//!   by shard; then the `Replace` steps (REPLACE); and last the
 //!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
 //!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
@@ -115,7 +117,7 @@
 //!   `Zone::enroll` stops at `LossUnconfirmed` and the entry stays as the census holds it (UNKNOWN-BLOCKS).
 //!   S stays named, with its takeover authority, until X's designation wins the shard record's exact-version write.
 //!   When `Zone::protected` returns true for a displaced shard, its exposure clock stays closed and the start order
-//!   counts it among its owner's shards with a live named standby.
+//!   counts it among its owner's shards with a live named standby whose pair is enrolled.
 //! - TRANSFER-HOLD: a shard in [`Context::withheld`] gets no reservation, designation or release. Its start is left
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
