@@ -7,8 +7,9 @@ use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::Fresh;
 use crate::failover::poll::{Holder, Reads};
-use crate::failover::records::{Host, ShardRecord, VolumeRecord};
+use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::restart::Restart;
+use crate::failover::single_reach;
 use crate::failover::takeover::Takeover;
 use crate::net::ownership::Shard;
 use crate::storage::ReservationLimits;
@@ -121,6 +122,35 @@ pub fn restart<'a>(inputs: &Inputs, peers: &'a [Peer]) -> Restart<'a> {
         bounds: inputs.bounds,
         limits: inputs.limits,
         peers,
+        intervals: inputs.intervals,
+    }
+}
+
+pub fn single_restart<'a>(
+    inputs: &Inputs,
+    peers: &'a [Peer],
+    (reach, execution): (Reach, Execution),
+) -> single_reach::Restart<'a> {
+    single_reach::Restart {
+        shard: inputs.shard,
+        holder: inputs.holder,
+        reach,
+        execution,
+        peers,
+        intervals: inputs.intervals,
+    }
+}
+
+pub fn single_fresh(
+    inputs: &Inputs,
+    (reach, execution): (Reach, Execution),
+) -> single_reach::Fresh {
+    single_reach::Fresh {
+        shard: inputs.shard,
+        holder: inputs.holder,
+        reach,
+        execution,
+        bounds: inputs.bounds,
         intervals: inputs.intervals,
     }
 }
