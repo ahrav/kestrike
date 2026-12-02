@@ -151,7 +151,7 @@ use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
-use crate::failover::poll::{Contradiction, Holder, contradiction};
+use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{ATTEMPTS_MAX, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
@@ -666,7 +666,7 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
-                self.attached(client, pin, shard.value()).map_err(refuse)?;
+                self.attached(client, pin).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
@@ -723,26 +723,18 @@ impl Restart<'_> {
     /// active.
     /// The lineage arm rereads the volume before the shard to detect a local attachment that ended after Report #1's
     /// volume reread. If the attachment ended, `attached` returns `Check::Local(Local::Ended)` before the preempt
-    /// (ENDED-GRANTS-NOTHING).
+    /// (ENDED-GRANTS-NOTHING). The read judges the own entry alone ([`own_ended`]) and not the record's state, which
+    /// step 1 and each Report's reread judge, so a record that reads retired or deleted refuses here as an active
+    /// one does.
     fn attached<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         own: (Pair, Option<u32>),
-        shard: &ShardRecord,
     ) -> Result<(), Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        let volume = volume.value();
-        let judged = contradiction(
-            Role::Active,
-            Some(self.peers),
-            Some(own),
-            &self.holder,
-            shard,
-            volume,
-        );
-        match volume.ended(self.holder.host) || judged == Some(Contradiction::Ended) {
+        match own_ended(&self.holder, volume.value(), Some(own)) {
             true => Err(Check::Local(Local::Ended)),
             false => Ok(()),
         }
