@@ -1242,6 +1242,31 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
 }
 
 #[test]
+fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement() {
+    use crate::failover::records::Reach;
+    use crate::failover::report::Metadata;
+    use crate::failover::serving::State;
+    let retirement = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut scene = Scene::standby_needs(1);
+        scene.shards[0].record.reach = reach;
+        scene.shards[0].entries = vec![owner_entry(1, |entry| {
+            entry.metadata = Some(Metadata::ForeignFormat);
+            entry.serving = Some(State::Recovering);
+        })];
+        let state = state_of(&scene.plan(), 1);
+        assert_eq!(
+            state == retirement,
+            reach == Reach::Shared,
+            "{reach:?}: {state:?}"
+        );
+    }
+}
+
+#[test]
 fn volume_and_owner_evidence_give_their_states() {
     let with = |change: fn(&mut Scene)| {
         let mut scene = Scene::standby_needs(1);
