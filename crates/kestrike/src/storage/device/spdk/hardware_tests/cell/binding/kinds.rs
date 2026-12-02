@@ -15,8 +15,8 @@ use super::super::measure::{Reads, Steps, Untenured, command, marked, regular};
 use super::super::owner::Refused;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
-    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
-    discarded, handed, handoff_cleared,
+    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
+    handed, handoff_cleared,
 };
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IDENTITIES, Kernel, Mappings,
@@ -78,14 +78,6 @@ impl Stated {
             stated,
             pci,
         })
-    }
-
-    pub(crate) fn kind(&self) -> DeviceKind {
-        self.kind
-    }
-
-    pub(crate) fn serial(&self) -> &str {
-        &self.serial
     }
 
     pub(crate) fn named(&self, word: &str) -> Result<(), String> {
@@ -494,33 +486,6 @@ fn start() {
 #[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn stop() {
     run(stop_command);
-}
-
-pub(crate) const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
-pub(crate) const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
-
-impl Record {
-    pub(crate) fn local() -> Self {
-        let mut record = Self::sample().of_kind(DeviceKind::Nvme);
-        if let Some(nvme) = record.0.nvme.as_mut() {
-            nvme.volume = CACHE_NAME.to_owned();
-            nvme.serial = LOCAL_SERIAL.to_owned();
-            nvme.pci = (0x1d0f, 0xcd01);
-        }
-        record
-    }
-
-    pub(crate) fn st1() -> Self {
-        Self::sample().of_kind(DeviceKind::Hdd)
-    }
-
-    pub(crate) fn of_kind(&self, kind: DeviceKind) -> Self {
-        let mut other = self.clone();
-        if let Some(nvme) = other.0.nvme.as_mut() {
-            nvme.kind = kind;
-        }
-        other
-    }
 }
 
 #[cfg(test)]

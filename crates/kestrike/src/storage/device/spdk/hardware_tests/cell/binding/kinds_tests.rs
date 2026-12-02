@@ -15,7 +15,7 @@ use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, Host, Manifest, OwnerLock, Record, Recorded, held, mappings_path, moved, spawn_quiet,
 };
-use super::{CACHE_NAME, LOCAL_SERIAL, Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned};
+use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
 
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
@@ -24,6 +24,33 @@ const VOLUME_ID: &str = "vol-0123456789abcdef0";
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
 const SPARE_SERIAL: &str = "AWS1F2E3D4C5B6A7981";
 const OTHER_BDF: &str = "0000:00:1e.0";
+
+const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
+const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
+
+impl Record {
+    fn local() -> Self {
+        let mut record = Self::sample().of_kind(DeviceKind::Nvme);
+        if let Some(nvme) = record.0.nvme.as_mut() {
+            nvme.volume = CACHE_NAME.to_owned();
+            nvme.serial = LOCAL_SERIAL.to_owned();
+            nvme.pci = (0x1d0f, 0xcd01);
+        }
+        record
+    }
+
+    fn st1() -> Self {
+        Self::sample().of_kind(DeviceKind::Hdd)
+    }
+
+    fn of_kind(&self, kind: DeviceKind) -> Self {
+        let mut other = self.clone();
+        if let Some(nvme) = other.0.nvme.as_mut() {
+            nvme.kind = kind;
+        }
+        other
+    }
+}
 
 fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let named: HashMap<String, String> = (pairs.iter())
@@ -93,8 +120,8 @@ impl Planted {
 #[test]
 fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from_it() {
     let stated = nvme();
-    assert_eq!(stated.kind(), DeviceKind::Nvme);
-    assert_eq!(stated.serial(), LOCAL_SERIAL);
+    assert_eq!(stated.kind, DeviceKind::Nvme);
+    assert_eq!(stated.serial, LOCAL_SERIAL);
     let request = DeviceRequest::stated(Some(DeviceKind::Nvme), CACHE_NAME, Some(LOCAL_SERIAL));
     assert_eq!(stated.request(), request);
     let refused = |pairs: &[(&str, &str)]| Stated::read(&var(pairs)).unwrap_err();
@@ -154,7 +181,7 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
 fn an_st1_volume_is_requested_by_its_volume_id_and_told_from_an_ebs_volume_by_the_recorded_kind() {
     let stated = hdd();
     assert_eq!(
-        (stated.kind(), stated.serial()),
+        (stated.kind, stated.serial.as_str()),
         (DeviceKind::Hdd, VOLUME_SERIAL)
     );
     let request = DeviceRequest::stated(Some(DeviceKind::Hdd), VOLUME_ID, None);
@@ -558,7 +585,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         let before = listing(state);
         let made = worded(state, word, pairs);
         assert_eq!(
-            made.as_ref().map(|local| local.stated().kind()).ok(),
+            made.as_ref().map(|local| local.stated().kind).ok(),
             kind,
             "{word}"
         );
