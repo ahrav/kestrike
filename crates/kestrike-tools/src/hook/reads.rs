@@ -67,7 +67,7 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
 /// `holds` holds when `git cat-file -e` of `path` at `commit` passes; a lookup that runs and exits
 /// nonzero, for an object the clone lacks among other reasons, reads as `path` absent, and Git that cannot
 /// start or a recorded signal ends the plan.
-fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
+pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
     let spec = revision(commit, &format!(":{path}"));
     Ok(
         output(reads, &[OsString::from("cat-file"), "-e".into(), spec])?
@@ -151,18 +151,13 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
     )
 }
 
-/// `links` returns the paths whose change needs the links check at `commit`. A commit that holds the check
-/// without the registry returns the registry alone, so a push that removes the registry runs the check,
-/// which refuses that tree; a commit with neither returns none. A registry `git show` cannot print reads as
-/// absent, and bytes [`link_inputs`] cannot iterate return `None`, on which the check runs and reports the
-/// defect.
+/// `links` returns the paths whose change needs the links check at `commit`. A commit without the registry
+/// returns the registry alone, so removing or renaming the registry at a tip selects the links check,
+/// which refuses that tree. A registry `git show` cannot print reads as absent, and bytes [`link_inputs`]
+/// cannot iterate return `None`, on which the check runs and reports the defect.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
-        return Ok(Some(if holds_check(reads, commit, Check::Links)? {
-            [LINKS_REGISTRY].into_iter().collect()
-        } else {
-            Members::default()
-        }));
+        return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
     };
     Ok(link_inputs(&bytes))
 }
