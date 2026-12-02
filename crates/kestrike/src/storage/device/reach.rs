@@ -42,6 +42,8 @@ pub struct SingleReach<'d> {
 }
 
 impl SingleReach<'_> {
+    /// A driver in `storage::device` calls `stated` for the pair it admits medium commands for when exactly one host
+    /// reaches its device.
     pub(super) fn stated(own: Pair, reach: Reach) -> Self {
         Self {
             own,
@@ -55,6 +57,7 @@ impl SingleReach<'_> {
         self.own
     }
 
+    /// The reach the stating driver classifies its attached device as.
     pub(crate) fn reach(&self) -> Reach {
         self.reach
     }
