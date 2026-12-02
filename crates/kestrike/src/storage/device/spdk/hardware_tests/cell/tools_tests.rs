@@ -317,9 +317,12 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
     }
 }
 
+/// `Scripted` answers each `try_wait` from `waits` and records every call. `refused` is the error number of its kill and `lost` that of its blocking wait; `None` lets the call succeed.
 struct Scripted {
     waits: std::collections::VecDeque<io::Result<Option<ExitStatus>>>,
     calls: Vec<&'static str>,
+    refused: Option<i32>,
+    lost: Option<i32>,
 }
 
 impl Scripted {
@@ -327,6 +330,8 @@ impl Scripted {
         Self {
             waits: waits.into_iter().collect(),
             calls: Vec::new(),
+            refused: None,
+            lost: None,
         }
     }
 }
@@ -343,12 +348,15 @@ impl Watched for Scripted {
 
     fn kill(&mut self) -> io::Result<()> {
         self.calls.push("kill");
-        Ok(())
+        self.refused
+            .map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
     }
 
     fn wait(&mut self) -> io::Result<ExitStatus> {
         self.calls.push("wait");
-        Ok(ExitStatus::from_raw(libc::SIGKILL))
+        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        self.lost
+            .map_or(Ok(killed), |code| Err(io::Error::from_raw_os_error(code)))
     }
 }
 
@@ -393,6 +401,59 @@ fn a_child_whose_wait_fails_receives_no_kill_and_no_second_wait() {
     let ended = watched(named, &mut child, || Ok(Output::Ended), || true);
     assert_eq!(ended, Ok(3));
     assert_eq!(child.calls, ["try_wait", "pause", "try_wait"]);
+}
+
+/// A kill that is refused leaves the child running for all the capture knows, so the capture makes no wait that can sleep behind it: it reads the child once more and returns the capture's own error with the refusal and that reading. A wait that fails behind an accepted kill is named as well. A child whose last reading was its exit receives no kill.
+#[test]
+fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_can_sleep() {
+    let lost = || io::Error::from_raw_os_error(libc::ECHILD);
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let exited = || -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(0))) };
+    let named = ("cell-out", 9);
+    let unreached = "no kill reached it (PermissionDenied)";
+    let unwaited = format!("its wait: {:?}", lost().kind());
+    let readings = [
+        (running(), "it still runs"),
+        (exited(), "it has exited since"),
+        (Err(lost()), unwaited.as_str()),
+    ];
+    for (reading, left) in readings {
+        let mut child = Scripted::new([running(), reading]);
+        child.refused = Some(libc::EPERM);
+        let ended = watched(named, &mut child, || Ok(Output::Quiet), || false);
+        let late = format!("cell-out: unfinished at the limit; {unreached}: {left}");
+        assert_eq!(ended, Err(late));
+        assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{left}");
+    }
+    let ends: [(fn() -> io::Result<Output>, &str); 2] = [
+        (|| Ok(Output::Over), "printed more than 9 bytes"),
+        (
+            || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            "its output: PermissionDenied",
+        ),
+    ];
+    for (output, text) in ends {
+        let mut child = Scripted::new([running(), running()]);
+        child.refused = Some(libc::EPERM);
+        let ended = watched(named, &mut child, output, || true);
+        let named = format!("cell-out: {text}; {unreached}: it still runs");
+        assert_eq!(ended, Err(named));
+        assert_eq!(child.calls, ["try_wait", "kill", "try_wait"], "{text}");
+    }
+
+    let mut child = Scripted::new([running()]);
+    child.lost = Some(libc::ECHILD);
+    let ended = watched(named, &mut child, || Ok(Output::Quiet), || false);
+    let behind = format!("its wait behind the kill: {:?}", lost().kind());
+    let late = format!("cell-out: unfinished at the limit; {behind}");
+    assert_eq!(ended, Err(late));
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+
+    let mut child = Scripted::new([exited()]);
+    child.refused = Some(libc::EPERM);
+    let ended = watched(named, &mut child, || Ok(Output::Over), || true);
+    assert_eq!(ended, Err("cell-out: printed more than 9 bytes".to_owned()));
+    assert_eq!(child.calls, ["try_wait"]);
 }
 
 /// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.
@@ -500,10 +561,7 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
     let ended = watched(named, &mut child, || Ok(Output::Quiet), timely);
     let open = "cell-out: exited with its output open at or past the limit".to_owned();
     assert_eq!(ended, Err(open.clone()));
-    assert_eq!(
-        child.calls,
-        ["try_wait", "try_wait", "try_wait", "kill", "wait"]
-    );
+    assert_eq!(child.calls, ["try_wait"; 3]);
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());

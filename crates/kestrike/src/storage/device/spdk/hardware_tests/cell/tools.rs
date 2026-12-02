@@ -371,30 +371,45 @@ impl Watched for Child {
     }
 }
 
-/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, with no wait between the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it.
+/// `watched` takes turns until `turn` names the capture's end. A turn reads the child's state, then one `output`, then the clock, with no wait between the three. A turn that continues behind the pipe's end has read the child as running, and `watched` pauses once ahead of the next turn; the turn that reads both the child's exit and the pipe's end reads the clock with no pause ahead of it. A capture that ends in an error with the child last read as running ends that child through `stopped`. A child whose last reading was its exit or a failed wait receives no kill and no further wait.
 pub(crate) fn watched(
     named: (&str, u64),
     child: &mut dyn Watched,
     mut output: impl FnMut() -> io::Result<Output>,
     mut timely: impl FnMut() -> bool,
 ) -> Result<i32, String> {
-    let (seen, held) = loop {
+    let (seen, running) = loop {
         let waited = child.try_wait();
-        let held = waited.is_ok();
+        let running = matches!(waited, Ok(None));
         let output = output();
         let ended = matches!(output, Ok(Output::Ended));
         if let Some(seen) = turn(named, output, waited, timely()).transpose() {
-            break (seen, held);
+            break (seen, running);
         }
         if ended {
             child.pause();
         }
     };
-    if seen.is_err() && held {
-        let _ = child.kill();
-        let _ = child.wait();
+    match seen {
+        Err(error) if running => Err(stopped(error, child)),
+        seen => seen,
     }
-    seen
+}
+
+/// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child, and names a wait that failed. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
+fn stopped(error: String, child: &mut dyn Watched) -> String {
+    let Err(refused) = child.kill() else {
+        return match child.wait() {
+            Ok(_) => error,
+            Err(lost) => format!("{error}; its wait behind the kill: {:?}", lost.kind()),
+        };
+    };
+    let left = match child.try_wait() {
+        Ok(Some(_)) => "it has exited since".to_owned(),
+        Ok(None) => "it still runs".to_owned(),
+        Err(lost) => format!("its wait: {:?}", lost.kind()),
+    };
+    format!("{error}; no kill reached it ({:?}): {left}", refused.kind())
 }
 
 /// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped by `watched`.
