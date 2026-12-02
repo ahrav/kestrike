@@ -882,6 +882,22 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
     Ok(())
 }
 
+/// `check_items` returns the pair `(report, reasons)` for a record whose `items` and `floors` pass.
+/// The report holds `domains`, `floors`, `not_applicable` and `gaps` in that order. The reasons hold
+/// `evidence-age`, a sentence for each item with a null `max_age_days` in list order, then
+/// `authority`, a sentence for each waiver with a null approver in the order of `not_applicable`.
+///
+/// The rules run in this order: the item list's shape, distinct ids, [`check_item`] for each item in
+/// list order, an item in every domain of [`DOMAINS`], the keys of `floors` in the order of
+/// [`FLOORS`] with a filled meaning each, then the floor rules.
+///
+/// `check_items` returns a fault for a record that lacks `items` or `floors`, for each fault of
+/// [`check_item`], and where a floor rule reads an absent member or a member of another JSON type:
+/// the record's `classes`, a class row with its `delegated` and `excluded`, the acceptance record's
+/// `classes`, and the acceptance class with its `cold` for a class row delegated to `acceptance`.
+///
+/// Every value of `record` and `ctx` nests within [`crate::json::MAX_DEPTH`] levels, the bound of
+/// the crate's JSON reader.
 pub fn check_items(
     record: &Object,
     ctx: &Context,
@@ -1007,6 +1023,18 @@ pub fn check_items(
     Ok((report, reasons))
 }
 
+/// `check_launch` returns an object whose one member, `authority`, lists the authority gate's
+/// reasons: a sentence for each null role in the order of [`ROLES`], then one sentence where both
+/// roles are set and [`same_person`] reads them as one.
+///
+/// The rules run in this order. `waves` holds the keys `unit`, `order` and `authorization`: the unit
+/// `az-color`, an order of distinct filled texts, and the list [`AUTHORIZATION`]. `authority` holds
+/// the keys of [`ROLES`] in their order, each null or a filled text.
+///
+/// `check_launch` returns a fault for a record that lacks `waves` or `authority`.
+///
+/// Every value of `record` nests within [`crate::json::MAX_DEPTH`] levels, the bound of the crate's
+/// JSON reader.
 pub fn check_launch(record: &Object) -> Result<Object, Refusal> {
     let waves = member(record, "waves", "the readiness record")?;
     let authority = member(record, "authority", "the readiness record")?;
