@@ -578,7 +578,11 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             (&base.run, base.cycle),
             tenure,
             Serving::requested,
-            (clock_us, base.limit_s),
+            (
+                clock_us,
+                || in_host_time(Path::new("/proc")).unwrap_or(false),
+                base.limit_s,
+            ),
         )
         .map_err(|cut| eprintln!("cell: {}", cut.what))
         .is_ok(),
@@ -725,6 +729,7 @@ fn start_command(var: Var<'_>) -> i32 {
         micros(libc::CLOCK_BOOTTIME),
         micros(libc::CLOCK_REALTIME),
     );
+    let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     let read = Exercise::read(var).and_then(|exercise| {
         let given = [
             ("WORKLOAD", exercise.workload.as_path()),
@@ -774,7 +779,7 @@ fn start_command(var: Var<'_>) -> i32 {
             Err((1, reason)) => return failed(&reason),
             Err((_, reason)) => return usage(&reason),
         };
-    let record = start_record(base, ordinal, &boot, (first, booted, wall));
+    let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
     }

@@ -280,7 +280,7 @@ const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 fn a_custody_mark_of_this_boot_holds_stop_at_1_and_refuses_start() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = super::exercise::start_record(&base, 1, BOOT, (1, None, None));
+    let start = super::exercise::start_record(&base, 1, BOOT, (1, None, None), true);
     let name = super::exercise::record_name("start", 1);
     super::state::publish(dir, &name, start.as_bytes()).unwrap();
     let exit = super::units::stop_exit(dir, &base, false).unwrap();
@@ -316,7 +316,7 @@ fn a_custody_mark_of_this_boot_holds_stop_at_1_and_refuses_start() {
 fn an_owner_killed_ahead_of_its_open_record_on_a_host_with_an_iommu_reads_stop_0() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = super::exercise::start_record(&base, 1, "b1", (1, None, None));
+    let start = super::exercise::start_record(&base, 1, "b1", (1, None, None), true);
     let name = super::exercise::record_name("start", 1);
     super::state::publish(dir, &name, start.as_bytes()).unwrap();
     super::measure::custody_begun(dir, "b1", false).unwrap();
@@ -360,7 +360,7 @@ fn a_state_directory_under_a_shared_ancestor_is_refused_there() {
 }
 
 fn started(dir: &std::path::Path, ordinal: u64) {
-    let start = super::exercise::start_record(&base(dir), ordinal, BOOT, (1, None, None));
+    let start = super::exercise::start_record(&base(dir), ordinal, BOOT, (1, None, None), true);
     let name = super::exercise::record_name("start", ordinal);
     state::publish(dir, &name, start.as_bytes()).unwrap();
 }
@@ -821,31 +821,38 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         let scratch = marked_by_start(true);
         let dir = scratch.path();
         let lock = OwnerLock::acquire(dir).unwrap();
-        let mut released = false;
+        let mut released = None;
         let release = || {
-            released = true;
+            released = Some(OwnerLock::acquire(dir).map(drop).map_err(|error| error.kind()));
             frees.then_some(()).ok_or("release: refused".to_owned())
         };
         assert_eq!(yielded(dir, (boot, true), stopped, lock, release), clean);
-        assert!(released);
+        assert_eq!(released, Some(Ok(())), "release takes the owner lock");
         assert!(!custody_held(dir, BOOT));
         assert!(!dir.join(record_name("took", 1)).exists());
         assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
     }
     let scratch = marked_by_start(true);
     let dir = scratch.path();
-    let mut released = false;
+    let mut released = None;
     let release = || {
-        released = true;
+        released = Some(OwnerLock::acquire(dir).map(drop).map_err(|error| error.kind()));
         Ok(())
     };
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(!yielded(dir, (None, true), Clean, lock, release));
-    assert!(released && custody_held(dir, BOOT), "an unknown boot id");
+    assert_eq!(released, Some(Ok(())), "an unknown boot id");
+    assert!(custody_held(dir, BOOT), "an unknown boot id");
     let scratch = Scratch::new();
     let dir = scratch.path();
     let lock = OwnerLock::acquire(dir).unwrap();
-    assert!(yielded(dir, (boot(), false), Clean, lock, || Ok(())));
+    let mut released = None;
+    let release = || {
+        released = Some(OwnerLock::acquire(dir).map(drop).map_err(|error| error.kind()));
+        Ok(())
+    };
+    assert!(yielded(dir, (boot(), false), Clean, lock, release));
+    assert_eq!(released, Some(Ok(())), "no mark");
     assert!(!custody_held(dir, BOOT), "no mark is written");
 }
 
@@ -1038,7 +1045,7 @@ impl Cell {
         base.bytes = 1 << 30;
         let identity = super::record::identity(&base, "vol0simulated", "nvme1n1");
         state::publish(&dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
-        let start = start_record(&base, 1, "b1", (1_000_000, None, None));
+        let start = start_record(&base, 1, "b1", (1_000_000, None, None), true);
         state::publish(&dir, &record_name("start", 1), start.as_bytes()).unwrap();
         let open = open_record(&base, 1, &opened(open));
         state::publish(&dir, &record_name("open", 1), open.as_bytes()).unwrap();

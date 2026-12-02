@@ -93,7 +93,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
@@ -116,7 +116,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         dir,
         "start",
         2,
-        &start_record(&base, 2, "boot", (9, None, None)),
+        &start_record(&base, 2, "boot", (9, None, None), true),
     );
     assert_eq!(
         stop_exit(dir, &base, false),
@@ -146,7 +146,7 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     publish(
         dir,
@@ -160,7 +160,7 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
         dir,
         "start",
         2,
-        &start_record(&base, 2, "boot", (9, None, None)),
+        &start_record(&base, 2, "boot", (9, None, None), true),
     );
     publish(
         dir,
@@ -185,7 +185,7 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     publish(
         dir,
@@ -202,7 +202,7 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         dir,
         "start",
         2,
-        &start_record(&base, 2, "boot", (9, None, None)),
+        &start_record(&base, 2, "boot", (9, None, None), true),
     );
     publish(dir, "end", 2, &end_record(2, Ended::Clean));
     assert!(
@@ -230,7 +230,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         dir,
         "start",
         1,
-        &start_record(&other, 1, "boot", (5, None, None)),
+        &start_record(&other, 1, "boot", (5, None, None), true),
     );
     publish(
         dir,
@@ -245,7 +245,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     for kind in ["open", "end"] {
@@ -275,7 +275,7 @@ fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
         dir,
         "start",
         last,
-        &start_record(&base, last, "boot", (5, None, None)),
+        &start_record(&base, last, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     std::fs::write(dir.join("cell-open.03"), "no record\n").unwrap();
@@ -294,10 +294,10 @@ fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
 fn the_pinned_record_lines_read_back() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
+    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
     let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
     let end = "{\"form\":1,\"ordinal\":1,\"status\":1}\n";
-    assert_eq!(start_record(&base, 1, "boot", (5, None, None)), start);
+    assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
     assert_eq!(end_record(1, Ended::Failed), end);
     for (kind, line) in [("start", start), ("open", open), ("end", end)] {
@@ -368,7 +368,7 @@ fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     for (absent, exit) in [(true, 0), (false, 1)] {
         let mut units = Fake {
