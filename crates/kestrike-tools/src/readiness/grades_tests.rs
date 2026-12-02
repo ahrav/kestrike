@@ -294,7 +294,21 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
     let why = admitted(ROWS, CONTEXT, &other_inputs).expect_err("other inputs rows");
     assert!(why.contains("inputs_sha256"), "{why}");
     let other_context = CONTEXT.replacen("\"context\"", "\"context\" ", 1);
-    assert!(admitted(ROWS, &other_context, inputs_support::ROWS).is_err());
+    let why = admitted(ROWS, &other_context, inputs_support::ROWS).expect_err("another context");
+    assert!(why.contains("context_sha256"), "{why}");
+    for key in [
+        "inputs",
+        "inputs_sha256",
+        "inputs_commit",
+        "commit",
+        "script",
+        "test",
+    ] {
+        let named = format!("\"{key}\": \"");
+        let other = ROWS.replacen(&named, &format!("{named}0"), 1);
+        let why = admitted(&other, CONTEXT, inputs_support::ROWS).expect_err(key);
+        assert!(why.contains(key), "{key}: {why}");
+    }
     let undocumented = ROWS.replacen("\"document\":", "\"documents\":", 1);
     let why = admitted(&undocumented, CONTEXT, inputs_support::ROWS).expect_err("no document");
     assert!(why.contains("document"), "{why}");
@@ -302,12 +316,33 @@ fn the_rows_admit_only_the_context_and_the_inputs_rows_they_were_recorded_over()
 
 #[test]
 fn every_row_gives_the_script_s_outcome() {
-    assert_eq!(rows().len(), 644);
+    assert_eq!(rows().len(), 663);
     rows().iter().for_each(holds);
 }
 
-/// Each row that names a control gives another outcome than its control, and the two call one
-/// function.
+fn differing(row: &Object, other: &Object) -> Vec<Text> {
+    let kept = [
+        "name",
+        "case",
+        "line",
+        "function",
+        "control",
+        "expected",
+        "confirms",
+        "arrangement",
+    ];
+    let mut keys: Vec<&Text> = row.iter().chain(other.iter()).map(|(key, _)| key).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|key| !kept.iter().any(|name| **key == *name))
+        .filter(|key| row.get_text(key) != other.get_text(key))
+        .cloned()
+        .collect()
+}
+
+/// Each row that names a control gives another outcome than its control, calls the same function,
+/// and differs from it in one argument.
 #[test]
 fn each_row_gives_another_outcome_than_its_control() {
     let by_name = |wanted: &Text| {
@@ -330,9 +365,19 @@ fn each_row_gives_another_outcome_than_its_control() {
         );
         let (own, other) = (run(&arrangement(row)), run(&arrangement(control)));
         assert_ne!(shown(&own), shown(&other), "{}", name(row));
+        let recorded = |row: &Value| members(field(row, "expected")).clone();
+        let (own_expected, other_expected) = (recorded(row), recorded(control));
+        assert_ne!(own_expected, other_expected, "{}", name(row));
+        assert!(
+            !(own_expected.get("fault").is_some() && other_expected.get("fault").is_some()),
+            "{}: a row and its control both fault",
+            name(row)
+        );
+        let differing = differing(&arrangement(row), &arrangement(control));
+        assert_eq!(differing.len(), 1, "{}: {differing:?}", name(row));
         controlled += 1;
     }
-    assert_eq!(controlled, 129);
+    assert_eq!(controlled, 148);
 }
 
 #[test]
@@ -516,6 +561,8 @@ fn a_lane_off_its_shape_is_a_fault_of_the_record_branch() {
         r#"[["set", ["lanes", 0, "module"], 5]]"#,
         r#"[["drop", ["lanes", 0, "lane"]]]"#,
         r#"[["set", ["lanes"], {}]]"#,
+        r#"[["drop", ["lanes", 0, "job"]]]"#,
+        r#"[["drop", ["lanes", 0, "module"]]]"#,
     ] {
         let outcome = run(&with_steps("a credited lane record", "ev", steps(edit)));
         assert!(is_fault(&outcome), "{edit}: {}", shown(&outcome));

@@ -113,6 +113,9 @@ pub fn hit_stop(ev: Option<&Value>, revision: &Text) -> Result<Option<Object>, R
     bound(&Value::Object(candidate), revision, Some(identity))
 }
 
+/// `handoff_of` returns `None` where [`hit_stop`] gives a grade or the receipt holds no `handoff`,
+/// and otherwise the receipt's `handoff` as it stands, `null` included; its callers test the
+/// handoff with [`python::truthy`].
 pub fn handoff_of(ev: Option<&Value>, revision: &Text) -> Result<Option<Value>, Refusal> {
     if hit_stop(ev, revision)?.is_some() {
         return Ok(None);
@@ -181,23 +184,21 @@ pub fn hit_grade(ev: Option<&Value>, revision: &Text, publish: &Value) -> Result
         "the hit-gate receipt",
     )?;
     let mut verdict = member(receipt, "verdict", "the hit-gate receipt")?.clone();
-    let empty = Value::Object(Object::new());
     let pacing = match receipt.get("pacing") {
-        Some(pacing) if python::truthy(pacing) => object(pacing, "the hit-gate pacing")?,
-        _ => object(&empty, "the hit-gate pacing")?,
+        Some(pacing) if python::truthy(pacing) => Some(object(pacing, "the hit-gate pacing")?),
+        _ => None,
     };
+    let paced = |key: &str| pacing.and_then(|pacing| pacing.get(key));
     let mut reasons: Vec<Value> = match receipt.get("reasons") {
         Some(reasons) => python::iterated(reasons)
             .ok_or_else(|| fault("the hit-gate reasons cannot be iterated"))?
             .into_owned(),
         None => Vec::new(),
     };
-    reasons.push(pacing.get("reason").cloned().unwrap_or(Value::Null));
+    reasons.push(paced("reason").cloned().unwrap_or(Value::Null));
     let handoff = receipt.get("handoff");
     if is(&verdict, "handoff") && handoff.is_some_and(python::truthy) {
-        let failed = pacing
-            .get("verdict")
-            .is_some_and(|paced| is(paced, "handoff"))
+        let failed = paced("verdict").is_some_and(|paced| is(paced, "handoff"))
             || failed_outside(member(receipt, "cells", "the hit-gate receipt")?, publish)?;
         verdict = Value::String(Text::from(if failed { "fail" } else { "inconclusive" }));
         let handoff = handoff.unwrap_or(&Value::Null);
@@ -485,15 +486,13 @@ fn record_grade(
         .get("module")
         .unwrap_or(&Value::Null);
     let lanes = lane_entries(member(ev, "lanes", "the evidence")?)?;
-    if unhashable(job) || unhashable(module) {
-        return Err(fault("a catalog record's job or module is no key"));
-    }
     let named = |lane: &&LaneEntry| {
-        python::equal(job, &Value::String(lane.job.clone()))
-            && python::equal(
-                module,
-                &lane.module.clone().map_or(Value::Null, Value::String),
-            )
+        matches!(job, Value::String(job) if *job == lane.job)
+            && match (module, &lane.module) {
+                (Value::Null, None) => true,
+                (Value::String(module), Some(named)) => module == named,
+                _ => false,
+            }
     };
     let lane = lanes
         .iter()
