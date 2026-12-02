@@ -3,11 +3,11 @@
 
 use super::exit::Exit;
 use super::gate::HostGate;
-use super::serve::{Custody, Unbrought};
+use super::serve::{Custody, Unbrought, take_named};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
-use crate::net::Datagrams;
+use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Disk, FormatId, LoadCause, MetadataOutcome, Platform};
 
@@ -93,7 +93,7 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// names a checkpoint under the owner's shard, active volume and `(g, owner, E)`; every other input returns
 /// [`Fallback::Kept`].
 pub fn fall_back<'a, P, D, T, S, L>(
-    _gate: &HostGate,
+    gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
     client: &mut Client<S, L>,
 ) -> Fallback
@@ -104,13 +104,29 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    let read = unbrought.take_named();
-    let Custody::Owner(owner) = &unbrought.custody else {
+    let Custody::Owner(owner) = &mut unbrought.custody else {
         return Fallback::Kept;
     };
+    fall_back_owner(gate, owner, &unbrought.exit, client)
+}
+
+pub(crate) fn fall_back_owner<'a, P, D, T, S, L>(
+    _gate: &HostGate,
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    exit: &Exit,
+    client: &mut Client<S, L>,
+) -> Fallback
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+    S: Store,
+    L: WatermarkLog,
+{
+    let read = take_named(owner);
     let session = owner.tenure();
     let target = session.target();
-    if unbrought.exit != (Exit::Held { recovery: target }) {
+    if *exit != (Exit::Held { recovery: target }) {
         return Fallback::Kept;
     }
     let Some(read) = read.as_ref() else {

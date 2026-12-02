@@ -548,6 +548,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     poisoned: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
+    warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     /// The entries of INVALIDATEs whose removal ran and whose page write has not been acknowledged, at most [`INVALIDATIONS`].
@@ -1547,6 +1548,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             armed: false,
             poisoned: false,
             coverage: None,
+            warm_read: None,
             published_locally: false,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
@@ -4073,6 +4075,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn covered(&self) -> bool {
         (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
+    }
+
+    pub(crate) fn warm_read(
+        &mut self,
+        _keeper: &crate::host::serve::Keeper,
+    ) -> &mut Option<crate::storage::store::Read<crate::failover::records::ShardRecord>> {
+        &mut self.warm_read
     }
 
     pub(crate) fn storage(&self) -> &'s crate::storage::Storage<P> {

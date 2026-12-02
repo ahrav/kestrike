@@ -1738,66 +1738,87 @@ fn a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_an
     );
 }
 
-fn the_read_stays_inside_serve(source: &str) -> Result<(), &'static str> {
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+fn the_read_stays_inside_serve([serve, owner]: &[String; 2]) -> Result<(), &'static str> {
+    let lines: Vec<&str> = serve.lines().map(str::trim).collect();
+    let owned: Vec<&str> = owner.lines().map(str::trim).collect();
     let count = |line: &str| lines.iter().filter(|held| **held == line).count();
-    let fields = (lines.iter()).filter(|line| line.ends_with("named: Option<Read<ShardRecord>>,"));
-    if fields.collect::<Vec<_>>() != [&"named: Option<Read<ShardRecord>>,"] {
+    let field =
+        "warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,";
+    let fields = owned.iter().filter(|line| line.ends_with(field));
+    let slots = owned.iter().filter(|line| line.contains("self.warm_read"));
+    let slot = [
+        "pub(crate) fn warm_read(",
+        "&mut self,",
+        "_keeper: &crate::host::serve::Keeper,",
+    ];
+    let keyed = owned.windows(3).any(|held| held == slot);
+    if fields.collect::<Vec<_>>() != [&field] || slots.count() != 1 || !keyed {
         return Err("the field's visibility");
     }
-    let takers = lines.iter().filter(|line| line.contains("fn take_named("));
-    let taker = "pub(super) fn take_named(&mut self) -> Option<Read<ShardRecord>> {";
+    let takers = lines.iter().filter(|line| line.contains("fn take_named"));
+    let taker = "pub(super) fn take_named<'a, P: Platform, D: Disk, T: Datagrams<'a>>(";
     if takers.collect::<Vec<_>>() != [&taker] {
         return Err("the taker's visibility");
     }
-    let from = source.find("pub fn bring_up<").ok_or("no bring_up")?;
-    let body = &source[from..];
-    let filled =
-        body[..body.find("\n}\n").ok_or("no end of bring_up")?].contains("        named,\n");
-    let built =
-        (lines.iter()).filter(|line| line.starts_with("named") && !line.contains("Option<"));
-    if !filled || built.collect::<Vec<_>>() != [&"named,", &"named: _,", &"named: None,"] {
-        return Err("an Unbrought built with the read outside bring_up");
+    let from =
+        (serve.find("pub(crate) fn start_up_with_nonce<")).ok_or("no start_up_with_nonce")?;
+    let body = &serve[from..];
+    let body = &body[..body.find("\n}\n").ok_or("no end of start_up_with_nonce")?];
+    let install = "    }\n    *owner.warm_read(&Keeper(())) = named;\n    Ok(owner)";
+    let behind = body.contains("owner.install_coverage(fencing)") && body.ends_with(install);
+    let fills = lines.iter().filter(|line| line.ends_with("= named;"));
+    if !behind || fills.count() != 1 || count("named,") != 1 {
+        return Err("a read installed outside the end of start_up_with_nonce");
     }
     let setter = "pub(crate) fn name(&mut self, read: Read<ShardRecord>) {";
-    let gated =
-        (lines.windows(3)).any(|held| held == ["#[cfg(test)]", setter, "self.named = Some(read);"]);
-    let assigned = lines.iter().filter(|line| line.contains(".named = "));
-    if !gated || count(setter) != 1 || assigned.count() != 1 {
+    let gated = (lines.windows(2)).any(|held| held == ["#[cfg(test)]", setter]);
+    let assigned =
+        (lines.iter()).filter(|line| line.starts_with("*owner.warm_read(&Keeper(())) = "));
+    if !gated || count(setter) != 1 || assigned.count() != 2 {
         return Err("a setter outside the test build");
+    }
+    let built = serve.matches("Keeper(").count() + owner.matches("Keeper(").count();
+    if count("pub(crate) struct Keeper(());") != 1 || built != 4 {
+        return Err("the keeper's construction");
     }
     Ok(())
 }
 
 #[test]
-fn the_bring_ups_read_is_private_to_serve_and_only_bring_up_fills_it() {
-    let source = include_str!("serve.rs");
-    assert_eq!(the_read_stays_inside_serve(source), Ok(()));
+fn the_owners_read_is_private_to_serve_and_only_start_up_fills_it() {
+    let sources = [include_str!("serve.rs"), include_str!("../net/owner.rs")].map(str::to_owned);
+    assert_eq!(the_read_stays_inside_serve(&sources), Ok(()));
     let plants = [
         (
-            "    named: Option<Read<ShardRecord>>,",
-            "    pub(super) named: Option<Read<ShardRecord>>,",
+            "    warm_read: Option<crate::storage",
+            "    pub(crate) warm_read: Option<crate::storage",
             "the field's visibility",
         ),
         (
-            "pub(super) fn take_named(",
-            "pub(crate) fn take_named(",
+            "pub(super) fn take_named<",
+            "pub(crate) fn take_named<",
             "the taker's visibility",
         ),
         (
-            "            named: None,",
-            "            named: tenure.named,",
-            "an Unbrought built with the read outside bring_up",
+            "    *owner.warm_read(&Keeper(())) = named;\n    Ok(owner)",
+            "    Ok(owner)",
+            "a read installed outside the end of start_up_with_nonce",
         ),
         (
             "    #[cfg(test)]\n    pub(crate) fn name(",
             "    pub(crate) fn name(",
             "a setter outside the test build",
         ),
+        (
+            "pub(crate) struct Keeper(());",
+            "pub(crate) struct Keeper(pub(crate) ());",
+            "the keeper's construction",
+        ),
     ];
     for (line, planted, refused) in plants {
-        assert_eq!(source.matches(line).count(), 1, "{line}");
-        let planted = source.replace(line, planted);
+        let found = sources.iter().map(|source| source.matches(line).count());
+        assert_eq!(found.sum::<usize>(), 1, "{line}");
+        let planted = sources.clone().map(|source| source.replace(line, planted));
         assert_eq!(the_read_stays_inside_serve(&planted), Err(refused));
     }
 }

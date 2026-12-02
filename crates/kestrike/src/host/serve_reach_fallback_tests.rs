@@ -1,38 +1,49 @@
 use std::rc::Rc;
 
-use super::{Serving, World, key, shard_now, start_up, tenure_over, turn};
-use crate::failover::records::{Ancestry, Label, LabelState, Reach, ShardRecord};
+use super::{Serving, World, key, rewrite, shard_now, start_up, tenure_over, turn, turn_up};
+use crate::failover::records::{Ancestry, Host, Label, LabelState, Reach, ShardRecord};
 use crate::failover::retire::Target;
-use crate::host::fallback::{self, Fallback, fall_back};
+use crate::host::fallback::{self, Fallback, fall_back, fall_back_owner};
+use crate::host::recover_reach_tests::{recovered, tenure};
+use crate::host::recover_tests::{own_holds, role_pair};
 use crate::host::renewal::Renewal;
-use crate::host::serve::tests::{Wire, attachment, endpoint, inline, warm_volume_with};
-use crate::host::serve::{Custody, Rising, Unbrought};
-use crate::host::{Exit, HostGate};
-use crate::net::owner_tests::Mux;
-use crate::storage::device::sim::{Media, SimDisk, sim_attached};
-use crate::storage::gate_fixture::arena_with;
-use crate::storage::store::Read;
+use crate::host::serve::tests::{
+    Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume_with,
+};
+use crate::host::serve::{Custody, Rising, bring_up};
+use crate::host::{Exit, HostGate, Role};
+use crate::storage::device::sim::{Media, sim_attached};
+use crate::storage::gate_fixture::{Ticking, arena_with};
+use crate::storage::owner_fixture::residents;
+use crate::storage::store::sim::Shared;
+use crate::storage::store::{Read, Refusal, StoreError};
 use crate::storage::store_tests::client;
-use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, config_for, facts};
 use crate::storage::warm_sim::storage;
-use crate::storage::{EngineBudget, Labeled, LoadRefusal, MetadataOutcome, Operation, Readiness};
+use crate::storage::{
+    EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation, Readiness,
+};
 
-fn incarnation<R>(
+fn commits(store: &Shared) -> usize {
+    store.0.borrow().commit_count(&key())
+}
+
+fn requests(store: &Shared) -> u64 {
+    store.0.borrow().requests(&key())
+}
+
+fn hand_built<R>(
     (world, media): (&World, &Media),
     label: Labeled,
-    then: impl FnOnce(&mut Held<'_, '_, '_>, &Read<ShardRecord>, usize) -> R,
-) -> Result<(Readiness, usize, usize), R> {
+    then: impl FnOnce(&mut Serving<'_, '_, '_>, &Exit) -> R,
+) -> R {
     let arena = arena_with(16, 9);
     let (disk, control) = sim_attached(config_for(7), Rc::clone(media), facts(BUFFER));
-    let own =
-        crate::host::recover_tests::role_pair(crate::host::recover::Role::Restart, &world.store);
-    let warm = shard_now(&world.store).1.checkpoint.is_some();
-    let mut tenure = tenure_over(world, &arena, disk, &control, own, warm);
+    let own = role_pair(Role::Restart, &world.store);
+    let mut tenure = tenure_over(world, &arena, disk, &control, own, true);
     tenure.authority = tenure.authority.labeled(label);
-    let committed = client(&world.store)
-        .read::<ShardRecord>(key())
-        .expect("the bumped record");
+    let bumped = client(&world.store).read::<ShardRecord>(key());
+    tenure.named = Some(bumped.expect("the bumped record"));
     let mut records = world.client();
     let mut renewal = Renewal::new(&mut records);
     let storage = storage(1);
@@ -58,31 +69,16 @@ fn incarnation<R>(
         }
         panic!("the bring-up never ended");
     });
-    let writes = control.accepted(Operation::Write);
-    match rising {
-        Rising::Short(exit) => {
-            let mut held = Unbrought {
-                exit,
-                custody: Custody::Owner(Box::new(owner)),
-                named: Some(committed.clone()),
-            };
-            Err(then(&mut held, &committed, writes))
-        }
-        _ => Ok((
-            owner.readiness(),
-            crate::storage::owner_fixture::residents(&storage),
-            writes,
-        )),
-    }
+    let Rising::Short(exit) = rising else {
+        panic!("the refused load ended {rising:?}");
+    };
+    then(&mut owner, &exit)
 }
 
-type Held<'s, 'a, 'm> = Unbrought<'s, 'a, 'm, TestPlatform, SimDisk, Mux<'a>>;
-
-fn owner<'u, 's, 'a, 'm>(held: &'u Held<'s, 'a, 'm>) -> &'u Serving<'s, 'a, 'm> {
-    let Custody::Owner(owner) = &held.custody else {
-        panic!("the bring-up returns its owner");
-    };
-    owner
+fn format_id(world: &World, media: &Media) -> FormatId {
+    hand_built((world, media), Labeled::Shared, |owner, _| {
+        owner.volume_format_id().expect("the roots' format ID")
+    })
 }
 
 fn labeled(world: &World, label: Option<Label>) {
@@ -92,36 +88,74 @@ fn labeled(world: &World, label: Option<Label>) {
     });
 }
 
+fn committed(id: FormatId) -> Option<Label> {
+    Some(Label {
+        state: LabelState::Committed,
+        id,
+    })
+}
+
+fn incarnation<R>(
+    (world, media): (&World, &Media),
+    then: impl FnOnce(&mut Serving<'_, '_, '_>, &Exit, &Read<ShardRecord>, usize) -> R,
+) -> Result<(Readiness, usize, usize), R> {
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(&world.store, (media, true), &arena);
+    let mut tenure = tenure(recovery);
+    let named = tenure.named().cloned().expect("the restart's read");
+    let mut records = world.client();
+    let mut renewal = Renewal::new(&mut records);
+    renewal.enroll(tenure.enrolled.take());
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner =
+        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    let mut now = turns(&control);
+    let rising = inline(|| {
+        loop {
+            match turn_up(&gate, &mut owner, Some(&mut renewal), &mut now) {
+                Rising::Initializing => {}
+                rising => break rising,
+            }
+        }
+    });
+    let writes = control.accepted(Operation::Write);
+    match rising {
+        Rising::Short(exit) => Err(then(&mut owner, &exit, &named, writes)),
+        _ => Ok((owner.readiness(), residents(&storage), writes)),
+    }
+}
+
 #[test]
 fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold() {
     let (store, media, _) = warm_volume_with(true);
     let world = World::over(store);
     assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
     let gate = HostGate::qualified();
-    let id = incarnation((&world, &media), Labeled::Shared, |held, _, _| {
-        owner(held)
-            .volume_format_id()
-            .expect("the roots' format ID")
-    })
-    .expect_err("the damaged load ends short of Live");
-    let committed = Some(Label {
-        state: LabelState::Committed,
-        id,
-    });
+    let id = format_id(&world, &media);
 
     labeled(&world, None);
     let before = shard_now(&world.store).1;
-    let held = incarnation((&world, &media), Labeled::Committed(id), |held, _, _| {
+    let held = hand_built((&world, &media), Labeled::Committed(id), |owner, exit| {
         assert_eq!(
-            owner(held).volume_metadata_outcome(),
+            owner.volume_metadata_outcome(),
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
         );
-        fall_back(&gate, held, &mut client(&world.store))
+        fall_back_owner(&gate, owner, exit, &mut client(&world.store))
     });
-    assert_eq!(held, Err(Fallback::Held(fallback::Held::Identity)));
-    let unlabeled = shard_now(&world.store).1;
+    assert_eq!(held, Fallback::Held(fallback::Held::Identity));
     assert_eq!(
-        unlabeled,
+        shard_now(&world.store).1,
         ShardRecord {
             attempts: before.attempts + 1,
             ..before
@@ -129,54 +163,71 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
         "a record with no committed label keeps its checkpoint"
     );
 
-    labeled(&world, committed);
+    labeled(&world, committed(id));
     let before = shard_now(&world.store).1;
     let named = before.checkpoint.expect("the record names a checkpoint");
-    let dropped = incarnation(
-        (&world, &media),
-        Labeled::Committed(id),
-        |held, read, writes| {
-            assert_eq!(read.value().checkpoint, Some(named));
-            let target = Target::of(read.value());
-            assert_eq!(held.exit, Exit::Held { recovery: target });
-            assert_eq!(
-                owner(held).open_reason().to_string(),
-                "LoadRefusal::StaleWrite cause=Saved"
-            );
-            assert_eq!(writes, 0, "the refused load wrote nothing");
-            let fallen = fall_back(&gate, held, &mut client(&world.store));
-            let Fallback::Dropped(dropped) = fallen else {
-                panic!("the fallback ended {fallen:?}");
-            };
-            *dropped.value()
-        },
-    )
+    let dropped = incarnation((&world, &media), |owner, exit, read, writes| {
+        let (version, bumped) = shard_now(&world.store);
+        assert_eq!((read.version(), *read.value()), (version, bumped));
+        assert_eq!(
+            (bumped.checkpoint, bumped.attempts),
+            (Some(named), before.attempts + 1)
+        );
+        let target = Target::of(&bumped);
+        assert_eq!(*exit, Exit::Held { recovery: target });
+        assert_eq!(
+            owner.open_reason().to_string(),
+            "LoadRefusal::StaleWrite cause=Saved"
+        );
+        assert_eq!(writes, 0, "the refused load wrote nothing");
+        let at = commits(&world.store);
+        let fallen = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        assert_eq!(commits(&world.store), at + 1, "the drop is one write");
+        let Fallback::Dropped(dropped) = fallen else {
+            panic!("the fallback ended {fallen:?}");
+        };
+        assert_eq!(dropped.version(), version.next().unwrap());
+        let at = requests(&world.store);
+        let again = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        assert_eq!((again, requests(&world.store)), (Fallback::Kept, at));
+        (bumped, *dropped.value())
+    })
     .expect_err("the damaged load ends short of Live");
+    let (bumped, dropped) = dropped;
+    assert!(
+        bumped.binding.is_some(),
+        "the restart's bump binds the tenure"
+    );
+    assert_eq!(
+        bumped,
+        ShardRecord {
+            attempts: before.attempts + 1,
+            binding: bumped.binding,
+            ..before
+        }
+    );
     assert_eq!(
         dropped,
         ShardRecord {
-            attempts: before.attempts + 1,
             checkpoint: None,
             cut: 0,
             ancestry: Ancestry::default(),
-            ..before
+            ..bumped
         }
     );
     assert_eq!(shard_now(&world.store).1, dropped);
 
-    let cold = incarnation((&world, &media), Labeled::Committed(id), |held, _, _| {
+    let cold = incarnation((&world, &media), |owner, exit, _, _| {
         panic!(
-            "the cold incarnation ended {:?} at {:?}",
-            held.exit,
-            owner(held).volume_metadata_outcome()
+            "the cold incarnation ended {exit:?} at {:?}",
+            owner.volume_metadata_outcome()
         )
     });
     let Ok((readiness, residents, writes)) = cold;
     assert_eq!((readiness, residents), (Readiness::Live, 0));
     assert!(writes > 0, "a cold open writes its roots");
-    let after = shard_now(&world.store).1;
     assert_eq!(
-        after,
+        shard_now(&world.store).1,
         ShardRecord {
             attempts: before.attempts + 2,
             ..dropped
@@ -196,30 +247,21 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         let world = World::over(store);
         assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
         let gate = HostGate::qualified();
-        let id = incarnation((&world, &media), Labeled::Shared, |held, _, _| {
-            owner(held)
-                .volume_format_id()
-                .expect("the roots' format ID")
-        })
-        .expect_err("the refused load ends short of Live");
-        labeled(
-            &world,
-            Some(Label {
-                state: LabelState::Committed,
-                id,
-            }),
-        );
+        let id = format_id(&world, &media);
+        labeled(&world, committed(id));
         let before = shard_now(&world.store).1;
-        let fallen = incarnation((&world, &media), Labeled::Committed(id), |held, _, _| {
-            assert_eq!(owner(held).open_reason().to_string(), reason);
-            fall_back(&gate, held, &mut client(&world.store))
+        let fallen = incarnation((&world, &media), |owner, exit, _, _| {
+            assert_eq!(owner.open_reason().to_string(), reason);
+            let at = commits(&world.store);
+            let fallen = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+            assert_eq!(commits(&world.store), at + 1, "{reason}");
+            (fallen, shard_now(&world.store).1.binding)
         });
-        assert!(
-            matches!(fallen, Err(Fallback::Dropped(_))),
-            "{reason}: {fallen:?}"
-        );
-        let cold = incarnation((&world, &media), Labeled::Committed(id), |held, _, _| {
-            panic!("{reason}: the cold incarnation ended {:?}", held.exit)
+        let Err((Fallback::Dropped(_), binding)) = fallen else {
+            panic!("{reason}: {fallen:?}");
+        };
+        let cold = incarnation((&world, &media), |_, exit, _, _| {
+            panic!("{reason}: the cold incarnation ended {exit:?}")
         });
         let Ok((readiness, residents, _)) = cold;
         assert_eq!((readiness, residents), (Readiness::Live, 0), "{reason}");
@@ -230,6 +272,7 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
                 checkpoint: None,
                 cut: 0,
                 ancestry: Ancestry::default(),
+                binding,
                 ..before
             },
             "{reason}"
@@ -239,25 +282,11 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
 
 #[test]
 fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallback_drops_on_it() {
-    use crate::host::recover_reach_tests::{recovered, tenure};
-    use crate::host::serve::bring_up;
-    use crate::host::serve::tests::turns;
     let (store, media, _) = warm_volume_with(true);
     let world = World::over(store);
     let gate = HostGate::qualified();
-    let id = incarnation((&world, &media), Labeled::Shared, |held, _, _| {
-        owner(held)
-            .volume_format_id()
-            .expect("the roots' format ID")
-    })
-    .expect_err("the damaged load ends short of Live");
-    labeled(
-        &world,
-        Some(Label {
-            state: LabelState::Committed,
-            id,
-        }),
-    );
+    let id = format_id(&world, &media);
+    labeled(&world, committed(id));
     let before = shard_now(&world.store).1;
     let mut dropped = None;
     for cold in [false, true] {
@@ -265,7 +294,12 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
         let (recovery, control) = recovered(&world.store, (&media, true), &arena);
         let tenure = tenure(recovery);
         let committed = tenure.named().cloned().expect("the restart's read");
-        assert_eq!(*committed.value(), shard_now(&world.store).1, "cold {cold}");
+        let (version, bumped) = shard_now(&world.store);
+        assert_eq!(
+            (committed.version(), *committed.value()),
+            (version, bumped),
+            "cold {cold}"
+        );
         let storage = storage(1);
         let wire = Wire::new();
         let receive = wire.pool();
@@ -286,7 +320,7 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
         if cold {
             let live = brought.unwrap_or_else(|held| panic!("the cold open ended {:?}", held.exit));
             assert_eq!(live.readiness(), Readiness::Live);
-            assert_eq!(crate::storage::owner_fixture::residents(&storage), 0);
+            assert_eq!(residents(&storage), 0);
             assert_eq!(
                 Some(*committed.value()),
                 dropped.map(|dropped| ShardRecord {
@@ -301,8 +335,11 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
         };
         let target = Target::of(committed.value());
         assert_eq!(unbrought.exit, Exit::Held { recovery: target });
+        let Custody::Owner(owner) = &unbrought.custody else {
+            panic!("the bring-up returns its owner");
+        };
         assert_eq!(
-            owner(&unbrought).open_reason().to_string(),
+            owner.open_reason().to_string(),
             "LoadRefusal::StaleWrite cause=Saved"
         );
         assert_eq!(
@@ -327,5 +364,116 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
         );
         assert_eq!(expected.attempts, before.attempts + 1);
         dropped = Some(expected);
+    }
+}
+
+#[test]
+fn a_record_moved_behind_a_single_reach_restart_refuses_the_stepped_drop_and_keeps_its_checkpoint()
+{
+    let (store, media, _) = warm_volume_with(true);
+    let world = World::over(store);
+    let gate = HostGate::qualified();
+    let id = format_id(&world, &media);
+    labeled(&world, committed(id));
+    let fallen = incarnation((&world, &media), |owner, exit, read, _| {
+        rewrite(&world.store, |_| {});
+        let (version, moved) = shard_now(&world.store);
+        assert_eq!(
+            (moved, version > read.version()),
+            (*read.value(), true),
+            "the moved record keeps the tenure and the checkpoint at a later version"
+        );
+        let at = commits(&world.store);
+        let fallen = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        assert_eq!(
+            (commits(&world.store), shard_now(&world.store)),
+            (at, (version, moved))
+        );
+        let at = requests(&world.store);
+        let again = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        assert_eq!((again, requests(&world.store)), (Fallback::Kept, at));
+        fallen
+    });
+    assert_eq!(
+        fallen,
+        Err(Fallback::Refused(StoreError::Refused(Refusal::Condition)))
+    );
+}
+
+#[test]
+fn a_designation_behind_a_shared_restart_refuses_the_stepped_drop_and_stays_as_committed() {
+    for designates in [false, true] {
+        let (store, media, _) = warm_volume_with(true);
+        let registry = own_holds();
+        let gate = HostGate::qualified();
+        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+        let (tenure, control) = restarted((&store, &registry, &media), &arena, &clock);
+        let target = tenure.target();
+        let (version, bumped) = (store.0.borrow().current(&key()).cloned())
+            .map(|item| (item.version, shard_now(&store).1))
+            .expect("the shard record");
+        assert_eq!(Target::of(&bumped), target);
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        let designated = designates.then(|| {
+            let mut reconciler = client(&store);
+            let read = reconciler.read::<ShardRecord>(key()).expect("the record");
+            assert_eq!(read.version(), version);
+            let standby = Host::new(78).unwrap();
+            let designated = reconciler.designate(&read, target, standby);
+            *designated.expect("the designation").value()
+        });
+        let mut now = turns(&control);
+        let rising = inline(|| {
+            loop {
+                match turn_up(&gate, &mut owner, None, &mut now) {
+                    Rising::Initializing => {}
+                    rising => break rising,
+                }
+            }
+        });
+        let exit = Exit::Held { recovery: target };
+        assert_eq!(rising, Rising::Short(exit.clone()), "{designates}");
+        let at = commits(&store);
+        let fallen = fall_back_owner(&gate, &mut owner, &exit, &mut client(&store));
+        match designated {
+            Some(designated) => {
+                assert_eq!(
+                    (designated.checkpoint, Target::of(&designated)),
+                    (bumped.checkpoint, target)
+                );
+                assert_ne!(designated, bumped);
+                assert_eq!(
+                    fallen,
+                    Fallback::Refused(StoreError::Refused(Refusal::Condition))
+                );
+                assert_eq!((commits(&store), shard_now(&store).1), (at, designated));
+            }
+            None => {
+                let cleared = ShardRecord {
+                    checkpoint: None,
+                    cut: 0,
+                    ancestry: Ancestry::default(),
+                    ..bumped
+                };
+                assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+                assert_eq!((commits(&store), shard_now(&store).1), (at + 1, cleared));
+            }
+        }
+        let at = requests(&store);
+        let again = fall_back_owner(&gate, &mut owner, &exit, &mut client(&store));
+        assert_eq!((again, requests(&store)), (Fallback::Kept, at));
+        drop(release(Custody::Owner(Box::new(owner)), &control));
     }
 }

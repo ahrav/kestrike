@@ -94,17 +94,23 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
-    named: Option<Read<ShardRecord>>,
 }
 
-impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
-    pub(super) fn take_named(&mut self) -> Option<Read<ShardRecord>> {
-        self.named.take()
-    }
+/// The private field of `Keeper` confines calls of [`Owner::warm_read`] to this module.
+pub(crate) struct Keeper(());
 
+pub(super) fn take_named<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+) -> Option<Read<ShardRecord>> {
+    owner.warm_read(&Keeper(())).take()
+}
+
+impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
     #[cfg(test)]
     pub(crate) fn name(&mut self, read: Read<ShardRecord>) {
-        self.named = Some(read);
+        if let Custody::Owner(owner) = &mut self.custody {
+            *owner.warm_read(&Keeper(())) = Some(read);
+        }
     }
 }
 
@@ -160,7 +166,6 @@ where
     if let Some(records) = records.as_deref_mut() {
         records.enroll(tenure.enrolled.take());
     }
-    let named = tenure.named.take();
     let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
     let ended = contain(|| {
         loop {
@@ -180,7 +185,6 @@ where
     Err(Box::new(Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
-        named,
     }))
 }
 
@@ -439,7 +443,7 @@ where
         arena,
         lineage: _,
         enrolled: _,
-        named: _,
+        named,
     } = tenure;
     let Attachment {
         storage,
@@ -457,7 +461,6 @@ where
         Box::new(Unbrought {
             exit: Exit::Fault(text),
             custody,
-            named: None,
         })
     };
     if storage.is_issued() {
@@ -519,6 +522,7 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
+    *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
 }
 
