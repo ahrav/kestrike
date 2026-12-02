@@ -219,18 +219,40 @@ fn a_receipt_naming_or_linking_a_hold_file_or_its_staging_file_is_refused_and_th
     assert_eq!(beside, None, "a receipt beside a hold file opens");
 }
 
-/// A receipt that names a hold's path where no hold stands is refused before the open creates anything: an entry
-/// under the name would read as a standing hold.
+/// The state directory reserves both the hold name and its `.tmp` staging name, even when those paths are absent.
 #[test]
 fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
     use crate::bind::authority_tests::{hold_files, hold_path, owner_setup};
     let setup = owner_setup();
     let hold = hold_path(&setup, &crate::failover::fresh::tests::local_record());
-    let refusal = open_receipt(&hold, &setup.state).unwrap_err();
     let name = hold.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(refusal.contains(&format!("{name} record")), "{refusal}");
-    assert_eq!(hold_files(&setup), 0, "the refused open created no entry");
-    let staging = hold.with_extension("tmp");
-    assert!(open_receipt(&staging, &setup.state).is_err());
-    assert_eq!(hold_files(&setup), 0);
+    let outside = setup.state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let link = outside.join("state");
+    std::os::unix::fs::symlink(&setup.state, &link).unwrap();
+    let removed = std::rc::Rc::new(std::cell::Cell::new(false));
+    for path in [
+        hold.clone(),
+        hold.with_extension("tmp"),
+        link.join(&name),
+        link.join(&name).with_extension("tmp"),
+    ] {
+        let created = std::rc::Rc::clone(&removed);
+        BEFORE_REMOVAL.set(Some(Box::new(move || created.set(true))));
+        let refusal = open_receipt(&path, &setup.state);
+        BEFORE_REMOVAL.take();
+        let refusal = refusal.expect_err("a receipt at an absent hold name is refused");
+        assert!(refusal.contains(name.as_str()), "{refusal}");
+        assert!(
+            !removed.get(),
+            "{path:?}: the cleanup of a created entry ran, so the open created one"
+        );
+        assert_eq!(hold_files(&setup), 0, "the refused open created no entry");
+    }
+    let beside = open_receipt(&outside.join(&name), &setup.state);
+    fs::remove_dir_all(&outside).unwrap();
+    assert!(
+        beside.is_ok(),
+        "the same name in another directory opens: {beside:?}"
+    );
 }
