@@ -108,12 +108,13 @@ pub fn superseded(
 #[cfg(test)]
 fn planted_over(read: &ShardRecord, next: ShardRecord) -> ShardRecord {
     use crate::failover::loss::tests::{Plant, planted};
+    let kept = |plant| planted(plant).then_some(read);
     ShardRecord {
-        checkpoint: read.checkpoint.filter(|_| planted(Plant::KeepsCheckpoint)),
+        checkpoint: kept(Plant::KeepsCheckpoint).map_or(next.checkpoint, |read| read.checkpoint),
         pages: next
             .pages
             .saturating_add(u16::from(planted(Plant::ChangesPages))),
-        label: read.label.filter(|_| planted(Plant::KeepsLabel)),
+        label: kept(Plant::KeepsLabel).map_or(next.label, |read| read.label),
         ..next
     }
 }

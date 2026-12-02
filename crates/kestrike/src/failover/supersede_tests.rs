@@ -410,13 +410,14 @@ fn a_shared_record_retains_under_every_evidence_form_and_writes_nothing() {
         );
     }
     let own = Successor {
+        generation: record.generation,
         volume: record.active,
         ..successor("vol-0c")
     };
     assert_eq!(
         reconciler(&store).supersede(shard(), lost_alone(&record), own),
         Ok(Supersession::Retained),
-        "a Shared record that names the caller's volume and host resumes no creation"
+        "a Shared record that names the caller's generation, volume and host resumes no creation"
     );
     assert_eq!(commits(&store), before);
     assert!(!volume_held(&store, record.active));
@@ -518,13 +519,15 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
         ..populated(Reach::Instance)
     };
     let named = populated(Reach::Instance);
-    for (kept, held) in [
+    let below = ShardGeneration::new(left.generation.get() + 1).unwrap();
+    for (kept, held, generation) in [
         (
             "a label",
             ShardRecord {
                 label: named.label,
                 ..left
             },
+            left.generation,
         ),
         (
             "a binding",
@@ -532,6 +535,7 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
                 binding: named.binding,
                 ..left
             },
+            left.generation,
         ),
         (
             "a checkpoint and a cut",
@@ -540,11 +544,13 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
                 cut: named.cut,
                 ..left
             },
+            left.generation,
         ),
-        ("the generation below the successor's", left),
+        ("the generation below the successor's", left, below),
     ] {
         let store = store_of(held);
         let own = Successor {
+            generation,
             volume: held.active,
             ..successor("vol-0c")
         };
@@ -557,6 +563,19 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
         assert_eq!(commits(&store), before, "{kept}");
         assert!(!volume_held(&store, own.volume), "{kept}");
     }
+    let store = store_of(populated(Reach::Instance));
+    let (won, other) = (successor("vol-0d"), successor("vol-0c"));
+    let mut writer = client(&store);
+    let held = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    writer.supersede(&held, won.volume, won.host).unwrap();
+    let before = commits(&store);
+    assert_eq!(
+        reconciler(&store).supersede(shard(), ended(b"incarn-9"), other),
+        Ok(Supersession::Retained),
+        "a successor of the caller's generation and host on another volume is none this caller's"
+    );
+    assert_eq!(commits(&store), before);
+    assert!(!volume_held(&store, other.volume) && !volume_held(&store, won.volume));
 }
 
 #[test]
@@ -639,7 +658,9 @@ fn a_rerun_after_a_crash_inside_the_creation_records_the_attach_on_the_provision
 
 #[test]
 fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with_no_write() {
-    use super::records::{RecordedPair, VolumeRecord};
+    use super::records::{CreationSource, Lineage, Modification, RecordedPair, VolumeRecord};
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as PairKey};
     use crate::host::duties::tests::rewrite;
     let read = populated(Reach::Attached);
     let store = store_of(read);
@@ -650,21 +671,15 @@ fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with
         "{started:?}"
     );
     let at = Key::Volume(next.volume);
-    let enrolled = RecordedPair {
-        host: next.host,
-        pair: crate::failover::evidence::Pair {
-            exhid: crate::failover::identity::Exhid::new([0xE1; 16]).unwrap(),
-            key: crate::failover::identity::Key::new(
-                crate::failover::identity::Epoch::new(2).unwrap(),
-                crate::failover::identity::Incarnation::new(1).unwrap(),
-            ),
-        },
-        attach: 0,
-    };
-    rewrite::<VolumeRecord>(&store, at, |held| VolumeRecord {
-        pairs: vec![enrolled],
-        ..held
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let exhid = Exhid::new([0xE1; 16]).unwrap();
+    rewrite::<VolumeRecord>(&store, at, |held| {
+        let key = held.attach_key(next.host).unwrap();
+        let pair = Pair { exhid, key };
+        held.enroll(next.host, pair, &bounds).unwrap().unwrap()
     });
+    let enrolled = client(&store).read::<VolumeRecord>(at).unwrap();
+    let enrolled = enrolled.value().clone();
     let written = store.0.borrow().commit_count(&at);
     let rerun = reconciler(&store).supersede(shard(), lost_alone(&read), next);
     assert!(matches!(rerun, Ok(Supersession::Started(_))), "{rerun:?}");
@@ -677,6 +692,160 @@ fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with
         reconciler(&store).supersede(shard(), lost_alone(&read), later),
         Err(ReconcileError::Conflict),
         "an attach event of another era is none the successor recorded"
+    );
+    let foreign = PairKey::new(Epoch::new(2).unwrap(), Incarnation::new(1).unwrap());
+    let rekeyed = RecordedPair {
+        pair: Pair {
+            exhid,
+            key: foreign,
+        },
+        ..enrolled.pairs[0]
+    };
+    let shard_commits = commits(&store);
+    for (clause, planted) in [
+        (
+            "a pair under a key the attach does not derive",
+            VolumeRecord {
+                pairs: vec![rekeyed],
+                ..enrolled.clone()
+            },
+        ),
+        (
+            "a nonzero fence",
+            VolumeRecord {
+                fence: (1 << 32) | 2,
+                ..enrolled.clone()
+            },
+        ),
+        (
+            "a modification record",
+            VolumeRecord {
+                modification: Some(Modification::Completed),
+                ..enrolled.clone()
+            },
+        ),
+        (
+            "a lineage",
+            VolumeRecord {
+                lineage: Lineage::Snapshot,
+                ..enrolled.clone()
+            },
+        ),
+        (
+            "a foreign source",
+            VolumeRecord {
+                source: CreationSource::Foreign,
+                ..enrolled.clone()
+            },
+        ),
+    ] {
+        rewrite::<VolumeRecord>(&store, at, |_| planted);
+        let written = store.0.borrow().commit_count(&at);
+        assert_eq!(
+            reconciler(&store).supersede(shard(), lost_alone(&read), next),
+            Err(ReconcileError::Conflict),
+            "{clause}"
+        );
+        assert_eq!(store.0.borrow().commit_count(&at), written, "{clause}");
+        assert_eq!(commits(&store), shard_commits, "{clause}");
+    }
+}
+
+#[test]
+fn a_decider_outrun_by_a_write_that_keeps_the_tenure_ends_retry_with_no_write() {
+    let read = populated(Reach::Instance);
+    let store = store_of(read);
+    let before = commits(&store);
+    let inner = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        let mut other = client(&inner);
+        let held = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        other.replace(&held, *held.value()).unwrap();
+    });
+    let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+    assert_eq!(
+        decider.supersede(shard(), ended(b"incarn-7"), successor("vol-0c")),
+        Err(ReconcileError::Retry),
+        "the reread still provisions, so the caller observes again"
+    );
+    assert_eq!(
+        commits(&store),
+        before + 1,
+        "the other writer's commit alone"
+    );
+    assert_eq!(stored(&store).1, read);
+    assert!(!volume_held(&store, successor("vol-0c").volume));
+}
+
+#[test]
+fn an_unknown_successor_write_behind_the_owner_s_bump_retains_and_creates_nothing() {
+    for arm in [Arm::Hold, Arm::Failure { commit: false }] {
+        let read = populated(Reach::Instance);
+        let store = store_of(read);
+        let before = commits(&store);
+        let inner = store.clone();
+        let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+            let mut owner = client(&inner);
+            let held = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            owner.bump_bound(&held, binding(b"incarn-8")).unwrap();
+            inner.schedule(arm);
+        });
+        let next = successor("vol-0c");
+        let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+        assert_eq!(
+            decider.supersede(shard(), ended(b"incarn-7"), next),
+            Ok(Supersession::Retained),
+            "{arm:?}: the write-back loses to the bump and the rule retains on the bumped record"
+        );
+        assert_eq!(commits(&store), before + 1, "{arm:?}: the bump alone");
+        assert!(!volume_held(&store, next.volume), "{arm:?}");
+        store.release();
+        assert_eq!(
+            commits(&store),
+            before + 1,
+            "{arm:?}: no parked write commits"
+        );
+        assert_eq!(stored(&store).1.binding, Some(binding(b"incarn-8")));
+    }
+}
+
+#[test]
+fn the_step_refuses_a_layout_prefix_past_the_locator_range_before_any_write() {
+    use crate::storage::LOCATOR_START_LIMIT;
+    let read = populated(Reach::Instance);
+    let next = successor("vol-0c");
+    for units in [LOCATOR_START_LIMIT, u64::MAX] {
+        let store = store_of(read);
+        let before = commits(&store);
+        let past = Successor {
+            layout: super::records::Layout {
+                units,
+                ..next.layout
+            },
+            ..next
+        };
+        assert_eq!(past.layout.check_floor(), Ok(()), "{units}");
+        assert_eq!(
+            reconciler(&store).supersede(shard(), ended(b"incarn-7"), past),
+            Err(ReconcileError::Conflict),
+            "{units}: no volume holds a prefix that ends past the locator range"
+        );
+        assert_eq!(commits(&store), before, "{units}");
+        assert_eq!(stored(&store).1, read, "{units}");
+        assert!(!volume_held(&store, next.volume), "{units}");
+    }
+    let store = store_of(read);
+    let widest = Successor {
+        layout: super::records::Layout {
+            units: LOCATOR_START_LIMIT - 1,
+            ..next.layout
+        },
+        ..next
+    };
+    let started = reconciler(&store).supersede(shard(), ended(b"incarn-7"), widest);
+    assert!(
+        matches!(started, Ok(Supersession::Started(_))),
+        "{started:?}"
     );
 }
 
@@ -749,6 +918,12 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write() 
         !volume_held(&crashed, next.volume),
         "a rerun with a refused layout creates no volume record"
     );
+    assert_eq!(
+        reconciler(&crashed).supersede(shard(), ended(b"incarn-9"), early),
+        Err(ReconcileError::Conflict),
+        "a rerun refuses an era below the minimum, which the creation of the volume record accepts"
+    );
+    assert!(!volume_held(&crashed, next.volume));
     let last = store_of(ShardRecord {
         generation: ShardGeneration::new(u64::from(u32::MAX - 1)).unwrap(),
         checkpoint: None,
