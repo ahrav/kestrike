@@ -1616,3 +1616,82 @@ fn a_pending_label_waits_for_the_record_window_and_formats_behind_the_next_renew
         "premise: a reading closes the window ahead of the label write"
     );
 }
+
+#[test]
+fn a_renewing_read_between_closed_reads_restarts_the_closed_read_count() {
+    let (state, mut lock) = scratch("reach-unrenewed-consecutive");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let mut read = 0;
+        let mut due = |scene: &mut Scene<'_, '_, '_, '_>| {
+            read += 1;
+            scene.now.set(read * PERIOD);
+            scene.step();
+            scene.step();
+        };
+        for round in 0..3 {
+            shard_mode(lock, 0o644);
+            for _ in 1..super::CLOSED_READS {
+                due(scene);
+            }
+            assert_eq!(
+                scene.soak.closed_reads,
+                super::CLOSED_READS - 1,
+                "round {round}: idle turns keep the count"
+            );
+            shard_mode(lock, 0o600);
+            due(scene);
+            assert_eq!(
+                scene.soak.closed_reads, 0,
+                "round {round}: the renewal resets it"
+            );
+            assert_eq!(scene.soak.failure(), None, "round {round}");
+        }
+        shard_mode(lock, 0o644);
+        for _ in 0..super::CLOSED_READS {
+            due(scene);
+        }
+        shard_mode(lock, 0o600);
+    })
+    .unwrap();
+    assert!(
+        matches!(
+            run.failure,
+            Some(SoakFailure::Unrenewed {
+                reads: super::CLOSED_READS,
+                store: Some(_)
+            })
+        ),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn successful_reads_that_leave_the_window_closed_end_the_run_unrenewed_with_no_store_class() {
+    let (state, mut lock) = scratch("reach-unrenewed-storeless");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        for read in 1..=u64::from(super::CLOSED_READS) {
+            assert_eq!(scene.soak.failure(), None, "before read {read}");
+            scene.now.set(2 * read * WINDOW);
+            STEP_AT.set(Some((3, (2 * read + 1) * WINDOW)));
+            let ended = scene.soak.renew(scene.records);
+            STEP_AT.set(None);
+            assert_eq!(ended, read == u64::from(super::CLOSED_READS), "read {read}");
+        }
+    })
+    .unwrap();
+    let unrenewed = SoakFailure::Unrenewed {
+        reads: super::CLOSED_READS,
+        store: None,
+    };
+    assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
