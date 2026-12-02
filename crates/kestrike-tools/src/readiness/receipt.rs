@@ -329,8 +329,8 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// with the index's entries and `caller.confirms`. `judge` calls `caller.again` after grading all
 /// items and projecting the packages, and before assembling the receipt.
 ///
-/// The receipt's members, in order: `envelope`, `record_sha256`, `inputs_sha256` and
-/// `judge_sha256` as the caller passes them, `owning_judges_sha256`, `pins`, `revision`, `date`
+/// The receipt's members, in order: `envelope` ([`ENVELOPE`]), `record_sha256`, `inputs_sha256`
+/// and `judge_sha256` as the caller passes them, `owning_judges_sha256`, `pins`, `revision`, `date`
 /// (the inputs' own), `evidence`, `items`, `domains`, `classes`, `gates`, `contradicted`,
 /// `exceptions`, `exception_register_sha256`, `recommended_verdict`, `reasons`, `ready`,
 /// `valid_until` and `authorization`.
