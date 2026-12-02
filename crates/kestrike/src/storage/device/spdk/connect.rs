@@ -19,7 +19,7 @@ use super::native::Native;
 use crate::bind::{Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
-use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Watchdog};
+use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Unregistered, Watchdog};
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
     SubmitRefusal,
@@ -227,15 +227,28 @@ pub fn stop<N: Native>(
     registration
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))?;
-    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
-        .map_err(|error| format!("watchdog: {error}"))?;
-    let undone = registration
-        .unregister(&watchdog)
-        .map_err(|retained| format!("unregister: {:?}", retained.error))?;
+    let (watchdog, undone) = unregistered(registration)?;
     if !disk.detach(&undone) {
         return Err("the controller stayed attached".to_owned());
     }
     Ok(watchdog)
+}
+
+pub(crate) fn unregistered(
+    registration: ArenaRegistration<'_>,
+) -> Result<(Watchdog, Unregistered<'_>), String> {
+    let watchdog = teardown_watchdog()?;
+    let undone = registration
+        .unregister(&watchdog)
+        .map_err(|retained| format!("unregister: {:?}", retained.error))?;
+    Ok((watchdog, undone))
+}
+
+/// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
+/// indefinitely when it drops the watchdog.
+pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
+    Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
+        .map_err(|error| format!("watchdog: {error}"))
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table

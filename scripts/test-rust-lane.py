@@ -2486,6 +2486,7 @@ class LaneCancellation(unittest.TestCase):
                          ["long-run-gate-passes-every-check-within-its-bounds",
                           "long-run-scaled-seeds-and-geometries-pass-on-one-engine-each",
                           "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery",
+                          "warm-cycles-expose-no-entry-of-a-torn-row-unit",
                           "a-next-generation-load-restores-nothing-of-a-superseded-record",
                           "publishing-restart-cycles-load-the-published-cut-plus-the-suffix",
                           "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation",
@@ -3523,6 +3524,42 @@ class LaneCancellation(unittest.TestCase):
         name, end, peak = record.read_text().splitlines()[0].split("\t")
         self.assertEqual((name, end), ("kestrike-0123abcd", "signal 15"))
         self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary wrote")
+
+    def test_a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite(self):
+        """The runner starts each binary with `PEAK_RSS_RECORD` taken out of its environment and every other variable
+        as the runner received it. The library's process holds 64 MiB. A later test process then starts a child that
+        would put, in place of the record its environment names, one row of 1 MiB for the library, which the check
+        reads as within a bound of 32 MiB. The child's environment names no record, so the record keeps the library's
+        own row and the lane's `peak_bound` fails on it with the library's figure. The case covers a child that takes
+        the path from `PEAK_RSS_RECORD` and no other: the runner's doc names the ways to the record that remain."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
+        evidence = self.dir / "evidence"
+        evidence.mkdir()
+        runner = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "run"]
+        env = dict(os.environ, PEAK_RSS_RECORD=str(evidence / "peak-rss.txt"), PEAK_RSS_BESIDE="kept")
+        library, later = self.dir / "kestrike-0123abcd", self.dir / "sim_worker-4567"
+        library.write_text(f"#!{sys.executable}\nheld = bytearray(64 << 20)\n")
+        rewrite = ('import os\nrecord = os.environ.get("PEAK_RSS_RECORD")\n'
+                   'print(f"record {record}, beside {os.environ.get(\'PEAK_RSS_BESIDE\')}")\n'
+                   'if record is not None:\n    open(record, "w").write("kestrike-0123abcd\\texit 0\\t1024\\n")\n')
+        later.write_text(f"#!{sys.executable}\nimport subprocess, sys\n"
+                         f"sys.exit(subprocess.run([sys.executable, '-c', {rewrite!r}]).returncode)\n")
+        seen = []
+        for binary in (library, later):
+            binary.chmod(0o755)
+            ran = subprocess.run([*runner, str(binary)], env=env, capture_output=True, text=True, timeout=60,
+                                 check=False)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""), binary.name)
+            seen.append(ran.stdout)
+        program = (f'fail() {{ echo "$1"; exit 1; }}\nsummary() {{ echo "$1"; }}\n'
+                   f"EVIDENCE={shlex.quote(str(evidence))}\nLIBRARY_PEAK_MIB=32\npeak_bound() {{{bound}\n}}\npeak_bound\n")
+        judged = subprocess.run(["bash", "-c", program], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                check=False)
+        self.assertEqual((judged.returncode, judged.stderr), (1, ""), judged.stdout)
+        self.assertRegex(judged.stdout, r"\Athe library's test process kestrike-0123abcd \(exit 0\) peaked at \d+ MiB "
+                                        r"resident, above its bound of 32 MiB\n\Z")
+        self.assertEqual(seen, ["", "record None, beside kept\n"])
 
     def test_the_peak_bound_names_the_library_process_s_figure_and_fails_above_it(self):
         """The check takes the largest peak among the record's lines whose file name matches the pattern whole,
