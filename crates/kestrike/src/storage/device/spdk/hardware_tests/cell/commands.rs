@@ -15,8 +15,8 @@ use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured, admit,
-    bind, clock_us, collides, custody_begun, custody_ended, handed_back, marked, placed, regular,
-    release, state_rule, tagged, unrecorded_read,
+    bind, clock_us, collides, custody_begun, custody_ended, handed_back, marked, placed, release,
+    state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -433,7 +433,7 @@ pub(crate) fn custody_held(dir: &Path, boot: &str) -> bool {
 pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: bool) -> i32 {
     let held = match boot {
         Some(boot) => custody_held(dir, boot),
-        None => no_iommu,
+        None => no_iommu || custody_held(dir, ""),
     };
     if held { 1 } else { exit }
 }
@@ -463,7 +463,10 @@ pub(crate) fn yielded(
         std::mem::forget(lock);
         return false;
     }
-    let cleared = !early || mark_cleared(dir, boot);
+    let cleared = match early {
+        true => mark_cleared(dir, boot),
+        false => took_cleared(dir),
+    };
     drop(lock);
     let freed = release().map_err(|error| eprintln!("cell: {error}"));
     match stopped {
@@ -941,7 +944,7 @@ fn launched(
     let _cycle = match lifecycle(dir) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            return usage("another start of this state directory runs");
+            return usage("another start or a stop of this state directory runs");
         }
         Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
     };
@@ -1057,30 +1060,81 @@ pub(crate) fn stop_run(
     clock: &mut dyn FnMut() -> Option<u64>,
     release: impl FnOnce(&str, u64) -> bool,
 ) -> i32 {
-    let serial = match identity_serial(&base.state, base) {
-        Ok(serial) => serial,
-        Err(reason) => return usage(&reason),
+    let (_cycle, before) = match alone(base, units, clock) {
+        Ok(alone) => alone,
+        Err(error) => return failed(&error),
     };
-    match stopped(base, units, clock, |limit| release(&serial, limit)) {
-        Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed()),
-        Err(error) => failed(&error),
+    let exit = match identity_serial(&base.state, base) {
+        Ok(serial) => {
+            let stopped = stopped(base, units, (clock, before), |limit| {
+                release(&serial, limit)
+            });
+            stopped.unwrap_or_else(|error| failed(&error))
+        }
+        Err(reason) => unidentified(base, units, (clock, before), &reason),
+    };
+    custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed())
+}
+
+fn unidentified(
+    base: &Base,
+    units: &mut dyn Units,
+    (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
+    reason: &str,
+) -> i32 {
+    let ended = window(clock, base.limit_s)
+        .ok_or_else(|| "the clock".to_owned())
+        .and_then(|limit| ended(base, units, (&mut *clock, limit)));
+    match ended {
+        Ok(ended_now) if !(before || ended_now) => usage(reason),
+        Ok(_) => failed(&format!("{reason}: stop ended a unit and released nothing")),
+        Err(error) => failed(&format!("{reason}; {error}")),
+    }
+}
+
+/// `alone` returns the lifecycle lock of `base.state` and whether it ended a unit. While another holder has the
+/// lock, `alone` ends the cycle's units, so a start that waits for its owner's open record sees its unit inactive
+/// and returns.
+///
+/// # Errors
+///
+/// `alone` returns an error where the lock stays held or a unit stays active through one window of
+/// `base.limit_s`, and where a unit's stop or the lock file is refused.
+pub(crate) fn alone(
+    base: &Base,
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Result<(std::fs::File, bool), String> {
+    let limit = window(clock, base.limit_s).ok_or("the clock")?;
+    let mut ended_now = false;
+    loop {
+        match lifecycle(&base.state) {
+            Ok(cycle) => return Ok((cycle, ended_now)),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(format!("{LIFECYCLE}: {:?}", error.kind())),
+        }
+        ended_now |= ended(base, units, (&mut *clock, limit))?;
+        if !clock().is_some_and(|now| now < limit) {
+            return Err(format!("another command held {LIFECYCLE} past the limit"));
+        }
+        std::thread::sleep(POLL);
     }
 }
 
 /// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
 /// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`.
+/// `Some(limit)`, even if `ended` is `Err`. A unit counts as ended now where `before` is true or `ended` ends one.
 pub(crate) fn stopped(
     base: &Base,
     units: &mut dyn Units,
-    clock: &mut dyn FnMut() -> Option<u64>,
+    (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
     release: impl FnOnce(u64) -> bool,
 ) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
-        .and_then(|limit| ended(base, units, (clock, limit)));
+        .and_then(|limit| ended(base, units, (&mut *clock, limit)));
     let freed = window(clock, base.limit_s).is_some_and(release);
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
+    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, before || ended_now))?;
     Ok(if freed { exit } else { 1 })
 }
 
@@ -1153,20 +1207,16 @@ pub(crate) fn remote(
 /// The pattern record binds the run and cycle to a seed, key count, and SHA-256 digest of the workload bytes.
 const PATTERN: &str = "cell-pattern";
 
-/// `patterned` returns the pattern record of `exercise` and whether that record stands in the state directory.
-///
-/// # Errors
-///
-/// `patterned` refuses an unreadable workload, an unreadable pattern record, and a standing record of other content.
-pub(crate) fn patterned(exercise: &Exercise) -> Result<(String, bool), String> {
-    let bytes = regular(&exercise.workload).map_err(|_| Reader::name("WORKLOAD"))?;
+/// `patterned` returns the pattern record of `exercise` with the SHA-256 digest of `workload`, and whether that
+/// record stands in the state directory.
+pub(crate) fn patterned(exercise: &Exercise, workload: &[u8]) -> Result<(String, bool), String> {
     let value = serde_json::json!({
         "form": FORM,
         "run": exercise.base.run,
         "cycle": exercise.base.cycle,
         "seed": exercise.seed,
         "keys": exercise.keys,
-        "workload_sha256": sha256_of(&bytes),
+        "workload_sha256": sha256_of(workload),
     });
     let line = format!("{value}\n");
     match state::read(&exercise.base.state, PATTERN) {
@@ -1217,7 +1267,8 @@ pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    let read = exercise.loaded().and_then(|(pattern, _)| {
+    let read = exercise.snapshot().and_then(|workload| {
+        let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise)?;
         let peer = peer(exercise)?;
         let peered = peer.as_ref().map(|(opening, ledger)| (opening, ledger));
@@ -1231,7 +1282,7 @@ pub(crate) fn filled<C: Call>(
             };
             historied(&pattern, &empty, &opening, exercise.event, peered)?;
         }
-        let (record, standing) = patterned(exercise)?;
+        let (record, standing) = patterned(exercise, &workload)?;
         Ok((pattern, last, opening, record, standing))
     });
     let (pattern, last, opening, record, standing) = match read {
@@ -1339,12 +1390,13 @@ pub(crate) fn checked<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    let read = exercise.loaded().and_then(|(pattern, _)| {
+    let read = exercise.snapshot().and_then(|workload| {
+        let (pattern, _) = exercise.shaped(&workload)?;
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         let (last, opening) = last_open(exercise)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
-        patterned(exercise)?;
+        patterned(exercise, &workload)?;
         let peer = peer(exercise)?;
         let peered = peer.as_ref().map(|(opening, ledger)| (opening, ledger));
         let pattern = successor_pattern(pattern, &opening, peered)?;

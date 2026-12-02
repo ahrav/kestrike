@@ -57,9 +57,14 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
-while a custody mark of this boot stands: the owner writes it ahead of its attach on a host with no IOMMU and
+while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
+owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop removes it. A state directory whose records
-the commands refuse ends stop with 1 behind the unit's end and the release. stop exits 1 otherwise.
+the commands refuse ends stop with 1 behind the unit's end and the release. Over a state directory of another
+identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
+end failed, and 2 where it ended none. While a start of the state directory runs, stop ends the cycle's units
+and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
+nothing. stop exits 1 otherwise.
 check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
 last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
 or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
@@ -127,10 +132,16 @@ impl Exercise {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
     }
 
+    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
+        super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))
+    }
+
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes =
-            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
-        let workload = Workload::parse(&bytes)
+        self.shaped(&self.snapshot()?)
+    }
+
+    pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
+        let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
