@@ -92,6 +92,7 @@ pub use numbers::{
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
 pub use power::{FloorPowers, exceedance, floor_powers, pilot_floor, sign_power};
+pub(crate) use records::spelled_path;
 pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,
