@@ -26,7 +26,7 @@ pub(super) struct Run {
     pub(super) from_commit: Vec<(Rising, Readiness)>,
     pub(super) commits_after: usize,
     pub(super) unanswered_after: usize,
-    pub(super) commits: usize,
+    pub(super) write_requests: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +91,7 @@ fn bring_up_stepped(
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let gate = HostGate::qualified();
+    let requested = world.timed.writes.get();
     let started = start_up(
         &gate,
         tenure,
@@ -117,12 +118,15 @@ fn bring_up_stepped(
                 from_commit: Vec::new(),
                 commits_after: 0,
                 unanswered_after: 0,
-                commits: world.store.0.borrow().commit_count(&key()),
+                write_requests: world.timed.writes.get() - requested,
             };
         }
     };
     let outage = stepping.outage;
-    inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, outage)))
+    let mut run =
+        inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, outage)));
+    run.write_requests = world.timed.writes.get() - requested;
+    run
 }
 
 fn rise_to_end(
@@ -169,7 +173,7 @@ fn rise_to_end(
                     .filter(|(_, answered)| !answered)
                     .count(),
                 from_commit,
-                commits: commits(),
+                write_requests: 0,
             };
         }
     }
@@ -710,19 +714,22 @@ fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_
     let root = root_of_unit(8192, FormatId([0x5a; 16]), 3, crate::storage::Slot::B);
     device.borrow_mut()[8192..16_384].copy_from_slice(&root);
     let valid = other_device();
-    let nominal = |held| bring_up_over(&valid, held, &[]).commits;
+    let nominal = |held| bring_up_over(&valid, held, &[]).write_requests;
     let pending = label(LabelState::Pending, FormatId([0x41; 16]));
     let refused = [None, pending].map(nominal);
     assert!(
-        bring_up_over(&media(MEDIA), None, &[]).commits > refused[0],
-        "premise: a label write commits to the shard record"
+        bring_up_over(&media(MEDIA), None, &[]).write_requests > refused[0],
+        "premise: the store double counts the pending label's write request"
     );
-    for (held, commits) in [None, pending].into_iter().zip(refused) {
+    for (held, requests) in [None, pending].into_iter().zip(refused) {
         let run = unchanged(&device, || bring_up_over(&device, held, &[]));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
         assert!(held_short(&run), "{held:?}: {run:?}");
         assert_eq!(run.label, held, "the label stays as it stood");
-        assert_eq!(run.commits, commits, "{held:?}: no label write is issued");
+        assert_eq!(
+            run.write_requests, requests,
+            "{held:?}: no label write is issued"
+        );
     }
 }
 
