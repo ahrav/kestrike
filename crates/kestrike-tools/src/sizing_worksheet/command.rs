@@ -5,9 +5,8 @@
 //! 120.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
@@ -15,9 +14,10 @@ use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, a
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
 use crate::json::{Object, Value};
 use crate::judges;
-use crate::measurement_frame::{self, RECORDS_PATH, Sources, checkout_sources};
+use crate::measurement_frame::{self, RECORDS_PATH, Sources, checkout_sources, unresolved};
 use crate::python::hexdigest;
-use crate::text::{self, Text, text};
+use crate::stream::Unbuffered;
+use crate::text::{Text, text};
 
 const TOOL: &str = "sizing-worksheet";
 const STREAM_FAILED: u8 = 120;
@@ -115,39 +115,13 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// longer text, which `run` reports with exit 2.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
-    let (mut out, mut err) = (Standard(stdout.as_fd()), Standard(stderr.as_fd()));
+    let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));
     match checkout_sources(top, std::env::vars_os().collect()) {
         Ok(mut sources) => {
             let root = sources.root().to_path_buf();
             command(&root, args, &mut sources, &mut out, &mut err)
         }
         Err(error) => refused(&mut err, &unresolved(top, &error)),
-    }
-}
-
-/// `unresolved` escapes each unprintable character of `error`'s text, so the refusal is one line.
-fn unresolved(top: &Path, error: &io::Error) -> Refusal {
-    Refusal::fault(text!(
-        "the checkout ",
-        Text::from_os(top.as_os_str()).repr(),
-        " does not resolve: ",
-        text::escaped(&error.to_string())
-    ))
-}
-
-struct Standard<'fd>(BorrowedFd<'fd>);
-
-impl Write for Standard<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match self.0.try_clone_to_owned() {
-            Ok(owned) => File::from(owned).write(bytes),
-            Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(bytes.len()),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 
