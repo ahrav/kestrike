@@ -7903,20 +7903,29 @@ class RouteGuides(unittest.TestCase):
             self.assertEqual(row["guard"], [{"field": "zones.flags.store", "in": [False]}])
 
     def test_the_committed_device_guide_keeps_a_lost_volume_page_open_behind_a_protected_single_reach_row(self):
-        ended = step_field(committed(f"{rd.RUNBOOKS}RB-route-device.md"), "G1", "Deviation")
-        flat = " ".join(ended.split())
-        protected = ("With both true, the alarm's count above 0 and a volume in state `error`, a row that reads "
-                     "`Protected`, or `Initial`, does not show the end either")
-        for mark in (protected, "`Instance` or `Attached` reach `Protected` past `E = 0`", "and `Initial` at `E = 0`",
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        flat = " ".join(step_field(text, "G1", "Deviation").split())
+        counted = ("With both true, the alarm's count above 0, a volume in state `error` and no row in a loss state, "
+                   "keep the page open whatever the other rows read")
+        for mark in (counted, "survey reads its row `Protected` past `E = 0`", "or `Initial` at `E = 0`",
                      "`Zone::protected` in `failover/zone_loop/plan.rs`",
                      "while `zones.volumes.lost` counts that volume",
-                     "So keep the page open, record the volume-to-shard match as unread",
+                     "Record the volume-to-shard match as unread",
                      "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies."):
-            with self.subTest(mark=mark):
+            with self.subTest("step G1 Deviation", mark=mark):
                 self.assertIn(mark, flat)
-        with self.subTest("the Protected row ahead of any later end"):
+        with self.subTest("the counted volume ahead of any later end"):
             end = flat.find("On a status that reads none of these, record the condition as ended.")
-            self.assertTrue(end < 0 or flat.find(protected) < end)
+            self.assertTrue(end < 0 or flat.find(counted) < end)
+        cells = decision_cells(text, "volume-lost")
+        assert cells is not None
+        row = "with the count above 0 and no row in a loss state, a row that reads `Protected` or `Initial`"
+        with self.subTest("Read first"):
+            self.assertIn(row, cells[3])
+        route = ("With the count above 0, a volume in state `error` and no row in a loss state, a row that reads "
+                 "`Protected` or `Initial`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone)")
+        with self.subTest("Procedure"):
+            self.assertIn(route, cells[4])
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
