@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -135,8 +135,10 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   standby, so no takeover ends its hold and that section's standby steps do not apply: the hold ends by the
   supervisor's rerun alone. A device hold publishes no held entry: a restart that ends `Exit::Held` on `driver`
   or `ready` latches none, since only a restart held behind an unknown bump does, so an absent entry is no
-  evidence that the hold ended. Read the shard record's `E` across the supervisor's reruns, which each bump it,
-  and the owner's entry on each following report until it reads `serving`, or the timeout passes.
+  evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
+  until the entry reads `serving`, or the timeout passes. A rerun that refuses at `driver` or `ready` before
+  its bump leaves `E` unchanged; only a `ready` refusal of the mint behind the bump
+  (`SingleReachCheck::Mint`) raises it, so read the reruns from the entry and not from `E`.
 - **Expected invariant:** a rerun that bumps moves `E`, so a nomination of an earlier `E` refuses `Stale`; the
   volume stays active through every rerun.
 - **Timeout:** `{recovery_wait}`.
