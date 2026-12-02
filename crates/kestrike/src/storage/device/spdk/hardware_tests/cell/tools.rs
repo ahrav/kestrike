@@ -343,7 +343,7 @@ pub(crate) fn turn(
     }
 }
 
-/// `Watched` is a tool's child as its capture reads and ends it. `pause` is the one sleep of a capture's thread: `POLL` between two readings of a child whose output has ended.
+/// The capture uses `Watched` to check the tool child's status and send a kill request. After the child's output reaches EOF, `pause` waits `POLL` between status checks.
 pub(crate) trait Watched {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
 
@@ -449,7 +449,7 @@ fn stopped(error: String, child: &mut dyn Watched) -> String {
     format!("{error}; no kill reached it ({:?}): {left}", refused.kind())
 }
 
-/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, at the limit or behind an output past `budget` bytes, it sends the child a kill. It waits for the child only behind a kill that the kernel accepted. `Err` names a refused kill or a failed wait, and a child whose kill was refused can outlive the call.
+/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, it sends the child a kill; the limit, an output past `budget` bytes and an output error each end it so. It waits for the child only behind a kill that the kernel accepted. `Err` names a refused kill or a failed wait, and a child whose kill was refused can outlive the call.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
