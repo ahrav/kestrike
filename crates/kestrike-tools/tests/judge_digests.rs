@@ -1425,6 +1425,12 @@ const ROWS: &[Row] = &[
         control: Some("a module declared in a macro's body"),
     },
     Row {
+        name: "a module name that ends a macro's argument",
+        files: &[("mod.rs", b"m!(mod a);\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 1, Form::Module)),
+        control: Some("a module declared in a macro's body"),
+    },
+    Row {
         name: "a path that steps back through a hidden directory",
         files: &[("mod.rs", b"#[path = \".hidden/../a.rs\"]\nmod a;\n"), ("a.rs", b"")],
         outcome: Err(("mod.rs", 2, Form::Traversal)),
