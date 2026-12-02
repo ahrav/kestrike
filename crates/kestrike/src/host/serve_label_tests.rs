@@ -79,7 +79,7 @@ pub(super) fn bring_up_after(
     inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world))
 }
 
-fn rise_to_end(
+pub(super) fn rise_to_end(
     owner: &mut Serving<'_, '_, '_>,
     control: &SimControl,
     gate: &HostGate,
@@ -128,7 +128,7 @@ fn unchanged(device: &Media, run: impl FnOnce() -> Run) -> Run {
     run
 }
 
-fn enrolled(run: &Run) -> FormatId {
+pub(super) fn enrolled(run: &Run) -> FormatId {
     let id = run.label.map(|label| label.id);
     assert_eq!(run.format, id, "the roots carry the label's ID: {run:?}");
     assert_eq!(run.rising, Rising::Live, "{run:?}");
@@ -148,7 +148,7 @@ fn other_device_refused(held: Option<Label>) {
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
-fn held_short(run: &Run) -> bool {
+pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
 }
 
@@ -528,3 +528,6 @@ fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_f
     assert_eq!(run.writes, 0);
     assert!(*device.borrow() == before, "the media is unchanged");
 }
+
+#[path = "serve_generation_tests.rs"]
+mod generation_tests;
