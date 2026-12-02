@@ -5337,6 +5337,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
         assert_ne!(Target::of(retained.value()), other_owner, "premise");
         let unused = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, shard());
+        let set = format!("{possible:?}");
         let refused = open_suffix(
             &mut host,
             &mut possible,
@@ -5345,6 +5346,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             open_bounds(),
         );
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
+        assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(
             log_state(&unused),
