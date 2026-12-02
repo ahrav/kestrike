@@ -542,6 +542,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     held: VecDeque<Handed>,
     released: VecDeque<Handed>,
     holding: bool,
+    opens: Vec<Result<bool, WriteRefused>>,
 }
 
 /// One owner process's store lane. [`Lane::end`] returns the client to the caller.
@@ -646,6 +647,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 held: VecDeque::new(),
                 released: VecDeque::new(),
                 holding: false,
+                opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
         }
@@ -678,6 +680,10 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                     .as_mut()
                     .expect("a live lane holds its client");
                 let done = ran(job, client, inline.storage);
+                if let Done::Open { opened, .. } = &done {
+                    let opened = opened.as_ref().map(|(_, opened)| *opened);
+                    inline.opens.push(opened.map_err(|refused| *refused));
+                }
                 let done = (kind, done, Monitors::of(client));
                 if inline.holding {
                     inline.held.push_back(done);
@@ -823,6 +829,10 @@ impl<S, L, P: Platform> Inline<'_, S, L, P> {
 
     pub(crate) fn held(&self) -> usize {
         self.held.len()
+    }
+
+    pub(crate) fn opens(&self) -> &[Result<bool, WriteRefused>] {
+        &self.opens
     }
 
     /// Lands every held completion and lands later ones at once.

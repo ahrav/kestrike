@@ -2893,7 +2893,7 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
 /// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
-fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
+fn open_under(foreign: bool, opens: &mut Vec<Opened>) -> (Open, bool, Vec<(Open, usize)>) {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
@@ -2925,6 +2925,7 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
+        opens.extend_from_slice(duties.lane.inline_mut().opens());
         result = Some((duties.open, log_open(storage), settled));
     });
     result.expect("the stage ran")
@@ -2932,18 +2933,28 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
 
 #[test]
 fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
-    let (open, log, settled) = open_under(true);
+    let mut opens = Vec::new();
+    let (open, log, settled) = open_under(true, &mut opens);
+    assert_eq!(
+        opens,
+        [Err(WriteRefused::Tenure)],
+        "the lane runs one open, refused for its tenure"
+    );
     assert_eq!(open, Open::Stopped, "the refused open stops");
     assert!(!log, "the log stays closed");
     let stopped = settled.first().copied().expect("the open stopped");
     assert!(settled.len() > 1, "turns follow the stop");
     assert!(
         settled.iter().all(|turn| *turn == stopped),
-        "no later turn views, confirms, opens or writes the record: {settled:?}"
+        "the open stays stopped and the record takes no write: {settled:?}"
     );
-    let (open, log, _) = open_under(false);
+    let mut opens = Vec::new();
+    let (open, log, _) = open_under(false, &mut opens);
+    assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
     assert_eq!((open, log), (Open::Opened, true), "the control opens");
 }
+
+type Opened = Result<bool, WriteRefused>;
 
 /// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
