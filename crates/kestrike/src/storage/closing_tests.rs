@@ -990,6 +990,9 @@ fn every_shared_accessor_refuses_while_finalizing() {
     let mut storage = storage_with(slot_count, &index_config(&limits, (1, 1), 1), platform);
     ticks(&storage, &[Some(1)]);
     let id = publish(&storage, key(0x41), DEADLINE, &body(0x41));
+    let sealed = super::device::BlockWrite::Sealed;
+    storage.pool().journal_words().set_block_write(sealed);
+    assert_eq!(storage.block_write(), Some(sealed));
     storage.close();
     for _ in 0..6 {
         service_all(&storage);
@@ -1005,6 +1008,7 @@ fn every_shared_accessor_refuses_while_finalizing() {
     let calls = log.all().len();
 
     assert!(storage.root_descriptor().is_none());
+    assert!(storage.block_write().is_none());
     assert!(storage.pool_report().is_none());
     assert!(storage.root_placement().is_none());
     assert!(storage.slot_state(SlotIndex(0)).is_none());
