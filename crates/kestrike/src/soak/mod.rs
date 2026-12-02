@@ -586,7 +586,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.step_with(None)
     }
 
-    pub fn step_with(&mut self, mut records: Option<&mut Renewal<'_>>) -> Result<(), Inconclusive> {
+    pub(crate) fn step_with(
+        &mut self,
+        mut records: Option<&mut Renewal<'_>>,
+    ) -> Result<(), Inconclusive> {
         if let Some(records) = records.as_deref_mut() {
             self.enrolled |= records.enrolled().is_some();
             self.renew(records);

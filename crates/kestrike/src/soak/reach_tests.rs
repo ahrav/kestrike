@@ -128,7 +128,9 @@ fn run_with(
         now: Rc::clone(&now),
     };
     let mut records = Renewal::new(&mut client);
-    records.enroll(Some(read));
+    if !UNENROLLED.get() {
+        records.enroll(Some(read));
+    }
     let bounds = bounds_with(limits(), window, 0);
     let authority = tenure(bounds, session, own(), Box::new(clock), Some(&records));
     let volume = Volume::attach(
@@ -644,4 +646,28 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
             "draw {at} names the record its own bump left"
         );
     }
+}
+
+thread_local! {
+    static UNENROLLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A store handle that holds no enrolled read ends a record-basis run `Label` at its first step: the device with
+/// another store's roots takes no write and keeps every byte.
+#[test]
+fn a_record_basis_run_with_an_unenrolled_store_handle_ends_before_any_device_write() {
+    let (other_state, other_lock, other) = formatted("reach-unenrolled-source");
+    let (state, mut lock) = scratch("reach-unenrolled");
+    let before = other.borrow().clone();
+    UNENROLLED.set(true);
+    let run = run_over(&mut lock, &other, WIDE, soak_for(600));
+    UNENROLLED.set(false);
+    let run = run.unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*other.borrow() == before, "the device keeps every byte");
+    assert!(!run.witnesses.served);
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
 }

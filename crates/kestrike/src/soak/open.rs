@@ -25,6 +25,7 @@ pub(crate) fn format<P: Platform, D: Disk>(
     records: Option<&mut Renewal<'_>>,
 ) -> Result<(), SoakFailure> {
     let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
+        unlabeled(volume)?;
         return volume.format_from(os_entropy).map_err(metadata);
     };
     let id = match nonce_from(os_entropy) {
@@ -48,6 +49,9 @@ pub(crate) fn read_step<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
 ) -> Result<(), SoakFailure> {
+    if records.enrolled().is_none() {
+        unlabeled(volume)?;
+    }
     if !records.due(volume, 0) {
         return Ok(());
     }
@@ -73,11 +77,19 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(false);
     }
-    if let Some(records) = records {
-        commit(volume, records)?;
+    match records.filter(|records| records.enrolled().is_some()) {
+        Some(records) => commit(volume, records)?,
+        None => unlabeled(volume)?,
     }
     let feed = volume.storage().feed_contract();
     Ok(volume.begin_replay(feed, 0).is_ok())
+}
+
+fn unlabeled<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> Result<(), SoakFailure> {
+    match volume.window_basis() {
+        Some(Basis::Record) => Err(SoakFailure::Label),
+        _ => Ok(()),
+    }
 }
 
 fn commit<P: Platform, D: Disk>(
