@@ -253,7 +253,7 @@ fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
         (
             &["seal", "--operator", "-٣", "--evidence", "e"],
             2,
-            error("argument --operator: expected one argument"),
+            error(MISSING),
         ),
         (
             &[
@@ -266,7 +266,7 @@ fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
                 "e",
             ],
             2,
-            error("argument --package: expected one argument"),
+            error(MISSING),
         ),
         (
             &["-hx=y"],

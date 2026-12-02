@@ -152,15 +152,76 @@ fn long_options_without_prefixes_keep_the_last_value_and_check_each_occurrence()
     }
 }
 
+/// Each row's last field tells whether `PARSER` on Python 3.9.25 takes the argument as the value of
+/// `--shard`, where it prints the argument, or exits 2 with `argument --shard: expected one argument`.
+/// The argument reaches the parser as the bytes of one command-line argument under `LC_ALL=C.UTF-8`:
+/// `python3 -I -B -c "$PARSER; print(p.parse_args())" --shard ARG`.
 #[test]
-fn a_negative_number_in_other_decimal_digits_reads_as_an_option() {
-    let expression = "p.parse_args(['--base', '-\\u0661'])";
-    let python = "Namespace(base='-\u{661}')";
-    let found = read(&["--base", "-\u{661}"]);
+fn a_negative_number_takes_the_decimal_digits_of_unicode_13() {
+    use std::os::unix::ffi::OsStrExt;
+    #[rustfmt::skip]
+    let rows: &[(&str, &[u8], bool)] = &[
+        ("an Arabic-Indic digit", "-\u{665}".as_bytes(), true),
+        ("digits around a point", "-\u{665}.\u{665}".as_bytes(), true),
+        ("a point before a digit", "-.\u{665}".as_bytes(), true),
+        ("a point after a digit", "-\u{665}.".as_bytes(), false),
+        ("ASCII, Arabic-Indic and Devanagari digits", "-1\u{665}\u{967}".as_bytes(), true),
+        ("an ASCII digit after the point", "-\u{665}.5".as_bytes(), true),
+        ("an ASCII digit before the point", "-1.\u{665}".as_bytes(), true),
+        ("a fullwidth digit", "-\u{ff15}".as_bytes(), true),
+        ("a mathematical bold digit", "-\u{1d7ce}".as_bytes(), true),
+        ("a digit assigned after Unicode 13.0", "-\u{16ac1}".as_bytes(), false),
+        ("an ASCII digit and a digit assigned after Unicode 13.0", "-1\u{16ac1}".as_bytes(), false),
+        ("a superscript two", "-\u{b2}".as_bytes(), false),
+        ("a final newline", "-\u{665}\n".as_bytes(), true),
+        ("a final newline after a fraction", "-.\u{665}\n".as_bytes(), true),
+        ("two final newlines", "-\u{665}\n\n".as_bytes(), false),
+        ("a final carriage return", "-\u{665}\r".as_bytes(), false),
+        ("a byte that is no UTF-8", b"-\xff", false),
+        ("an ASCII digit and a byte that is no UTF-8", b"-5\xff", false),
+        ("the first byte of an Arabic-Indic digit", b"-\xd9", false),
+        ("an Arabic-Indic digit and a byte that is no UTF-8", b"-\xd9\xa5\xff", false),
+        ("the UTF-8 form of a surrogate", b"-\xed\xa0\x80", false),
+        ("an ASCII digit", b"-5", true),
+        ("two hyphens and an ASCII digit", b"--5", false),
+    ];
+    let reader = Reader::new(
+        "tool",
+        "usage: tool [options]",
+        "help\n",
+        Prefixes::Refuse,
+        &OPTIONS,
+    );
+    for (name, arg, value) in rows {
+        let arg = OsStr::from_bytes(arg);
+        let found = reader.parse(&[OsString::from("--shard"), arg.to_owned()]);
+        if *value {
+            let Parsed::Run(values) = found else {
+                panic!("{name}: {PARSER}; --shard {arg:?} gives the value, not {found:?}");
+            };
+            assert_eq!(values.get("--shard"), Some(arg), "{name}");
+        } else {
+            let refusal = refused("argument --shard: expected one argument");
+            assert_eq!(found, refusal, "{name}: {PARSER}; --shard {arg:?} exits 2");
+        }
+    }
+}
+
+/// `PARSER` on Python 3.9.25 gives `p.parse_args(['--shard', '-' + chr(c)])` the value for 651 of the code
+/// points `c` from U+0000 to U+10FFFF, whose sum is 29,877,917: the 650 decimal digits of Unicode 13.0
+/// and the space, which makes any argument a value.
+#[test]
+fn a_hyphen_and_one_code_point_is_a_value_for_the_digits_of_unicode_13_and_the_space() {
+    let reader = Reader::new("tool", "usage", "help\n", Prefixes::Refuse, &[HELP]);
+    let values: Vec<u32> = (0..=u32::from(char::MAX))
+        .filter(|code| {
+            char::from_u32(*code)
+                .is_some_and(|c| reader.reads(OsStr::new(&format!("-{c}"))) == Ok(Reads::Value))
+        })
+        .collect();
     assert_eq!(
-        found,
-        refused("argument --base: expected one argument"),
-        "{PARSER}; {expression} gives {python}; the reader takes ASCII digits"
+        (values.len(), values.iter().sum::<u32>()),
+        (651, 29_877_917)
     );
 }
 
@@ -755,6 +816,11 @@ fn a_command_word_selects_its_reader_as_argparse_reads_subparsers() {
     for (line, expected) in rows {
         let parsed = parse(line).map(|_| ());
         assert_eq!(parsed, expected, "{line:?}");
+    }
+    let choice = "argument command: invalid choice: '-\u{661}' (choose from 'check', 'run')";
+    for rest in ["", " -h", " check -h", " run"] {
+        let line = format!("-\u{661}{rest}");
+        assert_eq!(parse(&line).map(|_| ()), refused("t", choice), "{line:?}");
     }
     let Parsed::Run((index, values)) = parse("run --wo d --ro a --row b") else {
         panic!("a run parses");

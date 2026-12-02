@@ -1239,9 +1239,7 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
         (
             "a worksheet path of a minus and an Arabic-Indic digit",
             "'-\u{665}' is unreadable",
-            format!(
-                "{CHECK_USAGE}\nsizing-worksheet check: error: argument --worksheet: expected one argument\n"
-            ),
+            "sizing-worksheet: refused: sizing worksheet '-\u{665}' is unreadable: No such file or directory\n".to_owned(),
         ),
         (
             "an inputs path of two dashes attached",

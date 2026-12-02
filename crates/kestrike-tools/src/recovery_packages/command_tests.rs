@@ -628,28 +628,14 @@ fn the_stated_differences_give_the_entrys_own_outcome() {
             .err
             .contains(r"'{dir}/\u0378' is not a regular file")
     );
-    let (_, negative) = own(
+    for name in [
         "manifest_negative_digits",
-        2,
-        "",
-        &format!(
-            "{CHECK_USAGE}\nrecovery-packages check: error: argument --manifest: expected one argument\n"
-        ),
-    );
-    assert!(negative.err.contains("manifest '-\u{665}' is unreadable: "));
-    held_to(
         "manifest_negative_digits_attached",
-        " is unreadable: ",
-        &refused(&format!("manifest '-\u{665}' {UNREADABLE}")),
-    );
-    let (_, word) = own(
-        "negative_digits_ahead_of_the_word",
-        2,
-        "",
-        &format!(
-            "{USAGE}\nrecovery-packages: error: the following arguments are required: command\n"
-        ),
-    );
+    ] {
+        let own = refused(&format!("manifest '-\u{665}' {UNREADABLE}"));
+        held_to(name, " is unreadable: ", &own);
+    }
+    let word = held("negative_digits_ahead_of_the_word");
     assert!(word.err.contains("invalid choice: '-\u{665}'"));
     for (name, what) in [
         ("manifest_dashes", "manifest"),
