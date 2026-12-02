@@ -696,6 +696,42 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_befo
     remove(&other_state);
 }
 
+/// A handle given another store's bump read at the run's own `(g, owner, E)` and active volume ends the run `Label`:
+/// the read names the tenure, the handle's own store holds another record, and the device that carries the foreign
+/// label's roots stays unchanged.
+#[test]
+fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_at_its_own_attempt_ends_label() {
+    let (other_state, mut other_lock, other) = formatted("reach-foreign-equal-source");
+    let foreign = open(&mut other_lock, &nvme()).unwrap().read;
+    let (state, mut lock) = scratch("reach-foreign-equal");
+    open(&mut lock, &nvme()).unwrap();
+    assert_eq!(
+        foreign.value().attempts,
+        shard_now(&lock).attempts + 1,
+        "premise: the foreign read names the attempt the run's own bump takes"
+    );
+    assert_eq!(foreign.value().active, shard_now(&lock).active);
+    assert!(foreign.value().label.is_some() && shard_now(&lock).label.is_none());
+    let (before, foreign_label) = (other.borrow().clone(), shard_now(&other_lock).label);
+    FOREIGN.set(Some(foreign));
+    let run = run_over(&mut lock, &other, WIDE, soak_for(600));
+    FOREIGN.take();
+    let run = run.unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*other.borrow() == before, "the device keeps every byte");
+    assert!(!run.witnesses.served);
+    assert_eq!(
+        shard_now(&lock).label,
+        None,
+        "the run's store takes no label"
+    );
+    assert_eq!(shard_now(&other_lock).label, foreign_label);
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
 #[test]
 fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until_the_next_read() {
     let (state, mut lock) = scratch("reach-commit-window");

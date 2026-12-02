@@ -142,21 +142,27 @@ fn names(record: &ShardRecord, session: &Session) -> bool {
         && record.active == session.active()
 }
 
-/// Whether the handle holds an enrolled read that names the volume's tenure. Off the record basis, a handle with no
-/// enrolled read answers `false`.
+/// Whether the handle holds an enrolled read that names the volume's tenure and equals the shard record of the
+/// handle's own client. Off the record basis, a handle with no enrolled read answers `false`.
 ///
 /// # Errors
 ///
-/// [`SoakFailure::Label`] for a handle with no enrolled read on the record basis, and for an enrolled read that
-/// names another tenure on any basis.
+/// [`SoakFailure::Label`] for a handle with no enrolled read on the record basis, for an enrolled read that names
+/// another tenure on any basis, and for one that differs from the record the handle's client reads;
+/// [`SoakFailure::Records`] when that client read fails.
 fn enrolled_for<P: Platform, D: Disk>(
     volume: &Volume<'_, '_, P, D>,
-    records: &Renewal<'_>,
+    records: &mut Renewal<'_>,
 ) -> Result<bool, SoakFailure> {
     match records.enrolled() {
-        None => unlabeled(volume).map(|()| false),
-        Some(read) if names(read.value(), volume.tenure()) => Ok(true),
-        Some(_) => Err(SoakFailure::Label),
+        None => return unlabeled(volume).map(|()| false),
+        Some(read) if names(read.value(), volume.tenure()) => {}
+        Some(_) => return Err(SoakFailure::Label),
+    }
+    match records.enrolled_own() {
+        Ok(true) => Ok(true),
+        Ok(false) => Err(SoakFailure::Label),
+        Err(error) => Err(self::records(&error)),
     }
 }
 
@@ -167,8 +173,7 @@ fn labeled<'h, 'c, P: Platform, D: Disk>(
     records: Option<&'h mut Renewal<'c>>,
 ) -> Result<Option<&'h mut Renewal<'c>>, SoakFailure> {
     match records {
-        Some(records) if enrolled_for(volume, records)? => Ok(Some(records)),
-        Some(_) => Ok(None),
+        Some(records) => Ok(enrolled_for(volume, records)?.then_some(records)),
         None => unlabeled(volume).map(|()| None),
     }
 }

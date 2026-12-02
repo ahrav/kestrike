@@ -21,6 +21,7 @@ use crate::storage::{Basis, Disk, FormatId, Platform, Session, Volume};
 
 trait ShardRead {
     fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError>;
+    fn current(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError>;
     fn label(
         &mut self,
         read: &Read<ShardRecord>,
@@ -32,6 +33,10 @@ trait ShardRead {
 impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
     fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError> {
         self.read_sent(Key::Shard(shard), sent_at)
+    }
+
+    fn current(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError> {
+        self.read(Key::Shard(shard))
     }
 
     fn label(
@@ -110,10 +115,13 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
 
 /// `sent_at` records the serving-clock sample taken before the latest shard read. One handle serves one tenure: a
 /// fresh handle holds no `sent_at`, which makes the first read due at once after the tenure crosses the boundary.
+/// `own` records a successful equality check of the enrolled read against the handle's client read, or a label
+/// write through the handle.
 pub struct Renewal<'c> {
     client: &'c mut dyn ShardRead,
     sent_at: Option<u64>,
     enrolled: Option<Read<ShardRecord>>,
+    own: bool,
 }
 
 impl<'c> Renewal<'c> {
@@ -123,15 +131,34 @@ impl<'c> Renewal<'c> {
             client,
             sent_at: None,
             enrolled: None,
+            own: false,
         }
     }
 
     pub(crate) fn enroll(&mut self, read: Option<Read<ShardRecord>>) {
         self.enrolled = read;
+        self.own = false;
     }
 
     pub(crate) fn enrolled(&self) -> Option<&Read<ShardRecord>> {
         self.enrolled.as_ref()
+    }
+
+    /// `enrolled_own` uses `Read<ShardRecord>` equality to compare the enrolled read with the shard record this
+    /// handle's client reads. When `enrolled` is `Some` and `own` is `false`, each call reads the shard through the
+    /// client; a match then holds until the next enrollment. A handle with no enrolled read answers `false`.
+    ///
+    /// # Errors
+    ///
+    /// A failed client read propagates, and the next call with the same enrollment reads again.
+    pub(crate) fn enrolled_own(&mut self) -> Result<bool, StoreError> {
+        let Some(read) = self.enrolled.as_ref() else {
+            return Ok(false);
+        };
+        if !self.own {
+            self.own = self.client.current(read.value().shard)? == *read;
+        }
+        Ok(self.own)
     }
 
     pub(crate) fn write_label(
@@ -145,6 +172,7 @@ impl<'c> Renewal<'c> {
         };
         let written = self.client.label(read, (target, id), state)?;
         self.enrolled = Some(written);
+        self.own = true;
         Ok(())
     }
 
