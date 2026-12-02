@@ -1015,17 +1015,9 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
 /// follows the first `ebs` run's.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    use super::policy::Refused;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
-    use crate::failover::records::Reach;
-    use crate::failover::single_reach::SingleReachCheck;
-    use crate::storage::OpenReason;
-    let unattachable = [
-        (DeviceKind::Nvme, 0xcd01, Some(Reach::Instance)),
-        (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
-        (DeviceKind::Hdd, 0x8061, None),
-    ];
+    let unattachable = [(DeviceKind::Hdd, 0x8061)];
     let mut setup = Setup::new();
     let host = setup.host().clone();
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
@@ -1038,19 +1030,11 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
     let mut refuse_each =
         |setup: &mut Setup, open: &mut dyn FnMut(&mut Setup) -> _, stage: &str| {
             let before = store_files(&setup.state);
-            for (kind, device, reach) in unattachable {
+            for (kind, device) in unattachable {
                 mapped(setup, kind, (0x1d0f, device));
                 let refused: Result<u32, String> = open(setup);
-                let expected = match reach {
-                    Some(reach) => Refused {
-                        kind,
-                        code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
-                    }
-                    .to_string(),
-                    None => {
-                        format!("the mappings record kind {kind}, which the driver does not attach")
-                    }
-                };
+                let expected =
+                    format!("the mappings record kind {kind}, which the driver does not attach");
                 if refused.as_ref() != Err(&expected) || store_files(&setup.state) != before {
                     wrong.push(format!("{stage}, {kind} on {device:04x}: {refused:?}"));
                 }

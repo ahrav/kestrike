@@ -241,7 +241,7 @@ impl FormatSet {
                 ),
                 writes: (
                     version(crate::storage::RECOVERY_BLOCK_VERSION),
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
+                    version(crate::storage::RECOVERY_SEALED_VERSION),
                 ),
             },
             Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
