@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -5,9 +6,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{names, resolved};
+use super::{components, resolved, walked};
 use crate::json::{self, Value};
-use crate::paths::DEPTH;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -51,9 +51,9 @@ fn tree(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn names_are_the_components_between_slashes_without_the_empty_ones_and_the_dot() {
+fn components_are_the_names_between_slashes_without_the_empty_ones_and_the_dot() {
     let dir = Path::new("/nowhere");
-    let parts = |written: &str| names(&text(written, dir));
+    let parts = |written: &str| components(&text(written, dir)).collect::<Vec<_>>();
     assert_eq!(
         parts(r"/a//./b/../\udcc3\udca9/c/"),
         ["a", "b", "..", r"\udcc3\udca9", "c"].map(|name| text(name, dir))
@@ -84,6 +84,11 @@ fn a_component_stays_as_spelled_and_a_link_gives_its_target_decoded() {
         ),
         (r"\udcc3\udca9/in/../../é/in/b.rs", "<dir>/tree/é/sub/b.rs"),
         (r"\udcc3\udca9/back/a.rs", "<dir>/tree/é/a.rs"),
+        (r"\udcc3\udca9/back/../é/a.rs", "<dir>/tree/é/a.rs"),
+        (
+            r"\udcc3\udca9/back/../\udcc3\udca9/a.rs",
+            r"<dir>/tree/\udcc3\udca9/a.rs",
+        ),
         ("raw/c.rs", r"<dir>/tree/\udc80dir/c.rs"),
         (r"\udc80dir/c.rs", r"<dir>/tree/\udc80dir/c.rs"),
         ("abs", "<dir>/tree/é/a.rs"),
@@ -146,29 +151,82 @@ fn a_component_that_cannot_be_read_ends_the_walk_with_its_error() {
     );
 }
 
-/// The walk keeps its pending targets on the heap, so a chain of [`DEPTH`] links resolves on the
-/// stack of the thread that runs this case.
 #[test]
-fn links_nested_to_the_depth_resolve_and_one_more_is_refused() {
-    let scratch = Scratch::new("spelled-depth");
-    let chain = |name: &str, links: usize| {
-        for index in 0..links {
-            let target = if index + 1 == links {
-                "end".to_owned()
-            } else {
-                format!("{name}{}", index + 1)
-            };
-            symlink(target, scratch.0.join(format!("{name}{index}"))).expect("the link is made");
-        }
-        resolved(&scratch.0, &Text::from(format!("{name}0").as_str()))
-    };
-    fs::write(scratch.0.join("end"), "x").expect("the file is written");
-    let deep = chain("deep", DEPTH).expect("the chain resolves");
-    assert_eq!(deep, text("<dir>/end", &scratch.0));
-    let past = chain("past", DEPTH + 1).expect_err("one link more is refused");
-    let last = scratch.0.join(format!("past{DEPTH}")).display().to_string();
+fn a_link_met_again_is_tested_before_its_first_resolution_is_reused() {
+    for change in ["none", "removed", "a directory"] {
+        let scratch = Scratch::new("spelled-again");
+        let alias = scratch.0.join("alias");
+        fs::create_dir(scratch.0.join("real")).expect("the folder is made");
+        fs::write(scratch.0.join("real/x"), "x").expect("the file is written");
+        symlink("real", &alias).expect("the link is made");
+        let visits = Cell::new(0);
+        let status = |file: &Path| {
+            if file == alias {
+                visits.set(visits.get() + 1);
+            }
+            if file == alias && visits.get() == 2 && change != "none" {
+                fs::remove_file(&alias).expect("the link is removed");
+                if change == "a directory" {
+                    fs::create_dir(&alias).expect("the folder is made");
+                    fs::write(alias.join("x"), "x").expect("the file is written");
+                }
+            }
+            fs::symlink_metadata(file)
+        };
+        let found = walked(&scratch.0, &Text::from("alias/../alias/x"), &status);
+        assert_eq!(
+            visits.get(),
+            2,
+            "{change}: each visit of the link is tested"
+        );
+        let found = found.map_err(|error| error.kind());
+        let expected = match change {
+            "none" => Ok(text("<dir>/real/x", &scratch.0)),
+            "removed" => Err(io::ErrorKind::NotFound),
+            _ => Ok(text("<dir>/alias/x", &scratch.0)),
+        };
+        assert_eq!(found, expected, "{change}");
+    }
+}
+
+#[test]
+fn a_relative_path_is_looked_up_from_the_working_directory_and_made_absolute_by_its_text() {
+    let scratch = Scratch::new("spelled-relative");
+    let root = tree(&scratch.0);
+    let here = std::env::current_dir().expect("the working directory is read");
+    let held = Text::from_os(here.as_os_str());
+    assert_eq!(resolved(Path::new(""), &Text::from(".")).ok(), Some(held));
+    let above = here.parent().unwrap_or(&here);
     assert_eq!(
-        past.to_string(),
-        format!("links nest more than {DEPTH} deep at {last}")
+        resolved(Path::new(""), &Text::from("..")).ok(),
+        Some(Text::from_os(above.as_os_str()))
     );
+    let climb = "../".repeat(here.components().count() + 1);
+    let below = root.strip_prefix("/").expect("a scratch path is absolute");
+    let below = below.to_str().expect("a scratch path is UTF-8");
+    for (cited, expected) in [
+        (r"\udcc3\udca9/a.rs", r"<dir>/tree/\udcc3\udca9/a.rs"),
+        (r"\udcc3\udca9/in/../../l", "<dir>/tree/é/a.rs"),
+        ("abs", "<dir>/tree/é/a.rs"),
+    ] {
+        let cited = text(&format!("{climb}{below}/{cited}"), &scratch.0);
+        assert!(!cited.as_bytes().starts_with(b"/"), "{cited:?} is relative");
+        let found = resolved(Path::new(""), &cited);
+        assert_eq!(
+            found.map_err(|error| error.to_string()),
+            Ok(text(expected, &scratch.0)),
+            "{cited:?}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_first_component_ends_the_walk_whatever_follows_it() {
+    let scratch = Scratch::new("spelled-early");
+    let cited = Text::from(format!("missing/{}", "a/".repeat(1 << 20)).as_str());
+    let error = resolved(&scratch.0, &cited).expect_err("the path does not resolve");
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    let mut names = components(&cited);
+    assert_eq!(names.next(), Some(Text::from("missing")));
+    assert_eq!(names.next(), Some(Text::from("a")));
 }

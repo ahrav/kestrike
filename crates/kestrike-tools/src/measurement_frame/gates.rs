@@ -9,8 +9,10 @@
 //! A [`Place`] holds a path's text as its caller spelled it. The walk compares places, looks names
 //! up among the tracked names, matches a module's name against the lister's rows and writes its
 //! sentences by that text, and encodes a place to bytes for `lstat` and the open alone. A tracked
-//! name is the text [`Text::from_os`] decodes from Git's listing, so a place that spells the bytes
-//! of a tracked name as surrogate escapes finds no tracked name.
+//! name is the text [`Text::from_os`] decodes from Git's listing: a character for each UTF-8
+//! sequence and a surrogate escape for each other byte. A place finds a tracked name where the two
+//! texts are equal, so a place that spells the UTF-8 bytes of a character as surrogate escapes
+//! finds no tracked name.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -23,7 +25,7 @@ use super::lister::{Declaration, rust_declarations};
 use super::manifest::{Roots, STACK, decode, on_stack};
 use super::patterns::PATHED;
 use super::repository::{Sources, Tracked, tracked};
-use super::spelled::names;
+use super::spelled::components;
 use crate::classes::compiled;
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::ownership::ignored;
@@ -50,7 +52,7 @@ impl Place {
     fn new(path: &Text) -> Self {
         Self {
             anchor: root(path.as_bytes()),
-            parts: names(path),
+            parts: components(path).collect(),
         }
     }
 
@@ -60,7 +62,7 @@ impl Place {
             "a joined tail is relative"
         );
         let mut joined = self.clone();
-        joined.parts.extend(names(tail));
+        joined.parts.extend(components(tail));
         joined
     }
 
@@ -507,8 +509,8 @@ pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusa
 }
 
 /// `spelled_gates` is [`parent_gates`] for a target given as text. The walk compares the folders
-/// and the file name of `target` with the tracked names as `target` spells them, so a name that
-/// `target` spells as the surrogate escapes of its bytes matches no tracked name.
+/// and the file name of `target` with the tracked names as `target` spells them, so a name in which
+/// `target` spells the UTF-8 bytes of a character as surrogate escapes equals no tracked name.
 ///
 /// # Errors
 ///

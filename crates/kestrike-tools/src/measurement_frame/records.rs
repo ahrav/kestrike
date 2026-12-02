@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::spelled::{names, resolved};
+use super::spelled::{components, resolved};
 use super::values::is_ref;
 use super::vocabulary::{F, H, KINDS, PARENTS, RETIRED};
 use crate::hit_gate::{Form, Kind, Refusal, parse, read_file};
@@ -291,24 +291,27 @@ fn policy(d: &mut Object) -> Result<(), Refusal> {
 }
 
 /// `spelled_path` returns the path of the file that `path` names and the text [`resolved`] gives
-/// for it. The target lies inside the repository when the components of that text start with the
-/// components of the root's text and hold at least one more. The caller supplies `root` as an
-/// absolute, resolved path.
+/// for it: a component of `path` that survives the resolution keeps its spelling, and a link gives
+/// its target's decoded text. The target lies inside the repository when the components of that
+/// text start with the components of the root's text and hold at least one more. The caller supplies
+/// `root` as an absolute, resolved path.
 ///
 /// # Errors
 ///
 /// `spelled_path` reports `path <path> does not resolve: <reason>` on conversion or resolution
 /// failure. It reports `path <path> is outside the repository` when the target's text equals the
-/// root's or does not start with its components, as for an absolute `path` that spells a component
-/// of the root as the surrogate escapes of its bytes.
-pub(super) fn spelled_path(root: &Path, path: &Text) -> Result<(PathBuf, Text), Text> {
+/// root's or does not start with its components, as for an absolute `path` whose resolved text
+/// still spells the UTF-8 bytes of a character of the root as surrogate escapes.
+pub(crate) fn spelled_path(root: &Path, path: &Text) -> Result<(PathBuf, Text), Text> {
     let unresolved = |reason: &str| text!("path ", path, " does not resolve: ", reason);
     if path.to_os().is_none() {
         return Err(unresolved(SURROGATE));
     }
     let target = resolved(root, path).map_err(|error| unresolved(&strerror(&error)))?;
     let file = target.to_os().ok_or_else(|| unresolved(SURROGATE))?;
-    let (above, below) = (names(&Text::from_os(root.as_os_str())), names(&target));
+    let root_text = Text::from_os(root.as_os_str());
+    let above: Vec<Text> = components(&root_text).collect();
+    let below: Vec<Text> = components(&target).collect();
     if root.is_absolute() && below.len() > above.len() && below.starts_with(&above) {
         Ok((PathBuf::from(file), target))
     } else {

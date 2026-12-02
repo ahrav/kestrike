@@ -5574,6 +5574,147 @@
         "symbol": "pub fn real"
        },
        "problem": "source crates/é/src/held.rs PosixPath('<root>/crates/é/src/held.rs') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/\udcc3\udca9/src/../src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/\udcc3\udca9/src/../src/store.rs: no file above crates/\udcc3\udca9/src/store.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/é/src/../src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_refused_read_of_a_source_cited_by_escapes_names_the_path_as_spelled",
+   "trees": [
+    {
+     "label": "a directory",
+     "tree": "tree",
+     "files": [
+      [
+       "crates/é/Cargo.toml",
+       "[package]\nname = \"p\"\n"
+      ],
+      [
+       "crates/é/src/lib.rs",
+       "pub mod store;\npub mod stér;\n"
+      ],
+      [
+       "crates/é/src/store.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "crates/é/src/stér.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "crates/é/src/tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "crates/é/src/held.rs/keep.txt",
+       ""
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/\udcc3\udca9/src/held.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/\udcc3\udca9/src/held.rs PosixPath('<root>/crates/\\udcc3\\udca9/src/held.rs') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/é/src/held.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/é/src/held.rs PosixPath('<root>/crates/é/src/held.rs') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/\udcc3\udca9/src/../src/held.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/\udcc3\udca9/src/../src/held.rs PosixPath('<root>/crates/\\udcc3\\udca9/src/held.rs') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "crates/é/src/../src/held.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/é/src/../src/held.rs PosixPath('<root>/crates/é/src/held.rs') is not a regular file"
+      }
+     ]
+    },
+    {
+     "label": "over the limit",
+     "tree": "tree",
+     "files": [
+      [
+       "crates/é/Cargo.toml",
+       "[package]\nname = \"p\"\n"
+      ],
+      [
+       "crates/é/src/lib.rs",
+       "pub mod store;\npub mod stér;\n"
+      ],
+      [
+       "crates/é/src/store.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "crates/é/src/stér.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "crates/é/src/tool.py",
+       "def real():\n    pass\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": 10,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/\udcc3\udca9/src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/\udcc3\udca9/src/store.rs PosixPath('<root>/crates/\\udcc3\\udca9/src/store.rs') exceeds 10 bytes"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "crates/é/src/store.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source crates/é/src/store.rs PosixPath('<root>/crates/é/src/store.rs') exceeds 10 bytes"
       }
      ]
     }

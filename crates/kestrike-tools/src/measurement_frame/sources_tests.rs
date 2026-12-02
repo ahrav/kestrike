@@ -138,10 +138,6 @@ impl Planted {
         problem.map(|problem| problem.replace(&root, &Text::from("<root>")))
     }
 
-    fn shown(&self, problem: Option<Text>) -> Option<String> {
-        self.named(problem).map(|problem| problem.to_string())
-    }
-
     /// `asked` returns the library's problem for the recorded `ask`, with the root written `<root>`.
     fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<Text>, Refusal> {
         let source = ask.get("source").expect("an ask holds its source");
@@ -347,10 +343,10 @@ fn a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text()
     }
 }
 
-/// The case's tree tracks `crates/é/src/store.rs` and `crates/é/src/stér.rs`. Each producer whose
-/// path spells the bytes of `é` as surrogate escapes names one of those files and has a recorded
-/// problem that quotes the escaped path, and the producer of the same file and symbol in the
-/// decoded spelling resolves.
+/// The case's tree tracks `crates/é/src/store.rs` and `crates/é/src/stér.rs`. Each Rust producer
+/// whose path spells the bytes of `é` as surrogate escapes names one of those files and has a
+/// recorded problem that quotes the escaped path, and the Rust producer of the same file and symbol
+/// in the decoded spelling resolves.
 #[test]
 fn a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text() {
     let name = "a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text";
@@ -388,7 +384,48 @@ fn a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text() {
             refused += 1;
         }
     }
-    assert_eq!(refused, 2, "an escaped folder and an escaped file name");
+    assert_eq!(
+        refused, 3,
+        "an escaped folder, an escaped file name and an escaped folder behind a parent step"
+    );
+    answers(name);
+}
+
+/// Each ask of the case names a directory or a file over the tree's limit, so its read is refused
+/// in the escaped and in the decoded spelling. The refusal quotes the citation as given, with its
+/// parent step when present, and names the resolved path inside `PosixPath(...)`. A Rust producer
+/// under the escaped folder gets the read's refusal, since the read comes before the walk.
+#[test]
+fn a_refused_read_of_a_source_cited_by_escapes_names_the_path_as_spelled() {
+    let name = "a_refused_read_of_a_source_cited_by_escapes_names_the_path_as_spelled";
+    let mut asks = 0;
+    for tree in case(name).iter().map(members) {
+        for ask in items(tree.get("asks")).iter().map(members) {
+            let Some(Value::String(problem)) = ask.get("problem") else {
+                panic!("each read of the case is refused: {ask:?}");
+            };
+            let shown = problem.to_string();
+            let (cited, read) = shown
+                .split_once(" PosixPath('<root>/crates/")
+                .expect("the refusal names the file it read");
+            let path = match members(ask.get("source").expect("a source")).get("path") {
+                Some(Value::String(path)) => path.to_string(),
+                other => panic!("a path is a text, not {other:?}"),
+            };
+            assert_eq!(
+                cited,
+                format!("source {path}"),
+                "the citation stands as given"
+            );
+            assert!(
+                !read.contains(".."),
+                "{shown}: the resolved path holds no parent step"
+            );
+            assert!(ask.get("upto").is_none(), "the whole sentence is compared");
+            asks += 1;
+        }
+    }
+    assert_eq!(asks, 6);
     answers(name);
 }
 
@@ -433,8 +470,10 @@ fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
     )
     .expect("the anchor resolves without a fault");
     assert_eq!(
-        planted.shown(held).as_deref(),
-        Some("src/lib.rs declares no 'pub fn real' outside docstrings and test items")
+        held,
+        Some(Text::from(
+            "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+        ))
     );
     assert_eq!(starts(&planted.stand_ins.rust_log).len(), 1);
 }

@@ -16,88 +16,151 @@ use crate::text::{Text, text};
 
 const SLASH: u32 = '/' as u32;
 
-/// `names` returns the components of `path` between slashes in order, without the empty ones and
-/// without `.`.
-pub(super) fn names(path: &Text) -> Vec<Text> {
-    let mut names = Vec::new();
-    let mut name = Vec::new();
-    for code in path.code_points().chain([SLASH]) {
-        if code != SLASH {
-            name.push(code);
-            continue;
+/// `components` yields the components of `path` between slashes in order, without the empty ones
+/// and without `.`. It reads `path` as far as the component it yields.
+pub(super) fn components(path: &Text) -> impl Iterator<Item = Text> + '_ {
+    let mut codes = path.code_points();
+    std::iter::from_fn(move || {
+        loop {
+            let mut name = Vec::new();
+            let mut ended = true;
+            for code in codes.by_ref() {
+                if code == SLASH {
+                    ended = false;
+                    break;
+                }
+                name.push(code);
+            }
+            let part = Text::from_code_points(name)
+                .expect("each code point of a text is at most U+10FFFF");
+            if !part.is_empty() && part != "." {
+                return Some(part);
+            }
+            if ended {
+                return None;
+            }
         }
-        let part = Text::from_code_points(name.drain(..))
-            .expect("each code point of a text is at most U+10FFFF");
-        if !part.is_empty() && part != "." {
-            names.push(part);
-        }
-    }
-    names
+    })
 }
 
 fn absolute(path: &Text) -> bool {
     path.as_bytes().starts_with(b"/")
 }
 
-/// The components of a path or of a link's target that the walk has yet to read, and the link whose
-/// target they are.
+/// The components the walk has resolved so far, below `/` when `rooted` and below the working
+/// directory otherwise. A prefix that is not rooted can start with `..` components.
+#[derive(Clone)]
+struct Prefix {
+    rooted: bool,
+    parts: Vec<Text>,
+}
+
+impl Prefix {
+    fn text(&self) -> Text {
+        let names = Text::join("/", &self.parts);
+        if self.rooted {
+            text!("/", names)
+        } else {
+            names
+        }
+    }
+
+    fn named(&self, name: &Text) -> Text {
+        if self.parts.is_empty() {
+            let mut named = self.text();
+            named.push_text(name);
+            named
+        } else {
+            text!(self.text(), "/", name)
+        }
+    }
+
+    /// `parent` drops the last component. At `/` it changes nothing, and a prefix below the working
+    /// directory that is empty or ends in `..` gains one `..`.
+    fn parent(&mut self) {
+        if !self.rooted && self.parts.last().is_none_or(|last| *last == "..") {
+            self.parts.push(Text::from(".."));
+        } else {
+            self.parts.pop();
+        }
+    }
+}
+
+/// The components of a link's target that the walk has yet to read, and the text that named the
+/// link.
 struct Pending {
     names: std::vec::IntoIter<Text>,
-    link: Option<Text>,
+    link: Text,
 }
 
 /// `resolved` returns the text of `path` joined to `root` with each link followed: an absolute `path`
-/// stands alone, and the walk starts in the working directory when the joined path is relative. The
-/// walk reads components left to right. It drops the last component of the text so far at `..`,
-/// replaces a link by its target, a relative target from the link's directory and an absolute one
-/// from `/`, and appends each remaining name as written after [`names`] filters out empty components
-/// and `.`. A link met again under the same text takes the text its first resolution gave.
+/// stands alone. The walk reads the joined path one component a step, left to right, skips empty
+/// components and `.`, and looks a relative path up from the working directory. At `..` the walk
+/// stays at `/`, appends `..` to an empty relative prefix or one ending in `..`, and otherwise drops
+/// the last component. It calls `lstat` on each other component under the resolved prefix, replaces
+/// a link by its target, a relative target from the link's directory and an absolute one from `/`,
+/// and appends a component that is no link as written. A link met again under the same text takes
+/// the text its first resolution gave. For a relative result, `resolved` prepends the working
+/// directory and applies each remaining `..` lexically.
 ///
 /// # Errors
 ///
 /// `resolved` returns the error of `lstat` for a component, `readlink`'s for a link, and the working
-/// directory's when the joined path is relative. It returns an error of kind `InvalidInput` for a
+/// directory's when the result is relative. It returns an error of kind `InvalidInput` for a
 /// component that holds a surrogate outside U+DC80 to U+DCFF, and an error without an OS code for a
 /// link whose target leads back to it and for links that nest more than [`DEPTH`] deep.
 pub(super) fn resolved(root: &Path, path: &Text) -> io::Result<Text> {
+    walked(root, path, &|file| std::fs::symlink_metadata(file))
+}
+
+type Status<'s> = &'s dyn Fn(&Path) -> io::Result<std::fs::Metadata>;
+
+/// `walked` uses `status` for the `lstat` of [`resolved`]. A `..` component updates the prefix
+/// directly. For each other component whose text encodes to a path, `walked` calls `status` before
+/// it looks for a link's first resolution, so it reuses that resolution only for a name that
+/// `status` still reports as a link.
+fn walked(root: &Path, path: &Text, status: Status<'_>) -> io::Result<Text> {
     let root = Text::from_os(root.as_os_str());
     let joined = if absolute(path) || root.is_empty() {
         path.clone()
     } else {
         text!(root, "/", path)
     };
-    let mut found = if absolute(&joined) {
-        Text::new()
-    } else {
-        Text::from_os(std::env::current_dir()?.as_os_str())
+    let mut found = Prefix {
+        rooted: absolute(&joined),
+        parts: Vec::new(),
     };
-    let mut seen: HashMap<Text, Option<Text>> = HashMap::new();
-    let mut pending = vec![Pending {
-        names: names(&joined).into_iter(),
-        link: None,
-    }];
-    while let Some(read) = pending.last_mut() {
-        let Some(name) = read.names.next() else {
-            if let Some(Pending {
-                link: Some(link), ..
-            }) = pending.pop()
-            {
-                seen.insert(link, Some(found.clone()));
-            }
-            continue;
+    let mut cited = components(&joined);
+    let mut links: Vec<Pending> = Vec::new();
+    let mut seen: HashMap<Text, Option<Prefix>> = HashMap::new();
+    loop {
+        let name = match links.last_mut() {
+            Some(link) => match link.names.next() {
+                Some(name) => name,
+                None => {
+                    if let Some(done) = links.pop() {
+                        seen.insert(done.link, Some(found.clone()));
+                    }
+                    continue;
+                }
+            },
+            None => match cited.next() {
+                Some(name) => name,
+                None => break,
+            },
         };
         if name == ".." {
-            found = found.rpartition(b'/').0;
+            found.parent();
             continue;
         }
-        let next = if found.as_bytes().ends_with(b"/") {
-            text!(found, name)
-        } else {
-            text!(found, "/", name)
-        };
+        let next = found.named(&name);
         let file = next
             .to_os()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "surrogates not allowed"))?;
+        if !status(Path::new(&file))?.file_type().is_symlink() {
+            found.parts.push(name);
+            continue;
+        }
         let shown = || String::from_utf8_lossy(file.as_bytes()).into_owned();
         match seen.get(&next) {
             Some(Some(target)) => {
@@ -109,11 +172,7 @@ pub(super) fn resolved(root: &Path, path: &Text) -> io::Result<Text> {
             }
             None => {}
         }
-        if !std::fs::symlink_metadata(&file)?.file_type().is_symlink() {
-            found = next;
-            continue;
-        }
-        if pending.len() > DEPTH {
+        if links.len() >= DEPTH {
             return Err(io::Error::other(format!(
                 "links nest more than {DEPTH} deep at {}",
                 shown()
@@ -121,19 +180,30 @@ pub(super) fn resolved(root: &Path, path: &Text) -> io::Result<Text> {
         }
         let target = Text::from_os(std::fs::read_link(&file)?.as_os_str());
         if absolute(&target) {
-            found = Text::new();
+            found = Prefix {
+                rooted: true,
+                parts: Vec::new(),
+            };
         }
         seen.insert(next.clone(), None);
-        pending.push(Pending {
-            names: names(&target).into_iter(),
-            link: Some(next),
+        links.push(Pending {
+            names: components(&target).collect::<Vec<_>>().into_iter(),
+            link: next,
         });
     }
-    Ok(if found.is_empty() {
-        Text::from("/")
-    } else {
-        found
-    })
+    if found.rooted {
+        return Ok(found.text());
+    }
+    let directory = Text::from_os(std::env::current_dir()?.as_os_str());
+    let mut parts: Vec<Text> = components(&directory).collect();
+    for part in found.parts {
+        if part == ".." {
+            parts.pop();
+        } else {
+            parts.push(part);
+        }
+    }
+    Ok(text!("/", Text::join("/", &parts)))
 }
 
 #[cfg(test)]
