@@ -291,9 +291,7 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
     );
 }
 
-#[test]
-fn an_old_owner_inside_its_renewed_window_admits_nothing_from_the_view_that_shows_a_successor_s_invalidation()
- {
+fn old_owner_behind_a_successor(renewal_read: bool) {
     use super::super::{DELTA, live_with_duties, next_view};
     use crate::failover::loss::tests::single_reach::lost_alone;
     use crate::failover::serving::State;
@@ -332,20 +330,42 @@ fn an_old_owner_inside_its_renewed_window_admits_nothing_from_the_view_that_show
             Ok(Progress::Done),
             "the successor acknowledges an invalidation"
         );
-        let (later, exit) = next_view(owner, duties, control, world);
-        assert!(
-            later < sent_at + DELTA,
-            "premise: the view is sent inside the renewed window"
-        );
+        if renewal_read {
+            let mut returning = world.client();
+            let read = crate::host::renewal::Renewal::new(&mut returning).read(owner, world.now());
+            assert_eq!(read, Ok(()), "the read returns the successor's record");
+            assert!(
+                world.serving() < sent_at + DELTA,
+                "premise: the read is sent inside the renewed window"
+            );
+        } else {
+            let (later, exit) = next_view(owner, duties, control, world);
+            assert!(
+                later < sent_at + DELTA,
+                "premise: the view is sent inside the renewed window"
+            );
+            assert_eq!(exit, Some(Exit::Deposed));
+        }
         assert_eq!(owner.authority_state(), State::Withdrawn);
         assert!(owner.has_successor());
         assert!(
             !owner.record_window_open(world.now()),
-            "the old owner admits no GET from the view that shows the successor"
+            "the old owner admits no GET from the read that shows the successor"
         );
         assert!(owner.authority_report().refusal.is_some());
-        assert_eq!(exit, Some(Exit::Deposed));
     });
+}
+
+#[test]
+fn an_old_owner_inside_its_renewed_window_admits_nothing_from_the_view_that_shows_a_successor_s_invalidation()
+ {
+    old_owner_behind_a_successor(false);
+}
+
+#[test]
+fn an_old_owner_inside_its_renewed_window_admits_nothing_from_the_renewal_read_that_shows_a_successor()
+ {
+    old_owner_behind_a_successor(true);
 }
 
 const LATE: [u64; 5] = [3, 4, 5, 20, 21];

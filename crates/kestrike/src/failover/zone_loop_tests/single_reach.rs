@@ -197,6 +197,16 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
         loss_evidence(&unread, ticks).is_none(),
         "a tick with an unread shard gives no evidence"
     );
+    let again = cell.tick().0;
+    assert_eq!(
+        (view_of(&again), judgement(&again).confirmed),
+        ((lost, true, 1), true),
+        "premise: the loop holds the loss confirmed while its run of complete views begins again"
+    );
+    assert!(
+        loss_evidence(&again, ticks).is_none(),
+        "a loss confirmed ahead of the unread shard gives no evidence until its run completes again"
+    );
     cell.restart();
     for view in 1..ticks {
         let restarted = cell.tick().0;
@@ -209,6 +219,17 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
     let rebuilt = cell.tick().0;
     assert_eq!(view_of(&rebuilt), (lost, true, ticks));
     assert!(loss_evidence(&rebuilt, ticks).is_some());
+    (cell.fixture.world.volumes).retain(|listed| listed.volume != volume(2));
+    let unlisted = cell.tick().0;
+    assert_eq!(
+        (view_of(&unlisted).0, view_of(&unlisted).1),
+        (lost, false),
+        "a listing that omits the neighbor's volume leaves the view incomplete"
+    );
+    assert!(
+        loss_evidence(&unlisted, ticks).is_none(),
+        "a volume of the zone with no health value gives no evidence"
+    );
     cell.clean();
 }
 

@@ -191,6 +191,42 @@ fn negative_control_a_successor_write_without_its_version_condition() {
     );
 }
 
+fn late_write_checks(reads_again: bool) -> Result<(), &'static str> {
+    let store = store_of(populated(Reach::Instance));
+    let mut decider = client(&store);
+    let held = decider.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let mut owner = client(&store);
+    let current = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    owner.bump_bound(&current, binding(b"incarn-8")).unwrap();
+    let (before, bumped) = (commits(&store), stored(&store).1);
+    let basis = match reads_again {
+        true => decider.read::<ShardRecord>(Key::Shard(shard())).unwrap(),
+        false => held,
+    };
+    let next = successor("vol-0c");
+    let late = decider.supersede(&basis, next.volume, next.host);
+    if late.is_ok() || commits(&store) != before || stored(&store).1 != bumped {
+        return Err("a successor write on a read the record left commits nothing");
+    }
+    if late != Err(StoreError::Refused(Refusal::Condition)) {
+        return Err("the late write refuses on its condition");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_successor_write_on_a_read_the_record_left_refuses_on_its_condition() {
+    assert_eq!(late_write_checks(false), Ok(()));
+}
+
+#[test]
+fn negative_control_a_successor_write_on_a_read_made_at_the_write() {
+    assert_eq!(
+        late_write_checks(true),
+        Err("a successor write on a read the record left commits nothing")
+    );
+}
+
 #[test]
 fn the_successor_write_refuses_shared_reach_the_active_volume_and_the_last_generation() {
     let read = populated(Reach::Attached);
@@ -312,6 +348,43 @@ fn a_returning_owner_s_bump_behind_the_successor_write_mints_nothing_and_issues_
 }
 
 #[test]
+fn a_returning_holder_of_the_superseded_volume_issues_no_device_command() {
+    use crate::failover::restart::tests as restart_fixture;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script, instance, restart_for, restart_store, single,
+    };
+    let held = ShardRecord {
+        label: Some(committed()),
+        ..single(restart_fixture::shard_record(3), instance())
+    };
+    let store = restart_store(held);
+    let next = Successor {
+        host: held.owner,
+        ..successor("vol-0c")
+    };
+    let evidence = Evidence::opened(MetadataOutcome::BlankDevice, held.label, Target::of(&held));
+    let won = reconciler(&store).supersede(shard(), evidence.unwrap(), next);
+    assert!(matches!(won, Ok(Supersession::Started(_))), "{won:?}");
+    let written = commits(&store);
+    let holder = restart_fixture::restart().holder;
+    assert_eq!(
+        (holder.volume, holder.host),
+        (held.active, next.host),
+        "premise: the returning holder names the superseded volume on the successor's host"
+    );
+    let mut script = Script::new(restart_fixture::own());
+    let refused = restart_for(holder, instance())
+        .run(&mut client(&store), &restart_fixture::sample(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, SingleReachCheck::Deposed);
+    assert!(script.calls().is_empty(), "{:?}", script.calls());
+    assert_eq!(commits(&store), written);
+    assert_eq!(stored(&store).1, expected(&held, next));
+}
+
+#[test]
 fn a_rerun_after_a_crash_between_the_write_and_the_creation_completes_the_creation() {
     let read = populated(Reach::Attached);
     let store = store_of(read);
@@ -362,6 +435,17 @@ fn the_step_refuses_a_held_volume_name_and_a_host_the_open_outcome_does_not_name
     );
     assert_eq!(store.0.borrow().requests(&Key::Shard(shard())), requests);
     assert_eq!(commits(&store), before);
+    let unread = store_of(read);
+    let before = commits(&unread);
+    unread.schedule(Arm::Pass);
+    unread.schedule(Arm::Unavailable);
+    assert_eq!(
+        reconciler(&unread).supersede(shard(), evidence(), successor("vol-0e")),
+        Err(ReconcileError::Store(StoreError::Unavailable)),
+        "a read of the successor's volume record that returns no value shows no absence"
+    );
+    assert_eq!(commits(&unread), before);
+    assert!(!volume_held(&unread, successor("vol-0e").volume));
     assert_eq!(
         single_reach(&read, &evidence()),
         super::loss::Decision::Provision(super::loss::Request {
@@ -546,9 +630,26 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
             },
             left.generation,
         ),
+        (
+            "a checkpoint alone",
+            ShardRecord {
+                checkpoint: named.checkpoint,
+                ..left
+            },
+            left.generation,
+        ),
+        (
+            "an attempt above 0",
+            ShardRecord {
+                attempts: 1,
+                ..left
+            },
+            left.generation,
+        ),
         ("the generation below the successor's", left, below),
     ] {
-        let store = store_of(held);
+        let store = store_of(left);
+        super::takeover::tests::rewrite(&store, |_| held);
         let own = Successor {
             generation,
             volume: held.active,
@@ -558,7 +659,7 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
         assert_eq!(
             reconciler(&store).supersede(shard(), ended(b"incarn-9"), own),
             Ok(Supersession::Retained),
-            "a record at E = 0 that holds {kept} is none the successor write left"
+            "{kept}: such a record is none the successor write left"
         );
         assert_eq!(commits(&store), before, "{kept}");
         assert!(!volume_held(&store, own.volume), "{kept}");
@@ -654,11 +755,33 @@ fn a_rerun_after_a_crash_inside_the_creation_records_the_attach_on_the_provision
     let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
     assert!(matches!(rerun, Ok(Supersession::Started(_))), "{rerun:?}");
     assert_eq!(attach_era(&store, next.volume), [next.era]);
+    let later = Successor {
+        era: next.era + 1,
+        ..next
+    };
+    assert_ne!(
+        later.era,
+        super::records::MIN_ERA,
+        "premise: the era is none the creation would choose by itself"
+    );
+    let store = store_of(read);
+    let started = reconciler(&store).supersede(shard(), ended(b"incarn-7"), later);
+    assert!(
+        matches!(started, Ok(Supersession::Started(_))),
+        "{started:?}"
+    );
+    assert_eq!(
+        attach_era(&store, later.volume),
+        [later.era],
+        "the attach event holds the era the successor names"
+    );
 }
 
 #[test]
 fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with_no_write() {
-    use super::records::{CreationSource, Lineage, Modification, RecordedPair, VolumeRecord};
+    use super::records::{
+        CreationSource, Lineage, Modification, RecordedPair, VolumeRecord, VolumeState,
+    };
     use crate::failover::evidence::Pair;
     use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as PairKey};
     use crate::host::duties::tests::rewrite;
@@ -735,6 +858,20 @@ fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with
             "a foreign source",
             VolumeRecord {
                 source: CreationSource::Foreign,
+                ..enrolled.clone()
+            },
+        ),
+        (
+            "a state behind Fresh",
+            VolumeRecord {
+                state: VolumeState::Active,
+                ..enrolled.clone()
+            },
+        ),
+        (
+            "a compacted attachment history",
+            VolumeRecord {
+                next: enrolled.next + 1,
                 ..enrolled.clone()
             },
         ),
