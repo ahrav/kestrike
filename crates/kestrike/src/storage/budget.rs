@@ -471,11 +471,62 @@ mod tests {
         );
         assert_eq!((budget.bytes_remaining(), budget.bytes_used()), (0, 4096));
         assert_conserved(&budget, 3, 1, 4096);
+        // After a spent history the same command adds its steps to its own
+        // kind alone and takes every dimension to zero, on top of the
+        // history's operation and 512 bytes.
+        let mut budget = after_history([0, 0, 0]);
+        assert_eq!(budget.debit_command(WorkKind::Update, 3, 4096), Ok(()));
+        assert_eq!(
+            budget.counters(),
+            WorkCounters {
+                comparisons: 2,
+                visits: 1,
+                updates: 3,
+                ..WorkCounters::default()
+            }
+        );
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!(
+            (budget.operations_remaining(), budget.operations_used()),
+            (0, 2)
+        );
+        assert_eq!((budget.bytes_remaining(), budget.bytes_used()), (0, 4608));
+        // A second command of the same kind is short in every dimension and
+        // names CPU. Its own kind's counter stands at 3 before the call, so a
+        // refusal that touched that counter would show.
+        let spent = budget;
+        assert_eq!(
+            budget.debit_command(WorkKind::Update, 3, 4096),
+            Err(BudgetShort {
+                dimension: BudgetDimension::Cpu
+            })
+        );
+        assert_eq!(budget, spent);
+    }
+
+    /// A budget that has spent two comparisons and one command of one visit
+    /// step and 512 bytes, and whose remainders fund a command of 3 steps and
+    /// 4096 bytes less `short` units of CPU, operations and bytes. Every
+    /// counter the history touched, every used amount and, where `short`
+    /// leaves one, every remainder is nonzero.
+    fn after_history(short: [usize; 3]) -> WorkBudget {
+        let mut budget = WorkBudget::with_io(
+            2 + 1 + 3 - short[0],
+            1 + 1 - short[1],
+            512 + 4096 - short[2],
+        );
+        assert_eq!(budget.debit_n(WorkKind::Comparison, 2), Ok(()));
+        assert_eq!(budget.debit_command(WorkKind::Visit, 1, 512), Ok(()));
+        budget
     }
 
     /// With each dimension one short in turn, the compound charge names
     /// that dimension and every dimension and counter is unchanged, where
-    /// `debit_n` would have spent the CPU rest.
+    /// `debit_n` would have spent the CPU rest. After a spent history, whose
+    /// counters and used amounts are nonzero, the same holds for each of
+    /// the seven combinations of short dimensions: the preflight and the
+    /// debit name the same dimension, and the budget still reports the
+    /// history's amounts.
     #[test]
     fn a_short_dimension_refuses_the_command_and_changes_nothing() {
         let cases = [
@@ -505,6 +556,50 @@ mod tests {
                 dimension: BudgetDimension::Operations
             })
         );
+        // Each mask leaves the command one unit short in the dimensions of
+        // its set bits: CPU, operations, bytes.
+        for mask in 1..8u8 {
+            let short = [mask & 1, mask >> 1 & 1, mask >> 2].map(usize::from);
+            let dimension = match short {
+                [1, _, _] => BudgetDimension::Cpu,
+                [0, 1, _] => BudgetDimension::Operations,
+                _ => BudgetDimension::Bytes,
+            };
+            let refusal = Err(BudgetShort { dimension });
+            let mut budget = after_history(short);
+            let before = budget;
+            assert_eq!(budget.preflight_command(3, 4096), refusal, "{mask:#05b}");
+            assert_eq!(
+                budget.debit_command(WorkKind::Update, 3, 4096),
+                refusal,
+                "{mask:#05b}"
+            );
+            assert_eq!(budget, before, "{mask:#05b}");
+            // The history's amounts as constants: 3 steps, 1 operation and
+            // 4096 bytes left, each less its short unit, beside the two
+            // comparisons, the visit step, the operation and the 512 bytes
+            // spent.
+            assert_eq!(budget.remaining(), 3 - short[0], "{mask:#05b}");
+            assert_eq!(
+                budget.counters(),
+                WorkCounters {
+                    comparisons: 2,
+                    visits: 1,
+                    ..WorkCounters::default()
+                },
+                "{mask:#05b}"
+            );
+            assert_eq!(
+                (budget.operations_remaining(), budget.operations_used()),
+                (1 - short[1], 1),
+                "{mask:#05b}"
+            );
+            assert_eq!(
+                (budget.bytes_remaining(), budget.bytes_used()),
+                (4096 - short[2], 512),
+                "{mask:#05b}"
+            );
+        }
     }
 
     /// `new` grants CPU steps only: any command, even one moving zero bytes
