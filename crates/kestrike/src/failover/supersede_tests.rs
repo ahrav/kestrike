@@ -1912,3 +1912,70 @@ fn a_failed_watermark_log_at_the_reread_behind_a_lost_write_back_returns_the_log
     let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
     assert_started(&rerun, next);
 }
+
+#[test]
+fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
+    let read = populated(Reach::Instance);
+    let store = store_of(read);
+    let next = successor("vol-0c");
+    let floor =
+        super::records::prefix_floor(u64::from(next.layout.slots), u64::from(next.layout.entries));
+    let least = Successor {
+        layout: super::records::Layout {
+            units: floor.unwrap() + 1,
+            ..next.layout
+        },
+        ..next
+    };
+    assert_eq!(
+        (
+            least.layout.check_floor(),
+            super::records::delta_blocks(&least.layout)
+        ),
+        (Ok(()), 1),
+        "premise: one unit above the floor holds one delta block"
+    );
+    let started = reconciler(&store).supersede(shard(), ended(b"incarn-7"), least);
+    assert_started(&started, least);
+    assert_eq!(stored(&store).1, expected(&read, least));
+}
+
+#[test]
+fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_attach_witness_with_no_write()
+ {
+    use super::records::VolumeRecord;
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::Exhid;
+    use crate::host::duties::tests::rewrite;
+    let read = populated(Reach::Attached);
+    let next = successor("vol-0c");
+    let store = crashed_before_the_creation(read, next);
+    let mut first = reconciler(&store);
+    first
+        .provision_for(shard(), next.volume, next.layout)
+        .unwrap();
+    first
+        .record_attach(next.volume, next.host, next.era)
+        .unwrap();
+    let at = Key::Volume(next.volume);
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    rewrite::<VolumeRecord>(&store, at, |held| {
+        let key = held.attach_key(next.host).unwrap();
+        let exhid = Exhid::new([0xE1; 16]).unwrap();
+        let pair = Pair { exhid, key };
+        held.enroll(next.host, pair, &bounds).unwrap().unwrap()
+    });
+    let held = client(&store).read::<VolumeRecord>(at).unwrap();
+    assert_eq!(
+        (held.value().shard, held.value().pairs.len()),
+        (Some(shard()), 1),
+        "premise: the enrolled record names the step's own shard"
+    );
+    let before = (commits(&store), store.0.borrow().commit_count(&at));
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
+    assert_started(&rerun, next);
+    assert_eq!(
+        (commits(&store), store.0.borrow().commit_count(&at)),
+        before
+    );
+}
