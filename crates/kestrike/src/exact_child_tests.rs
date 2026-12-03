@@ -3,6 +3,7 @@
 //! the child ends.
 
 use std::fs;
+use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -33,6 +34,10 @@ fn a_control_child() {
     exact_child::report(&entered(CONTROL));
     match std::env::var(SCENARIO).as_deref() {
         Ok("pass") => exact_child::report("passing"),
+        Ok("fill") => {
+            fill();
+            exact_child::report("passing");
+        }
         Ok("diagnostic") => eprintln!("passing child diagnostic"),
         Ok("exit") => std::process::exit(3),
         Ok("panic") => panic!("the control child's test fails"),
@@ -64,6 +69,24 @@ fn a_control_child() {
         Ok("lead") => lead(),
         other => panic!("unknown scenario {other:?}"),
     }
+}
+
+/// `fill` writes one byte more than its stderr pipe holds. The supervisor
+/// reads that pipe only after `ExactChild::spawn` has made its first wait, so
+/// a `fill` child is still running at that wait.
+fn fill() {
+    // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no
+    // memory.
+    let capacity = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETPIPE_SZ) };
+    let Ok(capacity) = usize::try_from(capacity) else {
+        panic!(
+            "read the capacity of the stderr pipe: {}",
+            std::io::Error::last_os_error()
+        );
+    };
+    let mut line = vec![b' '; capacity];
+    line.push(b'\n');
+    std::io::stderr().write_all(&line).unwrap();
 }
 
 /// `lead` makes its process the leader of a new process group, reports, and
@@ -181,7 +204,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 /// before it would kill it, so that poll fails with `ECHILD` and the count
 /// reads zero. The case asserts the release after `finish` has polled the
 /// child, so a release that misses the deadline drops a supervisor that has
-/// already attempted to wait for its child. When the `pass` child that
+/// already attempted to wait for its child. When the `fill` child that
 /// `stalling` starts reports `passing` and ends, `stalling` panics after its
 /// `finish` call fails with `ECHILD`, and the count for that failed setup
 /// reads zero.
@@ -196,7 +219,7 @@ fn signals_behind_a_failed_wait() {
     // for children.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR, "ignore SIGCHLD");
-    let child = control("pass");
+    let child = control("fill");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
     let (first, poll) = attempts(|| {
@@ -209,7 +232,7 @@ fn signals_behind_a_failed_wait() {
         released_in_time,
         "the kernel kept child {pid} past {DEADLINE:?}"
     );
-    let late = control("pass");
+    let late = control("fill");
     let late_pid = late.id();
     let late_released = within(until, || released(late_pid));
     let (late, unseen) = attempts(|| {
@@ -250,8 +273,8 @@ fn signals_behind_a_failed_wait() {
         ignores_sigchld(),
         "SIGCHLD stays ignored through the wait of the deadline leg"
     );
-    let (unready, setup) = attempts(|| stalling("pass", until));
-    let unwaited = control("pass");
+    let (unready, setup) = attempts(|| stalling("fill", until));
+    let unwaited = control("fill");
     let unwaited_pid = unwaited.id();
     let unwaited_released = within(until, || released(unwaited_pid));
     let (unwaited, drop_ahead) = attempts(|| drop(unwaited));
@@ -459,7 +482,7 @@ fn signals_under_filters() {
 
     let until = Instant::now() + DEADLINE;
     let [killed, stalled, dropped] = [(); 3].map(|()| stalling("stall", until));
-    let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("pass"));
+    let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("fill"));
     let running = [killed.id(), stalled.id(), dropped.id()];
     let refused = [eperm_drop.id(), eperm_kill.id()];
     let kept = [esrch_drop.id(), esrch_kill.id()];
