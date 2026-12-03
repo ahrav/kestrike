@@ -1171,9 +1171,9 @@ struct Serving<'w> {
     /// owner's status.
     duty_exit: Option<crate::host::Exit>,
     /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
-    /// stored shard record and whether a pair other than the tenure's own held the shared reservation. `None` for an
-    /// exit no duties turn named.
-    exit_seen: Option<((u64, u64), bool)>,
+    /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
+    /// shard record's store version. `None` for an exit no duties turn named.
+    exit_seen: Option<((u64, u64), bool, u64)>,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -1219,19 +1219,20 @@ struct Serving<'w> {
 
 impl<'w> Serving<'w> {
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
-    /// no store request, and whether a pair other than the tenure's own holds the shared reservation.
-    fn records_seen(&self) -> ((u64, u64), bool) {
+    /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
+    /// shard record's store version.
+    fn records_seen(&self) -> ((u64, u64), bool, u64) {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Shard(self.shard));
-        let record = ShardRecord::decode(&item.expect("the shard's record").value);
-        let record = record.expect("a stored shard record");
+        let item = item.expect("the shard's record");
+        let record = ShardRecord::decode(&item.value).expect("a stored shard record");
         let named = (record.generation.get(), u64::from(record.attempts) * 2);
         let reservation = self.reservation.borrow();
         let entries = reservation.entries.iter();
         let other = entries
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
-        (named, other)
+        (named, other, item.version.get())
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.

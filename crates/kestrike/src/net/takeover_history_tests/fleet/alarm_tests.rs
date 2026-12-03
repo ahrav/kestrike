@@ -1020,6 +1020,11 @@ fn the_reconciler_read_scenarios_fire_the_reconciler_store_rows_and_their_contro
 fn the_quorum_loss_witnesses_read_unrun_outside_h4s_outage() {
     let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
     assert_eq!(hosts::expected(&report), Verdict::Pass);
+    // The takeover witness reads s2's seeded standby from the history row that names s2: a copy with that row in
+    // another place among the rows is judged as the run is.
+    let mut moved = report.clone();
+    moved.evidence.histories.swap(0, hosts::QUORUM_CELL);
+    assert_eq!(hosts::expected(&moved), Verdict::Pass);
     let down = report.hosts.fired[1].expect("H4's crash");
     assert_eq!(
         report.hosts.fired[0],

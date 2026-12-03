@@ -9,9 +9,11 @@
 //! replacement's blank media and reservation table and attaches cold. The operator's `release_hold` is a harness
 //! action.
 //!
-//! A replacement's shard record names no checkpoint until a tenure of the replacement publishes one, and no tenure
-//! of a fleet run does (`Fleet::capturing` is empty unless a test fills it). A restart or a takeover over a
-//! replacement therefore builds no warm source (`WarmSource::new`), and its tenure attaches cold as the fresh
+//! A replacement's shard record names no checkpoint until a tenure of the replacement publishes one. Its first
+//! tenure attaches cold and holds a capture policy whose first pass is due at its open (`Fleet::duties_of`), so it
+//! publishes one, and a restart or a takeover that reads the record after that Publish carries a warm source of it.
+//! One that reads the record before it, or over owners a case builds with no capture policy (`Fleet::plain`),
+//! builds no warm source (`WarmSource::new`), and its tenure attaches cold as the fresh
 //! activation's does: the bring-up formats a volume no tenure formatted and rewrites the roots of one that a tenure
 //! did, and the tenure serves an empty index. Each tenure rises from the source it carries (`Fleet::opened`), and
 //! the replacement's cold start is counted once, by the first tenure that serves it ([`VolumeLog::cold`]).
@@ -873,8 +875,9 @@ impl Fleet<'_> {
     /// exit that names a rerun and a failed role read queue the next incarnation under either record
     /// ([`Fleet::queue_rerun`]). A tenure it acquires rises ([`Restarted::Rising`]) with `after_loss` and `returned`,
     /// a returning host's restart, carried to its accounting. The tenure rises from the source it carries: warm
-    /// where the record the restart read names a checkpoint, and cold over a replacement volume, whose record names
-    /// none, where the bring-up writes the roots and the tenure retains nothing.
+    /// where the record the restart read names a checkpoint, and cold where the record names none, as over a
+    /// replacement before its first tenure publishes, where the bring-up writes the roots and the tenure retains
+    /// nothing.
     ///
     /// A host that does not run starts no incarnation. While another holder's tenure of the cell is live, the
     /// incarnation starts once every GET in flight to the cell has its outcome ([`Fleet::drain_cell`], whose stall

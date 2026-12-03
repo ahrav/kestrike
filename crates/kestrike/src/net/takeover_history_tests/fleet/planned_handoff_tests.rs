@@ -798,7 +798,12 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
 /// report fails the rule. The passing wave's record of shard 1 names the checkpoints of two tenures in turn; a
 /// version more that names the earlier tenure's session under a higher capture fails the rule, a later capture of
 /// the last session passes it, and a return from that capture to the one before fails it. Each added version names
-/// the seeded checkpoint or a session a tenure of the shard activated, so it is no misnamed checkpoint.
+/// the seeded checkpoint or a session a tenure of the shard activated, and the copy records a capture of each
+/// checkpoint it adds, so none is a misnamed or an unrecorded checkpoint. The own-tenure clause fails the
+/// handoff's three copies and the wave's earlier-session copy as well, each a checkpoint of another session than
+/// its version's own tenure. The order alone decides the wave's other copies: the later capture, the earlier
+/// capture, and the last checkpoint under other units or another slot, which keep the session of the last
+/// version's own tenure.
 #[test]
 fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters_one_fails_the_checkpoint_rule()
  {
@@ -807,9 +812,21 @@ fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters
     assert_eq!(hosts::CHECKPOINT, rule);
     let order = |named: NamedCheckpoint| (named.session, named.capture);
     // `report` with one version more of cell `at`'s record for each listed checkpoint, each a copy of the last
-    // version but for the checkpoint it names.
+    // version but for the checkpoint it names, under the store version after the one before it, and with a
+    // recorded capture of each that the added version publishes. A checkpoint the run recorded keeps its own row.
     let with = |report: &Report, at: usize, named: &[NamedCheckpoint]| {
         let mut edited = report.clone();
+        let stored = &mut edited.evidence.shard_versions[at].1;
+        let next = stored.last().expect("a stored version") + 1;
+        let added: Vec<u64> = (next..).take(named.len()).collect();
+        stored.extend(&added);
+        let captures = &mut edited.evidence.captures[at];
+        captures.extend(
+            named
+                .iter()
+                .zip(added)
+                .map(|(&named, at)| (named, 0, Some(at))),
+        );
         let versions = &mut edited.evidence.histories[at].1;
         let last = *versions.last().unwrap();
         versions.extend(named.iter().map(|&named| ShardRecord {
@@ -850,6 +867,19 @@ fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters
         capture: last.capture + 1,
         ..last
     };
+    // The wave's last version names a checkpoint of its own tenure's session, so the own-tenure clause passes a
+    // copy that keeps that session, and the order alone decides the two below.
+    let newest = versions.last().unwrap();
+    let own = (newest.generation.get() << 32) | (u64::from(newest.attempts) * 2);
+    assert_eq!(last.session, own, "{versions:?}");
+    let own_units = NamedCheckpoint {
+        units: last.units + 1,
+        ..last
+    };
+    let own_slot = NamedCheckpoint {
+        slot: last.slot + 1,
+        ..last
+    };
     let judged = [
         ("the seeded one again", with(&handoff, HANDED, &[seeded])),
         ("other units", with(&handoff, HANDED, &[units])),
@@ -858,6 +888,14 @@ fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters
         ("an earlier session", with(&wave, 0, &[earlier])),
         ("a later capture", with(&wave, 0, &[next])),
         ("an earlier capture", with(&wave, 0, &[next, last])),
+        (
+            "other units of its own tenure",
+            with(&wave, 0, &[own_units]),
+        ),
+        (
+            "another slot of its own tenure",
+            with(&wave, 0, &[own_slot]),
+        ),
     ];
     let handed = Verdict::Fail(rule, format!("shard {S3}"));
     let first = Verdict::Fail(rule, "shard 1".into());
@@ -870,7 +908,9 @@ fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters
             ("the same one", Verdict::Pass),
             ("an earlier session", first.clone()),
             ("a later capture", Verdict::Pass),
-            ("an earlier capture", first),
+            ("an earlier capture", first.clone()),
+            ("other units of its own tenure", first.clone()),
+            ("another slot of its own tenure", first),
         ]
     );
 }

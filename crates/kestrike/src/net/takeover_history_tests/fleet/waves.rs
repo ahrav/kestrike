@@ -5,10 +5,11 @@
 //! In a scenario whose duties take planned requests ([`Scenario::plans`](super::hosts::Scenario::plans)), every
 //! tenure's serving duties run the production planned-request driver: [`Fleet::planned_duties`] builds them with a
 //! capture policy ([`Duties::capturing`](crate::host::Duties::capturing)), a link of their own whose inbox the
-//! request sink fills ([`Duties::linked`](crate::host::Duties::linked)) and the request intake under the host's
-//! request key ([`Duties::requesting`](crate::host::Duties::requesting)), and [`Fleet::advance_clocks`] moves each
-//! tenure's storage clock with the round, so a suffix step certifies its blocks. Every other scenario builds the
-//! base duties over the storage's fixed clock.
+//! request sink fills ([`Duties::linked`](crate::host::Duties::linked)), the request intake under the host's
+//! request key ([`Duties::requesting`](crate::host::Duties::requesting)) and the roll cap
+//! ([`Duties::rolling`](crate::host::Duties::rolling)), and [`Fleet::advance_clocks`] moves each
+//! tenure's storage clock with the round, so a suffix step certifies its blocks. Every other scenario builds its
+//! duties with the capture policy and the roll cap alone (`Fleet::duties_of`), over the storage's fixed clock.
 //!
 //! - ONE-ROUTE: [`Sink::deliver`] hands a request to the inbox of the tenure that serves the request's shard on the
 //!   addressed host, the route a host's link side takes, and reports every other request as an unknown delivery,
@@ -24,7 +25,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use crate::failover::planned::{Deadline, RequestKey};
+use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
     Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
@@ -34,7 +35,7 @@ use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
 use crate::host::link::{Inbound, Link, Request};
 use crate::net::ownership::Shard;
-use crate::storage::{CaptureConfig, CapturePolicy, EngineBudget};
+use crate::storage::EngineBudget;
 
 use super::super::{ROUND_US, Serving};
 use super::reconcile::loop_now;
@@ -64,10 +65,6 @@ pub(crate) const RETRIED: usize = 0;
 const STARTED_S: u32 = 1;
 /// The `Reason` labels of a hold for a shard with no ready standby.
 pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
-
-/// The capture policy's time ceiling of a tenure that opened before its zone's wave started: longer than any run, so
-/// such a tenure publishes only for its planned exit.
-const BOOT_CEILING_NS: u64 = 1 << 50;
 
 /// The gate's bounds at simulation scale: `hosts` hosts and one handoff in flight per zone, an observation window
 /// of four report periods, a progress bound of 600 rounds, a hold alarm after 400 rounds, a retry backoff of 40 rounds
@@ -520,10 +517,10 @@ impl<'c> Fleet<'c> {
 
     /// `duties` with the planned-request driver in a scenario whose duties take planned requests: a capture policy, a
     /// link of their own, which [`Sink`] routes cell `at`'s
-    /// requests to, and the request intake under the holder host's request key with [`DEADLINE_US`] as the cap. The
-    /// link carries the recovery status of the holder's owner process as `host::recover` or `host::stand_by` marked
-    /// it for the sequence that acquired the tenure (`Cell::marked`), so the tenure's report entry states that
-    /// sequence's kind and outcome. Every other scenario gets `duties` back as they are.
+    /// requests to, the request intake under the holder host's request key and the roll cap, each exit capped at
+    /// [`DEADLINE_US`]. The link carries the recovery status of the holder's owner process as `host::recover` or
+    /// `host::stand_by` marked it for the sequence that acquired the tenure (`Cell::marked`), so the tenure's
+    /// report entry states that sequence's kind and outcome. Every other scenario gets `duties` back as they are.
     ///
     /// # Panics
     ///
@@ -539,36 +536,23 @@ impl<'c> Fleet<'c> {
         }
         let member = self.cells[at].holder;
         let host = self.topology.members[member].host;
-        let now_ns = (serving.turn * ROUND_US).saturating_mul(1_000);
-        // A tenure that opens once its zone's wave has started takes the time since the run's start as its ceiling,
-        // counted from zero, so its first pass is due at its open and names a checkpoint of its own tenure.
+        let now_us = serving.turn * ROUND_US;
+        // A tenure that opens once its zone's wave has started takes the policy whose first pass is due at its open,
+        // so the record names a checkpoint of its own tenure. One that opened before the wave publishes only for
+        // its planned exit.
         let zone = self.cells[at].placement.zone.0;
         let waving = (self.waves.controllers.get(&zone)).is_some_and(|c| c.started.is_some());
-        let (ceiling_ns, start_ns) = match waving {
-            true => (now_ns.max(1), 0),
-            false => (BOOT_CEILING_NS, now_ns),
+        let policy = match waving {
+            true => super::open_policy(now_us),
+            false => super::standing_policy(now_us),
         };
-        let config = CaptureConfig {
-            n_max: 1 << 12,
-            slot_bound: 1 << 12,
-            byte_trigger: u64::MAX,
-            time_ceiling_ns: ceiling_ns,
-            paced_unit_ns: 1_000,
-            fast_unit_ns: 1_000,
-            decision_ns: 1,
-            max_removals_per_second: 1,
-            q_cap: 1 << 12,
-            extent_words: 1 << 12,
-        };
-        let policy = CapturePolicy::new(config, start_ns, &mut EngineBudget::unlimited());
-        let policy = policy.expect("the wave's capture policy");
         let Ok(duties) = duties.capturing(policy, EngineBudget::unlimited()) else {
             panic!("cell {at}'s duties refused the wave's capture policy");
         };
         let link: &'static Link = Box::leak(Box::default());
         self.waves.links.borrow_mut().insert(at, link);
         let key = RequestKey::derive(&super::hosts::host_key(host));
-        let cap = Deadline::new(u64::from(DEADLINE_US)).expect("a nonzero deadline");
+        let cap = super::roll_cap();
         duties
             .linked(crate::host::duties::Linked {
                 link,
@@ -577,6 +561,7 @@ impl<'c> Fleet<'c> {
                 recovery: Some(self.cells[at].marked(host)),
             })
             .requesting(key, cap)
+            .rolling(cap)
     }
 
     /// Sets each live tenure's storage clock to the round's time, in a scenario whose duties take planned requests.

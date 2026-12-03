@@ -596,8 +596,8 @@ pub(crate) struct EndFaults {
 
 impl EndFaults {
     /// The faults in force at the end of `report`'s run. The script is the one the report's configuration declares,
-    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard of that cell's
-    /// history. No round the report states as its end is read ([`impaired_at`]).
+    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard that the report's
+    /// shard row of that cell places (`Report::shards`), whatever the place of the shard's history row. No round the report states as its end is read ([`impaired_at`]).
     ///
     /// An impairment counts at the round its firing is bound to ([`bound_firing`]), and a cell with an impairment
     /// whose firing is unbound reads as not impaired ([`impaired_at`]).
@@ -623,7 +623,8 @@ impl EndFaults {
             }
         }
         let evidence = &report.evidence;
-        let shard = |cell: usize| evidence.histories.get(cell).map(|(shard, _)| shard.get());
+        let placed = |cell: usize| report.shards.get(cell);
+        let shard = |cell: usize| placed(cell).map(|row| row.placement.shard.get());
         let impaired = impaired_at(&impairments).into_iter();
         let receipts = evidence.receipts.iter().enumerate();
         let held = receipts.filter_map(|(cell, receipt)| {
