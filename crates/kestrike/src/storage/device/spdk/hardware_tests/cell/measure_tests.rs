@@ -1131,10 +1131,14 @@ fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
                             .unwrap();
                         mask.apply_current().unwrap();
                         let (before, read, after) = (running(), super::owner::cpus(), running());
-                        (before == Some(target) && after == Some(target)).then_some(read)
+                        let strayed = matches!(&read, Ok(pair) if usize::try_from(pair.owner()) != Ok(target));
+                        (before == Some(target) && after == Some(target) && !strayed)
+                            .then_some(read)
                     });
                     let pair = read
-                        .unwrap_or_else(|| panic!("the thread left CPU {target} in every read"))
+                        .unwrap_or_else(|| {
+                            panic!("no read of 64 named CPU {target} with the thread on it")
+                        })
                         .unwrap_or_else(|why| panic!("{why}"));
                     let mut recovery = mask;
                     recovery.remove(target);
