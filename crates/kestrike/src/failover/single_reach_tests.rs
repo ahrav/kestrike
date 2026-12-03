@@ -769,6 +769,30 @@ fn a_restart_whose_read_of_the_hold_fails_refuses_unreadable_before_its_connect(
     assert!(calls.is_empty(), "no device call: {calls:?}");
     assert_eq!(shard_version(&empty), version, "no bump");
 
+    lands(&empty, Lands::Suffix);
+    local.held.set(true);
+    let before = (shard_now(&empty), shard_version(&empty));
+    assert!(before.0.checkpoint.is_none() && !before.0.ancestry.as_slice().is_empty());
+    let (refused, calls) = restart_refuses(&empty, &local);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::SuffixOnly,
+        "ancestry alone refuses ahead of the hold's read, which fails"
+    );
+    assert!(calls.is_empty(), "no device call: {calls:?}");
+    assert_eq!(
+        (shard_now(&empty), shard_version(&empty)),
+        before,
+        "no bump"
+    );
+    assert!(local.held.get(), "the hold stays as it stood");
+    assert_eq!(
+        crate::host::recover::single_exit(&refused, Role::Restart).0,
+        Exit::Refused(crate::host::Refusal::SingleReach(
+            SingleReachCheck::SuffixOnly
+        ))
+    );
+
     // The read stands behind the `Named` refusal: a name the predicate refuses ends `Named` whatever the hold
     // reads, a failed read and a standing hold alike.
     let impossible = restart_store(naming(1, 4));
