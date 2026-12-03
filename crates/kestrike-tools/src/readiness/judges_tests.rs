@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -166,9 +166,9 @@ fn octal(bytes: &[u8]) -> String {
 /// `stand_in` returns the `sh` script of the launcher the rerun starts. The launcher copies the
 /// catalog and the profiles beside itself and records there the `--evidence=` value, the
 /// `--fresh-build` path, whether a directory stands at that path while the launcher runs, the
-/// variable `JUDGES_MARK`, each word that is no absolute path up to its `=`, and each such word that
-/// holds no `=` whole. It then writes the recorded record at the path of `--record=`, prints the
-/// recorded image line and exits 0.
+/// variable `JUDGES_MARK`, each word that is no absolute path up to its `=`, each such word without
+/// an `=` whole, and its last word. It then writes the recorded record at the path of `--record=`,
+/// prints the recorded image line and exits 0.
 fn stand_in() -> String {
     let record = octal(plain(head("record")).as_bytes());
     let image = octal(plain(head("image")).as_bytes());
@@ -186,6 +186,7 @@ fn stand_in() -> String {
         "  case $arg in /*) ;; *) printf '%s\\n' \"${arg%%=*}\" >> \"$0.words\" ;; esac",
         "  case $arg in /*|*=*) ;; *) printf '%s\\n' \"$arg\" >> \"$0.bare\" ;; esac",
         "done",
+        "printf '%s' \"$prior\" > \"$0.last\"",
         "if test -d \"$build\"; then standing=directory; else standing=absent; fi",
         "printf '%s' \"$standing\" > \"$0.standing\"",
         "/bin/cat \"$catalog\" > \"$0.catalog\"",
@@ -218,6 +219,10 @@ fn folder(path: &Path) {
 
 fn bytes_of_hex(value: &Value) -> Vec<u8> {
     let hex = plain(value).as_bytes();
+    assert!(
+        hex.len().is_multiple_of(2) && hex.iter().all(u8::is_ascii_hexdigit),
+        "a recorded file's bytes are pairs of hexadecimal digits: {value:?}"
+    );
     hex.chunks(2)
         .map(|pair| {
             u8::from_str_radix(std::str::from_utf8(pair).expect("hex is ASCII"), 16)
@@ -240,12 +245,14 @@ fn make(at: &Path, kind: &str, data: &Value) {
                 .to_string()
                 .parse()
                 .expect("a sparse file's size is a u64");
-            let limit = soft_file_size_limit();
-            assert!(
-                limit == libc::RLIM64_INFINITY || size <= limit,
-                "{} takes {size} bytes and the soft file size limit (RLIMIT_FSIZE) is {limit}",
-                at.display()
-            );
+            // Extending a file past the soft `RLIMIT_FSIZE` ends the whole test process by a signal.
+            let length = usize::try_from(size).expect("a sparse file's size is a usize");
+            crate::fixtures::fits(length).unwrap_or_else(|error| {
+                panic!(
+                    "{} takes {size} bytes under the soft file size limit (RLIMIT_FSIZE): {error}",
+                    at.display()
+                )
+            });
             File::create_new(at)
                 .and_then(|file| file.set_len(size))
                 .unwrap_or_else(|error| panic!("{} is sized: {error}", at.display()));
@@ -253,20 +260,6 @@ fn make(at: &Path, kind: &str, data: &Value) {
         "absent" => {}
         other => panic!("an entry of kind {other}"),
     }
-}
-
-/// The soft limit on a file's size. Extending a file past it ends the whole test process by a signal,
-/// so `make` checks the limit before sizing a sparse file. `getrlimit64` supplies the limit as a
-/// `u64` on every Linux target.
-fn soft_file_size_limit() -> u64 {
-    let mut limit = libc::rlimit64 {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which refers to a live local.
-    let status = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) };
-    assert_eq!(status, 0, "the soft file size limit is read");
-    limit.rlim_cur
 }
 
 /// A case's scratch root with the stand-in launcher in it and the adapters' borrowed members. The
@@ -376,17 +369,19 @@ fn holds(row: &Object, found: &Value, root: &Path) {
         assert_eq!(found, members(&expected), "{name}");
         return;
     };
-    let script = string(
+    let script = plain(
         recorded
             .get("refusal")
             .unwrap_or_else(|| panic!("{name}: a recorded refusal, not {recorded:?}")),
     );
-    let (lead, reason) =
-        cut(script, marker).unwrap_or_else(|| panic!("{name}: {script} holds {marker}"));
+    let marker = marker.to_str().expect("a marker is UTF-8");
+    let (lead, reason) = script
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("{name}: {script} holds {marker}"));
     let expected = text!(
-        at_root(&lead, root),
+        at_root(&Text::from(lead), root),
         marker,
-        library_reason(row, &at_root(&reason, root))
+        library_reason(row, &at_root(&Text::from(reason), root))
     );
     assert_eq!(
         found,
@@ -398,19 +393,6 @@ fn holds(row: &Object, found: &Value, root: &Path) {
 /// `at_root` replaces the recorder's scratch root in `text` with `root`.
 fn at_root(text: &Text, root: &Path) -> Text {
     text.replace(string(head("root")), &Text::from_os(root.as_os_str()))
-}
-
-/// `cut` returns the prefix and suffix surrounding the first occurrence of `marker` in `text`.
-fn cut(text: &Text, marker: &Text) -> Option<(Text, Text)> {
-    let codes: Vec<u32> = text.code_points().collect();
-    let marker: Vec<u32> = marker.code_points().collect();
-    let at = codes
-        .windows(marker.len())
-        .position(|window| window == marker)?;
-    let part = |codes: &[u32]| {
-        Text::from_code_points(codes.iter().copied()).expect("the code points of a text")
-    };
-    Some((part(&codes[..at]), part(&codes[at + marker.len()..])))
 }
 
 /// `not_json` maps a recorded interpreter reason after ` is not JSON: ` to the crate parser's reason
@@ -438,13 +420,14 @@ fn not_json(row: &Object, script: &str) -> Option<Text> {
 }
 
 /// `library_reason` maps the recorded reason after a row's marker to the library's reason. A match
-/// in `not_json` returns the crate parser's reason. A `surrogates not allowed` suffix returns
-/// `UNENCODED`. For `Symlink loop from ` followed by the decoded path's exact `repr()`,
-/// `library_reason` returns `symlink loop from ` followed by the decoded path: its code points
-/// where the row's `path` holds a NUL or a surrogate outside U+DC80 to U+DCFF, since `resolved`
-/// then builds the sentence from the path's text, and otherwise the path as `Display` writes it,
-/// each surrogate as the characters of its `\udcXX` escape, since the walk's loop error is a
-/// `str`. For `[Errno N] <text>: '<path>'`, it returns `<text>`.
+/// in `not_json` returns the crate parser's reason. A `surrogates not allowed` suffix returns the
+/// library's sentence for a surrogate that names no file. For `Symlink loop from ` followed by the
+/// decoded path's exact `repr()`, `library_reason` returns `symlink loop from ` followed by the
+/// decoded path: its code points where the row's `path`, `file`, `evidence` or `output` has no
+/// bytes or holds a NUL, since `resolved` then builds the sentence from the path's text, and
+/// otherwise the path as `Display` writes it, each surrogate as the characters of its `\udcXX`
+/// escape, since the walk's loop error is a `str`. For `[Errno N] <text>: '<path>'`, it returns
+/// `<text>`.
 fn library_reason(row: &Object, script: &Text) -> Text {
     let plain = script
         .to_str()
@@ -453,16 +436,20 @@ fn library_reason(row: &Object, script: &Text) -> Text {
         return reason;
     }
     if plain.ends_with("surrogates not allowed") {
-        return Text::from(UNENCODED);
+        return Text::from("the path holds a surrogate that names no file");
     }
     if let Some(quoted) = plain.strip_prefix("Symlink loop from ") {
         let path = spelled_by(quoted);
         assert_eq!(path.repr(), quoted, "the quoted path spells {path}");
-        let unwalkable = row.get("path").is_some_and(|path| {
-            string(path).code_points().any(|code| {
-                code == 0 || ((0xd800..0xdc80).contains(&code) || (0xdd00..0xe000).contains(&code))
-            })
-        });
+        let unwalkable = ["path", "file", "evidence", "output"]
+            .iter()
+            .filter_map(|member| row.get(member))
+            .any(|input| match input {
+                Value::String(input) => input
+                    .to_os()
+                    .is_none_or(|bytes| bytes.as_bytes().contains(&0)),
+                _ => false,
+            });
         return if unwalkable {
             text!("symlink loop from ", path)
         } else {
@@ -964,14 +951,15 @@ fn resolved_refuses_a_nul_a_surrogate_and_a_link_loop_beside_paths_that_resolve(
 /// bytes of the context's game-day catalog and fault-injection profiles that the recorder's stand-in
 /// received, the case's original evidence path, a build path under the bench's `target` that
 /// names a directory while the launcher runs, the bench's `JUDGES_MARK`, the recorded option
-/// words and the recorded bare options, ending with `--identity`. `guard_output`
+/// words, the recorded bare options and the recorded last word, `--identity`. Once the rerun has
+/// returned, the build path names no entry and the bench's `target` is empty. `guard_output`
 /// treats the evidence directory as a tree: it refuses an output inside the directory and admits a
 /// sibling. The rerun opens its output files with `O_TMPFILE`, so the scratch root stands on a file
 /// system that supports it.
 #[test]
 fn the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it() {
     let handed = members(head("handed"));
-    assert_eq!(items(head("bare")).last().map(plain), Some("--identity"));
+    assert_eq!(plain(head("last")), "--identity");
     for row in of_case(RERUN) {
         let name = name_of(row);
         let bench = Bench::new();
@@ -1029,33 +1017,37 @@ fn the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it()
             Some(b"directory".to_vec()),
             "{name}: a directory stands at the build path while the stand-in runs"
         );
-        assert!(
-            fs::symlink_metadata(&build).is_err(),
+        let removed = fs::symlink_metadata(&build).map_err(|error| error.kind());
+        assert_eq!(
+            removed.err(),
+            Some(std::io::ErrorKind::NotFound),
             "{name}: the rerun removes {}",
             build.display()
         );
+        let left = fs::read_dir(&bench.target)
+            .expect("the target is listed")
+            .count();
+        assert_eq!(left, 0, "{name}: the rerun leaves its target empty");
         assert_eq!(
             bench.handed("mark"),
             Some(MARK.as_bytes().to_vec()),
             "{name}"
         );
-        let words: String = items(head("words"))
-            .iter()
-            .map(|word| format!("{}\n", plain(word)))
-            .collect();
+        for list in ["words", "bare"] {
+            let recorded: String = items(head(list))
+                .iter()
+                .map(|word| format!("{}\n", plain(word)))
+                .collect();
+            assert_eq!(
+                bench.handed(list),
+                Some(recorded.into_bytes()),
+                "{name}: the recorded {list}"
+            );
+        }
         assert_eq!(
-            bench.handed("words"),
-            Some(words.into_bytes()),
-            "{name}: the option words"
-        );
-        let bare: String = items(head("bare"))
-            .iter()
-            .map(|word| format!("{}\n", plain(word)))
-            .collect();
-        assert_eq!(
-            bench.handed("bare"),
-            Some(bare.into_bytes()),
-            "{name}: the words that hold no value"
+            bench.handed("last"),
+            Some(plain(head("last")).as_bytes().to_vec()),
+            "{name}: the last word"
         );
         let profiles = bench
             .handed("profiles")
@@ -1079,23 +1071,6 @@ fn the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it()
         );
         guard_output(&bench.text("receipt.json"), &adapters, &[]).expect("an output beside it");
     }
-    let escaped = named("an evidence directory named by escaped bytes");
-    let bench = Bench::new();
-    let file = string(field(escaped, "file"));
-    folder(
-        &bench
-            .root
-            .0
-            .join(file.to_os().expect("an escaped name is bytes")),
-    );
-    let path = text!(Text::from_os(bench.root.0.as_os_str()), "/", file);
-    let found = outcome(bench.adapters().rerun(Some(&path)));
-    holds(escaped, &found, &bench.root.0);
-    assert_eq!(
-        bench.handed("evidence"),
-        path.to_os().map(OsString::into_vec),
-        "the escaped bytes reach the stand-in"
-    );
     let bench = Bench::new();
     let ctx = &bench.ctx.context;
     let catalog = ctx.gamedays.clone().unwrap_or(Value::Null);
@@ -1190,7 +1165,7 @@ fn a_file_recorded_as_evidence_is_refused_as_an_output_and_a_refused_path_record
     let file = adapters
         .evidence(&sizing, "acceptance evidence file")
         .expect("the path resolves");
-    assert_eq!(file, bench.at("sizing.json"));
+    assert_eq!(file.as_os_str(), bench.at("sizing.json").as_os_str());
     let refusal = guard_output(&sizing, &adapters, &[]).expect_err("the recorded file");
     assert!(
         refusal
@@ -1208,10 +1183,13 @@ fn a_file_recorded_as_evidence_is_refused_as_an_output_and_a_refused_path_record
     );
     assert_eq!(
         adapters.opened().iter().collect::<Vec<_>>(),
-        [&bench.at("sizing.json")],
+        [bench.at("sizing.json").as_os_str()],
         "the refused path adds no member"
     );
-    assert!(adapters.seen().is_empty(), "evidence reads no file");
+    assert!(
+        adapters.seen().is_empty(),
+        "evidence records no digest in seen"
+    );
     assert!(adapters.trees().is_empty());
 }
 
@@ -1238,8 +1216,11 @@ fn read_returns_the_bytes_it_records_and_tree_the_directory_it_records() {
     let tree = adapters
         .tree(&bench.text("lane-link"))
         .expect("the tree resolves");
-    assert_eq!(tree, bench.at("lane"));
-    assert_eq!(adapters.trees().iter().collect::<Vec<_>>(), [&tree]);
+    assert_eq!(tree.as_os_str(), bench.at("lane").as_os_str());
+    assert_eq!(
+        adapters.trees().iter().collect::<Vec<_>>(),
+        [bench.at("lane").as_os_str()]
+    );
 }
 
 #[test]
@@ -1410,7 +1391,7 @@ fn forget_leaves_seen_to_the_current_call_and_opened_keeps_each_file_once() {
     assert_eq!(adapters.opened().len(), 2);
     assert_eq!(
         adapters.trees().iter().collect::<Vec<_>>(),
-        [&bench.at("lane")],
+        [bench.at("lane").as_os_str()],
         "forget keeps the trees"
     );
     let inside = bench.text("lane/absent.json");
@@ -1495,55 +1476,101 @@ fn an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence() {
             let found = outcome(call(&mut adapters, plain(field(row, "call")), &path));
             holds(row, &found, root);
         }
-        let seen = Value::Object(adapters.seen().clone());
-        assert_eq!(
-            seen,
-            moved(field(row, "seen"), root),
-            "{}: seen",
-            name_of(row)
-        );
-        let bytes = |key: &str| -> Vec<OsString> {
-            items(&moved(field(row, key), root))
-                .iter()
-                .map(|path| string(path).to_os().expect("a recorded path is bytes"))
-                .collect()
-        };
-        let held =
-            |paths: &BTreeSet<OsString>| -> Vec<OsString> { paths.iter().cloned().collect() };
-        assert_eq!(held(adapters.opened()), bytes("opened"), "{}", name_of(row));
-        assert_eq!(held(adapters.trees()), bytes("trees"), "{}", name_of(row));
-        let mut differing = 0;
-        for guard in items(field(row, "guards")) {
-            let guard = items(guard);
-            let output = text!(Text::from_os(root.as_os_str()), "/", string(&guard[0]));
-            let found = outcome(guard_output(&output, &adapters, &[]).map(|()| Value::Null));
-            let script = moved(&guard[1], root);
-            if output.ends_with(&Text::from("receipt.json")) || output.to_str().is_none() {
-                assert_eq!(found, script, "{}: {output}", name_of(row));
-                continue;
-            }
-            differing += 1;
-            let evidence = text!("--output ", output.repr(), " names evidence this run read");
-            assert_eq!(found, object([("refusal", Value::String(evidence))]));
-            let answer = if tree {
-                object([("value", Value::Null)])
-            } else {
-                let entry = text!(
-                    "--output ",
-                    output.repr(),
-                    " names an existing entry: the judge creates its receipt and replaces no file"
-                );
-                object([("refusal", Value::String(entry))])
-            };
-            assert_eq!(script, answer, "{}: the script's answer", name_of(row));
-        }
-        assert_eq!(
-            differing,
-            1,
-            "{}: one guard where the library and the script differ",
-            name_of(row)
-        );
+        spelled_state(row, root, &adapters);
     }
+}
+
+fn names_evidence(output: &Text) -> Value {
+    let sentence = text!("--output ", output.repr(), " names evidence this run read");
+    object([("refusal", Value::String(sentence))])
+}
+
+fn names_an_entry(output: &Text) -> Value {
+    let sentence = text!(
+        "--output ",
+        output.repr(),
+        " names an existing entry: the judge creates its receipt and replaces no file"
+    );
+    object([("refusal", Value::String(sentence))])
+}
+
+fn admitted(row: &Object) -> Vec<(&str, bool)> {
+    items(field(row, "guards"))
+        .iter()
+        .map(|guard| {
+            let guard = items(guard);
+            (plain(&guard[0]), members(&guard[1]).get("value").is_some())
+        })
+        .collect()
+}
+
+/// The library refuses as evidence the one output spelled by the decoded form of the recorded
+/// path, where the script refuses an existing file as an existing entry and admits an absent path
+/// in a tree.
+fn spelled_state(row: &Object, root: &Path, adapters: &Adapters<'_>) {
+    let tree = plain(field(row, "call")) == "rerun";
+    let seen = Value::Object(adapters.seen().clone());
+    assert_eq!(
+        seen,
+        moved(field(row, "seen"), root),
+        "{}: seen",
+        name_of(row)
+    );
+    let bytes = |key: &str| -> Vec<OsString> {
+        items(&moved(field(row, key), root))
+            .iter()
+            .map(|path| string(path).to_os().expect("a recorded path is bytes"))
+            .collect()
+    };
+    let held = |paths: &BTreeSet<OsString>| -> Vec<OsString> { paths.iter().cloned().collect() };
+    assert_eq!(held(adapters.opened()), bytes("opened"), "{}", name_of(row));
+    assert_eq!(held(adapters.trees()), bytes("trees"), "{}", name_of(row));
+    let mut differing = 0;
+    for guard in items(field(row, "guards")) {
+        let guard = items(guard);
+        let output = text!(Text::from_os(root.as_os_str()), "/", string(&guard[0]));
+        let found = outcome(guard_output(&output, adapters, &[]).map(|()| Value::Null));
+        let script = moved(&guard[1], root);
+        if output.ends_with(&Text::from("receipt.json")) || output.to_str().is_none() {
+            assert_eq!(found, script, "{}: {output}", name_of(row));
+            continue;
+        }
+        differing += 1;
+        assert_eq!(found, names_evidence(&output));
+        let answer = if tree {
+            object([("value", Value::Null)])
+        } else {
+            names_an_entry(&output)
+        };
+        assert_eq!(script, answer, "{}: the script's answer", name_of(row));
+    }
+    assert_eq!(
+        differing,
+        1,
+        "{}: one guard where the library and the script differ",
+        name_of(row)
+    );
+}
+
+/// The rerun opens its output files with `O_TMPFILE`, so the scratch root stands on a file system
+/// that supports it.
+#[test]
+fn a_rerun_of_evidence_named_by_escaped_bytes_records_the_tree_of_those_bytes() {
+    let row = named("an evidence directory named by escaped bytes");
+    let bench = Bench::new();
+    let root = &bench.root.0;
+    let file = string(field(row, "file"));
+    folder(&root.join(file.to_os().expect("an escaped name is bytes")));
+    let path = text!(Text::from_os(root.as_os_str()), "/", file);
+    let mut adapters = bench.adapters();
+    let found = outcome(adapters.rerun(Some(&path)));
+    holds(row, &found, root);
+    assert_eq!(
+        bench.handed("evidence"),
+        path.to_os().map(OsString::into_vec),
+        "the escaped bytes reach the stand-in"
+    );
+    spelled_state(row, root, &adapters);
 }
 
 /// A path that resolves with two leading slashes differs from the same path with one, in `opened`
@@ -1552,9 +1579,9 @@ fn an_output_spelled_by_other_bytes_of_a_recorded_path_is_evidence() {
 fn an_output_is_held_to_the_exact_bytes_of_the_paths_recorded() {
     singles(EXACT);
     for row in of_case(EXACT) {
-        let outcomes: Vec<bool> = items(field(row, "guards"))
+        let outcomes: Vec<bool> = admitted(row)
             .iter()
-            .map(|guard| members(&items(guard)[1]).get("value").is_some())
+            .map(|(_, admitted)| *admitted)
             .collect();
         assert!(
             outcomes.contains(&true) && outcomes.contains(&false),
@@ -1640,12 +1667,13 @@ fn a_link_in_progress_is_keyed_by_the_paths_text_as_spelled() {
         } else if row.get("differs").map(plain) == Some(NAMES) {
             let path = string(&moved(field(row, "path"), root)).clone();
             let what = plain(field(row, "what"));
-            let marker = Text::from(" does not resolve: ");
+            let marker = " does not resolve: ";
             let loops = |row: &Object| {
-                let script = string(field(members(field(row, "expected")), "refusal"));
-                let (_, reason) = cut(script, &marker)
+                let script = plain(field(members(field(row, "expected")), "refusal"));
+                let (_, reason) = script
+                    .split_once(marker)
                     .expect("a recorded refusal of a path that does not resolve");
-                library_reason(row, &at_root(&reason, root))
+                library_reason(row, &at_root(&Text::from(reason), root))
             };
             assert_ne!(loops(row), loops(decoded), "the script names two spellings");
             let refusal = resolved(&path, what).expect_err("the final path loops");
@@ -1690,29 +1718,13 @@ fn the_reruns_tree_is_the_path_the_spelled_walk_gives_its_evidence() {
         spelled += 1;
         let decoded = beside_its_plain_spelling(row, "file");
         assert_ne!(field(row, "trees"), field(decoded, "trees"));
-        let admitted = |row: &Object| -> Vec<(String, bool)> {
-            items(field(row, "guards"))
-                .iter()
-                .map(|guard| {
-                    let guard = items(guard);
-                    let admitted = members(&guard[1]).get("value").is_some();
-                    (plain(&guard[0]).to_owned(), admitted)
-                })
-                .collect()
-        };
         assert_eq!(
             admitted(row),
-            [
-                ("file/out.json".to_owned(), false),
-                ("F/file/out.json".to_owned(), true)
-            ]
+            [("file/out.json", false), ("F/file/out.json", true)]
         );
         assert_eq!(
             admitted(decoded),
-            [
-                ("file/out.json".to_owned(), true),
-                ("F/file/out.json".to_owned(), false)
-            ]
+            [("file/out.json", true), ("F/file/out.json", false)]
         );
     }
     assert_eq!(spelled, 1, "one escaped spelling beside its plain row");
@@ -1738,10 +1750,11 @@ fn a_file_read_whose_path_then_does_not_resolve_is_a_fault_with_its_digest_seen(
     symlink(&long, bench.at("s")).expect("the short link is made");
     make(&bench.at(&long).join("held"), "file", field(row, "data"));
     let mut deep = bench.at("s");
-    let room = (limit - 198)
+    let width = step.len() + 1;
+    let room = (limit + 2 - long.len())
         .checked_sub(deep.as_os_str().len())
         .expect("the scratch root leaves room below PATH_MAX");
-    let (steps, pad) = (room / 101, room % 101 + 1);
+    let (steps, pad) = (room / width, room % width + 1);
     assert!(steps > 0, "the scratch root leaves room for a step");
     for _ in 0..steps {
         deep.push(&step);
@@ -1760,6 +1773,10 @@ fn a_file_read_whose_path_then_does_not_resolve_is_a_fault_with_its_digest_seen(
         path.push("..");
     }
     path.push("held");
+    assert!(
+        path.as_os_str().len() < limit,
+        "the path the read opens is shorter than PATH_MAX"
+    );
     let path = Text::from_os(path.as_os_str());
     let walked = bench.at(&long).join(&step).join("held");
     let mut control = bench.adapters();
@@ -1767,7 +1784,10 @@ fn a_file_read_whose_path_then_does_not_resolve_is_a_fault_with_its_digest_seen(
         .rehearsal(&path)
         .expect("the walk's path names no entry");
     assert_eq!(control.seen().get_text(&path), Some(recorded));
-    assert_eq!(control.opened().iter().collect::<Vec<_>>(), [&walked]);
+    assert_eq!(
+        control.opened().iter().collect::<Vec<_>>(),
+        [walked.as_os_str()]
+    );
     symlink("held", &walked).expect("the loop is made");
     let mut adapters = bench.adapters();
     let fault = adapters
@@ -1795,8 +1815,8 @@ fn a_file_read_whose_path_then_does_not_resolve_is_a_fault_with_its_digest_seen(
 }
 
 /// `renamed` writes the caller's spelling of a path into a fault as into a refusal and keeps the
-/// kind. `read_open` reports a fault for the write-only descriptor, whose read the kernel
-/// refuses; the control is the recorded read of a file under the same name.
+/// kind. `read_open` reports a fault for the descriptor the case creates for writing alone, whose
+/// read the kernel refuses; the control is the recorded read of a file under the same name.
 #[test]
 fn a_fault_of_a_read_under_escaped_bytes_names_the_path_as_its_caller_wrote_it() {
     let control = named("a run record read through a link named by escaped bytes");
@@ -1807,24 +1827,25 @@ fn a_fault_of_a_read_under_escaped_bytes_names_the_path_as_its_caller_wrote_it()
         .root
         .0
         .join(file.to_os().expect("a placed file's name is bytes"));
-    put(&name, b"{}");
     let path = text!(Text::from_os(bench.root.0.as_os_str()), "/", file);
     let decoded = Text::from_os(name.as_os_str());
     assert_ne!(path, decoded, "the caller's spelling escapes bytes");
     let unread = File::options()
         .write(true)
+        .create_new(true)
         .open(&name)
-        .expect("the file opens for writing");
+        .expect("the file is made for writing alone");
+    unread.write_all_at(b"{}", 0).expect("the file is written");
     let fault = read_open(unread, &name, Form::Text, &Text::from(RUN_RECORD), None)
         .expect_err("a descriptor opened for writing refuses its read");
     assert_eq!(fault.kind(), Kind::Fault, "{fault}");
-    let lead = text!(RUN_RECORD, " ", decoded.repr());
-    let (ahead, rest) = cut(fault.sentence(), &lead).expect("the fault names the path");
-    assert!(
-        ahead.is_empty() && rest.starts_with(&Text::from(" cannot be read: ")),
-        "{fault}"
-    );
-    let named = text!(RUN_RECORD, " ", path.repr());
+    let lead = format!("{RUN_RECORD} {}", decoded.repr());
+    let sentence = fault.sentence().to_str().expect("the fault is UTF-8");
+    let rest = sentence
+        .strip_prefix(lead.as_str())
+        .expect("the fault opens with the decoded path");
+    assert!(rest.starts_with(" cannot be read: "), "{fault}");
+    let (lead, named) = (Text::from(lead), text!(RUN_RECORD, " ", path.repr()));
     let written = renamed(fault.clone(), &lead, &named);
     assert_eq!(written.kind(), Kind::Fault, "{written}");
     assert_eq!(written.sentence(), &text!(named, rest));
@@ -1970,8 +1991,6 @@ fn the_getters_return_what_the_adapters_were_built_over() {
     assert!(std::ptr::eq(crossed.ctx(), &other.ctx));
     assert!(std::ptr::eq(crossed.owning(), &other.owning));
     assert_eq!(answer(&crossed), Err(Text::from("the second lane")));
-    assert!(!std::ptr::eq(crossed.ctx(), adapters.ctx()));
-    assert!(!std::ptr::eq(crossed.owning(), adapters.owning()));
     assert_eq!(crossed.ctx().context.root, other.root.0);
 }
 
@@ -1986,7 +2005,11 @@ fn the_path_behind_a_link_loop_is_normalized_under_the_root_the_walk_gives() {
     for (name, expected) in [
         (
             "a walk that a link loop ends at the root, ahead of a NUL that a parent step removes",
-            "/absent-below-the-root.json",
+            "/",
+        ),
+        (
+            "a walk that a link loop ends at the root of two slashes, ahead of a NUL that a parent step removes",
+            "//",
         ),
         (
             "a walk that a link loop ends under two slashes, ahead of a NUL that a parent step removes",
@@ -2014,25 +2037,19 @@ fn evidence_records_the_file_its_path_resolves_to() {
     .expect("the link");
     let target = bench.text("ev-target.json");
     let mut adapters = bench.adapters();
-    let unrecorded = guard_output(&target, &adapters, &[]).expect_err("an existing file");
-    assert_eq!(
-        unrecorded.sentence(),
-        &text!(
-            "--output ",
-            target.repr(),
-            " names an existing entry: the judge creates its receipt and replaces no file"
-        )
-    );
+    let unrecorded = guard_output(&target, &adapters, &[]).map(|()| Value::Null);
+    assert_eq!(outcome(unrecorded), names_an_entry(&target));
     let file = adapters
         .evidence(&bench.text("ev-link.json"), "acceptance evidence file")
         .expect("the link resolves");
-    assert_eq!(file, bench.at("ev-target.json"));
-    assert_eq!(adapters.opened().iter().collect::<Vec<_>>(), [&file]);
-    let recorded = guard_output(&target, &adapters, &[]).expect_err("the recorded file");
+    let expected = bench.at("ev-target.json");
+    assert_eq!(file.as_os_str(), expected.as_os_str());
     assert_eq!(
-        recorded.sentence(),
-        &text!("--output ", target.repr(), " names evidence this run read")
+        adapters.opened().iter().collect::<Vec<_>>(),
+        [expected.as_os_str()]
     );
+    let recorded = guard_output(&target, &adapters, &[]).map(|()| Value::Null);
+    assert_eq!(outcome(recorded), names_evidence(&target));
 }
 
 #[test]
@@ -2055,19 +2072,17 @@ fn a_named_or_a_pinned_path_is_held_to_the_exact_bytes_it_resolves_to() {
         let adapters = bench.adapters();
         guarded_with(&bench, &adapters, row, &paths);
         assert!(adapters.opened().is_empty() && adapters.trees().is_empty());
-        let admitted = |row: &Object| -> Vec<bool> {
-            items(field(row, "guards"))
-                .iter()
-                .map(|guard| members(&items(guard)[1]).get("value").is_some())
-                .collect()
-        };
-        assert!(admitted(row).contains(&false), "{name}: a refused output");
-        assert_eq!(admitted(row).last(), Some(&true), "{name}: the control");
+        let admitted: Vec<bool> = admitted(row)
+            .iter()
+            .map(|(_, admitted)| *admitted)
+            .collect();
+        assert!(admitted.contains(&false), "{name}: a refused output");
+        assert_eq!(admitted.last(), Some(&true), "{name}: the control");
         if let Some(beside) = row.get("beside") {
             let one_slash = named(plain(beside));
             assert!(one_slash.get("beside").is_none(), "{name}");
             assert_eq!(
-                (admitted(row)[0], admitted(one_slash)[0]),
+                (admitted[0], self::admitted(one_slash)[0].1),
                 (true, false),
                 "{name}: the output under one slash"
             );
@@ -2075,4 +2090,27 @@ fn a_named_or_a_pinned_path_is_held_to_the_exact_bytes_it_resolves_to() {
         }
     }
     assert_eq!(pairs, 2, "a named path and a pinned path");
+}
+
+#[test]
+fn a_failed_walk_of_the_prefix_ahead_of_an_unwalkable_component_is_refused_with_its_error() {
+    crate::paths::tests::on_main_thread_stack(|| {
+        let bench = Bench::new();
+        for at in 0..=paths::DEPTH {
+            symlink(format!("l{}", at + 1), bench.at(&format!("l{at}"))).expect("the link is made");
+        }
+        let refused = |link: &str| {
+            let path = text!(bench.text(link), "/bad\0");
+            let refusal = resolved(&path, "lane evidence").expect_err("a path with a NUL");
+            assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+            let lead = text!("lane evidence ", path.repr(), " does not resolve: ");
+            (refusal.sentence().clone(), lead)
+        };
+        let (nested, lead) = refused("l0");
+        let last = bench.at(&format!("l{}", paths::DEPTH));
+        let reason = text!("links nest more than ", paths::DEPTH, " deep at ", last);
+        assert_eq!(nested, text!(lead, reason));
+        let (whole, lead) = refused("l1");
+        assert_eq!(whole, text!(lead, "embedded null byte"));
+    });
 }

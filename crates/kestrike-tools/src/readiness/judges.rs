@@ -122,8 +122,11 @@ impl<'a> Adapters<'a> {
         self.seen = Object::new();
     }
 
-    /// `opened` holds, across the whole run, the resolved path of each file the adapters read and of
-    /// each file [`Adapters::evidence`] recorded, which it resolves and leaves unread.
+    /// `opened` holds, across the whole run, the path `paths::resolve` gives for the name of each
+    /// file the adapters read, resolved behind the read; that path can name another entry than the
+    /// one the read opened. A read whose name then fails to resolve leaves its digest in `seen` and
+    /// adds no path. `opened` also holds the path of each file [`Adapters::evidence`] recorded,
+    /// which records the path by name resolution alone.
     pub fn opened(&self) -> &BTreeSet<OsString> {
         &self.opened
     }
@@ -525,8 +528,9 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
 ///
 /// A named path may hold a NUL in a component that a later `..` removes behind a link loop:
 /// [`resolved`] returns the normalized path for it where no component with a NUL or an unencodable
-/// surrogate survives, and `guard_output` compares the target with the resolved evidence paths
-/// once every named and pinned path has resolved.
+/// surrogate survives and the lookup of the normalized path reports no loop, and `guard_output`
+/// compares the target with the resolved evidence paths once every named and pinned path has
+/// resolved.
 ///
 /// The test for an existing entry reads the path as given, so for a path that ends in `/` or `/.` it
 /// misses an entry that is no directory, a regular file and a dangling link included;
