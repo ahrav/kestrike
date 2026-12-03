@@ -21,14 +21,9 @@ use super::placement_tests::{finish_for, test_layout};
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
 
-const SESSION: u64 = 2;
 const CAPTURE: u32 = 2;
 /// Ticks after the refusal, enough for any staged command to reach the device.
 const TICKS: usize = 32;
-
-fn shard() -> Shard {
-    Shard::new(7).expect("premise: 7 is a shard")
-}
 
 fn storage() -> Storage<TestPlatform> {
     storage_with(|volume| volume.metadata_commands = 2)
@@ -39,14 +34,14 @@ fn buffers() -> BufferArena<TestPlatform> {
 }
 
 /// The set of a tenure that names no checkpoint, and a stage of fifty one-extent entries reserved in it.
-fn reserved() -> (PossiblyNamed, StagedCheckpoint) {
-    let mut possible = PossiblyNamed::new((shard(), SESSION), test_layout(), None);
+fn reserved((shard, session): (Shard, u64)) -> (PossiblyNamed, StagedCheckpoint) {
+    let mut possible = PossiblyNamed::new((shard, session), test_layout(), None);
     let entries: Vec<crate::storage::recovery::CaptureEntry> = (0..50)
         .map(|at| crate::storage::recovery::capture_tests::entry(at, 2, 8 * at as u64))
         .collect();
     let checkpoint = Checkpoint {
-        shard: shard(),
-        session: SESSION,
+        shard,
+        session,
         capture: CAPTURE,
     };
     let stage = StagedCheckpoint::new(
@@ -160,7 +155,7 @@ fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
-    let (mut possible, mut stage) = reserved();
+    let (mut possible, mut stage) = reserved(dev.pair());
     let slot = stage.slot();
     premises(&dev, State::Serving, "before the calls");
 
@@ -206,7 +201,7 @@ fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
-    let (possible, mut stage) = reserved();
+    let (possible, mut stage) = reserved(dev.pair());
     premises(&dev, State::Serving, "before the withdrawal");
 
     dev.volume.authority_event(Event::Withdraw(Cause::Planned));
@@ -229,7 +224,7 @@ fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
-    let (possible, stage) = reserved();
+    let (possible, stage) = reserved(dev.pair());
     let slot = stage.slot();
     premises(&dev, State::Serving, "before the withdrawal");
 
@@ -253,7 +248,7 @@ fn a_withdrawal_between_the_write_and_the_read_back_refuses_the_read_back() {
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
-    let (possible, mut stage) = reserved();
+    let (possible, mut stage) = reserved(dev.pair());
     let slot = stage.slot();
     premises(&dev, State::Serving, "before the write");
     assert_eq!(

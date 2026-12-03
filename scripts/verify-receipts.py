@@ -2,7 +2,7 @@
 """Admit verification obligation records and credit them from lane receipts.
 
 Usage:
-  verify-receipts.py admit
+  verify-receipts.py admit [--base REF]
   verify-receipts.py gate --event EVENT [--action ACTION]
   verify-receipts.py aggregate --lanes DIR --event EVENT --revision SHA --run ID --run-attempt N
   verify-receipts.py receipt --job JOB [--module NAME] --evidence DIR [--revision SHA]
@@ -111,6 +111,23 @@ whose record is malformed carries the record's `malformed-record` refusal.
 `admit` compares no base list: that a removed entry stays removed and that
 no pull request adds an entry, the rule of docs/agents/ci.md, are held in
 review. It prints the list's length under `control_less`.
+With `--base REF`, the `admit` command also compares each record's `invariant`
+with the same record's at the merge base of REF and `HEAD`, read from this
+checkout's own repository whatever `GIT_PLACES` variable the caller exports,
+and refuses under the code `contract-change` a record whose `invariant`
+differs there unless a `contract-change` row of the register that the merge
+base lacks names the record: the row's `property_action` holds the record's
+id as its `reference`, or the row's `changed` text holds the id with no
+letter, digit or `-` beside it. A record the merge base lacks is new and is
+not compared, a record the tree lacks is not judged, and a change made only
+on the side of REF is none of the tree's. The report holds the merge base
+under `contract_base` and, under `contract_changes`, each changed record with
+the rows that name it. A REF that names no commit or shares no history with
+`HEAD`, and a tree or a catalog at the merge base that cannot be read or
+decoded, are crashes. Without `--base` the command compares no earlier text:
+it says so on standard error, reports both members as null and admits a
+changed `invariant` without its row. `--base` with another command is an
+argument error.
 
 Each refusal carries a code from REFUSALS.
 
@@ -127,7 +144,15 @@ controls credit a record only from a line whose exit is failing and outside
 the interrupted codes, whose log holds the inventory's diagnostic and cargo's
 line for a failed test executable, and whose own flag records the diagnostic
 found; any other line, or none, is `missing-result`, and a completed receipt
-without `controls.txt` or a control's log is also `unbound-input`. The cargo lanes
+without `controls.txt` or a control's log is also `unbound-input`. The workspace
+lane writes `unheld.txt`, the output of its run, outside the hold, of the one
+case that mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, whether its suite ran
+held or not. A completed workspace receipt binds that file as an input, and
+credit reads it again, from the bytes whose digest the receipt names: their
+libtest outcome lines must be that case's `ok` and no other, or the lane is
+`missing-result`, as it is beside a file of another digest; a completed receipt
+without the file is also `unbound-input`, so no evidence credits by lacking it.
+The cargo lanes
 complete as `completed`, `timeout`
 (exit 124, 130 or 143, or a cancel marker), `skipped` (no evidence) or `tool
 failure` (a `failure.txt` beside a credited report or no report, an unjudged
@@ -157,7 +182,18 @@ command alone), a receipt bound to the expected
 revision, to the requested job (and Loom module), and to unchanged inputs,
 tool provenance equal to the lane's pins, completion `completed` (a cargo lane
 also needs a credited selection report), a nonzero execution count, no raw
-`FAILED` outcome, and every positive test and control executed `ok`. An
+`FAILED` outcome, and every positive test and control executed `ok`. A
+completed workspace receipt also needs the passing line of the lane's
+protocol contract case, `test CONTRACT_CASE ... ok`, whole on a line of the
+`contract.txt` it binds, read again here as the lane's guard reads it and
+from the bytes whose digest the receipt names: a run whose filter selects no
+case exits 0 and prints no such line, and a file without the line, a file
+of another digest or no file is `missing-result`. It needs as well the
+library's test process within the lane's bound, `LIBRARY_PEAK_MIB`, in the
+`peak-rss.txt` it binds: the bytes whose digest the receipt names go to the
+check the lane's `peak_bound` runs, `verdict` of `scripts/peak-rss.py`. A
+record that check fails is `missing-result` under the check's line, and a
+file of another digest or no file is `missing-result` as well. An
 admission refusal refuses credit under its own code before the receipt is
 judged, and a receipt whose provenance is empty or differs from `pins.txt` is
 `missing-provenance`. Under Actions, `credit` appends its verdict to
@@ -170,12 +206,15 @@ declaration and every input the declaration binds (each litmus test the RC11
 declaration lists; the recipe, patches and kernel package the GenMC
 declaration builds), and a `completed`
 lane receipt also names one for the evidence its counts come from (`run.txt`,
-`report.json` and `pins.txt` for a cargo lane, and `controls.txt` and each control's `control-N.txt` as well
+`report.json` and `pins.txt` for a cargo lane, `unheld.txt` as well for the workspace lane,
+and `controls.txt` and each control's `control-N.txt` as well
 for the Miri lane, `kani-run.json` and each declared batch's command, output and exit code for a Kani
 profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
 `campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
 lane judged under the `qualified` cfg for its own lane, and `list.txt`, `ignored.txt` and `exit.txt` as well for every
-lane whose report `select-tests.py` writes); a missing digest is
+lane whose report `select-tests.py` writes, and `contract.txt`, the output of its protocol contract step, and
+`peak-rss.txt`, the peak runner's record of its suite's test processes, as well
+for the workspace lane); a missing digest is
 `unbound-input`, and a receipt from another job or module is `unbound-lane`.
 A completed lane whose `report.json` `select-tests.py run` writes (the
 workspace, Loom, Miri, sweep, ASan and QEMU lanes and the qualified test
@@ -369,12 +408,15 @@ REFUSALS = {
     "baseline-mismatch", "malformed-record", "duplicate-record", "nonexistent-test", "ignored-required-test",
     "missing-job", "missing-violation", "missing-reference", "gate-structure",
     "unbound-revision", "unbound-input", "unbound-lane", "selection-refused", "raw-selection-mismatch", "raw-scan-mismatch", "saved-join-only", "zero-executions", "raw-failed", "identity",
-    "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet",
+    "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet", "contract-change",
 }
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
 # The guest lane's run record, written by scripts/guest-binder.py.
 GUEST_RECORD = "guest.json"
-INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD)
+# The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
+# `unheld_case` writes it in every run of the lane.
+UNHELD = "unheld.txt"
+INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD, UNHELD, "contract.txt", "peak-rss.txt")
 COMMITTED = (ROOT / "scripts/test-inventory.json", ROOT / "scripts/test-registry.json", CATALOG)
 # The inventory's qualified test lanes name a target; its fuzz lanes do not.
 LANES = json.loads(COMMITTED[0].read_text())["qualified"]
@@ -389,8 +431,16 @@ FUZZ_LOGS = {"frame": "run.txt", "campaign": "campaign.txt", "record": "record.t
 # The raw log of each worker target's seed pass, as rust-lane.sh's `target_seeds` writes it.
 FUZZ_SEEDED = {target: f"{target}-seeded.txt" for target in ("campaign", "record", "wire")}
 FUZZ_LOG_BYTES = 256 << 20
+# The workspace lane's protocol contract case, its bound in MiB on the peak resident memory of the library's test
+# process and the pattern of that process's file name, each read where scripts/rust-lane.sh declares it, as
+# `unheld_gap` reads `MOUNT_CASE` there, so the lane and credit judge by one value. The lane's contract step writes
+# the case's run to contract.txt, and its peak runner each test process's peak to peak-rss.txt.
+LANE_SCRIPT = (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8")
+CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", LANE_SCRIPT, re.M).group(1)
+LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", LANE_SCRIPT, re.M).group(1))
+LIBRARY_PROCESS = re.search(r"""check "\$EVIDENCE/peak-rss\.txt" '([^']+)' "\$LIBRARY_PEAK_MIB"\)""", LANE_SCRIPT).group(1)
 LANE_EVIDENCE = {
-    "workspace": ("report.json", "pins.txt", *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
+    "workspace": ("report.json", "pins.txt", UNHELD, "contract.txt", "peak-rss.txt", *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
     **{lane: ("report.json", "pins.txt", *SELECTED) for lane in QUALIFIED},
     **{lane: ("fuzz.json", "pins.txt", "exit.txt", *FUZZ_LOGS.values(), *FUZZ_SEEDED.values(), "campaign-control.txt") for lane in FUZZ},
     "asan": ("report.json", "pins.txt", "qualified.json", *SELECTED),
@@ -2052,12 +2102,26 @@ def read_exclusions(root, nested, refuse):
     return exclusions
 
 
+def register_rows(directory, refuse):
+    """Return the rows and the exclusion files of the register `directory` by name, as `read_register` and
+    `read_exclusions` read them. A register directory that is a link, missing or cannot be listed is refused under
+    `.` and holds neither; an absent `exclusions/` holds no exclusion."""
+    rows, exclusions = {}, {}
+    root = open_directory(directory, refuse, ".")
+    if root is not None:
+        try:
+            rows, nested = read_register(root, refuse)
+            exclusions = read_exclusions(root, nested, refuse)
+        finally:
+            os.close(root)
+    return rows, exclusions
+
+
 def intake_judgment(catalog, directory):
     """Return the intake register's refusals, each under the code `intake`, and its open rows.
 
-    The register is `directory`'s `*.json` rows and its `exclusions/*.json` files, read by `read_register`; a
-    register directory that is a link, missing or cannot be listed is refused under `.`, and an absent
-    `exclusions/` holds no exclusion. An escape row with neither `catch` nor `exclusion` lists under
+    The register is `directory`'s `*.json` rows and its `exclusions/*.json` files, read by `register_rows`. An
+    escape row with neither `catch` nor `exclusion` lists under
     `open_escapes` with what it lacks, a disagreement without `holds` under `open_disagreements` with its sources
     once `cited_sources` accepts them, and an exclusion without `approval` under `open_exclusions` with its count
     of distinct covered escapes. Open rows are admitted. Obligation pointers resolve against the catalog's
@@ -2068,14 +2132,7 @@ def intake_judgment(catalog, directory):
     def refuse(record, reason):
         refusals.append({"code": "intake", "record": record, "reason": reason})
 
-    rows, exclusions = {}, {}
-    root = open_directory(directory, refuse, ".")
-    if root is not None:
-        try:
-            rows, nested = read_register(root, refuse)
-            exclusions = read_exclusions(root, nested, refuse)
-        finally:
-            os.close(root)
+    rows, exclusions = register_rows(directory, refuse)
     records = {record["id"] for record in catalog.get("records", []) if check_shape(record) is None}
     kinds = dict.fromkeys(INTAKE_KINDS, 0)
     opened = {"open_escapes": [], "open_disagreements": [], "open_exclusions": []}
@@ -2148,6 +2205,106 @@ def ratchet_judgment(catalog, path):
         elif nonblank(record.get("no_control")):
             refuse(name, f"the record carries a no_control reason: remove its entry from {path.name}")
     return refusals, len(listed)
+
+
+# The variables that name another repository than the one Git finds from the directory `-C` names.
+GIT_PLACES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+
+
+def git_read(*args):
+    """Return the standard output of `git args` in this checkout's own repository, with every `GIT_PLACES`
+    variable unset, or None when Git exits nonzero; a Git that cannot start is a crash."""
+    environment = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, env=environment, check=False)
+    except OSError as error:
+        raise Crash(f"git {args[0]} cannot run: {error}") from error
+    return done.stdout if done.returncode == 0 else None
+
+
+def base_contract(base):
+    """Return the commit `admit --base` compares the tree with, the `invariant` of each record of that commit's
+    catalog by id, and the names of the intake rows that commit holds.
+
+    The commit is the merge base of `base` and `HEAD`, so a change made only on the side of `base` is none of
+    the tree's. A catalog or a register absent there holds no record and no row. A `base` that names no commit
+    or shares no history with `HEAD`, and a tree or a catalog there that cannot be read or decoded, are crashes.
+    """
+    named = git_read("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
+    if named is None:
+        raise Crash(f"--base {base!r} names no commit of this checkout")
+    fork = git_read("merge-base", named.decode().strip(), "HEAD")
+    if fork is None:
+        raise Crash(f"--base {base!r} shares no history with HEAD")
+    commit = fork.decode().strip()
+    catalog, register = (str(path.relative_to(ROOT)) for path in (CATALOG, INTAKE))
+    listed = git_read("ls-tree", "-z", "--name-only", commit, "--", catalog, f"{register}/")
+    if listed is None:
+        raise Crash(f"unreadable tree of {commit}")
+    names = os.fsdecode(listed).split("\0")
+    invariants = {}
+    if catalog in names:
+        held = git_read("show", f"{commit}:{catalog}")
+        if held is None:
+            raise Crash(f"unreadable {catalog} at {commit}")
+        try:
+            records = strict_json(held.decode("utf-8")).get("records", [])
+            invariants = {record["id"]: record.get("invariant") for record in records
+                          if isinstance(record, dict) and isinstance(record.get("id"), str)}
+        except (AttributeError, TypeError, ValueError, RecursionError) as error:
+            raise Crash(f"unreadable {catalog} at {commit}: {error}") from error
+    rows = {name[len(register) + 1:-len(".json")] for name in names
+            if name.startswith(f"{register}/") and name.endswith(".json")}
+    return commit, invariants, rows
+
+
+def names_record(row, name):
+    """Return whether the intake row `row` names the catalog record `name`: its `property_action` holds `name` as
+    its `reference`, or its `changed` text holds `name` with no letter, digit or `-` beside it, so that the id of
+    a record whose id starts or ends with `name` names that other record alone."""
+    action, changed = row.get("property_action"), row.get("changed")
+    if isinstance(action, dict) and action.get("reference") == name:
+        return True
+    return isinstance(changed, str) and re.search(rf"(?<![0-9A-Za-z-]){re.escape(name)}(?![0-9A-Za-z-])", changed) is not None
+
+
+def contract_judgment(catalog, rows, invariants, held):
+    """Return the refusals of the catalog's changed invariants, each under the code `contract-change`, and every
+    changed record with the names of the rows that name it.
+
+    A record is changed when `invariants`, the base's `invariant` of each record by id, holds its id with another
+    value; a record whose id the base lacks is new and is not compared. A row names a changed record when it is a
+    `contract-change` row of `rows`, the register's rows by name, that `held`, the names of the base's rows,
+    lacks, and `names_record` finds the record in it. A changed record that no such row names is refused.
+    """
+    added = {name: row for name, row in rows.items() if row.get("kind") == "contract-change" and name not in held}
+    refusals, changes = [], []
+    for record in catalog.get("records", []):
+        name = record.get("id") if isinstance(record, dict) else None
+        if not isinstance(name, str) or name not in invariants or record.get("invariant") == invariants[name]:
+            continue
+        naming = sorted(row for row, value in added.items() if names_record(value, name))
+        changes.append({"record": name, "rows": naming})
+        if not naming:
+            refusals.append({"code": "contract-change", "record": name, "reason":
+                             f"the invariant of {name} differs from the base's, and no contract-change row that the "
+                             "base lacks names the record: add one under verification/intake/ whose "
+                             "property_action holds the record's id as its reference or whose changed text holds it"})
+    return refusals, changes
+
+
+def contract_command(catalog, base):
+    """Return the `contract-change` refusals of `catalog` and the register against `base`, with the report's
+    `contract_base` and `contract_changes`. A `base` of None compares nothing: both members are null, and one
+    line on standard error says that a contract change without its row is admitted."""
+    if base is None:
+        print("verify-receipts: no --base names a commit, so no invariant is compared with an earlier text and a "
+              "contract change without its row is admitted", file=sys.stderr)
+        return [], {"contract_base": None, "contract_changes": None}
+    commit, invariants, held = base_contract(base)
+    rows, _ = register_rows(INTAKE, lambda record, reason: None)
+    refusals, changes = contract_judgment(catalog, rows, invariants, held)
+    return refusals, {"contract_base": commit, "contract_changes": changes}
 
 
 def structure_gaps(name, job, gate):
@@ -2388,6 +2545,32 @@ def control_runs(evidence):
     return runs
 
 
+def unheld_gap(evidence, inputs):
+    """Why the bytes of the workspace lane's `unheld.txt` that the receipt's `inputs` bind do not show the case that
+    mounts run and pass outside the hold, or None. The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`.
+    The bytes must hold that case's libtest outcome line with `ok` and no other outcome line: none, another case's, a
+    second line of the case, or an outcome other than `ok` is a gap, and so are bytes that are no UTF-8 text and a
+    file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone, as the
+    lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
+    declared = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8"), re.M)
+    if declared is None:
+        return "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of"
+    case = declared.group(1)
+    data = bound_bytes(evidence, inputs, UNHELD)
+    if data is None:
+        return (f"{UNHELD} cannot be read for the run of {case} outside the hold: the evidence holds no bytes of a "
+                "digest the receipt names for it")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return f"{UNHELD} cannot be read for the run of {case} outside the hold: {error}"
+    outcomes = re.findall(r"^test (\S+) \.\.\. (.*)$", text, re.M)
+    if outcomes != [(case, "ok")]:
+        return (f"{UNHELD} holds the outcome lines {[' ... '.join(outcome) for outcome in outcomes]}, not the one passing "
+                f"run of {case} outside the hold")
+    return None
+
+
 def control_gaps(receipt, inventory):
     """Return the inventory's miri controls whose recorded run does not credit them: no line, a passing exit, an
     interrupted exit, a log of another test, the diagnostic or the failed test executable absent from the log, or a
@@ -2543,7 +2726,9 @@ def blocked_lines(blocked):
 
 def credit(catalog, receipt, job, module, revision, evidence, inventory):
     """Judge the records of `job` (and `module`) against `receipt`; an enveloped domain's envelope and controls
-    are judged against `inventory`. Quint records requiring blocked cases are
+    are judged against `inventory`. A completed workspace receipt also needs the protocol contract case's passing
+    line in the bytes of `contract.txt` it binds, and the library's test process within the lane's bound in the bytes
+    of `peak-rss.txt` it binds. Quint records requiring blocked cases are
     withheld, with their external gates retained in the credit report."""
     refusals = []
 
@@ -2604,6 +2789,10 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     if not receipt.get("executions"):
         refuse("zero-executions", None, "the receipt counts no executions")
     executed = set(receipt.get("executed", []))
+    if job == "workspace" and completion == COMPLETED and not contract_passed(evidence, inputs):
+        refuse("missing-result", None, f"the protocol contract case {CONTRACT_CASE} has no passing line in the contract.txt the receipt binds")
+    if job == "workspace" and completion == COMPLETED and (reason := peak_gap(evidence, inputs)):
+        refuse("missing-result", None, reason)
     if job == "qemu":
         for reason in console_gaps(receipt, evidence):
             refuse("unqualified", None, f"guest console: {reason}")
@@ -2613,6 +2802,8 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     if job == "miri":
         for reason in control_gaps(receipt, inventory):
             refuse("missing-result", None, reason)
+    if job == "workspace" and completion == COMPLETED and (reason := unheld_gap(evidence, inputs)):
+        refuse("missing-result", None, reason)
     for record in records:
         for test in record["tests"]:
             if test not in executed:
@@ -2656,6 +2847,40 @@ def console_gaps(receipt, evidence):
     if not harness.passing_summary(ran := harness.console_summary(lines)):
         gaps.append(f"the guest's test summary {ran} is not one passing test")
     return gaps
+
+
+def bound_bytes(evidence, inputs, name):
+    """Return the bytes of the evidence file `name` that the receipt's `inputs` bind, or None. The file is read once,
+    and its SHA-256 must be the digest `inputs` names for it, so a caller judges the bytes the receipt holds and no
+    later ones. A file that is missing or unreadable, that `inputs` does not name, or that holds bytes of another
+    digest yields None."""
+    try:
+        data = (Path(evidence) / name).read_bytes()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == inputs.get(name) else None
+
+
+def contract_passed(evidence, inputs):
+    """Whether the bytes of the workspace lane's `contract.txt` that the receipt's `inputs` bind hold the protocol
+    contract case's passing line as the lane's guard reads it: one whole line equal to `test CONTRACT_CASE ... ok`,
+    byte for byte. A run whose filter selects no case exits 0 and prints no such line, and `bound_bytes` yields none
+    for a file the receipt does not bind."""
+    output = bound_bytes(evidence, inputs, "contract.txt")
+    return output is not None and f"test {CONTRACT_CASE} ... ok".encode() in output.split(b"\n")
+
+
+def peak_gap(evidence, inputs):
+    """Why the bytes of the workspace lane's `peak-rss.txt` that the receipt's `inputs` bind do not hold the library's
+    test process within the lane's bound, or None where they do. The bytes go to the check the lane's `peak_bound`
+    runs, `verdict` of scripts/peak-rss.py, under LIBRARY_PROCESS and LIBRARY_PEAK_MIB: a record that check fails is a
+    gap under the check's own line, and so is a file the receipt does not bind, for which `bound_bytes` yields none."""
+    gap = f"the library's test process has no peak within its bound of {LIBRARY_PEAK_MIB} MiB in the peak-rss.txt the receipt binds"
+    record = bound_bytes(evidence, inputs, "peak-rss.txt")
+    if record is None:
+        return gap
+    code, line = load_script("peak_rss", ROOT / "scripts/peak-rss.py").verdict(record, "peak-rss.txt", LIBRARY_PROCESS, LIBRARY_PEAK_MIB)
+    return f"{gap}: {line}" if code else None
 
 
 def raw_gaps(receipt):
@@ -3409,7 +3634,10 @@ def main(argv=None):
     parser.add_argument("--revision")
     parser.add_argument("--receipt")
     parser.add_argument("--read-only", action="store_true")
+    parser.add_argument("--base")
     args = parser.parse_args(argv)
+    if args.base is not None and args.command != "admit":
+        parser.error("--base names the commit admit compares the catalog with")
     if args.command == "gate":
         try:
             return gate_command(args.event, args.action, os.environ["RESULTS"])
@@ -3445,13 +3673,14 @@ def main(argv=None):
         if args.command == "admit":
             intake, opened = intake_judgment(catalog, INTAKE)
             ratchet, listed = ratchet_judgment(catalog, CONTROL_LESS)
+            contract, compared = contract_command(catalog, args.base)
             joined = saved_join_only(catalog)
             if joined:
                 print(f"verify-receipts: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {len(joined)} "
                       "records, because the evidence-quint upload carries no shard run", file=sys.stderr)
-            return emit("admit", admission + intake + ratchet,
+            return emit("admit", admission + intake + ratchet + contract,
                         {"records": len(catalog.get("records", [])), "census_needs_kernel": reported,
-                         "control_less": listed, SAVED_JOIN_ONLY: joined, **opened})
+                         "control_less": listed, SAVED_JOIN_ONLY: joined, **opened, **compared})
         revision = args.revision or git_revision()
         if args.read_only and not (args.command == "credit" and args.receipt):
             parser.error("--read-only judges an imported receipt: it needs credit --receipt")

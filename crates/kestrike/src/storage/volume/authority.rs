@@ -354,7 +354,7 @@ impl ServingAuthority {
     }
 
     /// One serving-clock reading, `None` when it fails or lies before the latest deadline sample.
-    fn reading(&self) -> Option<u64> {
+    pub(super) fn reading(&self) -> Option<u64> {
         self.clock.now_us().filter(|now| *now >= self.now)
     }
 
@@ -1468,11 +1468,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// The caller supplies `volume` from a read of `holder.volume` after the poll that judged `report` and returned
     /// `verdict`. On [`Verdict::Continue`], an authority that holds a serving token and passes the read gate's loss,
-    /// closure and fencing-boundary checks ([`Volume::past_gate`]) consults [`poll::reclaim`] with `report` and
-    /// `volume`. FRESH-AT-EFFECT: after `poll::reclaim`, the read gate ([`Volume::admission`]) must admit a read for
+    /// closure and fencing-boundary checks (`Volume::past_gate`) consults `poll::reclaim` with `report` and
+    /// `volume`. FRESH-AT-EFFECT: after `poll::reclaim`, the read gate (`Volume::admission`) must admit a read for
     /// the serving token at a new clock reading, so the step issues a command and returns a pair only where the
     /// volume admits a read. ENDED-PREEMPT: when `poll::reclaim` names a key, `authority.preempt` is `None` and
-    /// [`EndedPreempt::resolve`] admits the key for the serving token's pair, `owner_reclaim` submits one
+    /// `EndedPreempt::resolve` admits the key for the serving token's pair, `owner_reclaim` submits one
     /// `PreemptEnded`. EndOrder: `owner_reclaim` returns the recorded pairs of ended entries whose keys `report` does
     /// not list and that an earlier call saw ended at a reading before `report` was submitted. Every other verdict,
     /// state or read yields an empty list and no command, and so does a `report` submitted at or before the last

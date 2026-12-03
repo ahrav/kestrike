@@ -182,6 +182,7 @@ labels! {
         StaleWrite => "attach-stale-write",
         Unreadable => "attach-unreadable",
         Unrestorable => "attach-unrestorable",
+        OtherEncoding => "attach-other-encoding",
     }
 }
 
@@ -909,6 +910,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::warm::tests",
         include_str!("../volume/warm_tests.rs"),
+    ),
+    (
+        "volume::warm_encoding_tests",
+        include_str!("../volume/warm_encoding_tests.rs"),
     ),
 ];
 

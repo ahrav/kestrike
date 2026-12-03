@@ -144,11 +144,13 @@ coded!(MetadataOutcome:
 coded!(SingleReachCheck:
     Records(error), Deposed, Reach(reach), Fresh, Restart, Volume(trigger), AttachPending, Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
-    Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Superseded, Named, Coverage(refused);
+    Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
+    Coverage(refused), Unsupplied;
     wraps Attach
 );
 coded!(LoadRefusal:
-    Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable
+    Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
+    OtherEncoding
 );
 
 impl fmt::Display for OpenReason {

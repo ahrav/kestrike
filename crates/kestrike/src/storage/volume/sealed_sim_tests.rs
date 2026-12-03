@@ -10,7 +10,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Probed, Root, Slot, TileRefusal,
     Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
@@ -24,13 +24,11 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
     place, read_starts, run, submitted, tick,
 };
-use super::metadata::{JOURNAL, Target};
+use super::metadata::{JOURNAL, Target, scan_step};
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{
-    PREFIX, predecessor_session as session, storage as suffix_storage, tenure,
-};
-use crate::failover::records::{Layout as Slots, UNIT_ENTRIES};
+use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
+use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
     1,
@@ -108,11 +106,17 @@ struct Seen {
 }
 
 impl Seen {
-    fn count(&mut self, bytes: &[u8], old: &[u8], new: &[u8], whole: bool) -> Result<(), String> {
+    fn count(
+        &mut self,
+        bytes: &[u8],
+        (old, old_decodes): (&[u8], bool),
+        new: &[u8],
+        whole: bool,
+    ) -> Result<(), String> {
         match (whole, bytes == new, bytes == old) {
             (true, true, _) => self.new += 1,
-            (true, false, true) => self.old += 1,
-            (false, false, _) => self.row += 1,
+            (whole, false, true) if whole == old_decodes => self.old += 1,
+            (false, false, false) => self.row += 1,
             other => return Err(format!("a decode that matches no image: {other:?}")),
         }
         Ok(())
@@ -171,7 +175,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
         Probe::Decoded(Err(Undecodable::Invalid)) => false,
         other => return Err(format!("the slot reads {other:?}")),
     };
-    seen.count(&bytes, &old, &new, whole)?;
+    seen.count(&bytes, (&old, true), &new, whole)?;
     let other = generations(&store)[slot.other().block() as usize];
     let kept = if second { expected } else { 5 };
     if other != Some(kept) {
@@ -261,7 +265,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     ];
     seen.count(
         &bytes,
-        &images[0].1[unit][..],
+        (&images[0].1[unit][..], true),
         &new,
         admitted.contains(&true),
     )?;
@@ -306,6 +310,9 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();
     let old = block_at(&store, start);
+    if old.iter().any(|&byte| byte != 0) {
+        return Err("the delta block's unit holds bytes ahead of its first write".into());
+    }
     dev.control.hold(token);
     let new = land(&dev.control, token, seed);
     for _ in 0..4 {
@@ -316,7 +323,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let bytes = block_at(&store, start);
     let expected = Block {
         shard: shard(),
-        session: session().get(),
+        session: predecessor_session().get(),
         lsn: LSN,
     };
     let mut read = bytes.clone();
@@ -332,13 +339,13 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         Err(BlockHole::Header(_) | BlockHole::Chunk) => false,
         Err(other) => return Err(format!("the block reads {other:?}")),
     };
-    seen.count(&bytes, &old, &new, whole)?;
+    seen.count(&bytes, (&old, false), &new, whole)?;
     let roots = Layout {
         unit: 4096,
         metadata_units: PREFIX,
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
-    if held != [Some(session().get()); 2] {
+    if held != [Some(predecessor_session().get()); 2] {
         return Err(format!(
             "the landing on a delta block left the roots {held:?}"
         ));
@@ -375,7 +382,12 @@ fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_re
     for (seen, kind) in [(&roots, "root"), (&units, "unit"), (&blocks, "block")] {
         assert!(seen.row > 0, "{kind}: some landing is torn: {seen:?}");
         assert!(seen.new > 0, "{kind}: some landing is whole: {seen:?}");
+        assert!(
+            seen.old > 0,
+            "{kind}: some landing leaves the old image: {seen:?}"
+        );
     }
+    println!("landings: roots {roots:?}, units {units:?}, blocks {blocks:?}");
 }
 
 #[test]
@@ -486,6 +498,11 @@ pub(super) fn cold_on(
             tick(&mut volume, &control);
         }
     }
+    assert_eq!(
+        volume.report().metadata_refused,
+        0,
+        "the device refuses no command the bootstrap stages"
+    );
     (
         outcome,
         super::bootstrap_tests::writes(&control).len(),
@@ -1298,6 +1315,49 @@ fn the_block_write_verdict_is_stored_by_the_attach_that_wins_and_by_no_query_or_
 }
 
 #[test]
+fn a_refused_second_attach_leaves_the_first_attachs_pair() {
+    use super::super::portable::scripted::ScriptedClock;
+    use super::super::volume_fixture::{DEPTH, TICK};
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let (arena, storage, store) = (root_arena(), plain(1), media(MEDIA));
+        let (winner, loser) = (session_at(3, 1), crate::storage::session_on(other, 4, 5));
+        let pair = Some((winner.shard(), winner.get()));
+        assert!(loser.shard() != winner.shard() && loser.get() != winner.get());
+        let authority = ServingAuthority::fixture_under(winner);
+        let won = attach_under(&storage, &arena, &store, authority).expect("the first attach wins");
+        assert_eq!(storage.attached_pair(), pair, "{area:?}");
+        let authority = ServingAuthority::fixture_under(loser);
+        let (disk, _control) = over(&store);
+        super::Volume::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*ScriptedClock::trusted(),
+            &authority,
+            DEPTH,
+            TICK,
+        )
+        .expect("the query passes the attach's checks");
+        assert_eq!(
+            storage.attached_pair(),
+            pair,
+            "{area:?}: a query leaves the pair"
+        );
+        let refused = attach_under(&storage, &arena, &store, authority);
+        assert!(matches!(refused, Err(AttachError::AlreadyAttached)));
+        assert_eq!(
+            storage.attached_pair(),
+            pair,
+            "{area:?}: the winner's pair stays"
+        );
+        assert_eq!(storage.block_write(), Some(area), "{area:?}");
+        drop(won);
+    }
+}
+
+#[test]
 fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
     use super::super::ledger::EngineBudget;
     use super::super::recovery::checkpoint_tests::{checkpoint as named, entries};
@@ -1357,28 +1417,34 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
 #[test]
 fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_block() {
     use super::super::volume_fixture::Device;
-    use super::warm::sim_tests::SUFFIX_LIMITS as LIMITS;
-    use super::warm::sim_tests::layout;
+    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
     use crate::failover::records::Suffix;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
     let own = Suffix {
-        session: session().get(),
+        session: predecessor_session().get(),
         start: 0,
         certified: 0,
         end: 16,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
+    let opened = storage.with_suffix(|log| {
+        log.open(
+            (Crc32c::detect(), shard()),
+            (SUFFIX_LIMITS, &layout()),
+            own,
+            0,
+        )
+    });
     assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
     let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session());
+    let authority = ServingAuthority::fixture_under(predecessor_session());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
     bootstrap(&mut volume, &control);
     assert_eq!(storage.block_write(), Some(BlockWrite::Sealed));
     let mut dev = Device { volume, control };
+    let unspent = dev.volume.recovery_io_peak();
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
     for _ in 0..16 {
         tick(&mut dev.volume, &dev.control);
@@ -1391,4 +1457,299 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
         delta_writes(&dev.control).is_empty(),
         "no block of the atomic encoding reaches the sealed area"
     );
+    assert_eq!(dev.volume.recovery_io_peak(), unspent, "no block is taken");
+    assert_eq!(
+        storage.with_suffix(|log| log.pending()),
+        Ok(true),
+        "the block stays pending"
+    );
+    assert!(storage.is_closed(), "admission closes");
+}
+
+#[test]
+fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
+    use super::super::ledger::EngineBudget;
+    use super::super::recovery::checkpoint::Checkpoint;
+    use super::super::recovery::checkpoint_tests::entries;
+    use super::checkpoint::UnitRefused;
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let store = media(MEDIA);
+        let held = session_at(3, 1).get();
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+        let buffers = arena(16);
+        let authority = ServingAuthority::fixture_under(session_at(3, 1));
+        let (mut volume, control) =
+            attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+        bootstrap(&mut volume, &control);
+        let staged = |(shard, session), write| {
+            let mut possible = PossiblyNamed::new((shard, session), SLOTS, None);
+            let crc = (Crc32c::detect(), write);
+            let checkpoint = Checkpoint {
+                shard,
+                session,
+                capture: 6,
+            };
+            let budget = EngineBudget::unlimited();
+            let stage =
+                StagedCheckpoint::new(crc, &mut possible, (checkpoint, &entries(13)), &budget);
+            (possible, stage.expect("the entries stage"))
+        };
+        let before = submitted(&control, Operation::Write).len();
+        let generation = (shard(), session_at(2, 1).get());
+        for pair in [(shard(), session_at(3, 2).get()), (other, held), generation] {
+            let (mut possible, mut stage) = staged(pair, area);
+            assert_eq!(
+                volume.stage_unit_write(&possible, &mut stage, 0),
+                Err(UnitRefused::Tenure),
+                "{area:?} {pair:?}"
+            );
+            for unit in 1..=stage.units().len() as u32 {
+                assert_eq!(
+                    volume.stage_unit_write(&possible, &mut stage, unit),
+                    Err(UnitRefused::Tenure),
+                    "{area:?} {pair:?}: unit {unit}"
+                );
+            }
+            for _ in 0..8 {
+                tick(&mut volume, &control);
+            }
+            let writes = submitted(&control, Operation::Write).len();
+            assert_eq!(writes, before, "{area:?} {pair:?}: no write is submitted");
+            stage.abandon(&mut possible);
+            let quarantined = possible.quarantined();
+            assert!(
+                quarantined.is_empty(),
+                "{area:?} {pair:?}: the stage is unmarked"
+            );
+        }
+        let flipped = match area {
+            BlockWrite::Sealed => BlockWrite::Atomic,
+            BlockWrite::Atomic => BlockWrite::Sealed,
+        };
+        let foreign = (shard(), session_at(3, 2).get());
+        let (mut possible, mut stage) = staged(foreign, flipped);
+        assert_eq!(
+            volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(UnitRefused::Tenure),
+            "{area:?}: the tenure test precedes the encoding test"
+        );
+        let unreserved = PossiblyNamed::new(foreign, SLOTS, None);
+        assert_eq!(
+            volume.stage_unit_write(&unreserved, &mut stage, 0),
+            Err(UnitRefused::Unreserved),
+            "{area:?}: the reservation test precedes the tenure test"
+        );
+        stage.abandon(&mut possible);
+        let (mut possible, mut stage) = staged((shard(), held), area);
+        let slot = stage.slot();
+        assert_eq!(volume.stage_unit_write(&possible, &mut stage, 0), Ok(()));
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        let writes = submitted(&control, Operation::Write).len();
+        assert_eq!(writes, before + 1, "{area:?}: the control writes its unit");
+        stage.abandon(&mut possible);
+        assert_eq!(
+            possible.quarantined(),
+            [slot],
+            "{area:?}: the control is marked"
+        );
+    }
+}
+
+#[test]
+fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_block() {
+    use super::super::volume_fixture::Device;
+    use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
+    use crate::failover::records::Suffix;
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let own = (shard(), predecessor_session().get());
+    let later = (shard(), session_at(3, 4).get());
+    let generation = (shard(), session_at(2, 3).get());
+    assert_eq!(
+        generation.1 as u32, own.1 as u32,
+        "premise: the epochs agree"
+    );
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        for (log_shard, log_session) in [later, (other, own.1), generation, own] {
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let storage = suffix_storage(1);
+            let buffers = arena_with(4, 9);
+            let store = media(MEDIA);
+            let authority = ServingAuthority::fixture_under(predecessor_session());
+            let (mut volume, control) =
+                attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
+            bootstrap(&mut volume, &control);
+            let suffix = Suffix {
+                session: log_session,
+                start: 0,
+                certified: 0,
+                end: 16,
+            };
+            let identity = (Crc32c::detect(), log_shard);
+            let opened = storage
+                .with_suffix(|log| log.open(identity, (SUFFIX_LIMITS, &layout()), suffix, 0));
+            assert_eq!(opened, Ok(true), "premise: the log opens");
+            let mut dev = Device { volume, control };
+            let unspent = dev.volume.recovery_io_peak();
+            drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+            for _ in 0..16 {
+                tick(&mut dev.volume, &dev.control);
+            }
+            let pair = (log_shard, log_session);
+            let peak = dev.volume.recovery_io_peak();
+            if pair == own {
+                assert!(peak.0 > unspent.0, "{area:?}: the control takes its block");
+            } else {
+                assert_eq!(peak, unspent, "{area:?} {pair:?}: no block is taken");
+            }
+            let (outcome, blocks) = (dev.volume.metadata_outcome(), delta_writes(&dev.control));
+            if pair == own {
+                assert_ne!(outcome, MetadataOutcome::MetadataFailed, "{area:?}");
+                assert!(!blocks.is_empty(), "{area:?}: the control writes its block");
+            } else {
+                assert_eq!(
+                    outcome,
+                    MetadataOutcome::MetadataFailed,
+                    "{area:?} {pair:?}"
+                );
+                assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
+                let pending = storage.with_suffix(|log| log.pending());
+                assert_eq!(
+                    pending,
+                    Ok(true),
+                    "{area:?} {pair:?}: the block stays pending"
+                );
+                assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
+            }
+        }
+    }
+}
+
+/// A whole root of this version at a longer layout's slot B refuses `FormatMismatch` behind a slot A that lost its
+/// magic. Zeroing the sealed blocks at byte offsets 0 and 4096 leaves the longer layout's slot B intact, so cold
+/// attach still returns `FormatMismatch`.
+/// After the first `ROOT_UNITS` units are zeroed, the next cold attach returns `Unformatted`.
+#[test]
+fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let root_area = ROOT_UNITS as usize * IO_UNIT;
+    for unit in [8192u32, 12_288, 16_384] {
+        let mut slot_a = wide_root(unit, false, Slot::A);
+        slot_a[..8].fill(0);
+        let store = planted(0, &slot_a);
+        let whole_b = wide_root(unit, false, Slot::B);
+        store.borrow_mut()[unit as usize..2 * unit as usize].copy_from_slice(&whole_b);
+        assert_eq!(
+            cold(&store),
+            (MetadataOutcome::FormatMismatch, 0),
+            "unit {unit}"
+        );
+        store.borrow_mut()[..2 * IO_UNIT].fill(0);
+        assert_eq!(
+            cold(&store),
+            (MetadataOutcome::FormatMismatch, 0),
+            "unit {unit}: two zeroed sealed blocks leave slot B of the longer layout"
+        );
+        store.borrow_mut()[..root_area].fill(0);
+        let (outcome, requested, writes, _) = cold_then_format(&store);
+        assert_eq!(
+            (outcome, requested, writes),
+            (MetadataOutcome::Unformatted, Ok(()), 2),
+            "unit {unit}: the zeroed root area"
+        );
+    }
+}
+
+#[test]
+fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_the_bootstrap() {
+    let foreign_at_b = MetadataOutcome::ForeignFormat {
+        slot: Slot::B,
+        version: 0x8003,
+    };
+    let unsupported_at_b = MetadataOutcome::Unsupported {
+        slot: Slot::B,
+        version: 0x8003,
+    };
+    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+    let older = Undecodable::Foreign { version: 0x8003 };
+    let other_role = Undecodable::Unsupported { version: 0x8003 };
+    let probe = |valid: bool| {
+        if valid {
+            valid_probe()
+        } else {
+            invalid_probe()
+        }
+    };
+    for (name, a, b) in [
+        ("two valid roots", true, true),
+        ("a torn slot A", false, true),
+        ("two invalid slots", false, false),
+    ] {
+        let own = a || b;
+        let step = |candidate: Probed| scan_step(&(probe(a), probe(b)), candidate);
+        assert_eq!(step(invalid_probe()), None, "{name}: an invalid candidate");
+        assert_eq!(step(None), Some(unreadable), "{name}: an unread candidate");
+        assert_eq!(
+            step(valid_probe()),
+            Some(MetadataOutcome::FormatMismatch),
+            "{name}: a root that decodes at a candidate"
+        );
+        assert_eq!(
+            step(Some(Err(Undecodable::ForeignLayout))),
+            Some(MetadataOutcome::FormatMismatch),
+            "{name}: a whole root of this version"
+        );
+        assert_eq!(
+            step(Some(Err(older))),
+            Some(if own { unsupported_at_b } else { foreign_at_b }),
+            "{name}: a whole root of another version"
+        );
+        assert_eq!(
+            step(Some(Err(other_role))),
+            Some(unsupported_at_b),
+            "{name}: a whole block of another version and another role"
+        );
+    }
+}
+
+fn valid_probe() -> Probed {
+    Some(Ok((
+        FORMAT,
+        Root::reset(
+            3,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        ),
+    )))
+}
+
+fn invalid_probe() -> Probed {
+    Some(Err(Undecodable::Invalid))
+}
+
+#[test]
+fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan_foreign_at_slot_b()
+{
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let store = planted(12_288, &wide_root(12_288, true, Slot::B));
+    let before = store.borrow().clone();
+    let (outcome, requested, writes, reads) = cold_then_format(&store);
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: Slot::B,
+        version: 0x8003,
+    };
+    assert_eq!(
+        (outcome, requested, writes),
+        (foreign, Err(foreign), 0),
+        "the attach and a format request refuse with no write"
+    );
+    assert_eq!(
+        reads,
+        [0, 4096, 8192, 12_288, 16_384, 20_480],
+        "the two slots, the candidate at byte 8192, then the three pieces of the root at byte 12,288"
+    );
+    assert!(*store.borrow() == before, "the media is unchanged");
 }

@@ -9,6 +9,7 @@
 //! - Each writer's record: the bump keeps `g`, the owner and the standby and raises `E` by one; the takeover keeps
 //!   `g`, names the successor owner, raises `E` by one and clears the standby; the transfer keeps `g`, names its
 //!   target owner, raises `E` by one and clears the standby; the designation names the standby;
+//!   the single-reach bump keeps `g`, the owner and the standby, raises `E` by one and sets the binding;
 //!   the flip raises `g` by one, names the spare and its host active and owner, sets `E = 0` and clears the spare,
 //!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's.
 //! - Each refusal arm on exactly its condition: the bump and the takeover refuse `AttemptsExhausted` at
@@ -18,6 +19,7 @@
 //!   `ATTEMPTS_MAX`, the
 //!   designation refuses `Target` for another target, `E = 0` or the owner as standby, and the flip refuses
 //!   `NoSpare` before `GenerationExhausted`.
+//!   The single-reach bump refuses `AttemptsExhausted` at `E >= ATTEMPTS_MAX`.
 //!
 //! Bounds: the functions are loop-free, and every loop of the harness runs a constant count: the record generator
 //! fills and the record comparison reads `MAX_CHAIN` suffixes, and the volume name check builds its 16-byte lane word

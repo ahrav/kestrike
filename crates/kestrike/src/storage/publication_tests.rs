@@ -580,17 +580,100 @@ pub(super) fn free_stack(storage: &Storage<TestPlatform>) -> Vec<usize> {
     stack[..top].to_vec()
 }
 
-/// The link word of the chain's base bucket and the control word of overflow
-/// bucket zero, the bucket a pop takes first.
+/// The link word of base bucket 1, the base bucket `one_chain` gives the keys
+/// `0x11` to `0x1f`, and the control word of overflow bucket zero, the bucket a
+/// pop takes first. A storage that is not live panics before the bucket read.
 pub(super) fn chain_words(storage: &Storage<TestPlatform>) -> (Option<usize>, u64) {
-    let geometry = storage.index.as_ref().unwrap().geometry.shards()[0];
-    let index = storage.index.as_ref().unwrap();
-    // SAFETY: the index mapping is live and no publisher runs.
+    let index = storage.index().unwrap();
+    let geometry = index.geometry.shards()[0];
+    // SAFETY: the storage is live, so the index mapping is owned, and no
+    // publisher runs.
     let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
     (
         OverflowLink::decode(buckets[1].next()),
         buckets[geometry.base].control(),
     )
+}
+
+/// Pairs of one bucket: fourteen keys of one chain fill its base bucket.
+pub(super) const BUCKET: usize = 14;
+
+/// A storage of one shard with room for a full base bucket and keys beyond
+/// it, `lease_limit` lease credits, and the seam that routes every key whose
+/// first byte shares a high nibble to one base bucket.
+pub(super) fn chain_storage(lease_limit: usize) -> Storage<TestPlatform> {
+    let index = IndexConfig {
+        fills: &[16],
+        ..index_config(&[16], (1, 1), 1)
+    };
+    let config = super::config::StorageConfig {
+        lease_limit,
+        object_rights: 8,
+        ..storage_config(20)
+    };
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    install_seam(&mut storage, one_chain);
+    storage
+}
+
+/// Fifteen keys of one base bucket, `0x11 >> 4`, with distinct fingerprints.
+pub(super) fn chain_keys() -> [Key; BUCKET + 1] {
+    std::array::from_fn(|n| key(0x11 + n as u8))
+}
+
+/// Publishes the first fourteen keys, which fill the base bucket, and
+/// returns the leases of the last `held` of them; the others are dropped.
+pub(super) fn fill_base<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    keys: &[Key],
+    held: usize,
+) -> Vec<ExtentLease<'s, TestPlatform>> {
+    let mut leases = Vec::new();
+    for (n, k) in keys[..BUCKET].iter().enumerate() {
+        let lease = publish(storage, dev, k, &[n as u8; 20]).unwrap();
+        if n >= BUCKET - held {
+            leases.push(lease);
+        }
+    }
+    drain(storage);
+    leases
+}
+
+/// The state a refusal must leave as it was: the shard report (`visible`,
+/// `reserved`, `free_overflow`, the sequence), the free stack below its top,
+/// the base bucket's link with overflow bucket zero's control word, and the
+/// lease credits held.
+pub(super) fn chain_state(
+    storage: &Storage<TestPlatform>,
+) -> (
+    super::shards::ShardReport,
+    Vec<usize>,
+    (Option<usize>, u64),
+    usize,
+) {
+    (
+        report(storage, 0),
+        free_stack(storage),
+        chain_words(storage),
+        credits(storage),
+    )
+}
+
+/// The fifteenth key's fill pops overflow bucket zero: the base bucket links
+/// to it, it holds one pair, and the free stack is one entry shorter.
+pub(super) fn pops_bucket_zero<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    keys: &[Key],
+    overflow: usize,
+) {
+    let lease = publish(storage, dev, &keys[BUCKET], &[14; 20]).unwrap();
+    assert_eq!(report(storage, 0).free_overflow, overflow - 1);
+    assert_eq!(report(storage, 0).visible, BUCKET + 1);
+    assert_eq!(chain_words(storage), (Some(0), 1));
+    assert!(candidates(storage, &keys[BUCKET]).contains(&lease.id()));
 }
 
 /// A reservation whose chain needs an overflow bucket and that the lease
@@ -600,62 +683,32 @@ pub(super) fn chain_words(storage: &Storage<TestPlatform>) -> (Option<usize>, u6
 /// lease ends, the same key pops overflow bucket zero.
 #[test]
 fn a_lease_limit_refusal_where_a_pop_is_needed_leaves_the_stack_untouched() {
-    // Room for a full base bucket and one key beyond it.
-    let index = IndexConfig {
-        fills: &[16],
-        ..index_config(&[16], (1, 1), 1)
-    };
-    let config = super::config::StorageConfig {
-        lease_limit: 2,
-        object_rights: 8,
-        ..storage_config(20)
-    };
-    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    storage.platform.ticks(&[Some(1)]);
-    install_seam(&mut storage, one_chain);
+    let storage = chain_storage(2);
     let buffers = arena_with(4, 17);
     let mut dev = Device::new(&storage, &buffers);
-    let geometry = storage.index.as_ref().unwrap().geometry.shards()[0];
-    // Fifteen keys of one fingerprint and base bucket, `0x11 >> 4`: fourteen
-    // fill the base bucket and the last pops an overflow bucket.
-    let keys: [Key; 15] = std::array::from_fn(|n| key(0x11 + n as u8));
-    for (n, k) in keys[..13].iter().enumerate() {
-        drop(publish(&storage, &mut dev, k, &[n as u8; 20]).unwrap());
-    }
+    let overflow = storage.index.as_ref().unwrap().geometry.shards()[0].overflow;
+    let keys = chain_keys();
     // The fourteenth lease holds one of the two lease credits, so a fill's
     // second credit refuses.
-    let held = publish(&storage, &mut dev, &keys[13], &[13; 20]).unwrap();
-    drain(&storage);
-    let state = || {
-        (
-            report(&storage, 0),
-            free_stack(&storage),
-            chain_words(&storage),
-            credits(&storage),
-        )
-    };
-    let before = state();
-    assert_eq!((before.0.visible, before.0.reserved), (14, 0));
-    assert_eq!(before.0.free_overflow, geometry.overflow);
+    let held = fill_base(&storage, &mut dev, &keys, 1);
+    let before = chain_state(&storage);
+    assert_eq!((before.0.visible, before.0.reserved), (BUCKET, 0));
+    assert_eq!(before.0.free_overflow, overflow);
     assert_eq!(before.2, (None, 0), "no overflow bucket is linked");
     assert_eq!(before.3, 1, "one credit held under a limit of two");
     assert_eq!(
-        reserved(&storage, &keys[14], &[14; 20]).err(),
+        reserved(&storage, &keys[BUCKET], &[14; 20]).err(),
         Some(super::writable::FillReserveError::LeaseLimit)
     );
     assert_eq!(
-        state(),
+        chain_state(&storage),
         before,
         "a LeaseLimit refusal changes no stack, report, chain or credit"
     );
-    missing(&storage, &keys[14]);
+    missing(&storage, &keys[BUCKET]);
     drop(held);
     drain(&storage);
-    let lease = publish(&storage, &mut dev, &keys[14], &[14; 20]).unwrap();
-    assert_eq!(report(&storage, 0).free_overflow, geometry.overflow - 1);
-    assert_eq!(report(&storage, 0).visible, 15);
-    assert_eq!(chain_words(&storage), (Some(0), 1));
-    assert!(candidates(&storage, &keys[14]).contains(&lease.id()));
+    pops_bucket_zero(&storage, &mut dev, &keys, overflow);
 }
 
 /// The shard control the claim observer reads; set before its hook is armed.

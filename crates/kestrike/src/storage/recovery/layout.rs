@@ -14,17 +14,17 @@ pub const UNIT_BYTES: u64 = 4096;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const ROOT_BLOCKS: u64 = 2;
 
-/// Why a metadata prefix cannot be tiled in blocks of the atomic unit, in the order [`tile`] checks.
+/// Why a metadata prefix cannot be tiled in blocks of the atomic unit, in the order `tile` checks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileRefusal {
-    /// The atomic unit is shorter than one [`UNIT_BYTES`] transfer unit.
+    /// The atomic unit is shorter than one `UNIT_BYTES` transfer unit.
     UnitBelowIoUnit,
     /// The prefix's bytes do not fit `u64`.
     PrefixOverflow,
     /// The prefix's bytes are not a whole number of atomic units.
     NotUnitMultiple,
-    /// The prefix holds fewer than [`ROOT_BLOCKS`] blocks.
+    /// The prefix holds fewer than `ROOT_BLOCKS` blocks.
     TooFewBlocks,
 }
 
