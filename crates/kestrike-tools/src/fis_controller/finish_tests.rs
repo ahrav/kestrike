@@ -5,7 +5,7 @@ use std::io::{self, BufReader, Cursor};
 use std::path::Path;
 use std::time::Duration;
 
-use super::{last_receipt, read_receipt, receipt_line, string};
+use super::{abandon, last_receipt, read_receipt, receipt_line, string};
 use crate::fis_controller::{
     Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, check_manifest,
     check_operator,
@@ -434,4 +434,81 @@ fn a_failed_close_of_the_log_or_of_the_receipt_ends_the_case_as_an_unreadable_fi
             assert_eq!(credited, [failing == 0; 3], "{failing}");
         });
     }
+}
+
+struct Untouched;
+
+impl Case for Untouched {
+    fn ended(&mut self) -> io::Result<Option<i32>> {
+        panic!("the case is not looked at")
+    }
+
+    fn wait(&mut self, _: &mut Record<'_>, _: Duration) -> Result<Option<i32>, Failure> {
+        panic!("the case is not waited for")
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        panic!("the case is not terminated")
+    }
+
+    fn kill(&mut self, _: &mut Record<'_>) -> Result<i32, Failure> {
+        panic!("the case is not killed")
+    }
+}
+
+struct Waited(Option<Duration>);
+
+impl Case for Waited {
+    fn ended(&mut self) -> io::Result<Option<i32>> {
+        panic!("the case is not looked at")
+    }
+
+    fn wait(&mut self, _: &mut Record<'_>, bound: Duration) -> Result<Option<i32>, Failure> {
+        self.0 = Some(bound);
+        Ok(Some(0))
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        panic!("the case is not terminated")
+    }
+
+    fn kill(&mut self, _: &mut Record<'_>) -> Result<i32, Failure> {
+        panic!("the case is not killed")
+    }
+}
+
+#[test]
+fn an_effect_timeout_past_the_largest_float_overflows_behind_the_abandon_mark() {
+    let scratch = Scratch::new("fis-abandon-overflow");
+    let marks = crate::fis_controller::Marks::new(&scratch.0, std::ffi::OsStr::new("e1"))
+        .expect("the marks resolve");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let whole = |zeros: usize| {
+        json::Integer::from_digits(false, &format!("1{}", "0".repeat(zeros)))
+            .expect("the digits are an integer")
+    };
+    let failed = abandon(&mut Untouched, &marks, &Disk, &mut record, &whole(309));
+    assert_eq!(
+        failed,
+        Err(Failure::Overflow(Text::from(
+            "a wait's seconds pass the largest float"
+        )))
+    );
+    assert_eq!(
+        fs::read_to_string(marks.abandoned()).expect("the mark reads"),
+        "abandoned",
+        "the mark is written ahead of the wait's seconds"
+    );
+
+    fs::remove_file(marks.abandoned()).expect("the mark is removed");
+    let mut waited = Waited(None);
+    let ended = abandon(&mut waited, &marks, &Disk, &mut record, &whole(308));
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        waited.0,
+        Some(Duration::MAX),
+        "the largest float's seconds are a wait"
+    );
+    assert!(marks.abandoned().exists());
 }

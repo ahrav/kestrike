@@ -7,7 +7,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{CustodyError, boot_id, held_custody};
+use super::{CustodyError, boot_id, held_custody, held_custody_strict};
 use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
 use crate::hardware_host::within::{Opens, fifo, partner, released};
 use crate::paths::tests::Scratch;
@@ -437,6 +437,43 @@ fn a_refused_listing_gives_no_marker() {
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
     assert!(refused.is_empty());
     assert_eq!(judged().len(), 1);
+}
+
+#[test]
+fn the_strict_scan_returns_an_error_where_the_plain_scan_gives_no_marker() {
+    let scratch = Scratch::new("custody-strict");
+    let (proc, boot) = (scratch.0.join("proc"), scratch.0.join("boot"));
+    fs::create_dir(&proc).expect("made");
+    fs::write(&boot, BOOT).expect("written");
+    let custody = scratch.0.join("custody");
+    fs::create_dir(&custody).expect("made");
+    fs::write(custody.join("m.json"), "nope").expect("written");
+    let strict = |directory: &Path| held_custody_strict(directory, &proc, &boot);
+    let plain = |directory: &Path| held_custody(directory, &proc, &boot).expect("judged");
+    let number = |judged: Result<Vec<Text>, CustodyError>| match judged {
+        Err(CustodyError::Listing(error)) => error.raw_os_error(),
+        other => panic!("the strict scan returns a listing error, not {other:?}"),
+    };
+
+    let absent = scratch.0.join("absent");
+    assert_eq!(number(strict(&absent)), Some(libc::ENOENT));
+    assert!(plain(&absent).is_empty());
+
+    assert_eq!(number(strict(&boot)), Some(libc::ENOTDIR));
+    assert!(plain(&boot).is_empty());
+
+    assert_eq!(strict(&custody).expect("judged").len(), 1);
+
+    fs::set_permissions(&custody, fs::Permissions::from_mode(0o300)).expect("mode");
+    if fs::read_dir(&custody).is_ok() {
+        fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
+        eprintln!("skipped: this process lists a directory of mode 0300, so no listing is refused");
+        return;
+    }
+    let (refused, empty) = (strict(&custody), plain(&custody));
+    fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
+    assert_eq!(number(refused), Some(libc::EACCES));
+    assert!(empty.is_empty());
 }
 
 /// A scratch tree of one current-boot marker `m.json` holding `marker` and a process table, judged

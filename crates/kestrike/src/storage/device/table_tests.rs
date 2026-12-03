@@ -53,7 +53,7 @@ pub(super) fn arena() -> (BufferArena<TestPlatform>, Log) {
     (arena, log)
 }
 
-fn config(seed: u64) -> SimConfig {
+pub(super) fn config(seed: u64) -> SimConfig {
     SimConfig {
         seed,
         capacity: 64 * u64::from(LEN),
@@ -65,7 +65,7 @@ fn config(seed: u64) -> SimConfig {
     }
 }
 
-fn table_with(
+pub(super) fn table_with(
     arena: &BufferArena<TestPlatform>,
     config: SimConfig,
     depth: u16,
@@ -84,7 +84,7 @@ pub(super) fn table(
     table_with(arena, config(seed), DEPTH)
 }
 
-fn block(index: u64) -> DeviceRange {
+pub(super) fn block(index: u64) -> DeviceRange {
     DeviceRange::new(index * u64::from(LEN), LEN).unwrap()
 }
 

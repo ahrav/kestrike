@@ -4143,10 +4143,12 @@ impl<'c> Fleet<'c> {
         }
         if up == Up::Down {
             // The crash ends the host's holds: its held entries, its device holds and its held returns.
+            let down = self.topology.members[member].host;
             for cell in &mut self.cells {
                 cell.held.retain(|(of, _)| *of != member);
                 cell.device_holds.remove(&member);
                 cell.attempts.retain(|(of, _)| *of != member);
+                cell.recovery.get_mut().retain(|(of, _)| *of != down);
             }
             self.held_returns.retain(|&(_, of)| of != member);
             while let Some(index) = self.parks.iter().position(|parked| parked.member == member) {
@@ -5084,7 +5086,11 @@ impl<'c> Fleet<'c> {
                         self.queue_rerun(at, member, &exit, true);
                         if let crate::host::Exit::Held { .. } = exit {
                             let role = role.expect("the role an ended incarnation read");
-                            self.held(at, member, super::volumes::Held::of_role(role, refusal));
+                            self.held_as_marked(
+                                at,
+                                member,
+                                super::volumes::Held::of_role(role, refusal),
+                            );
                         }
                         let cell = &mut self.cells[at];
                         cell.flip_requests +=
@@ -5140,7 +5146,7 @@ impl<'c> Fleet<'c> {
                     // the shard's blocker.
                     if let crate::host::Exit::Held { .. } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
-                        self.held(at, member, super::volumes::Held::of_takeover(refusal));
+                        self.held_as_marked(at, member, super::volumes::Held::of_takeover(refusal));
                     }
                     // Under a record that names the member's host owner the process keeps the shard however
                     // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of

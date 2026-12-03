@@ -1197,7 +1197,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              SHA-256 (64 lowercase hex) of the key's bytes recorded before the fault from a reference
                              outside the cache; `baseline` and `run` {start, end}, the baseline window and the run
                              window, the baseline ending at or before the stop and at or after the run window's
-                             start, and the run window holding the stop;
+                             start, and the run window holding the stop; either window may start first;
                              `hosts` holds at most the MAX_HOSTS and `shards` at most the MAX_SLOTS that their
                              FLEET_BOUNDS files declare, the bounds the zone's fleet directory refuses a longer
                              listing by, and `witness` at most MAX_SLOTS keys, a working value; a longer list is
@@ -1264,13 +1264,27 @@ stands in DIR, which the judge names by its last component and opens following n
                              the file's, and its `to` at or before the seal's `time`. A span that does not cover the
                              window a rule reads leaves the rule unobserved: the run window up to the end of
                              observation, the baseline window too for
-                             origin-load and for the versions and activations one-owner-per-tenure reads, and for a
+                             origin-load and for the versions and activations one-owner-per-tenure reads, which
+                             both read from the earlier of the two windows' starts, for `witness.jsonl` and
+                             `origin.jsonl` as the two witness rules and origin-load read them, and for
+                             `blockers.jsonl` as standby-again reads it, the span from the
+                             clock error before the stop on when that precedes the start the rule reads from, and
+                             for a
                              shard's `records/` file the span from the roles read on when that read precedes the
-                             window. A rule that reads a collection ending before the end of
+                             window. A version or an activation stamped within the clock error before the
+                             reference's stamp (the roles read, or the stop behind a roles read at or after it) may
+                             follow the reference, so a shard's `records/` file, and `activations.jsonl` for
+                             one-owner-per-tenure, are needed from the clock error before that stamp when that
+                             precedes the span above. A rule that reads a collection ending before the end of
                              observation is judged as if observation ended at the earliest such end: a contradiction
                              the collected rows show still stands, a row of a longer collection after that end
                              included, and a rule that needs a row past that end (a first hit, an enrollment, a
                              takeover's end state, the version an activation is made under) reads unobserved.
+                             standby-again is contradicted by the absence of an enrollment and a blocker alone, so
+                             over a collection of its that starts after the span above it reads unobserved where
+                             the collected rows would contradict it. So do witness-first-hit and
+                             no-origin-before-hit over a `witness.jsonl` that starts after it: they take a key's
+                             first collected hit as its first, and the log may lack an earlier one.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the four optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
@@ -1324,7 +1338,8 @@ the target owns at least MIN_OWNED shards in `roles.json` and is the standby of 
 names a standby other than the target; each such standby host has a `standbys` entry reading `running` and `healthy`
 with an instance other than the target's; and the stop is shown. The stop is shown when the roles were read before
 the stop and at or after the baseline window's start; each shard's `records/` collection spans the roles read to the
-stop request; no version committed
+stop request, from `clock_error_seconds` before the read to `clock_error_seconds` after the request; no version
+committed
 from the roles read to the stop request, or stamped within `clock_error_seconds` of either, names another owner or
 standby than `roles.json`; `stop.json` names the target's instance; and
 `stopped.json` names it `stopped`, records a request of the same instance and identity as `stop.json` at a time within
@@ -1332,7 +1347,17 @@ standby than `roles.json`; `stop.json` names the target's instance; and
 end. Any of these unmet fails to inject. The conditions read before the stop (the roles, the standbys' states and
 reports) are `roles_reach`, a function of the roles mark and the package alone, which the stop controller calls before
 it sends the stop and the reach calls too. A shard with no version the roles read can have seen and that equals it
-is read from `roles.json` alone; a shard whose history starts after a late roles read's stop takes its first version
+is read from `roles.json` and every version of its file after it, behind a late roles read too: each version follows
+the read, and the read follows the stop on the controller's own clock. The version such a late read names is the
+shard's state at the stop where the file's span starts at or before `clock_error_seconds` before the stop and the
+file cannot lack that version behind its end; where the span starts later, or the file may lack it there, that
+version may follow the stop, and the shard meets no guardrail of others-keep-owner and is not refused for a
+missing witness key. That holds where what is read of the file would
+hold the version the read names, which is stamped at most `clock_error_seconds` after the read: where the file's
+collection ends before that stamp, or the end of observation lies at or before it, a version of the file may precede
+the named one, none is read as later, and each rule that reads the shard's versions reads unobserved unless another
+row contradicts it. A shard whose late roles read names a
+version committed after the stop, with none before the stop, takes its first version
 as the reference, and its later versions after it. The judge compares a standby's reported instance with the
 target's alone: the package maps no other host to its instance. Each owned shard needs a witness key, owned as the
 reference version reads (the last version before the stop for a late read, and then only a shard that each version
@@ -1344,8 +1369,12 @@ its first version in commit order after the roles read and before the end of obs
 the target; the rules that read the versions from it on read them in commit order from it. Rules 2,
 4 and 11 read each shard's versions before the run window's end from a reference version on: from a roles read before
 the stop, the version of `roles.json` and the versions committed after the version the read names; from a read at or
-after the stop, the last
-version committed before the stop (`roles.json` for a shard with none) and the versions from the stop on. After such a
+after the stop that names no version of the shard's file it can have seen, the version of `roles.json` and every
+version of the file (none where the file may lack the version the read names, as the reach's part states); from any
+other read at or after the stop, the last
+version committed before the stop (the shard's first version where it has none, `roles.json` where the end of
+observation precedes every version) and the versions from the stop on.
+After such a
 read a version stamped within the clock error of the stop may be that last version or may follow the stop, so the stop
 has one place for each such version: a rule is disproven on a shard when the versions contradict it at every place,
 unobserved when they do at some, and held when they do at none; others-keep-owner names its guardrail when it is met
@@ -1353,6 +1382,25 @@ at every place. The version
 a roles read names is the first in commit order that equals `roles.json` among the shard's last version stamped
 before the read by more than the clock error and its versions stamped within the clock error of the read, so a version
 committed after it is read even when its stamp precedes the read; a shard with no such version has every version read.
+With no clock error a version stamped at the read's own stamp precedes the read.
+The search starts from the last version surely before the read, and behind a late read the reference is the last
+version surely before the stop. A version is that one only where it is stamped at or after its file's `from`: between
+an earlier row and `from` a later version may be missing, and a version that may be missing there may be stamped
+before any collection starts, where no coverage span asks for it. So where a file covers no version surely before
+the read and versions of it precede the one the read names, a version the file lacks may be the one the read saw and
+those versions may follow the read; and where behind a late read that names a version of the file the file covers
+none surely before the stop, the shard's state at the stop is not read, and no version before the file's span stands
+as the reference unless it surely follows the stop. The stop may still follow a version before the span, or one the
+file lacks, so what holds at each place the file gives need not hold at every place of the stop: such a shard meets
+the guardrail of others-keep-owner at no place, and it is not refused for a missing witness key. The same holds for
+a shard whose late read names no version of its file where the file's span starts after `clock_error_seconds`
+before the stop, or where the file may lack the named version behind its end: the version the read names may
+follow the stop. Each rule that
+reads such a shard's versions reads unobserved unless a row contradicts it. A read
+that names no version of a file whose last version before it precedes the file's span is not refused: it may name a
+version the span lacks, and of the versions behind that last one those stamped at or after `from`, or surely after
+the read, follow it. The same holds behind a version the read names: a version behind it that precedes the file's
+span follows the read only where its stamp surely does.
 The end of observation is the run window's end, or, when the time of `injection/restoration.json` lies at or after the
 run window's start and less than `clock_error_seconds` after its end, that time less `clock_error_seconds`: the fault is over when the instance runs again, and a row stamped by
 another writer within the clock error of the controller's restoration is undecided. No rule reads a line of `records/`,
@@ -1371,7 +1419,9 @@ the stop's cut interval joined to the next as planned. A restoration at or after
 `clock_error_seconds` changes nothing.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
                          owner at the generation and volume of `roles.json`, and its takeover write and each later
-                         version before that end name that generation and volume.
+                         version before that end name that generation and volume. The last version is one stamped
+                         at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
+                         version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
                          reference's owner; a change of a shard with no role on the target meets the guardrail "a
                          takeover of a shard with no role on the stopped host".
@@ -1387,7 +1437,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          is the tenure's only activation; two activating hosts meet the guardrail "two hosts
                          activating one tenure of a shard". A conflict counts when one of its versions or activations
                          follows the reference (after a roles read before the stop, from the stop for a late read);
-                         earlier ones are compared against. An activation within the clock error of the reference is
+                         earlier ones are compared against. An activation stamped at the reference's stamp
+                         follows it. An activation within the clock error of the reference is
                          undecided: one that breaks the epoch or owner rule, or repeats a tenure activated only
                          before the reference, leaves the rule unobserved. An activation that no version read names
                          its host owner for contradicts the rule where its shard's versions are read to the run
@@ -1396,7 +1447,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          the owning version may stand unread and the rule reads unobserved. With nothing
                          contradicted, a package host with no activation line leaves it unobserved. The rule
                          compares the versions and activations of both windows, so a `records/` file or the
-                         activations collected from after the baseline window's start leave it unobserved; an owner
+                         activations collected from after the earlier of the two windows' starts leave it
+                         unobserved; an owner
                          named or a tenure activated only before the collections start is outside what it compares.
   standby-again          clause 4: each shard the target owned or stood by for has, within the drain and before the run
                          window's end, a version naming a standby other than the target and the version's owner, or a
@@ -1414,15 +1466,21 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          shorter than one interval, unless the stop lies in the last interval, which is graded over
                          [stop, run.end); with no stop the whole run window is read. A request within the clock error
                          of the stop is undecided and is counted, as a possible request, in the interval its stamp
-                         falls in or in the first graded interval, whichever is later; an interval that passes the
-                         bound only with its possible requests leaves the rule unobserved. The arithmetic is exact
+                         falls in or in the first graded interval, whichever is later. One stamped inside the
+                         baseline window is a request of the baseline where it precedes the stop and a possible
+                         request where it follows it, never both: an interval's requests surely after the stop are
+                         compared above the baseline's rate over every request stamped in its window, and those
+                         with its possible requests above the baseline's rate without the possible ones. An interval
+                         that passes the bound only in the second comparison leaves the rule unobserved, a later
+                         interval with no possible request of its own included. The arithmetic is exact
                          over the decimal values; guardrail "the
                          zone's origin request rate above its baseline past the origin-load budget".
   witness-first-hit      the witness sentence of `oracle.expected`: each requested witness key's first hit in the run
                          window is served by its successor with the pinned digest, at or after its shard's takeover
                          write; a key requested and never hit in the window contradicts it (leaves it unobserved
                          under an earlier end of observation); a key never requested leaves it unobserved. A GET
-                         within the clock error of the stop is no request after it: a hit among such GETs, which may
+                         within the clock error of the stop, one stamped before the run window's start included, is
+                         no request after it: a hit among such GETs, which may
                          be the first hit after the stop, or a key with no other GET leaves this rule and the next
                          unobserved, and any other key is judged on its GETs beyond the clock error.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
@@ -1529,9 +1587,17 @@ it does not show that a guardrail's source still reports, so the owner
 qualifies each alarm to signal the loss of its source within
 `observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
-path writes `abort.json` and sends no call that changes an instance. The abort
-path starts once `roles.json` stands: a failure before that ends as a
+path attempts `abort.json` and sends no call that changes an instance; a write
+of `abort.json` that fails is named on standard error, and the run still
+exits 1. The abort
+path starts once `roles.json` counts as written, which is once its write
+returns with the mark standing: a failure of a run that has made
+`injection/`, before that, ends as a
 refusal, so the controller writes `abort.json` only beside `roles.json`. A
+failure the controller did not foresee between the mark's link and the return
+of its write leaves the mark uncounted, so that run ends with exit 2 and a
+refusal; where the mark's name is still linked, the refusal names
+`injection/` as possibly standing, with `roles.json` in it. A
 run that holds the lock of `injection/` then attempts to remove the directory
 again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
@@ -1604,8 +1670,13 @@ the judge refuses the evidence while that unsealed mark stands. `seal` also refu
 package other than the approval's, a package of kind other than `staging` (a
 simulation export seals its own files), a second seal, a held lock and a time
 before the run window's end, when a collection may still grow. A signal
-before the mark's write is held ends it with nothing written; one during the
-write waits for the write's end. `seal` checks for an existing mark and writes its own by
+raises in `seal` from the lock to the read of the signal record that ends its
+checks, ahead of the mark's write. That seal ends with exit 2 ahead of its
+mark's write, a `collected.json` that an earlier seal wrote keeps its bytes,
+and standard error holds
+`host-stop-controller: signal <name> before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were`.
+A signal that arrives after that read stays stored through the mark's write
+and the seal's end. `seal` checks for an existing mark and writes its own by
 the pathname `DIR/injection`, as `restore` does, and refuses in the same way
 once it holds the lock, before it reads a file: a run that holds the lock can
 remove its new, empty `injection/` between a seal's open of the directory and
