@@ -5,22 +5,23 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use super::{
-    Citations, DEFINED, EXTENSION, LOCAL, OPENED, QUOTING, QUOTING_AT, READINGS, RUN, SOURCE,
-    SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, TAG, TAG_ONLY, cited_sources,
-    continued, hidden, linked_source, matched, named, named_sources, production, source_citations,
-    source_files, sourced, untagged, urlsplit,
+    CLOSER_SEARCHES, COMMENT_SEARCHES, Citations, DEFINED, EXTENSION, LOCAL, MARKS_READ, OPENED,
+    PARTS_WALKED, PATH_BYTES, PATHS_TAKEN, QUOTING, QUOTING_AT, READINGS, RUN, Reading, SOURCE,
+    SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, Stops, TAG, TAG_ONLY,
+    TAIL_BYTES, TAILS_COPIED, Tails, cited_sources, decoded, hidden, line_ends, linked_source,
+    matched, named, named_sources, production, source_citations, source_files, sourced, strip_str,
+    untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
-use crate::hit_gate::Kind;
-use crate::json::tests::with_cpu_time;
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, git, starts};
 use crate::paths::tests::Scratch;
+use crate::readiness::INPUT_LIMIT;
 use crate::readiness::documents_support::{self, text, text_of};
 use crate::readiness::scan::lines;
 use crate::text::{Text, is_line_break};
@@ -102,6 +103,49 @@ fn optional_text(found: Option<regex::Match<'_>>) -> Value {
     found.map_or(Value::Null, |found| text(found.as_str()))
 }
 
+/// `continued` reads a logical line from `content` at byte offset `start`, removing matched comments
+/// and tags, and searches the text again on every call. At the first `<` before a line ending it
+/// selects the first of `readings` that matches there, copies the text before `<`, skips the match,
+/// and resumes after it, even if the match spans a line ending. At a `<` that no reading matches, it
+/// copies the remaining text up to the line ending or end of input and returns. `last` is
+/// `content.rfind("-->")`. The tests compare the output of [`Tails::continued`] with the output of
+/// `continued`.
+fn continued(
+    content: &str,
+    mut start: usize,
+    readings: [Reading; 2],
+    last: Option<usize>,
+) -> String {
+    let mut kept = String::new();
+    loop {
+        let Some(at) = content[start..]
+            .find(['<', '\r', '\n'])
+            .map(|found| start + found)
+        else {
+            kept.push_str(&content[start..]);
+            return kept;
+        };
+        let length = (content.as_bytes()[at] == b'<').then(|| {
+            readings
+                .iter()
+                .find_map(|reading| reading.at(content, at, last))
+        });
+        let Some(Some(length)) = length else {
+            let stop = content[at..]
+                .find(['\r', '\n'])
+                .map_or(content.len(), |end| at + end);
+            kept.push_str(&content[start..stop]);
+            return kept;
+        };
+        kept.push_str(&content[start..at]);
+        start = at + length;
+    }
+}
+
+fn kept(content: &str, start: usize, readings: [Reading; 2]) -> String {
+    Tails::new(content, readings, content.rfind("-->")).continued(&Stops::of(content), start)
+}
+
 fn found_of(citations: &Citations) -> Value {
     Value::Array(
         citations
@@ -132,7 +176,10 @@ fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
         "tag" => text(&untagged(input)),
         "extension" => Value::Bool(EXTENSION.is_match(input)),
         "named_sources" => texts(&named_sources(input, &listing(member("listing")))),
-        "spanning" => documents_support::spanned(input, matched(input, &SPANNING, &SPANNING_TAG)),
+        "spanning" => documents_support::spanned(
+            input,
+            matched(input, &SPANNING, &SPANNING_TAG, input.rfind("-->")),
+        ),
         "quoting" => documents_support::spanned(
             input,
             QUOTING
@@ -163,7 +210,7 @@ fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
         "continued" => Value::Array(
             READINGS
                 .into_iter()
-                .map(|readings| text(&continued(input, 0, readings, input.rfind("-->"))))
+                .map(|readings| text(&kept(input, 0, readings)))
                 .collect(),
         ),
         "source_citations" => listed_citations(
@@ -180,7 +227,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
     let tools = stand_ins(&scratch.0);
     let mut sources = built(&root, &tools);
     let rows = documents_support::rows(&VALUES);
-    assert_eq!(rows.len(), 285);
+    assert_eq!(rows.len(), 293);
     for row in &rows {
         assert_eq!(
             &evaluated(row.used, row.input, &mut sources),
@@ -191,7 +238,7 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
             row.input
         );
     }
-    assert_eq!(documents_support::pairs_hold(&rows), 95);
+    assert_eq!(documents_support::pairs_hold(&rows), 99);
     assert!(starts(&tools.log).iter().all(|start| start != "python"));
 }
 
@@ -514,8 +561,14 @@ fn a_citation_past_the_pattern_size_limit_names_the_path_it_spells() {
 /// The citation has 100,003 components: 100,000 `a` components followed by `x/a/tool.py`.
 /// `named_sources` returns no path for an untracked file name, for a short listed path that no tail
 /// spells, or for a listed path as long as the citation that no tail spells, and returns the listed
-/// path the citation's last three components spell and one the last 50,003 spell, in less than five
-/// seconds of the thread's CPU time.
+/// path the citation's last three components spell and one the last 50,003 spell. Each of the four
+/// calls whose citation ends in the listed `tool.py` takes the one listed path three times: for the
+/// whole citation from the root, for the citation below a lead, and once for all the shorter tails.
+/// Each such call walks the citation's components five times and one component more: twice for each
+/// of the first two readings, and for the two offsets that bound the shorter tails. It builds the
+/// citation's literal text twice and compares the listed path at most twice, so the bytes charged
+/// stay within three times the citation's. The counts hold the work charged inside `fits` and
+/// `suffixed`.
 #[test]
 fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
     let many = format!("{}x/a/tool.py", "a/".repeat(100_000));
@@ -523,7 +576,7 @@ fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
         format!("{}x/a/tool.py", "b/".repeat(100_000)),
         format!("{}x/a/tool.py", "a/".repeat(50_000)),
     );
-    let (found, spent) = with_cpu_time(|| {
+    let (found, work) = counted(|| {
         [
             named_sources(&many, &tool("scripts/tool.py")),
             named_sources(&many.replace("tool.py", "note.py"), &tool("x/a/tool.py")),
@@ -542,7 +595,16 @@ fn a_citation_of_many_components_reads_its_tails_in_linear_time() {
             vec![Text::from(half.as_str())],
         ]
     );
-    assert!(spent < Duration::from_secs(5), "the reads took {spent:?}");
+    assert_eq!(work.paths, 3 * 4);
+    let (parts, bytes) = (
+        u64::try_from(many.split('/').count()).expect("the count fits"),
+        u64::try_from(many.len()).expect("the length fits"),
+    );
+    assert_eq!(work.walked, 4 * (5 * parts + 1));
+    assert!(
+        2 * 4 * bytes <= work.compared && work.compared <= 3 * 4 * bytes,
+        "{work:?}"
+    );
 }
 
 /// A literal tail read below `crates/` or `scripts/` takes a lead with no line feed; a component of a
@@ -583,12 +645,18 @@ fn each_branch_of_fits_reads_its_lead_its_escapes_and_its_start() {
     );
 }
 
-/// The run of 100,000 copies of `<!--x>` holds no `-->`. `named`, `untagged`, `hidden` and both orders
-/// of `continued` read texts that hold it in less than five seconds of the thread's CPU time.
+/// The run of 100,000 copies of `<!--x>` holds no `-->`. A search uses a pattern with the comment
+/// alternative three times: once in `untagged` and once for each order of `Tails`, each on a text
+/// where a `-->` follows the run. Every other search uses a tag pattern, whose match ends at the
+/// opener's own `>`. `Tails` tries one reading at an opener under the first order and two under the
+/// second, and copies the one kept range behind the run. The four searches for a text's last
+/// comment closer in the first block are one of `named`, whose text holds a `<` and one line, one of
+/// each call of `untagged`, and one of `hidden`.
 #[test]
 fn unclosed_comment_openers_are_read_in_linear_time() {
-    let openers = "<!--x>".repeat(100_000);
-    let ((), spent) = with_cpu_time(|| {
+    let count = 100_000;
+    let openers = "<!--x>".repeat(count);
+    let ((), work) = counted(|| {
         assert!(named(&format!("a.{openers}rs")));
         assert_eq!(untagged(&format!("a{openers}b")), "ab");
         assert_eq!(untagged(&format!("a{openers}-->b")), "ab");
@@ -596,37 +664,455 @@ fn unclosed_comment_openers_are_read_in_linear_time() {
         hidden(&format!("See scripts/hit-gate.p{openers}\n"), &mut unread)
             .expect("no decoding faults");
         assert!(unread.is_empty());
+    });
+    assert_eq!(
+        work,
+        Work {
+            comments: 1,
+            closers: 4,
+            ..Work::default()
+        }
+    );
+    let mut unread = BTreeSet::new();
+    let (read, work) = counted(|| {
         hidden(
             &format!("See scripts/hit-gate.p<b\n>{openers}y\n"),
             &mut unread,
         )
-        .expect("no decoding faults");
-        assert_eq!(unread, BTreeSet::from([1]));
-        for readings in READINGS {
-            for text in [format!("a{openers}b"), format!("a{openers}\n-->b")] {
-                assert_eq!(continued(&text, 0, readings, text.rfind("-->")), "ab");
-            }
-        }
     });
-    assert!(spent < Duration::from_secs(5), "the reads took {spent:?}");
+    read.expect("no decoding faults");
+    assert_eq!(unread, BTreeSet::from([1]));
+    let marks = u64::try_from(count).expect("the count fits");
+    let once = Work {
+        readings: 3 * marks,
+        closers: 1,
+        tails: 2,
+        bytes: 2,
+        ..Work::default()
+    };
+    assert_eq!(work, once);
+    for (tried, readings) in [(1, READINGS[0]), (2, READINGS[1])] {
+        let ((), work) = counted(|| assert_eq!(kept(&format!("a{openers}b"), 0, readings), "ab"));
+        let open = Work {
+            readings: tried * marks,
+            tails: 1,
+            bytes: 2,
+            ..Work::default()
+        };
+        assert_eq!(work, open);
+        let ((), work) =
+            counted(|| assert_eq!(kept(&format!("a{openers}\n-->b"), 0, readings), "ab"));
+        let closed = Work {
+            readings: tried,
+            comments: 1,
+            tails: 1,
+            bytes: 2,
+            ..Work::default()
+        };
+        assert_eq!(work, closed);
+    }
 }
 
 /// Each of the 20,000 repeated line pairs opens a tag on its first line and closes it on its second
-/// ahead of a comment, and the last line of 1,000,000 bytes holds no `-->`. `hidden` reads the text in
-/// less than five seconds of the thread's CPU time and holds the first line unread, whose tag joins
-/// `p` and `y`.
+/// ahead of a comment, and the last line of 1,000,000 bytes holds no `-->`. `hidden` holds the first
+/// line unread, whose tag joins `p` and `y`. For each of the 20,001 tags it tries three readings at
+/// the comment behind it, one under the first order and two under the second, and builds two
+/// suffixes of one byte from the text ahead of that comment; the comment's tail keeps nothing. Four
+/// searches for each tag use a pattern with the comment alternative: two of `matched`, which finds
+/// the tag and the comment, and one of each order at the comment. `Work::closers` counts the calls
+/// of `last_closer`: `hidden` makes one for the text, and each joined text is plain text, which
+/// `named` tests as written.
 #[test]
 fn many_comments_ahead_of_a_long_tail_are_read_in_linear_time() {
+    let pairs = 20_000;
     let content = format!(
         "See scripts/hit-gate.p<b\n>y<!--x-->\n{}{}\n",
-        "a<b\n>c<!--x-->\n".repeat(20_000),
+        "a<b\n>c<!--x-->\n".repeat(pairs),
         "z".repeat(1_000_000)
     );
     let mut unread = BTreeSet::new();
-    let (read, spent) = with_cpu_time(|| hidden(&content, &mut unread));
+    let (read, work) = counted(|| hidden(&content, &mut unread));
     read.expect("no decoding faults");
     assert_eq!(unread, BTreeSet::from([1]));
-    assert!(spent < Duration::from_secs(5), "the read took {spent:?}");
+    let tags = u64::try_from(pairs + 1).expect("the count fits");
+    let expected = Work {
+        readings: 3 * tags,
+        comments: 4 * tags,
+        closers: 1,
+        bytes: 2 * tags,
+        ..Work::default()
+    };
+    assert_eq!(work, expected);
+}
+
+/// `reread` returns the lines [`hidden`] leaves unread where each suffix comes from `continued`,
+/// which rescans the suffix in both reading orders after each multiline match whose starting line
+/// has a nonblank prefix and is still unmarked.
+fn reread(content: &str) -> Result<BTreeSet<usize>, Refusal> {
+    let mut unread = BTreeSet::new();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(line_ends(content).into_iter().map(|end| end.end))
+        .collect();
+    let last = content.rfind("-->");
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG, content.rfind("-->"));
+    let quoting = QUOTING.find_iter(content).map(|found| found.range());
+    for found in spanning.into_iter().chain(quoting) {
+        if !content[found.clone()].contains(['\n', '\r']) {
+            continue;
+        }
+        let at = starts.partition_point(|&start| start <= found.start) - 1;
+        let before = &content[starts[at]..found.start];
+        if strip_str(before).is_empty() || unread.contains(&(at + 1)) {
+            continue;
+        }
+        let afters: BTreeSet<String> = READINGS
+            .into_iter()
+            .map(|readings| continued(content, found.end, readings, last))
+            .collect();
+        for after in afters {
+            if strip_str(&after).is_empty() {
+                continue;
+            }
+            let joined = format!("{before}{after}");
+            if named(&joined) || named(&decoded(&joined, true)?) {
+                unread.insert(at + 1);
+                break;
+            }
+        }
+    }
+    Ok(unread)
+}
+
+/// `agrees` asserts, for both orders of the readings, that one [`Tails`] asked at each of `offsets`
+/// in the supplied order and another asked in reverse order return what `continued` returns there,
+/// so a tail linked to one read earlier and a tail read first both give the text of a fresh search.
+/// It then runs [`hidden`] once, asserts that it gives the unread lines, or the fault, of `reread`,
+/// and returns that result.
+fn agrees(content: &str, offsets: &[usize]) -> Result<BTreeSet<usize>, Refusal> {
+    let (last, stops) = (content.rfind("-->"), Stops::of(content));
+    for readings in READINGS {
+        let expected: Vec<String> = offsets
+            .iter()
+            .map(|&start| continued(content, start, readings, last))
+            .collect();
+        let mut forward = Tails::new(content, readings, last);
+        for (&start, expected) in offsets.iter().zip(&expected) {
+            assert_eq!(
+                &forward.continued(&stops, start),
+                expected,
+                "{content:?} from {start}, in order"
+            );
+        }
+        let mut backward = Tails::new(content, readings, last);
+        for (&start, expected) in offsets.iter().zip(&expected).rev() {
+            assert_eq!(
+                &backward.continued(&stops, start),
+                expected,
+                "{content:?} from {start}, in reverse"
+            );
+        }
+    }
+    let mut unread = BTreeSet::new();
+    let read = hidden(content, &mut unread).map(|()| unread);
+    assert_eq!(read, reread(content), "{content:?}");
+    read
+}
+
+/// The offsets [`hidden`] resumes at: the end of each match of [`SPANNING`] and of [`QUOTING`], with
+/// the start of the text.
+fn resumes(content: &str) -> Vec<usize> {
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG, content.rfind("-->"));
+    let quoting = QUOTING.find_iter(content).map(|found| found.range());
+    let ends: BTreeSet<usize> = spanning
+        .into_iter()
+        .chain(quoting)
+        .map(|found| found.end)
+        .chain([0])
+        .collect();
+    ends.into_iter().collect()
+}
+
+/// The two readings end the multiline tag with a quoted `>` at different bytes, and two adjacent
+/// fragments can complete the path `scripts/hit-gate.py`.
+const FRAGMENTS: [&str; 14] = [
+    "<b\n>",
+    "<!--x\n-->",
+    "<i>",
+    "<!--x-->",
+    "<!--",
+    "<b t=\">\"\n>",
+    "<",
+    "See scripts/hit-gate.p",
+    "y",
+    " ",
+    "\n",
+    "\r",
+    "-->",
+    "\"",
+];
+
+/// `sequences` returns each text of one to `most` of `fragments` in a row.
+fn sequences(fragments: &[&str], most: u32) -> Vec<String> {
+    let mut texts = Vec::new();
+    for count in 1..=most {
+        for mut pick in 0..fragments.len().pow(count) {
+            let mut text = String::new();
+            for _ in 0..count {
+                text.push_str(fragments[pick % fragments.len()]);
+                pick /= fragments.len();
+            }
+            texts.push(text);
+        }
+    }
+    texts
+}
+
+/// 173 of the texts hold an unread line, and in 6,621 the order of the readings changes the suffix
+/// kept from offset zero.
+#[test]
+fn tails_keep_from_every_offset_of_a_built_text_what_a_fresh_search_keeps() {
+    let texts = sequences(&FRAGMENTS, 4);
+    assert_eq!(texts.len(), 14 + 196 + 2744 + 38416);
+    let (mut unread, mut read, mut differing) = (0, 0, 0);
+    for content in &texts {
+        let offsets: Vec<usize> = content
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([content.len()])
+            .collect();
+        match agrees(content, &offsets) {
+            Ok(lines) if lines.is_empty() => read += 1,
+            Ok(_) => unread += 1,
+            Err(fault) => panic!("{content:?}: {fault:?}"),
+        }
+        let [first, second] = READINGS.map(|readings| kept(content, 0, readings));
+        differing += usize::from(first != second);
+    }
+    assert_eq!((unread, read, differing), (173, 41197, 6621));
+}
+
+/// A 4,301-digit decimal reference triggers a decoding fault.
+#[test]
+fn tails_and_a_fresh_search_give_one_fault_or_one_set_of_unread_lines() {
+    let reference = format!("&#{}121;", "0".repeat(4298));
+    let fragments = [
+        "See scripts/hit-gate.p",
+        "<b\n>",
+        "<b t=\">\"\n>",
+        "y",
+        "\n",
+        reference.as_str(),
+    ];
+    let texts = sequences(&fragments, 3);
+    let (mut faults, mut lists) = (0, 0);
+    for content in &texts {
+        match agrees(content, &resumes(content)) {
+            Ok(_) => lists += 1,
+            Err(fault) => {
+                assert_eq!(fault.kind(), Kind::Fault);
+                faults += 1;
+            }
+        }
+    }
+    assert_eq!((faults, lists), (16, 242));
+}
+
+#[test]
+fn tails_keep_over_each_recorded_text_what_a_fresh_search_keeps() {
+    let body = text_of(Some(member("body"))).expect("the body is a text");
+    let mut texts: Vec<String> = documents_support::rows(&VALUES)
+        .iter()
+        .map(|row| row.input.to_owned())
+        .collect();
+    for (name, lead) in [("cited", body), ("anchored", "")] {
+        let Value::Array(rows) = member(name) else {
+            panic!("the rows of {name} are an array");
+        };
+        texts.extend(rows.iter().map(|row| format!("{lead}{}", carried(row).0)));
+    }
+    texts.extend(documents_support::documents().map(|(_, document)| document.to_owned()));
+    assert_eq!(texts.len(), 293 + 337 + 5 + 29);
+    let mut marked = 0;
+    for content in &texts {
+        let read = agrees(content, &resumes(content));
+        marked += usize::from(read.is_ok_and(|lines| !lines.is_empty()));
+    }
+    assert_eq!(marked, 39);
+}
+
+/// Each text contains exactly one multiline [`QUOTING`] match whose start differs from every
+/// [`SPANNING`] match start: a tag inside a comment, a tag that ends where its comment ends, and a
+/// tag whose quoted `<` starts the [`SPANNING`] match that ends where the tag ends. The second scan
+/// of `hidden` reads the [`QUOTING`] match, and the text on both sides of it names the source on
+/// line 1.
+#[test]
+fn a_quoting_match_at_a_start_of_its_own_is_read_by_the_second_scan() {
+    for content in [
+        "<!--See scripts/hit-gate.p<b\n>y-->",
+        "<!--See scripts/hit-gate.p<\n-->y",
+        "See scripts/hit-gate.p<a t=\"<\"\n>y\n",
+    ] {
+        let spanning = matched(content, &SPANNING, &SPANNING_TAG, content.rfind("-->"));
+        let alone: Vec<_> = QUOTING
+            .find_iter(content)
+            .filter(|found| {
+                found.as_str().contains('\n')
+                    && spanning.iter().all(|range| range.start != found.start())
+            })
+            .collect();
+        assert_eq!(alone.len(), 1, "{content:?}");
+        assert_eq!(
+            agrees(content, &resumes(content)),
+            Ok(BTreeSet::from([1])),
+            "{content:?}"
+        );
+    }
+}
+
+/// Each `orders` row holds a name, an input text, and two recorded outcomes for that text, with the
+/// two suffixes of a tag over a line end tried in code point order and then in the reverse order.
+/// An outcome is the five lists, or the name of the exception that the decoding of a decimal
+/// reference of more than 4,300 digits raises. In the first two texts one suffix completes the name
+/// of a source and the other completes such a reference, so the order decides the outcome, and the
+/// naming suffix sorts first in one text and last in the other. In the third text the joined text
+/// names a source as written and its decoding raises. `source_citations` gives the outcome of the
+/// code point order.
+#[test]
+fn the_two_suffixes_are_tried_in_code_point_order_and_as_written_first() {
+    let Value::Array(rows) = member("orders") else {
+        panic!("the orders are an array");
+    };
+    assert_eq!(rows.len(), 3);
+    let scratch = Scratch::new("citations-orders");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    let (mut decided, mut faulted) = (Vec::new(), Vec::new());
+    for row in rows {
+        let Value::Array(parts) = row else {
+            panic!("a row of orders is an array, not {row:?}");
+        };
+        let [name, content, sorted, reversed] = &parts[..] else {
+            panic!("a row of orders holds a name, a text and two outcomes");
+        };
+        let content = text_of(Some(content)).expect("a row's input is a text");
+        let outcome = match source_citations(content, &[], FOLDER, &mut sources) {
+            Ok(citations) => listed_citations(citations),
+            Err(fault) => {
+                assert_eq!(fault.kind(), Kind::Fault, "{name:?}");
+                text("ValueError")
+            }
+        };
+        assert_eq!(&outcome, sorted, "{name:?}");
+        decided.push(sorted != reversed);
+        faulted.push(outcome == text("ValueError"));
+        let read = agrees(content, &resumes(content));
+        assert_eq!(read.is_err(), outcome == text("ValueError"), "{name:?}");
+    }
+    assert_eq!(decided, [true, true, false]);
+    assert_eq!(faulted, [false, true, false]);
+}
+
+/// The counts of [`counted`]: the readings tried at a `<`, the searches with a pattern that holds the
+/// comment alternative, the searches for a text's last comment closer, the tails copied into a
+/// suffix, the bytes of the suffixes built, the listed paths that `fits` and `suffixed` take at
+/// their entry, the components of a citation they walk, and the bytes of the literal texts built and
+/// of the listed paths compared or matched.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Work {
+    readings: u64,
+    comments: u64,
+    closers: u64,
+    tails: u64,
+    bytes: u64,
+    paths: u64,
+    walked: u64,
+    compared: u64,
+}
+
+/// `counted` returns the result of `work` with the counts of the calling thread's work meanwhile.
+fn counted<T>(work: impl FnOnce() -> T) -> (T, Work) {
+    let counts = || {
+        [
+            MARKS_READ.get(),
+            COMMENT_SEARCHES.get(),
+            CLOSER_SEARCHES.get(),
+            TAILS_COPIED.get(),
+            TAIL_BYTES.get(),
+            PATHS_TAKEN.get(),
+            PARTS_WALKED.get(),
+            PATH_BYTES.get(),
+        ]
+    };
+    let before = counts();
+    let result = work();
+    let [
+        readings,
+        comments,
+        closers,
+        tails,
+        bytes,
+        paths,
+        walked,
+        compared,
+    ] = {
+        let after = counts();
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|at| after[at] - before[at])
+    };
+    let work = Work {
+        readings,
+        comments,
+        closers,
+        tails,
+        bytes,
+        paths,
+        walked,
+        compared,
+    };
+    (result, work)
+}
+
+/// The marks of one logical line: tags that each hold a line end, with nothing between them in the
+/// first text and an `x` ahead of each in the second.
+///
+/// Each order reads once every `<` behind the first tag that has a nonblank prefix: the second tag
+/// of the first text, whose prefix is the `>` of the first, and the first tag of the second text.
+/// Where nothing stands between the tags every suffix is empty, so `hidden` copies zero tails. Where
+/// an `x` stands ahead of each tag, the suffix of tag `i` of `count` holds `count - 1 - i` bytes.
+/// Each nonempty suffix starts with the `x` after tag `i` and takes one byte from each later
+/// nonfinal tag's tail. `hidden` builds each suffix under both orders, so the suffix bytes are
+/// `count * (count - 1)`.
+#[test]
+fn hidden_reports_its_work_over_marks_that_each_hold_a_line_end() {
+    const SHARES: [usize; 2] = [256, 128];
+    let limit = usize::try_from(INPUT_LIMIT).expect("the limit fits a usize");
+    for share in SHARES {
+        for unit in ["<\n>", "x<\n>"] {
+            let marks = limit / share / unit.len();
+            let content = unit.repeat(marks);
+            let mut unread = BTreeSet::new();
+            let (read, work) = counted(|| hidden(&content, &mut unread));
+            read.expect("no decoding faults");
+            assert!(unread.is_empty());
+            let count = u64::try_from(marks).expect("the count fits");
+            let expected = if unit.starts_with('x') {
+                Work {
+                    readings: 2 * (count - 1),
+                    closers: 1,
+                    tails: (count - 1) * (count - 2),
+                    bytes: count * (count - 1),
+                    ..Work::default()
+                }
+            } else {
+                Work {
+                    readings: 2 * (count - 2),
+                    closers: 1,
+                    ..Work::default()
+                }
+            };
+            assert_eq!(work, expected, "{unit:?} repeated {marks} times");
+        }
+    }
 }
 
 fn number(number: usize) -> Value {
@@ -777,7 +1263,10 @@ fn an_anchored_file_counts_as_production_without_the_module_tree() {
 /// A decimal reference of 4,300 digits decodes and one of 4,301 faults: on a plain line, across a tag
 /// over a line end where only the joined text holds the long reference, and on a line that `hidden`
 /// already holds unread. A lister row of two fields is a fault, and a root Git cannot list is a
-/// refusal; both reach the caller.
+/// refusal; both reach the caller. `store/dynamo.rs` names two files, and both are anchored, so
+/// `source_citations` asks the lister about them only in its filter over several files. With the
+/// working lister, `source_citations` resolves the citation; with the faulting lister, it returns
+/// the filter's fault.
 #[test]
 fn each_fault_and_refusal_reaches_the_caller() {
     let scratch = Scratch::new("citations-faults");
@@ -813,6 +1302,20 @@ fn each_fault_and_refusal_reaches_the_caller() {
             cited_sources(&text, &[], FOLDER, &mut sources).expect_err("4,301 digits fault");
         assert_eq!(fault.kind(), Kind::Fault);
     }
+    let shared = "See `store/dynamo.rs`.\n";
+    let both = [
+        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
+        Text::from("crates/kestrike/tests/storage/store/dynamo.rs"),
+    ];
+    let listing = source_files(&mut sources).expect("the tree lists");
+    assert_eq!(named_sources("store/dynamo.rs", &listing), both);
+    let read = source_citations(shared, &both, FOLDER, &mut sources)
+        .expect("the working lister places the file");
+    let expected = Citations {
+        found: BTreeMap::from([("store/dynamo.rs".to_owned(), (both[0].clone(), vec![0]))]),
+        ..Citations::default()
+    };
+    assert_eq!(read, expected);
     let lister = scratch.0.join("lister");
     let logged = tools.log.to_str().expect("a scratch path is UTF-8");
     script(
@@ -827,10 +1330,9 @@ fn each_fault_and_refusal_reaches_the_caller() {
     assert_eq!(fault.kind(), Kind::Fault, "{fault:?}");
     let placed = Text::from("crates/kestrike/src/storage/store/dynamo.rs");
     let direct = production(&placed, &mut built(&root, &tools)).expect_err("two fields fault");
-    let shared = "See `store/dynamo.rs`.\n";
     for fault in [
-        source_citations(shared, &[], FOLDER, &mut built(&root, &tools)).map(|_| ()),
-        cited_sources(shared, &[], FOLDER, &mut built(&root, &tools)).map(|_| ()),
+        source_citations(shared, &both, FOLDER, &mut built(&root, &tools)).map(|_| ()),
+        cited_sources(shared, &both, FOLDER, &mut built(&root, &tools)).map(|_| ()),
     ] {
         let fault = fault.expect_err("two fields fault");
         assert_eq!(
@@ -844,6 +1346,39 @@ fn each_fault_and_refusal_reaches_the_caller() {
     let refusal = cited_sources("x", &[], FOLDER, &mut refusing).expect_err("no listing");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
     assert!(starts(&tools.log).iter().all(|start| start != "python"));
+}
+
+/// Each row of the member `tails` holds a name, the listed paths, a citation and the files it names.
+/// Among the rows, two listed paths equal two tails of one citation, a listed path ends a citation
+/// inside a component, a listed directory is named `...`, and a tail is as long as the longest
+/// listed path or one byte longer.
+#[test]
+fn each_recorded_tail_names_the_recorded_files() {
+    let Value::Array(rows) = member("tails") else {
+        panic!("the tails are an array");
+    };
+    assert_eq!(rows.len(), 29);
+    for row in rows {
+        let Value::Array(parts) = row else {
+            panic!("a row of tails is an array, not {row:?}");
+        };
+        let [name, listed, cite, expected] = &parts[..] else {
+            panic!("a row of tails holds a name, a listing, a citation and a list");
+        };
+        let mut listing: BTreeMap<Text, Vec<Text>> = BTreeMap::new();
+        for path in strings(listed) {
+            let file = path
+                .to_str()
+                .and_then(|path| path.rsplit('/').next())
+                .expect("a recorded path is UTF-8");
+            listing.entry(Text::from(file)).or_default().push(path);
+        }
+        for paths in listing.values_mut() {
+            paths.sort();
+        }
+        let cite = text_of(Some(cite)).expect("a citation is a text");
+        assert_eq!(&texts(&named_sources(cite, &listing)), expected, "{name:?}");
+    }
 }
 
 /// The surrogate that stands for the byte 0xff is one character that `...` matches, and a line feed is

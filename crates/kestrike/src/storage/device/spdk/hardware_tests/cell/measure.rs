@@ -1386,7 +1386,7 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
     let inputs = Inputs::read(var)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -1445,7 +1445,7 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
-pub(crate) fn command(var: &dyn Fn(&str) -> Option<String>, kind: Kind<'_>) -> i32 {
+pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -1595,5 +1595,5 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<String>, kind: Kind<'_>) -> i
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
-    std::process::exit(command(&|name| std::env::var(name).ok(), &ebs));
+    std::process::exit(command(&|name| std::env::var_os(name), &ebs));
 }

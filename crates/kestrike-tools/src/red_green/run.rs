@@ -146,8 +146,8 @@ pub(super) fn warn(line: &Text) -> io::Result<()> {
     crate::stream::emit(io::stderr().as_fd(), &escaped(line))
 }
 
-/// `announce` writes `line` escaped as one line on a duplicate of standard output, so a write error such
-/// as `EBADF` on a descriptor opened read-only reaches the caller.
+/// `announce` writes `line` escaped as one line to standard output's own descriptor, so a write error
+/// such as `EBADF` on a descriptor opened read-only reaches the caller.
 fn announce(line: &Text) -> io::Result<()> {
     crate::stream::emit(io::stdout().as_fd(), &escaped(line))
 }

@@ -63,6 +63,14 @@ COMPLETED_FUZZ = {
 FUZZ_ROWS = select.load_inventory(select.INVENTORY)["qualified"]["fuzz"]["rows"]
 
 
+# The case the workspace lane runs outside the hold, and the output of a passing run of it as `unheld.txt` holds it.
+MOUNT_CASE = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
+UNHELD_PASSED = f"test {MOUNT_CASE} ... ok\n"
+UNHELD_OUTPUT = ("     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n\nrunning 1 test\n"
+                 f"{UNHELD_PASSED}\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11501 filtered out; "
+                 "finished in 0.13s\n")
+
+
 def credit_in_process(*args, env=None):
     """Run `verify-receipts.py` with `args` in this process, with the catalog admission and the census, which other
     cases cover, left out and the step summary unset; return (code, report). `env` replaces the environment."""
@@ -95,6 +103,12 @@ def fuzz_logs(path, record=COMPLETED_FUZZ):
 HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)"
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
+# The workspace lane's protocol contract case, as scripts/rust-lane.sh names it.
+CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
+# The workspace lane's bound on the peak resident memory of the library's test process, in MiB, as scripts/rust-lane.sh
+# names it, and the file name of that process's binary in the fixtures' `HEADER`.
+LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1))
+LIBRARY_BINARY = "kestrike-b42c7cc1393e6040"
 WORKSPACE_NAMED = {test for record in CATALOG["records"] if record["job"] == "workspace"
                    for test in [*record["tests"], *(control["test"] for control in record["controls"])]}
 # The required targets that hold a test a workspace record names.
@@ -119,6 +133,25 @@ def summary(passed, failed, ignored, filtered=0):
         f"test result: {'ok' if failed == 0 else 'FAILED'}. {passed} passed; {failed} failed; "
         f"{ignored} ignored; 0 measured; {filtered} filtered out; finished in 0.79s"
     )
+
+
+def contract_output(outcome="ok"):
+    """The output the workspace lane's contract step leaves in `contract.txt`: the worker target's run of the protocol
+    contract case by exact ID, the case's line ending in `outcome`. An `outcome` of None is the run of a filter that
+    selects no case, which exits 0 as a passing run does."""
+    if outcome is None:
+        return f"{WORKER_HEADER}\n\nrunning 0 tests\n\n{summary(0, 0, 0, 61)}\n\n"
+    passed = outcome != "FAILED"
+    return (f"{WORKER_HEADER}\n\nrunning 1 test\ntest {CONTRACT_CASE} ... {outcome}\n\n"
+            f"{summary(int(passed), int(not passed), 0, 60)}\n\n")
+
+
+def peak_record(library_kib=LIBRARY_PEAK_MIB << 9):
+    """The record the workspace lane's peak runner leaves in `peak-rss.txt`: a row for each test binary of the suite,
+    its file name, its end and its peak resident memory in KiB, the library's test process at `library_kib`, half the
+    lane's bound where none is given."""
+    return (f"{LIBRARY_BINARY}\texit 0\t{library_kib}\n"
+            "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
 
 
 def module_witnesses(target="kestrike", crate="kestrike"):
@@ -288,7 +321,9 @@ class VerifyReceipts(unittest.TestCase):
     def workspace_evidence(self, name="workspace", **kwargs):
         """The workspace lane's evidence as `--cfg ordinary` judges its whole-workspace listing: every declared target
         of every crate, a required target with its witnesses and every other with one test, each with its declared
-        ignores, `kestrike` first."""
+        ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
+        outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
+        suite whose library process stays within the lane's bound."""
         headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
@@ -300,7 +335,11 @@ class VerifyReceipts(unittest.TestCase):
                 sections.append((target, (header, runnable, declared["ignored"].get(target, []))))
         sections.sort(key=lambda section: section[0] != "kestrike")
         (header, runnable, ignored), *more = (section for _, section in sections)
-        return self.evidence(name, runnable, ignored, header=header, cfg_args=("--cfg", "ordinary"), more_targets=tuple(more), **kwargs)
+        evidence = self.evidence(name, runnable, ignored, header=header, cfg_args=("--cfg", "ordinary"), more_targets=tuple(more), **kwargs)
+        (evidence / "unheld.txt").write_text(UNHELD_OUTPUT)
+        (evidence / "contract.txt").write_text(contract_output())
+        (evidence / "peak-rss.txt").write_text(peak_record())
+        return evidence
 
     def loom_evidence(self, module, name=None, **kwargs):
         declared = INVENTORY["loom"][module]
@@ -1595,6 +1634,70 @@ class VerifyReceipts(unittest.TestCase):
             {"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
             report["refusals"],
         )
+
+    UNHELD_UNBOUND = (f"unheld.txt cannot be read for the run of {MOUNT_CASE} outside the hold: the evidence holds no "
+                      "bytes of a digest the receipt names for it")
+
+    def test_a_workspace_receipt_binds_the_run_of_the_case_that_mounts_outside_the_hold(self):
+        """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the case
+        `scripts/rust-lane.sh` names as `MOUNT_CASE`, in every run. A completed workspace receipt binds the file and
+        credit reads it again: it credits only where the file's libtest outcome lines are that case's `ok` and no
+        other, so a file without the line, with the case failed or ignored, with another case's line or with a
+        second line is `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
+        `unbound-input` and `missing-result`, so no evidence stands for a suite that ran unheld by lacking it. A
+        file changed or removed behind the receipt, and a receipt that binds no digest for it, is `unbound-input`,
+        and `missing-result` as well: credit reads the bytes of the digest the receipt names, and such a receipt
+        binds none, so a file changed behind the receipt credits nothing by the passing line it still holds. Credit
+        reads those bytes as the lane's `grep -qxF` does, so a passing line that ends in a carriage return is none."""
+        credit = ("credit", "--job", "workspace", "--revision", REVISION)
+        evidence = self.workspace_evidence("ran")
+        code, report = self.run_script(*credit, "--evidence", str(evidence))
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        receipt = self.receipt_of(evidence)
+        self.assertIn("unheld.txt", receipt["inputs"])
+        lacking = self.workspace_evidence("lacking")
+        (lacking / "unheld.txt").unlink()
+        code, report = self.run_script(*credit, "--evidence", str(lacking))
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        reasons = [r["reason"] for r in report["refusals"]]
+        self.assertEqual(reasons[0], "the receipt binds no digest for unheld.txt")
+        self.assertRegex(reasons[1], rf"\Aunheld\.txt cannot be read for the run of {re.escape(MOUNT_CASE)} outside the hold: ")
+        for name, text, lines in (
+                ("no outcome line", UNHELD_OUTPUT.replace(UNHELD_PASSED, ""), []),
+                ("failed", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... FAILED\n"), [f"{MOUNT_CASE} ... FAILED"]),
+                ("ignored", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... ignored\n"), [f"{MOUNT_CASE} ... ignored"]),
+                ("another case", UNHELD_OUTPUT.replace(MOUNT_CASE, "bind::another::case"), ["bind::another::case ... ok"]),
+                ("a second line", UNHELD_OUTPUT + UNHELD_PASSED, [f"{MOUNT_CASE} ... ok"] * 2),
+                ("carriage returns", UNHELD_OUTPUT.replace("\n", "\r\n"), [f"{MOUNT_CASE} ... ok\r"]),
+                ("empty", "", [])):
+            with self.subTest(file=name):
+                changed = self.workspace_evidence(f"ran-{name.replace(' ', '-')}")
+                (changed / "unheld.txt").write_text(text)
+                code, report = self.run_script(*credit, "--evidence", str(changed))
+                self.assertEqual((code, self.codes(report)), (1, ["missing-result"]), report)
+                self.assertEqual([r["reason"] for r in report["refusals"]],
+                                 [f"unheld.txt holds the outcome lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
+        judged = evidence / "judged.json"
+        judged.write_text(json.dumps(receipt))
+        behind = (*credit, "--evidence", str(evidence), "--receipt", str(judged))
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        unbound = {name: digest for name, digest in receipt["inputs"].items() if name != "unheld.txt"}
+        judged.write_text(json.dumps(dict(receipt, inputs=unbound)))
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("the receipt binds no digest for unheld.txt", [r["reason"] for r in report["refusals"]])
+        self.assertIn(self.UNHELD_UNBOUND, [r["reason"] for r in report["refusals"]])
+        judged.write_text(json.dumps(receipt))
+        (evidence / "unheld.txt").write_text(UNHELD_OUTPUT + "\n")
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("unheld.txt changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
+        self.assertIn(self.UNHELD_UNBOUND, [r["reason"] for r in report["refusals"]])
+        (evidence / "unheld.txt").unlink()
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("unheld.txt changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
 
     def test_a_miri_receipt_credits_the_detector_record_only_with_its_bound_control_outcomes(self):
         """`controls.txt`, one line per inventory control with its exit and whether its diagnostic appeared, is a
@@ -3764,6 +3867,254 @@ class QualifiedRejudge(unittest.TestCase):
         self.assertIn("unbound-input", entry["reason"])
 
 
+class WorkspaceCredit(unittest.TestCase):
+    """The paths a workspace lane's evidence takes to credit, for the cases of the files the lane's own guards read: the
+    direct path, the import path and aggregation."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-workspace-")
+        self.addCleanup(self.temp.cleanup)
+
+    def evidence(self):
+        """A copy of a passing workspace lane's evidence, in a lanes directory of its own under its artifact's name."""
+        evidence = Path(tempfile.mkdtemp(dir=self.temp.name)) / f"evidence-workspace-{RUN}-1"
+        shutil.copytree(complete_evidence("workspace"), evidence)
+        return evidence
+
+    def main(self, *argv):
+        """Run the script in-process under run 7, attempt 1, with the catalog admission and the census, which this
+        evidence does not reach, left out; return (code, report)."""
+        ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
+        with mock.patch.dict(os.environ, ci), mock.patch.object(verify, "admit", return_value=[]), \
+                mock.patch.object(verify, "census_judgment", return_value=([], [])), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
+            code = verify.main([*argv, "--job", "workspace", "--revision", REVISION])
+        try:
+            return code, json.loads(stdout.getvalue())
+        except ValueError:
+            self.fail(f"no JSON report: {stdout.getvalue()!r}")
+
+    def credit(self, evidence):
+        return self.main("credit", "--evidence", str(evidence))
+
+    def saved(self, evidence):
+        """Credit the lane's saved receipt as an imported one, read-only."""
+        return self.main("credit", "--evidence", str(evidence), "--receipt", str(evidence / "receipt.json"), "--read-only")
+
+    def imported(self, evidence):
+        """Write the lane's receipt from the evidence as it stands, then credit it as an imported receipt."""
+        code, report = self.main("receipt", "--evidence", str(evidence))
+        self.assertEqual(code, 0, report)
+        return self.saved(evidence)
+
+    def aggregated(self, evidence):
+        """The lane's entry at aggregation, beside a saved `credit.json` that holds no refusal."""
+        (evidence / "credit.json").write_text(json.dumps({"refusals": []}))
+        _, entries, _ = verify.aggregate(evidence.parent, "pull_request", expected(), INVENTORY)
+        return {entry["lane"]: entry for entry in entries}["workspace"]
+
+    def codes(self, report):
+        return sorted({refusal["code"] for refusal in report["refusals"]})
+
+    def reasons(self, report, code):
+        """The reasons of the lane's own refusals under `code`, those that name no record."""
+        return [refusal["reason"] for refusal in report["refusals"] if refusal["code"] == code and refusal["record"] is None]
+
+
+class WorkspaceContract(WorkspaceCredit):
+    """Credit of the workspace lane binds `contract.txt`, the output of the lane's protocol contract step, and reads the
+    case's passing line from it again, on the direct path, the import path and at aggregation."""
+
+    ABSENT = f"the protocol contract case {CONTRACT_CASE} has no passing line in the contract.txt the receipt binds"
+
+    def test_the_honest_run_credits_on_each_path_and_its_receipt_binds_the_contract_output(self):
+        evidence = self.evidence()
+        code, report = self.credit(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        code, report = self.imported(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        self.assertTrue(self.aggregated(evidence)["complete"], self.aggregated(evidence))
+        self.assertEqual(read_json(evidence / "receipt.json")["inputs"].get("contract.txt"), verify.sha256(evidence / "contract.txt"))
+
+    def test_a_contract_output_that_changes_behind_the_lane_s_read_refuses_the_receipt_written_before_it(self):
+        """The lane read the passing line, and the receipt holds the digest of the bytes it read. A later write that
+        keeps the line, which a reader of the file as it stands passes, refuses that receipt on import: the file is
+        `unbound-input`, and the bytes the receipt binds are gone, so no passing line is read from them. Aggregation
+        derives a receipt from the changed file and refuses the saved one, which differs."""
+        evidence = self.evidence()
+        code, report = self.imported(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        with (evidence / "contract.txt").open("a") as out:
+            out.write("a line written behind the lane's read\n")
+        self.assertIn(f"test {CONTRACT_CASE} ... ok\n", (evidence / "contract.txt").read_text())
+        code, report = self.saved(evidence)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("contract.txt changed since the receipt or is missing", self.reasons(report, "unbound-input"))
+        self.assertEqual(self.reasons(report, "missing-result"), [self.ABSENT], report)
+        entry = self.aggregated(evidence)
+        self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['unbound-input']"), entry)
+
+    def test_a_contract_output_without_the_case_s_passing_line_is_refused_on_each_path(self):
+        """Each file holds no line equal to the case's passing line: the run of a filter that selects no case, which
+        exits 0, a failed case, the passing line with a word behind it, with a module before the case's name, with
+        a carriage return at its end, and no file. The lane's failure record is absent, as it is where the file
+        changed behind the lane's read, so the receipt completes, and credit's own read of the bound file refuses it."""
+        whole = contract_output()
+        files = (("no case", contract_output(None)), ("a failed case", contract_output("FAILED")),
+                 ("a word behind the line", contract_output("ok (cached)")),
+                 ("a longer case name", whole.replace(f"test {CONTRACT_CASE}", f"test outer::{CONTRACT_CASE}")),
+                 ("carriage returns", whole.replace("\n", "\r\n")), ("no file", None))
+        for name, text in files:
+            with self.subTest(name):
+                evidence = self.evidence()
+                if text is None:
+                    (evidence / "contract.txt").unlink()
+                else:
+                    (evidence / "contract.txt").write_bytes(text.encode())
+                codes = ["missing-result"] if text is not None else ["missing-result", "unbound-input"]
+                for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+                    self.assertEqual((code, report["completion"], self.codes(report)), (1, "completed", codes), (path, report))
+                    self.assertEqual(self.reasons(report, "missing-result"), [self.ABSENT], (path, report))
+                entry = self.aggregated(evidence)
+                self.assertEqual((entry["complete"], entry["reason"]), (False, f"credit refused: {codes}"), entry)
+
+    def test_a_receipt_that_binds_no_contract_output_is_refused_on_import_and_at_aggregation(self):
+        """A completed workspace receipt names a digest for `contract.txt`. One that names none, as a receipt written
+        before the file was a bound input does, is `unbound-input` beside evidence that holds the passing line, and
+        binds no bytes to read the line from."""
+        evidence = self.evidence()
+        code, report = self.imported(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        receipt = read_json(evidence / "receipt.json")
+        receipt["inputs"].pop("contract.txt", None)
+        (evidence / "receipt.json").write_text(json.dumps(receipt))
+        code, report = self.saved(evidence)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("the receipt binds no digest for contract.txt", self.reasons(report, "unbound-input"))
+        self.assertEqual(self.reasons(report, "missing-result"), [self.ABSENT], report)
+        entry = self.aggregated(evidence)
+        self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['unbound-input']"), entry)
+
+    def test_a_lane_its_own_guard_failed_stays_a_tool_failure_under_the_lane_s_reason(self):
+        """Where the contract run selects no case, the lane's guard fails the lane and records its reason. The receipt
+        is then a tool failure under that reason, and credit adds no reading of its own to a lane that did not
+        complete."""
+        evidence = self.evidence()
+        (evidence / "contract.txt").write_text(contract_output(None))
+        reason = f"the protocol contract case {CONTRACT_CASE} did not run and pass; see contract.txt in the evidence"
+        (evidence / "failure.txt").write_text(reason + "\n")
+        for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+            self.assertEqual((code, report["completion"]), (1, "tool failure"), (path, report))
+            self.assertEqual([(refusal["code"], refusal["reason"]) for refusal in report["refusals"]], [("tool-failure", reason)], (path, report))
+
+
+class WorkspacePeak(WorkspaceCredit):
+    """Credit of the workspace lane binds `peak-rss.txt`, the peak runner's record of the suite's test processes, and
+    holds the library's test process to the lane's bound in it again, on the direct path, the import path and at
+    aggregation."""
+
+    NO_PEAK = f"the library's test process has no peak within its bound of {LIBRARY_PEAK_MIB} MiB in the peak-rss.txt the receipt binds"
+    # One KiB over the bound, the least peak the bound refuses, and the line the lane's check prints for it.
+    OVER = (LIBRARY_PEAK_MIB << 10) + 1
+    ABOVE = (f"the library's test process {LIBRARY_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, above its "
+             f"bound of {LIBRARY_PEAK_MIB} MiB")
+
+    def test_the_honest_run_credits_on_each_path_and_its_receipt_binds_the_peak_record(self):
+        """A lane that ran clean credits, and its receipt names the record's digest: with the library's process at half
+        its bound, at the bound itself, which the bound admits, and beside another target's process over the bound,
+        since the bound holds the library's process alone."""
+        other = f"kestrike_bind-2c3d4e5f6a7b8c9d\texit 0\t{self.OVER}\n"
+        for name, record in (("half the bound", peak_record()), ("the bound", peak_record(LIBRARY_PEAK_MIB << 10)),
+                             ("another process over the bound", peak_record() + other)):
+            with self.subTest(name):
+                evidence = self.evidence()
+                (evidence / "peak-rss.txt").write_text(record)
+                code, report = self.credit(evidence)
+                self.assertEqual((code, report["refusals"]), (0, []), report)
+                code, report = self.imported(evidence)
+                self.assertEqual((code, report["refusals"]), (0, []), report)
+                self.assertTrue(self.aggregated(evidence)["complete"], self.aggregated(evidence))
+                self.assertEqual(read_json(evidence / "receipt.json")["inputs"].get("peak-rss.txt"), verify.sha256(evidence / "peak-rss.txt"))
+
+    def test_a_peak_record_that_changes_behind_the_lane_s_read_refuses_the_receipt_written_before_it(self):
+        """The lane held the library's process to its bound in the record, and the receipt holds the digest of the bytes
+        it read. A later write that adds another process's row, which the lane's check of the file as it stands
+        passes, refuses that receipt on import: the file is `unbound-input`, and the bytes the receipt binds are gone,
+        so no peak is read from them. Aggregation derives a receipt from the changed file and refuses the saved one,
+        which differs."""
+        evidence = self.evidence()
+        code, report = self.imported(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        with (evidence / "peak-rss.txt").open("a") as out:
+            out.write("soak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
+        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(evidence / "peak-rss.txt"), "kestrike-[0-9a-f]+", str(LIBRARY_PEAK_MIB)]
+        self.assertEqual(subprocess.run(check, capture_output=True, timeout=60, check=False).returncode, 0)
+        code, report = self.saved(evidence)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("peak-rss.txt changed since the receipt or is missing", self.reasons(report, "unbound-input"))
+        self.assertEqual(self.reasons(report, "missing-result"), [self.NO_PEAK], report)
+        entry = self.aggregated(evidence)
+        self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['unbound-input']"), entry)
+
+    def test_a_peak_record_without_the_library_s_process_within_its_bound_is_refused_on_each_path(self):
+        """Each record holds no peak of the library's process within the bound: the process one KiB over the bound, alone
+        and beside a second row of it within the bound, no row of it, a last row cut short, a carriage return at each
+        row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
+        read, so the receipt completes, and credit's own check of the bound file refuses it with the check's line."""
+        whole, no_row = peak_record(), "is not a file name, an end and a peak in KiB parted by tabs"
+        rows, returned = whole.splitlines(), whole.splitlines()[0] + "\r"
+        files = (("over the bound", peak_record(self.OVER), self.ABOVE),
+                 ("over the bound beside a row within it", peak_record(self.OVER) + f"{LIBRARY_BINARY}\texit 0\t1024\n", self.ABOVE),
+                 ("no row of the library's process", whole.split("\n", 1)[1],
+                  "no peak resident memory recorded for a test process named kestrike-[0-9a-f]+ in peak-rss.txt"),
+                 ("a row cut short", whole[:-1], f"peak-rss.txt line 3 ends with no newline, as a row cut short does: {rows[2]!r}"),
+                 ("carriage returns", whole.replace("\n", "\r\n"), f"peak-rss.txt line 1 {no_row}: {returned!r}"),
+                 ("no file", None, None))
+        for name, text, line in files:
+            with self.subTest(name):
+                evidence = self.evidence()
+                if text is None:
+                    (evidence / "peak-rss.txt").unlink()
+                else:
+                    (evidence / "peak-rss.txt").write_bytes(text.encode())
+                codes = ["missing-result"] if text is not None else ["missing-result", "unbound-input"]
+                reason = self.NO_PEAK if line is None else f"{self.NO_PEAK}: {line}"
+                for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+                    self.assertEqual((code, report["completion"], self.codes(report)), (1, "completed", codes), (path, report))
+                    self.assertEqual(self.reasons(report, "missing-result"), [reason], (path, report))
+                entry = self.aggregated(evidence)
+                self.assertEqual((entry["complete"], entry["reason"]), (False, f"credit refused: {codes}"), entry)
+
+    def test_a_receipt_that_binds_no_peak_record_is_refused_on_import_and_at_aggregation(self):
+        """A completed workspace receipt names a digest for `peak-rss.txt`. One that names none, as a receipt written
+        before the file was a bound input does, is `unbound-input` beside evidence whose record holds the library's
+        process within its bound, and binds no bytes to hold the process to the bound in."""
+        evidence = self.evidence()
+        code, report = self.imported(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        receipt = read_json(evidence / "receipt.json")
+        receipt["inputs"].pop("peak-rss.txt", None)
+        (evidence / "receipt.json").write_text(json.dumps(receipt))
+        code, report = self.saved(evidence)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("the receipt binds no digest for peak-rss.txt", self.reasons(report, "unbound-input"))
+        self.assertEqual(self.reasons(report, "missing-result"), [self.NO_PEAK], report)
+        entry = self.aggregated(evidence)
+        self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['unbound-input']"), entry)
+
+    def test_a_lane_its_own_bound_failed_stays_a_tool_failure_under_the_lane_s_reason(self):
+        """Where the library's process peaked over the bound, the lane's check fails the lane ahead of the contract
+        step and records its line. The receipt is then a tool failure under that line, and credit adds no check of its
+        own to a lane that did not complete."""
+        evidence = self.evidence()
+        (evidence / "peak-rss.txt").write_text(peak_record(self.OVER))
+        (evidence / "contract.txt").unlink()
+        (evidence / "failure.txt").write_text(self.ABOVE + "\n")
+        for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+            self.assertEqual((code, report["completion"]), (1, "tool failure"), (path, report))
+            self.assertEqual([(refusal["code"], refusal["reason"]) for refusal in report["refusals"]], [("tool-failure", self.ABOVE)], (path, report))
+
+
 def synthetic_checker_judge(job, module, evidence, revision, ci=None):
     """A checker judge over the evidence `Aggregate.checker_lane` writes: the receipt it derives is the lane's
     `judged.json`, and the lane's `report.json` is its report when it credits exactly a completed judgment, beside, for
@@ -5780,6 +6131,27 @@ class Intake(unittest.TestCase):
         self.assertIn("python3 scripts/verify-receipts.py admit", step)
         self.assertEqual(self.UNBASED_STEP in section, "--base" not in step)
 
+    BASED_STEP = ("The `Obligation catalog admission` step of CI names the base the `Weakened-test scan` step names: on a "
+                  "pull request `HEAD^1`, the first parent of the test merge, so the step refuses what the pull request "
+                  "changes and nothing `main` changed; on a push the commit the push started from; on the schedule and "
+                  "a manual run `origin/main`")
+
+    def test_the_ci_step_names_the_first_parent_of_the_test_merge_as_its_base_and_the_guide_says_so(self):
+        guide = (verify.ROOT / "docs/agents/ci.md").read_text()
+        section = " ".join(guide.split("\n### Intake\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertEqual(WORKFLOW.count("scripts/verify-receipts.py admit"), 1, "one step runs admit")
+        self.assertIn("      - name: Obligation catalog admission\n"
+                      "        env:\n"
+                      "          ADMIT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' "
+                      "|| github.event.before || 'origin/main' }}\n"
+                      '        run: python3 scripts/verify-receipts.py admit --base "$ADMIT_BASE"\n', WORKFLOW)
+        self.assertIn(self.BASED_STEP, section)
+        # The admission's job holds the history the base names: a shallow checkout has no `HEAD^1`.
+        job = re.split(r"(?m)^  (?=\S)", WORKFLOW.split("\n  comment-policy:\n", 1)[1], maxsplit=1)[0]
+        self.assertIn("      - name: Obligation catalog admission\n", job)
+        checkout = job.split("      - uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("          fetch-depth: 0\n", checkout + "\n")
+
     def test_the_simulation_guide_counts_every_model_directory_admit_resolves_as_an_agreed_place(self):
         guide = " ".join((verify.ROOT / "docs/agents/simulation.md").read_text().split())
         roots = " or ".join(f"`{root}/`" for root in verify.MODEL_SUFFIXES)
@@ -6084,7 +6456,7 @@ class ContractChange(unittest.TestCase):
         self.assertNotIn("no --base", self.admit("--base", "HEAD")[2])
 
     def test_admit_without_a_base_ends_and_reports_as_it_did_before_the_comparison_and_reads_no_commit(self):
-        # The call of the `Obligation catalog admission` step of CI. `before` is `admit` with the comparison taken
+        # The call of `AGENTS.md`, and of the pre-push hook with no base. `before` is `admit` with the comparison taken
         # out: a call with no base ends with its code and prints its report with two null members more, and its
         # standard error holds one line more, over a changed invariant with no row and over a refused register.
         self.earlier()
@@ -6119,6 +6491,26 @@ class ContractChange(unittest.TestCase):
         self.git("merge", "-q", "--no-edit", "main")
         self.assertAdmittedBy(self.admit("--base", "main"), ahead, [])
         self.assertRefusedBy(self.admit("--base", fork), fork, self.CHANGED)
+
+    def test_on_a_test_merge_the_first_parent_is_the_base_so_admit_judges_the_pull_requests_side_alone(self):
+        # The CI step's call on a pull request: the checkout is the test merge and the base is `HEAD^1`.
+        fork = self.earlier()
+        self.git("checkout", "-q", "-b", "pull")
+        pull = self.commit(self.head())
+        self.git("checkout", "-q", "-b", "quiet", fork)
+        (self.repo / "kept").write_text("a change that touches no catalog\n")
+        self.git("commit", "-q", "-a", "-m", "no change of the catalog")
+        quiet = self.git("rev-parse", "HEAD")
+        # The pull request changes the invariant with no row, and its base moved without the catalog.
+        self.git("merge", "-q", "--no-ff", "-m", "test merge", pull)
+        self.assertEqual(self.git("rev-parse", "HEAD^1"), quiet)
+        self.assertRefusedBy(self.admit("--base", "HEAD^1"), quiet, self.CHANGED)
+        # The base changed the invariant with no row, and the pull request leaves the catalog alone.
+        self.git("checkout", "-q", "pull")
+        self.git("merge", "-q", "--no-ff", "-m", "test merge", quiet)
+        self.assertEqual(self.git("rev-parse", "HEAD^1"), pull)
+        self.assertAdmittedBy(self.admit("--base", "HEAD^1"), pull, [])
+        self.assertRefusedBy(self.admit("--base", "HEAD^2"), quiet, self.CHANGED)
 
     def test_a_base_without_a_catalog_holds_no_record_so_every_record_is_new(self):
         empty = self.commit(None)

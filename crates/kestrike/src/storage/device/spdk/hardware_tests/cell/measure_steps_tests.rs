@@ -454,7 +454,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        checked(&|name| given.get(name).cloned())
+        checked(&|name| given.get(name).cloned().map(Into::into))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -783,7 +783,9 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .ok()
+        .unwrap();
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -801,7 +803,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned()).err();
+    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -811,12 +813,12 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    assert!(checked(&|name| whole.get(name).cloned()).is_ok());
+    assert!(checked(&|name| whole.get(name).cloned().map(Into::into)).is_ok());
     std::fs::write(&targets, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned()).err();
+    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = checked(&|name| whole.get(name).cloned()).err();
+    let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -835,7 +837,9 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let refused = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(refused, named);
     assert!(!state.exists());
@@ -1253,7 +1257,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        checked(&|name| changed.get(name).cloned()).err()
+        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -1912,7 +1916,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        checked(&|name| whole.get(name).cloned()).err()
+        checked(&|name| whole.get(name).cloned().map(Into::into)).err()
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));
@@ -1927,7 +1931,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = checked(&|name| whole.get(name).cloned()).err();
+    let spelled = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
@@ -2839,18 +2843,28 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     drop(lock);
 
     let pair = Some((mappings.pair().0.to_owned(), BOOT.to_owned()));
-    assert_eq!(settle_by(&state, pair.clone(), &host), Settle::Read);
+    let serial = recorded.serial().to_owned();
+    assert_eq!(
+        settle_by(&state, &serial, pair.clone(), &host),
+        Settle::Read
+    );
     let current = told(Ok(Some((recorded.clone(), true))));
-    assert_eq!(settle_by(&state, pair.clone(), &current), Settle::Release);
+    assert_eq!(
+        settle_by(&state, &serial, pair.clone(), &current),
+        Settle::Release
+    );
+    let other = settle_by(&state, "vol0123456789abcdef1", pair.clone(), &current);
+    let named = "the mappings record names another volume".to_owned();
+    assert_eq!(other, Settle::Refuse(named), "a record of another serial");
     let refusing = told(Err("a told record".to_owned()));
-    let step = settle_by(&state, pair.clone(), &refusing);
+    let step = settle_by(&state, &serial, pair.clone(), &refusing);
     assert_eq!(step, Settle::Refuse("a told record".to_owned()));
     let stale = (Settle::Read, Some(recorded.clone()));
-    assert_eq!(settle_held(&state, pair.clone(), &host), stale);
+    assert_eq!(settle_held(&state, &serial, pair.clone(), &host), stale);
     let held = (Settle::Release, Some(recorded.clone()));
-    assert_eq!(settle_held(&state, pair.clone(), &current), held);
+    assert_eq!(settle_held(&state, &serial, pair.clone(), &current), held);
     let none = (Settle::Read, None);
-    assert_eq!(settle_held(&state, pair, &told(Ok(None))), none);
+    assert_eq!(settle_held(&state, &serial, pair, &told(Ok(None))), none);
 }
 
 #[test]

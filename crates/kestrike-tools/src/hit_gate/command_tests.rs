@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Standard, command, lane, usage, verdict_exit,
+    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::hit_gate::run_support::{
@@ -1311,7 +1311,7 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
         .expect("the null device opens for writing");
     let help = [OsString::from("-h")];
     let mut err = Vec::new();
-    let exit = command(&top(), &help, &mut Standard(read_only.as_fd()), &mut err);
+    let exit = command(&top(), &help, &mut Unbuffered(read_only.as_fd()), &mut err);
     assert_eq!(
         (exit, String::from_utf8(err).expect("UTF-8")),
         (
@@ -1321,18 +1321,28 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
     );
     let mut err = Vec::new();
     assert_eq!(
-        command(&top(), &help, &mut Standard(writable.as_fd()), &mut err),
+        command(&top(), &help, &mut Unbuffered(writable.as_fd()), &mut err),
         0
     );
     assert!(err.is_empty());
     let unknown = [OsString::from("report")];
     let mut out = Vec::new();
     assert_eq!(
-        command(&top(), &unknown, &mut out, &mut Standard(read_only.as_fd())),
+        command(
+            &top(),
+            &unknown,
+            &mut out,
+            &mut Unbuffered(read_only.as_fd())
+        ),
         120
     );
     assert_eq!(
-        command(&top(), &unknown, &mut out, &mut Standard(writable.as_fd())),
+        command(
+            &top(),
+            &unknown,
+            &mut out,
+            &mut Unbuffered(writable.as_fd())
+        ),
         2
     );
     assert!(out.is_empty());
