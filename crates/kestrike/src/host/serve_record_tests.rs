@@ -43,6 +43,7 @@ struct Timed {
     latency: Rc<Cell<u64>>,
     write_latency: Rc<Cell<u64>>,
     reads: Rc<RefCell<Vec<(u64, bool)>>>,
+    writes: Rc<Cell<usize>>,
     fail: Rc<RefCell<std::collections::VecDeque<Option<Outcome>>>>,
 }
 
@@ -50,17 +51,18 @@ impl Store for Timed {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         let at = self.clock.get();
         let (from, until) = self.outage.get();
-        let answered = !(from..until).contains(&at);
-        self.reads.borrow_mut().push((at, answered));
         self.clock.set(at + self.latency.get());
-        if answered {
-            self.inner.read(key)
-        } else {
+        let read = if (from..until).contains(&at) {
             Err(Unavailable)
-        }
+        } else {
+            self.inner.read(key)
+        };
+        self.reads.borrow_mut().push((at, read.is_ok()));
+        read
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.writes.set(self.writes.get() + 1);
         self.clock.set(self.clock.get() + self.write_latency.get());
         match self.fail.borrow_mut().pop_front().flatten() {
             Some(outcome) => outcome,
@@ -132,6 +134,7 @@ impl World {
             latency: Rc::new(Cell::new(0)),
             write_latency: Rc::new(Cell::new(0)),
             reads: Rc::default(),
+            writes: Rc::default(),
             fail: Rc::default(),
         };
         Self {

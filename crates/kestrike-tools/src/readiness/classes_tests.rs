@@ -122,15 +122,40 @@ fn called(row: &Value) -> Result<Value, Refusal> {
     }
 }
 
+/// Whether `row` marks a stated difference: its member `library` is the text `fault`, the kind the
+/// library answers with where the row records a refusal.
+fn library_faults(row: &Value) -> bool {
+    match member(row, "library") {
+        None => false,
+        Some(Value::String(marker)) if *marker == "fault" => true,
+        Some(other) => panic!("{}: library is {other:?}", name(row)),
+    }
+}
+
+fn expects_fault(row: &Value) -> bool {
+    expected(row).get("fault").is_some() || library_faults(row)
+}
+
 fn assert_outcome(row: &Value, found: &Result<Value, Refusal>) {
     let name = name(row);
     let expected = expected(row);
+    let differs = library_faults(row);
     match (
         expected.get("value"),
         expected.get("refusal"),
         expected.get("fault"),
         found,
     ) {
+        (None, Some(Value::String(_)), None, Err(refusal)) if differs => {
+            assert_eq!(
+                refusal.kind(),
+                Kind::Fault,
+                "{name}: the library answers the recorded refusal with a fault, not with {refusal}"
+            );
+        }
+        (_, _, _, found) if differs => {
+            panic!("{name}: {found:?} against a fault beside the recorded {expected:?}")
+        }
         (Some(value), None, None, Ok(found)) => assert_eq!(found, value, "{name}"),
         (None, Some(Value::String(sentence)), None, Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
@@ -152,10 +177,23 @@ fn at<'a>(mut value: &'a Value, path: &[Value]) -> &'a Value {
     value
 }
 
+/// Returns the part of its refusal that `row` specifies under `asserted`, or `Ok(None)` when the
+/// member is absent. Returns an error naming the row when the member is an empty text or no text.
+fn asserted(row: &Value) -> Result<Option<&Text>, String> {
+    match member(row, "asserted") {
+        None => Ok(None),
+        Some(Value::String(part)) if !part.is_empty() => Ok(Some(part)),
+        Some(other) => Err(format!(
+            "{}: asserted is a text that is not empty, not {other:?}",
+            name(row)
+        )),
+    }
+}
+
 fn checked(row: &Value) -> Result<Value, Refusal> {
     let found = called(row);
     assert_outcome(row, &found);
-    if let Some(Value::String(asserted)) = member(row, "asserted") {
+    if let Some(asserted) = asserted(row).unwrap_or_else(|why| panic!("{why}")) {
         let refusal = found
             .as_ref()
             .expect_err("a row with an asserted part refuses");
@@ -426,9 +464,9 @@ fn a_catalog_entry_that_reads_as_false_is_its_own_kind() {
 fn each_fault_fires_beside_a_control_that_passes() {
     let faults: Vec<_> = rows()
         .iter()
-        .filter(|row| expected(row).get("fault").is_some() && member(row, "order").is_none())
+        .filter(|row| expects_fault(row) && member(row, "order").is_none())
         .collect();
-    assert_eq!(faults.len(), 39);
+    assert_eq!(faults.len(), 40);
     let mut passed = BTreeSet::new();
     for row in faults {
         let refusal = checked(row).expect_err("a fault row refuses");
@@ -454,10 +492,72 @@ fn a_row_that_passes_a_function_too_many_arguments_is_refused_before_its_call() 
 
 #[test]
 fn every_row_gives_the_recorded_outcome() {
-    assert_eq!(rows().len(), 289);
+    assert_eq!(rows().len(), 307);
     for row in rows() {
         let _outcome = checked(row);
     }
+}
+
+const NUMBER_ALONE: &str = "the acceptance record's classes a list of a number alone";
+
+fn literal(text: &str) -> Value {
+    crate::json::parse_unique(text).unwrap_or_else(|why| panic!("{text} is JSON: {why:?}"))
+}
+
+#[test]
+fn acceptance_classes_of_a_number_alone_fault_beside_the_recorded_refusal() {
+    let marked = rows_with("library");
+    assert_eq!(marked.len(), 1);
+    assert_eq!(name(marked[0]), NUMBER_ALONE);
+    let (_, ctx) = inputs(marked[0]);
+    assert_eq!(
+        members(&ctx.acceptance).get("classes"),
+        Some(&literal("[5]"))
+    );
+    assert!(recorded_refusal(marked[0]).ends_with(", and the acceptance record holds [5]"));
+    let refusal = checked(marked[0]).expect_err("the library returns a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "a member of the acceptance record's classes is no text, so no sorted list names it"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the library answers the recorded refusal with a fault")]
+fn a_refusal_in_the_recorded_sentence_fails_a_row_marked_as_a_fault() {
+    let row = row(NUMBER_ALONE);
+    let sentence = Text::from(recorded_refusal(row).as_str());
+    assert_outcome(row, &Err(Refusal::refused(sentence)));
+}
+
+#[test]
+fn a_package_that_is_a_number_or_a_boolean_is_left_out_of_the_cited_ids() {
+    let cited = |named: &str| {
+        let found = checked(row(named)).expect("the citations are read");
+        items(members(&found).get("cited").expect("the cited ids")).to_vec()
+    };
+    let recorded = cited("the recorded acceptance record's citations");
+    let without: Vec<Value> = recorded
+        .iter()
+        .filter(|id| *string(id) != "CR-1")
+        .cloned()
+        .collect();
+    assert_eq!(without.len() + 1, recorded.len());
+    let path = ["classes", "controller-reset", "package"].map(|key| Value::String(Text::from(key)));
+    for (form, package) in [("a number", "5"), ("true", "true")] {
+        let named = format!("the citations with a package that is {form}");
+        let row = row(&named);
+        let (_, ctx) = inputs(row);
+        assert_eq!(at(&ctx.acceptance, &path), &literal(package), "{named}");
+        assert_eq!(
+            member(row, "kept"),
+            Some(&literal(&format!("[{package}]"))),
+            "{named}"
+        );
+        assert_eq!(cited(&named), without, "{named}");
+    }
+    assert_eq!(rows_with("kept").len(), 2);
 }
 
 #[test]
@@ -526,24 +626,73 @@ fn recorded_refusal(row: &Value) -> String {
     }
 }
 
-fn numbers(value: &Value) -> Vec<u64> {
-    match value {
-        Value::Integer(line) => vec![line.to_string().parse().expect("a line number")],
-        Value::Array(lines) => lines.iter().flat_map(numbers).collect(),
-        other => panic!("a line or a pair of lines, not {other:?}"),
+fn line(row: &Value, key: &str, value: &Value) -> Result<u64, String> {
+    let read = match value {
+        Value::Integer(line) => line.to_string().parse().ok().filter(|line| *line > 0),
+        _ => None,
+    };
+    read.ok_or_else(|| format!("{}: {key} names a line, not {value:?}", name(row)))
+}
+
+/// The tag `key` of `row`: a pair of lines under `order`, and one line under any other key.
+fn tag(row: &Value, key: &str) -> Result<Vec<u64>, String> {
+    let value = member(row, key).ok_or_else(|| format!("{} holds no {key}", name(row)))?;
+    match (key, value) {
+        ("order", Value::Array(pair)) if pair.len() == 2 => {
+            pair.iter().map(|each| line(row, key, each)).collect()
+        }
+        ("order", other) => Err(format!(
+            "{}: order is a pair of lines, not {other:?}",
+            name(row)
+        )),
+        (_, value) => Ok(vec![line(row, key, value)?]),
     }
 }
 
 fn tags(key: &str) -> Vec<Vec<u64>> {
     let mut tags: Vec<Vec<u64>> = rows_with(key)
         .iter()
-        .map(|row| numbers(member(row, key).expect("a tagged row")))
+        .map(|row| tag(row, key).unwrap_or_else(|why| panic!("{why}")))
         .collect();
     tags.sort();
     tags
 }
 
-const ORDERS: [[u64; 2]; 35] = [
+#[test]
+fn a_tag_of_another_shape_than_its_key_takes_is_refused() {
+    let tagged = |named: &str, key: &str, written: &str| {
+        let mut row = row(named).clone();
+        apply(
+            &mut row,
+            &literal(&format!(r#"[["set", ["{key}"], {written}]]"#)),
+        );
+        tag(&row, key)
+    };
+    let ordered = "host-loss cites the drill source with an empty item under simulation";
+    assert_eq!(tagged(ordered, "order", "[895, 952]"), Ok(vec![895, 952]));
+    for written in [
+        "[895, [952]]",
+        "[[895, 952]]",
+        "[895]",
+        "[895, 952, 952]",
+        "895",
+        "[0, 952]",
+        "[-895, 952]",
+        r#"["895", 952]"#,
+    ] {
+        assert!(tagged(ordered, "order", written).is_err(), "{written}");
+    }
+    let walked = "host-loss cites a drill run under model and a cycles run under simulation";
+    for key in ["walked", "listed"] {
+        assert_eq!(tagged(walked, key, "898"), Ok(vec![898]));
+        for written in ["[898]", "0", "-898", r#""898""#, "null"] {
+            assert!(tagged(walked, key, written).is_err(), "{key} {written}");
+        }
+    }
+}
+
+const ORDERS: [[u64; 2]; 41] = [
+    [895, 952],
     [896, 898],
     [898, 907],
     [898, 947],
@@ -565,7 +714,12 @@ const ORDERS: [[u64; 2]; 35] = [
     [966, 973],
     [969, 973],
     [969, 973],
+    [969, 973],
     [975, 978],
+    [975, 978],
+    [975, 984],
+    [975, 984],
+    [975, 984],
     [978, 979],
     [979, 981],
     [981, 984],
@@ -583,7 +737,7 @@ const ORDERS: [[u64; 2]; 35] = [
 
 const LISTS: [u64; 10] = [939, 939, 981, 981, 984, 986, 988, 994, 996, 999];
 
-const WALKS: [u64; 9] = [898, 898, 915, 915, 932, 934, 975, 975, 990];
+const WALKS: [u64; 10] = [898, 898, 898, 915, 915, 932, 934, 975, 975, 990];
 
 #[test]
 fn the_rows_file_tags_the_orders_lists_and_walks_the_recorder_wrote() {
@@ -592,16 +746,17 @@ fn the_rows_file_tags_the_orders_lists_and_walks_the_recorder_wrote() {
     assert_eq!(tags("walked"), WALKS.map(|line| vec![line]).to_vec());
     for row in rows_with("order") {
         if member(row, "asserted").is_some() {
-            recorded_refusal(row);
+            tagged_refusal(row).unwrap_or_else(|why| panic!("{why}"));
         } else {
             assert!(expected(row).get("fault").is_some(), "{}", name(row));
         }
     }
     for row in rows_with("listed") {
         assert!(recorded_refusal(row).contains("', '"), "{}", name(row));
+        tagged_refusal(row).unwrap_or_else(|why| panic!("{why}"));
     }
     for row in rows_with("walked") {
-        recorded_refusal(row);
+        tagged_refusal(row).unwrap_or_else(|why| panic!("{why}"));
     }
     for named in [
         "isolated-live-owner cites a cycles run",
@@ -612,6 +767,88 @@ fn the_rows_file_tags_the_orders_lists_and_walks_the_recorder_wrote() {
     ] {
         recorded_refusal(row(named));
     }
+}
+
+fn tagged_refusal(row: &Value) -> Result<(), String> {
+    let part = asserted(row)?
+        .ok_or_else(|| format!("{}: a tagged refusal asserts a part of it", name(row)))?;
+    if recorded_refusal(row).contains(&part.to_string()) {
+        Ok(())
+    } else {
+        Err(format!("{}: the refusal lacks {part}", name(row)))
+    }
+}
+
+const WALKED: &str = "host-loss cites a drill run under model and a cycles run under simulation";
+
+#[test]
+#[should_panic(
+    expected = "host-loss cites a drill run under model and a cycles run under simulation: asserted is a text that is not empty, not Null"
+)]
+fn an_asserted_member_that_is_no_text_is_refused_by_the_row_s_name() {
+    let edited = |steps: &str| {
+        let mut row = row(WALKED).clone();
+        apply(&mut row, &literal(steps));
+        row
+    };
+    assert!(matches!(asserted(row(WALKED)), Ok(Some(part)) if !part.is_empty()));
+    assert!(checked(row(WALKED)).is_err());
+    assert_eq!(tagged_refusal(row(WALKED)), Ok(()));
+    let absent = edited(r#"[["drop", ["asserted"]]]"#);
+    assert_eq!(asserted(&absent), Ok(None));
+    assert!(checked(&absent).is_err());
+    assert!(tagged_refusal(&absent).is_err());
+    let other = edited(r#"[["set", ["asserted"], "class host-loss cites drill:run-1"]]"#);
+    assert!(tagged_refusal(&other).is_err());
+    for written in ["null", "5", "true", r#"["x"]"#, "{}", r#""""#] {
+        let row = edited(&format!(r#"[["set", ["asserted"], {written}]]"#));
+        let refused = asserted(&row).expect_err(written);
+        assert!(
+            refused.starts_with(&format!("{WALKED}: asserted is a text that is not empty")),
+            "{written}: {refused}"
+        );
+        assert_eq!(tagged_refusal(&row), Err(refused), "{written}");
+    }
+    let _refused = checked(&edited(r#"[["set", ["asserted"], null]]"#));
+}
+
+const ABSENT_NAME: &str = "malformed readiness record: class census-full cites dril:run-9, whose source dril is not in the source table";
+
+const OTHER_KIND: &str = "malformed readiness record: class census-full cites rehearsal source drill under staging: a kind cell credits only its own evidence kind";
+
+/// Each row differs from the control it names in one input: the cited name, which the table lacks
+/// beside a source of the cell's kind, or the declared kind of a source that holds no owner. The
+/// control passes, and the row refuses with the sentence of the rule that reads that input.
+#[test]
+fn a_citation_of_an_absent_name_or_of_another_kind_refuses_beside_the_control_that_passes() {
+    let absent = [
+        "the citation of a dril run over a table that holds drill between two rehearsal sources",
+        "census-full as a class row citing a dril run over a table that holds drill between two rehearsal sources",
+    ];
+    let unowned = [
+        "the citation of a drill run whose source holds no owner and is of the kind rehearsal",
+        "census-full as a class row citing a drill source that holds no owner and is of the kind rehearsal",
+    ];
+    let mut passed = BTreeSet::new();
+    for (rows, sentence) in [(absent, ABSENT_NAME), (unowned, OTHER_KIND)] {
+        for named in rows {
+            let row = row(named);
+            let (record, _) = inputs(row);
+            let sources = members(record.get("sources").expect("the record holds sources"));
+            let drill = members(sources.get("drill").expect("the table holds drill"));
+            if sentence == ABSENT_NAME {
+                assert!(sources.get("dril").is_none(), "{named}");
+                assert_eq!(drill.get("kind"), Some(&literal(r#""staging""#)), "{named}");
+            } else {
+                assert!(drill.get("owner").is_none(), "{named}");
+            }
+            let refusal = checked(row).expect_err("the citation refuses");
+            assert_eq!(refusal.kind(), Kind::Refused, "{named}");
+            assert_eq!(refusal.sentence().to_string(), sentence, "{named}");
+            holds_to_its_control(row, &mut passed);
+        }
+    }
+    assert_eq!(passed.len(), 4);
 }
 
 #[test]

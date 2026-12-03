@@ -1217,6 +1217,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
         let refused = match load.verdict {
@@ -1228,7 +1229,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Some((LoadRefusal::OtherEncoding, Some(LoadCause::Limit)))
             }
             Ok(()) if !load.installable() => Some((LoadRefusal::StaleWrite, suffix.damage_cause())),
-            Ok(()) if lost => Some((LoadRefusal::StaleWrite, Some(LoadCause::Saved))),
+            Ok(()) if lost => Some((LoadRefusal::StaleWrite, loss)),
             Ok(()) if load.slot_withheld > 0 || !suffix.withheld.is_empty() => {
                 Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
             }

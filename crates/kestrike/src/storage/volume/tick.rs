@@ -713,7 +713,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.share_full() {
             return Submission::Busy;
         }
-        let Ok(buffer) = self.arena.acquire(PoolKind::ReadResponse) else {
+        let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
             return Submission::Busy;
         };
         let refusal = match self.submit_read(slot, buffer) {
@@ -791,7 +791,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Submits the read in `slot`'s next command ahead, after its current command and any already ahead, for a grant or for a kept grant the tick spends.
     /// An empty pool or a submit refused as full is `Busy`; any other refusal is `Ended`, keeps the grant for the read's next command, and `DeviceLost` or `DeviceGone` loses the volume.
     pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission {
-        let Ok(buffer) = self.arena.acquire(PoolKind::ReadResponse) else {
+        let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
             return Submission::Busy;
         };
         match self.submit_ahead(slot, buffer) {

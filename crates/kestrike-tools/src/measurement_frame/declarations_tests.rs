@@ -19,6 +19,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::Value;
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::sources_support;
+use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::environ;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -43,21 +44,14 @@ fn named(python: &Path) -> String {
     format!("`{}`", python.display())
 }
 
-/// A stand-in's script holds `path` between apostrophes, which an apostrophe inside `path` would end.
-fn quoted(path: &Path) -> &str {
-    let shown = path.to_str().expect("a scratch path is UTF-8");
-    assert!(!shown.contains('\''), "{shown} is quoted whole");
-    shown
-}
-
 fn listed(entries: &[&Path]) -> OsString {
     std::env::join_paths(entries).expect("no entry of the PATH holds a colon")
 }
 
 fn recording(ran: &Path) -> String {
     format!(
-        "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-        quoted(ran)
+        "#!/bin/sh\nprintf '%s' \"$0\" > {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+        shell_word(ran)
     )
 }
 
@@ -214,8 +208,8 @@ fn a_bare_command_with_no_path_in_the_environment_does_not_start() {
     script(
         &bin.join("python3"),
         &format!(
-            "#!/bin/sh\n: > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-            quoted(&ran)
+            "#!/bin/sh\n: > {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+            shell_word(&ran)
         ),
     );
     let mut given = environ();
@@ -252,16 +246,13 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
     );
     fs::create_dir(folder.join("python3")).expect("a directory takes the name");
     fs::write(plain.join("python3"), "#!/bin/sh\nexit 9\n").expect("a plain file is written");
-    let unmade = scratch.0.join("unmade/interpreter");
-    script(&broken.join("python3"), &format!("#!{}\n", quoted(&unmade)));
-    let ran = scratch.0.join("ran");
+    let unmade = Path::new("/kestrike-unmade/interpreter");
     script(
-        &held.join("python3"),
-        &format!(
-            "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-            quoted(&ran)
-        ),
+        &broken.join("python3"),
+        &format!("#!{}\n", unmade.display()),
     );
+    let ran = scratch.0.join("ran");
+    script(&held.join("python3"), &recording(&ran));
     fs::create_dir(build.join("relative")).expect("a relative entry's directory is made");
     script(&build.join("relative/python3"), "#!/bin/sh\nexit 9\n");
     let on = |entries: &[&Path]| {
@@ -694,6 +685,28 @@ fn the_child_receives_the_path_the_lookup_found_as_its_first_argument() {
     );
 }
 
+/// `asked` calls `faccessat2` to check execute access to `path` using the effective user and
+/// groups, independently of the probe `located` uses.
+fn asked(path: &Path) -> Result<(), Option<i32>> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path holds no NUL");
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `name`, which outlives the call, and writes no memory of the caller.
+    let answered = unsafe {
+        libc::syscall(
+            libc::SYS_faccessat2,
+            libc::c_long::from(libc::AT_FDCWD),
+            name.as_ptr(),
+            libc::c_long::from(libc::X_OK),
+            libc::c_long::from(libc::AT_EACCESS),
+        )
+    };
+    if answered == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error())
+    }
+}
+
 /// The kernel denies its owner a file whose one execute bit is the other class's, and permits a
 /// process of user 0 any file with an execute bit.
 #[test]
@@ -711,16 +724,29 @@ fn a_file_the_kernel_denies_is_passed_for_the_stand_in_behind_it() {
     let mut given = environ();
     set(&mut given, "PATH", listed(&[&denied, &held]));
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
-    if crate::ownership::real_uid() == 0 {
-        assert_eq!(located(&sources), Ok(denied.join("python3")));
+    let answered = asked(&denied.join("python3"));
+    if answered == Err(Some(libc::EACCES)) {
+        assert_eq!(
+            located(&sources),
+            Ok(held.join("python3")),
+            "the kernel denies the first file, so the lookup passes it"
+        );
+        assert_eq!(
+            python_declarations(&sources, "x = 1\n"),
+            Ok(BTreeSet::new())
+        );
+        assert_eq!(started_by(&ran), shown(&held.join("python3")));
         return;
     }
-    assert_eq!(located(&sources), Ok(held.join("python3")));
-    assert_eq!(
-        python_declarations(&sources, "x = 1\n"),
-        Ok(BTreeSet::new())
+    assert!(
+        matches!(answered, Ok(()) | Err(Some(libc::ENOSYS | libc::EPERM))),
+        "the kernel grants the file, as it does to user 0, or the host refuses the probe: {answered:?}"
     );
-    assert_eq!(started_by(&ran), shown(&held.join("python3")));
+    assert_eq!(
+        located(&sources),
+        Ok(denied.join("python3")),
+        "the kernel answers {answered:?}, which admits the first file"
+    );
 }
 
 #[test]
@@ -730,8 +756,8 @@ fn a_launcher_variable_in_the_environment_stops_the_start() {
     script(
         &python,
         &format!(
-            "#!/bin/sh\n: > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-            quoted(&ran)
+            "#!/bin/sh\n: > {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+            shell_word(&ran)
         ),
     );
     let launchers = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
@@ -941,10 +967,10 @@ fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
     script(
         &python,
         &format!(
-            "#!/bin/sh\n/usr/bin/cat > /dev/null\n/usr/bin/printf '%s\\0' \"$@\" > '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\n/usr/bin/pwd -P > '{}'\nprintf 'declared\\n'\n",
-            quoted(&args),
-            quoted(&seen),
-            quoted(&place)
+            "#!/bin/sh\n/usr/bin/cat > /dev/null\n/usr/bin/printf '%s\\0' \"$@\" > {}\n/usr/bin/cat /proc/$$/environ > {}\n/usr/bin/pwd -P > {}\nprintf 'declared\\n'\n",
+            shell_word(&args),
+            shell_word(&seen),
+            shell_word(&place)
         ),
     );
     let run = |given: &Environ| {
@@ -1005,10 +1031,13 @@ fn the_program_lists_declarations_and_refuses_a_malformed_source_under_the_host_
         fs::create_dir(directory).expect("a directory of the case is made");
     }
     let ran = here.join("ran");
-    let shown = quoted(&here);
     script(
         &bin.join("python3"),
-        &format!("#!/bin/sh\n: > '{shown}/ran' && cd '{shown}' && exec /usr/bin/python3 \"$@\"\n"),
+        &format!(
+            "#!/bin/sh\n: > {} && cd {} && exec /usr/bin/python3 \"$@\"\n",
+            shell_word(&ran),
+            shell_word(&here)
+        ),
     );
     let mut env = environ();
     set(&mut env, "PATH", listed(&[&bin]));

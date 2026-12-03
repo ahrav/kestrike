@@ -803,8 +803,43 @@ device refuses a self preempt from an unregistered issuer the same way:
 left one write outstanding, lets `h2`'s takeover preempt remove `h1`'s
 registration and then issues the self preempt, which aborts no write,
 records no preempt and leaves `h2` holding, and the restart refuses;
-`-ignores-issuer` drops that check and reaches another end. The
-`unregisters` form releases the reservation only when its caller holds it.
+`-ignores-issuer` drops that check and reaches another end.
+A self preempt names its issuer's own key, and a preempt of a key that does
+not hold ends every registration under that key, so a registered issuer that
+does not hold loses its registration in either form.
+`nonHolderSelfPreemptEndsOwnRegistration` continues that schedule at
+`EMAX = 4` in place of the self preempt: `h1`, named standby over `h2`'s
+tenure, commits its own takeover, whose Register adds `h1`'s key again while
+`h2` holds, and the paused restart then issues its self preempt, which ends
+`h1`'s registration, aborts the outstanding write, is recorded and leaves
+`h2` holding; Report #2 then shows `h2` holding, so the restart refuses and
+reaches no FB. `-keeps-registration` ends a registration only in the
+`unregisters` form and reaches another end. In that form a caller that holds
+is unregistered and the reservation released: `midTenureResetUnregisters`
+runs the reset schedule with it, Report #2 refuses with nobody holding, and
+the write the command did not abort lands with no FB before it; its
+`-keeps-registration` control ends a registration only when its caller does
+not hold, and reaches another end. No search of the restart, takeover,
+reclaim or handoff schedules reaches a registered issuer of a self preempt
+that does not hold, so the rule changes no search's states: every step that
+moves the reservation off a key removes that key's registration, and the
+Register that restores it is a takeover's of the issuer's host, committed
+after the restart's bump and after the owner change whose preempt took the
+reservation, which no searched root's bounds hold.
+The `unregisters` form releases the reservation only when its caller holds
+it. `unregisteringSelfPreemptAfterOwnKeyRemovedRefuses` issues that form from
+the unregistered issuer of `selfPreemptAfterOwnKeyRemovedRefuses`: the device
+refuses it with no effect and the run ends as that one does, with `h2`
+holding; `-releases-unheld`, whose unregistering form releases whoever holds,
+clears `h2`'s reservation and reaches another end.
+`unregisteringSelfPreemptByNonHolderKeepsHolder` issues it from the
+registered issuer of `nonHolderSelfPreemptEndsOwnRegistration`: `h1`'s
+registration ends, the outstanding write is not aborted and `h2` keeps the
+reservation; its `-releases-unheld` control releases from any registered
+issuer and reaches another end. The release's test of the issuer's
+registration has no control of its own: the holder's key is registered in
+every state the roots and runs reach, so an issuer that holds is registered,
+and with that test removed every root and run keeps its outcome.
 
 DEVICE-FAILURE-HOLD: `restartDeviceFail(p)` ends a restart device step without
 success, from `records` (the ready wait), `ready` (the host ID or Report #1),
@@ -1021,7 +1056,8 @@ Rust.
   step 2, and its entry stays undropped while it is the owner, until another
   host takes over. `reclaim-restart-reads-ended-own-attach` drops that check,
   and its restart's ready wait breaks `RecordsBeforeDevice`.
-- The record-named owner serving past its FB decides a Preempt with no abort
+- The record-named owner serving past its FB, active or draining, decides a
+  Preempt with no abort
   naming an ended key that does not hold (`endedPreempt(k)`), and the preempt
   lands later (`endedPreemptLands(effect)`), however late: it removes the
   key's registrations, or reports success and changes nothing; the next Report
@@ -1148,7 +1184,7 @@ a rule the parent specification does not state. `rc.retiredOn`, `rc.grants`, `rc
 | `EndedOwnerServesNothing` | No attempt serves or drains a tenure after a poll of that tenure read its own entry ended or gone: `pollEntries`, on a listing with no outside instance, withdraws every attempt of the owner at the record's generation that has not ended (`UNENDED`) with no retirement when the record shows the entry under the key of the owner's tenure ended or gone (`pollWithdrawn`). `rc.endedPolls` records each such tenure from the record read alone. `witnessOwnerEntryEnded` reaches the withdrawal, and `reclaim-poll-serves-ended-owner`, whose poll keeps serving on that record, breaks it at the poll. The key of the owner's tenure is `tenureKey`, which follows a committed bump under a newer attach of the owner's host (`rc.rekeys`): on `rekeyedRestartPollKeepsServing` the poll judges the live entry under the new key and keeps the owner serving. `reclaim-tenure-key-ignores-bump`, whose tenure key leaves the bump out, judges the gone first entry, records that tenure in `rc.endedPolls` and withdraws the restart whose bump activated it, so this property holds there and the end that run's poll leaves fails (`pollEnd`). |
 | `EndedOwnerKeepsNothing` | No poll keeps serving the tenure whose own entry its record read found ended or gone: the keep verdict and `rc.endedPolls` judge the same read. `reclaim-poll-judges-newest-attach`, whose poll judges the host's newest entry in place of the one under the tenure's key, keeps the tenure of `staleCasAfterReattach`'s stale CAS serving on `h2`'s reattach and breaks it; `EndedOwnerServesNothing` holds there, since that tenure's process refused at Report #1. |
 | `AttachAfterGone` | No host holds two retained entries. |
-| `EndOrder` | Every pair drop is the record-named owner's while it serves past its FB and follows the end mark and an absence a Report of its tenure recorded, with the key unregistered at the drop, so an end write drops no pair; every recorded absence is of an ended entry whose key a serving owner's Report, on which its own pair held, did not list (`rc.unshown` holds any other); and every detach request names an ended entry whose pair the record no longer holds. `reclaim-drop-without-report`, `reclaim-drop-not-serving`, whose drop follows the reporting owner's drain, `reclaim-drop-ignores-tenure`, whose drop reads another tenure's absence, `reclaim-register-keeps-absence`, whose drop follows a Register of the key, and `reclaim-end-drops-pair`, whose end write drops the pair, break the first clause; `reclaim-report-absent-lists-key`, whose Report records a listed key absent, and `reclaim-hold-report-records-absence`, whose Report records an absence while another host's pair holds, break the second; `reclaim-detach-before-drop` and `reclaim-detach-before-end`, which detaches a recorded, live entry, break the third. |
+| `EndOrder` | Every pair drop is the record-named owner's while it serves past its FB, active or draining, and follows the end mark and an absence a Report of its tenure recorded, with the key unregistered at the drop, so an end write drops no pair; every recorded absence is of an ended entry whose key a serving owner's Report, on which its own pair held, did not list (`rc.unshown` holds any other); and every detach request names an ended entry whose pair the record no longer holds. `reclaim-drop-without-report`, `reclaim-drop-not-serving`, whose drop follows the reporting owner's withdrawal for its planned restart, `reclaim-drop-ignores-tenure`, whose drop reads another tenure's absence, `reclaim-register-keeps-absence`, whose drop follows a Register of the key, and `reclaim-end-drops-pair`, whose end write drops the pair, break the first clause; `reclaim-report-absent-lists-key`, whose Report records a listed key absent, `reclaim-hold-report-records-absence`, whose Report records an absence while another host's pair holds, `reclaim-draining-owner-not-serving`, which counts a draining owner as no serving owner at the Report of its drain, and `reclaim-rejudge-report-records-absence`, whose Report records an absence with no attempt serving, break the second; `reclaim-detach-before-drop` and `reclaim-detach-before-end`, which detaches a recorded, live entry, break the third. |
 | `EndedHoldsNoRole` | Every end was decided on a shard read that named the entry's host neither owner nor standby at `E > 0`; the end write lands whatever the record names by then. `reclaim-end-ignores-owner` and `reclaim-end-ignores-standby` break it at the decision. With either clause removed and this property set aside, every root and run keeps its outcome: the takeover's own reads refuse an ended standby, and an end can land on an owner in any case. |
 | `HistoryBound` | At most `MAX_ATTACHED` live and `MAX_EVENTS` retained entries exist; `witnessClosedAtLive` and `witnessClosedAtEvents` reach the refusal at each bound, and `reclaim-attach-past-bound`, which admits an attach at any count, breaks it at the live bound. `reclaim-attach-past-events-bound` drops the retained-entry bound alone and breaks it at five hosts: a host holds at most one retained entry, so with four hosts no schedule holds a fifth. |
 
@@ -1244,9 +1280,11 @@ that takeover and `h1`'s end, 10 turns) and `paused` (after `h2`'s CAS and
   bound. Report #1 of a takeover admits a recorded pair alone, so no
   takeover preempts that holder: the volume stays held, and its recovery is
   outside the model.
-- `foreignAttachPollRetires` and `unrecordedHolderReportRetires`: the poll
-  retires `v1` on a foreign attachment, and the Report on an unrecorded
-  holder, each finding only that one outside the protocol. These two runs
+- `foreignAttachPollRetires`, `unrecordedHolderReportRetires` and
+  `drainingStatusDepositionWithdraws`: the poll retires `v1` on a foreign
+  attachment, and the Report on an unrecorded holder, after a deposing status
+  withdrew an active attempt and a draining one, each finding only that one
+  outside the protocol. These three runs
   retire under `reclaimSafety`, so the retiring arms of
   `EndedAttachNeverRetires`, `AttachOutsideDesiredStateRetires` and
   `RecordedAttachRetiresNothing` are checked where a retirement happens; no
@@ -1377,7 +1415,43 @@ lineage arm.
 D19 to D21). `planDrain` stops the serving owner's admission and leaves its
 loss checks running: the polls, the Report, a deposing status and `observe`
 withdraw a draining attempt as they withdraw an active one, and a withdrawn
-attempt resumes no more. `drainLossRefusesResume` drains `h1` after `h2`'s
+attempt resumes no more. The drain leaves the reclaim running too, as Rust's
+drain closes the owner's admission and changes nothing of the volume's
+authority, whose reclaim step follows each poll: a draining owner decides an
+ended-key preempt, its Report records an absence and it drops an ended pair
+(`servingPastFb` holds for an active or a draining attempt).
+`drainingOwnerDropsPair` drops `h3`'s pair during `h1`'s drain on the absence
+`h1`'s Report recorded before it, and `drainingOwnerReclaimsEndedPair` runs
+the whole reclaim of `h2`'s registered ended key during `h3`'s drain: the
+preempt, its landing, the Report that records the key absent and the drop.
+A preempt the draining owner decided lands however late, behind its planned
+exit too. In `drainDecidedPreemptLandsAfterPlannedRestart` `h3` decides the
+preempt of `h2`'s key during its drain and withdraws for its planned restart
+before the command lands: `h3`'s key stays registered and holds, so the
+landing removes `h2`'s registration. In
+`drainDecidedPreemptLandsAfterTargetArm` `h3` transfers the record to `h1`
+after the decision, and `h1`'s restart takes the lineage arm to FB, which
+removes `h3`'s registration, before the command lands: the device takes the
+command from no registered issuer, the landing removes nothing, and `h2`'s
+key stays registered under `h1`'s tenure, whose own reclaim it is left to.
+`reclaim-drop-not-serving` drops after the reporting owner withdrew for its
+planned restart, with the record still naming its tenure, and
+`reclaim-draining-owner-not-serving` counts a draining owner as no serving
+owner; each breaks `EndOrder`. The Report records the absences it shows on
+the own pair holding while an attempt serves, active or draining.
+`drainingReportRecordsAbsence` ends at the Report of `h1`'s drain, which
+records `h3`'s key absent under `h1`'s tenure; `-active-alone`, whose Report
+records only while an active attempt serves, records none there and reaches
+another end. `rejudgedHolderReportRecordsNoAbsence` reaches a Report on which
+the own pair holds with no attempt serving: on the schedule of
+`witnessEndedPreemptMovesHolder` a deposing status withdraws `h1`'s attempt
+while `h2`'s key holds, the landing of `h1`'s ended-key preempt moves the
+reservation back, and the Report that judges the withdrawn attempt records
+nothing. That landing breaks `EndedPreemptSparesLiveAttach`, so the run checks
+`EndOrder` and its end. `reclaim-rejudge-report-records-absence`, whose Report
+records on the own pair alone, breaks `EndOrder` there. `handoffStep` holds no end and `reclaimStep` no
+drain, so no root search reaches a reclaim step of a draining owner, and
+these recipes are its cases. `drainLossRefusesResume` drains `h1` after `h2`'s
 stale preempt deposed it; `h1`'s Report then shows `h2` holding and
 withdraws it, and the resume it offers next is disabled;
 `reclaim-drain-resumes-after-withdraw` lets the withdrawn attempt resume and
@@ -1386,7 +1460,9 @@ draining attempt and disable the resume each offers next:
 `drainingStatusDepositionWithdraws` by a deposing status after an unrecorded
 holder took the reservation, `drainingObserveWithdraws` by an observed page
 fence, both on `h1` at the root, and `drainingPollRetiredWithdraws` by the
-retiring poll of a fresh owner's drain, from `init`.
+retiring poll of a fresh owner's drain, from `init`. The Report that
+`drainingStatusDepositionWithdraws` offers beside the resume is the enabled
+step, and it retires `v1` on the unrecorded holder.
 `reclaim-status-spares-draining` and `reclaim-observe-spares-draining`, whose
 withdrawal spares a draining attempt, break `DetectedLossWithdraws` at the
 resumed attempt's command, and
@@ -5255,7 +5331,12 @@ Abstractions:
   observation of a lost recorded volume; the Rust `abandon` refuses unless
   the caller's observed receipt is unheld, records the volume of the
   `Retired` witness and still equals the stored receipt, and takes no health
-  evidence, and the Rust `retire` checks neither rule. The receipt clause of
+  evidence, and the Rust `retire` checks neither rule: it judges the volume
+  by the record of the shard it is given and by the shard the volume's own
+  record names, which is the abandon's shard for a volume that the create
+  under its receipt named, and for a volume record short of active it
+  reads that shard's receipt and refuses while it reads issued. The receipt
+  clause of
   `HostLossCreatesNothing` checks the replacement step's decision, its
   provider-call clause follows from the create step's receipt read, which
   refuses an absent receipt as `create_replacement` does, and its
@@ -5527,8 +5608,10 @@ metadata, and replays it.
 Abstraction map. Model shard `s` is shard `s`, owned by host `s`, whose
 shard record starts at generation 1 with volume `s` active and no spare.
 Model volumes 1 and 2 are `vol-0a1` and `vol-0a2`, whose records start
-active; model volume `v` from 3 is `vol-0c` followed by `v - 3` in decimal,
-the name `Provisioner` gives its `(v - 2)`th created volume. The model's token
+active and name their shard, the record a flip's write of the volume it
+displaces leaves; model volume `v` from 3 is `vol-0c` followed by `v - 3`
+in decimal, the name `Provisioner` gives its `(v - 2)`th created volume.
+The model's token
 `(s, a)` is the token of shard `s`'s receipt for generation 2 at attempt `a`.
 After every step the replay compares, in model units, read from the stored
 records and the provider double:
@@ -5616,9 +5699,20 @@ refusal, and the model's shard read and then its volume read of that flip make
 no request. The
 retired-state write of `retire` also answers its settling write of the shard
 record, and the volume read of `abandon` that finds the volume retired also
-answers `retire`'s shard read and settling write. The receipt recheck of a
-flip also answers `flip`'s read of the displaced active volume's record,
-before the receipt read. A write request is matched by its key, and its
+answers `retire`'s shard read and settling write. The shard read of `abandon`
+that does not end it `named`, after a volume read that found the volume
+record provisioned, also answers `retire`'s read of the shard's receipt
+(RETIRE-AFTER-ISSUED-CREATE in `failover/reconcile.rs`). The model holds no
+step for that read. While the receipt reads issued the code refuses
+`Conflict` there and sends no write, where the model goes on to its
+retirement write. That takes another abandon that retires the volume and
+raises the attempt, and a create that issues the next attempt, between this
+abandon's volume read and its shard read; the model's retirement write then
+fails its condition. No committed trace holds that schedule. A flip's read of
+its spare's record that finds the spare unused also answers `flip`'s read of
+the displaced active volume's record, which follows it: the flip reads both
+records before its first write, and refuses a record that names another
+shard. A write request is matched by its key, and its
 condition and value are compared through the stored records once it commits.
 At the end of a trace each operation still running must be the operation and
 shard its process names and stand at the request its process's `pc` names.
@@ -5720,9 +5814,10 @@ or that the driver's fixed inputs make vacuous:
   with no lineage and no modification;
 - `replacement` over a receipt of another request, and `prior`'s reading of
   it: each shard has one request, generation 2;
-- in `flip_read`, the displaced volume's write to `Active` and the receipt
-  fence write (`fence`): the displaced volume is the shard's first, whose
-  record starts active, and no receipt records it;
+- in `flip_read`, the displaced volume's write, which marks it active and
+  names the shard, and the receipt fence write (`fence`): the displaced
+  volume is the shard's first, whose record starts active and names its
+  shard, and no receipt records it;
 - `create_replacement`'s `Stale` for a receipt that is not issued once the
   shard's generation has moved: the model flips only over a created receipt;
 - `abandon`'s refusal of an observation that is held, of another phase or of

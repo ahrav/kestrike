@@ -641,8 +641,15 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     )
 }
 
+/// The reservation bounds of the runs' scripted drivers, which `arena` also
+/// sizes its reservation pool for. The attach gate ends a Register left
+/// outstanding for more than the preempt timeout, which it counts in
+/// microseconds of the serving clock, and `drive` reads that clock from the
+/// host's boot time. No two readings differ by more than `u64::MAX`, so the
+/// deadline never ends the Register of a device that does not answer the
+/// gate, however long the host takes over a step of the run.
 fn reservation_limits() -> ReservationLimits {
-    ReservationLimits::new(3, 2, 10, 100).unwrap()
+    ReservationLimits::new(3, 2, 10, u64::MAX).unwrap()
 }
 
 /// Installs on the scripted driver the reservation limits and the attach
@@ -979,6 +986,12 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         ..ebs.clone()
     };
     let malformed_refused = session(&mut lock, &malformed).map(|session| session.epoch().get());
+    let unparsed_off_serial = NvmeBinding {
+        volume: "volume-0c".into(),
+        ..ebs.clone()
+    };
+    let unparsed_refused =
+        session(&mut lock, &unparsed_off_serial).map(|session| session.epoch().get());
     let no_store = store_files(&state);
     let first = session(&mut lock, &ebs).unwrap().epoch().get();
     let before = store_files(&state);
@@ -993,6 +1006,15 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         malformed_refused,
         Err("soak store: the mappings' volume ID".to_owned()),
         "an ebs binding whose volume ID does not parse refuses"
+    );
+    assert!(
+        crate::storage::device::recorded_identity(&unparsed_off_serial).is_err(),
+        "premise: the serial rule refuses the binding whose volume ID does not parse"
+    );
+    assert_eq!(
+        unparsed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "the volume ID's parse runs ahead of the serial rule"
     );
     assert_eq!(no_store, None, "the refused volume ID leaves no store");
     let refused = refused.unwrap_err();

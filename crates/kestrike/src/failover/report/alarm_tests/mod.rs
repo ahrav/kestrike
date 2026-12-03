@@ -1314,16 +1314,11 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
     evaluate(row, &inputs, Deltas::ResetAware)
 }
 
-/// The held restart's diagnostic entry, at the tenure `(g, 2E)` of the record its restart read and with every count
-/// its tenure keys null, sealed in one report more than the longest report window: of the report rows only
-/// `unknown-recovery-write` fires, once, and
-/// no row that reads a counter forms a series from it.
-#[test]
-fn a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter_series() {
-    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
-    let entry = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
-        .entry
-        .expect("the held restart's entry");
+/// Each shipped report row that fires over `entry` sealed by host 1 in one report more than the longest report
+/// window, with its count of firings, and those reports.
+fn report_rows_firing(
+    entry: crate::failover::report::VolumeEntry,
+) -> (Vec<(String, usize)>, Vec<controls::Step>) {
     let catalog = catalog();
     let rows = catalog["rows"].as_array().unwrap();
     let longest = (rows.iter())
@@ -1348,6 +1343,20 @@ fn a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter
             firing.push((row["id"].as_str().unwrap().to_owned(), fired.len()));
         }
     }
+    (firing, steps)
+}
+
+/// The held restart's diagnostic entry, at the tenure `(g, 2E)` of the record its restart read and with every count
+/// its tenure keys null, sealed in one report more than the longest report window: of the report rows only
+/// `unknown-recovery-write` fires, once, and
+/// no row that reads a counter forms a series from it.
+#[test]
+fn a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter_series() {
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let entry = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
+        .entry
+        .expect("the held restart's entry");
+    let (firing, steps) = report_rows_firing(entry);
     assert_eq!(firing, [("unknown-recovery-write".to_owned(), 1)]);
     let (inputs, _) = controls::sealed(&steps);
     let Input::Record { view, .. } = &inputs[0] else {
@@ -1368,6 +1377,40 @@ fn a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter
         let path = signal.strip_prefix("entries.").unwrap();
         let value = path.split('.').fold(scope, |at, key| &at[key]);
         assert!(value.is_null(), "{signal} reads {value}");
+    }
+}
+
+/// The final entry of a bring-up held on a refused warm load, at the tenure its restart's bump wrote, sealed in one
+/// report more than the longest report window: of the report rows only `load-refused` fires, once. Its served count
+/// reads zero, the first reading of the tenure's series, and every other count its tenure keys reads null.
+#[test]
+fn a_held_load_entry_fires_load_refused_alone_and_its_one_count_reads_zero() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let entry = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    let (firing, steps) = report_rows_firing(entry);
+    assert_eq!(firing, [("load-refused".to_owned(), 1)]);
+    let (inputs, _) = controls::sealed(&steps);
+    let Input::Record { view, .. } = &inputs[0] else {
+        panic!("a report record");
+    };
+    let scope = &view["entries"][0];
+    assert!(activated(scope).is_some(), "the entry carries its tenure");
+    let counters = &PINNED["report"].counters;
+    for (signal, reset) in counters.iter() {
+        let Some(path) = signal.strip_prefix("entries.") else {
+            continue;
+        };
+        if reset.as_str() != "tenure" {
+            continue;
+        }
+        let value = path.split('.').fold(scope, |at, key| &at[key]);
+        match path {
+            "served" => assert_eq!(value, &serde_json::json!(0), "{signal}"),
+            _ => assert!(value.is_null(), "{signal} reads {value}"),
+        }
     }
 }
 
@@ -1440,6 +1483,22 @@ pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEn
         .clone()
 }
 
+/// The value the shipped status row `id` reads from `part`, sealed as one status by one fixture writer and accepted:
+/// the contract view's field at the row's signal, a zone signal, which the part must hold.
+pub(crate) fn signal_on_part(id: &str, part: &crate::failover::report::status::ZonePart) -> Value {
+    let row = record_row(id, "status");
+    in_scope(&row, "zones");
+    let (inputs, refused) = controls::sealed(&[controls::Step::Status(vec![part.clone()])]);
+    assert_eq!(refused, [], "{id}: the status is accepted");
+    let Input::Record { view, .. } = &inputs[0] else {
+        panic!("{id}: a status")
+    };
+    let zone = view["zones"].get(0).expect("the sealed zone part");
+    field(view, zone, row["signal"].as_str().unwrap())
+        .expect("the zone part holds the signal")
+        .clone()
+}
+
 /// The window of the shipped row `id`, in records.
 pub(crate) fn window_of(id: &str) -> usize {
     let window = &row(&catalog(), id)["window"]["reports"];
@@ -1496,7 +1555,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 63);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 64);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1772,6 +1831,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ),
         ("fresh-held-operator", "zones.flags.operator", false.into()),
         hold("no-standby-past-target"),
+        hold("enrolling-past-stuck-bound"),
         hold("census-refused-full"),
         hold("attach-closed"),
         hold("shard-silent"),
@@ -3764,7 +3824,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 16, "{covered:?}");
+    assert_eq!(covered.len(), 17, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();

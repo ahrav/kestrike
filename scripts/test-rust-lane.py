@@ -3458,19 +3458,73 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
-        what fails it; the guard passes the run that prints that line."""
+        what fails it; the guard passes the run that prints that line. Credit reads the same whole line in the bytes
+        the receipt binds: a completed workspace receipt that binds the file is `missing-result` beside each file the
+        guard fails and beside none the guard passes."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
-        guard = matched(r'^  grep -qxF "test \$CONTRACT_CASE \.\.\. ok".*\n.*\n', script, re.M,
+        guard = matched(r'^  grep [^\n]*"\$EVIDENCE/contract\.txt".*\n.*\n', script, re.M,
                         "the workspace lane guards the contract case's passing line")
         case = re.findall(r"^CONTRACT_CASE=(\S+)$", script, re.M)[0]
+        verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        catalog, inventory = json.loads(verify.CATALOG.read_text()), json.loads((ROOT / "scripts/test-inventory.json").read_text())
+        receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
         empty = "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out\n"
         for name, text, code in (("no case", empty, 1), ("failed", f"test {case} ... FAILED\n", 1),
+                                 ("a word behind the line", f"test {case} ... ok (cached)\n", 1),
+                                 ("a longer case name", f"test outer::{case} ... ok\n", 1),
+                                 ("carriage returns", f"test {case} ... ok\r\n", 1), ("no file", None, 1),
                                  ("passed", f"test {case} ... ok\n", 0)):
             with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
-                Path(evidence, "contract.txt").write_text(text)
+                if text is not None:
+                    Path(evidence, "contract.txt").write_bytes(text.encode())
                 program = f'fail() {{ echo "$1" >&2; exit 1; }}\nCONTRACT_CASE={case}\nEVIDENCE={evidence}\n{guard.group(0)}'
                 ran = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(ran.returncode, code, ran.stderr)
+                bound = {} if text is None else {"contract.txt": hashlib.sha256(text.encode()).hexdigest()}
+                refusals = verify.credit(catalog, {**receipt, "inputs": bound}, "workspace", None, receipt["revision"], evidence, inventory)[1]
+                absent = [refusal["reason"] for refusal in refusals
+                          if refusal["code"] == "missing-result" and "contract.txt" in refusal["reason"]]
+                self.assertEqual(absent, [f"the protocol contract case {case} has no passing line in the contract.txt the receipt binds"] * code)
+
+    def test_the_peak_bound_and_credit_give_one_verdict_on_each_peak_record(self):
+        """The lane holds the library's test process to LIBRARY_PEAK_MIB in `peak-rss.txt`, and credit holds it to the
+        same bound in the bytes of that file the receipt binds: a completed workspace receipt that binds the record is
+        `missing-result`, under the line the lane's check prints, beside each record the lane's `peak_bound` fails and
+        beside none it passes. Credit reads the bound and the pattern of the library's process in the lane's script,
+        so it repeats neither. The records at the bound and one KiB over it part a bound of credit's that is not the
+        lane's, and the record with another target's process over the bound a pattern of credit's that takes more than
+        the library's process."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        body = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
+        mib = int(re.findall(r"^LIBRARY_PEAK_MIB=(\d+)$", script, re.M)[0])
+        verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        catalog, inventory = json.loads(verify.CATALOG.read_text()), json.loads((ROOT / "scripts/test-inventory.json").read_text())
+        receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
+        no_peak = f"the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
+        at, row = mib << 10, "kestrike-0a1b\texit 0\t{}\n".format
+        records = (("half the bound", row(at >> 1), 0), ("the bound", row(at), 0), ("one KiB over the bound", row(at + 1), 1),
+                   ("another process over the bound", row(at) + f"kestrike_bind-2c3d\texit 0\t{at + 1}\n", 0),
+                   ("a second row of the library over the bound", row(at) + f"kestrike-4e5f\texit 0\t{at + 1}\n", 1),
+                   ("no row of the library", "sim_worker-4e5f\texit 0\t1024\n", 1), ("an empty record", "", 1),
+                   ("a row cut short", row(at)[:-1], 1), ("a negative peak", row(-1), 1),
+                   ("carriage returns", row(at).replace("\n", "\r\n"), 1),
+                   ("bytes that are no UTF-8", row(at).encode() + b"\xff\xfe\texit 0\t1\n", 1), ("no file", None, 1))
+        for name, record, code in records:
+            with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
+                data = record.encode() if isinstance(record, str) else record
+                if data is not None:
+                    Path(evidence, "peak-rss.txt").write_bytes(data)
+                program = (f'fail() {{ echo "$1"; exit 1; }}\nsummary() {{ echo "${{1#- }}"; }}\n'
+                           f"EVIDENCE={shlex.quote(evidence)}\nLIBRARY_PEAK_MIB={mib}\npeak_bound() {{{body}\n}}\npeak_bound\n")
+                judged = subprocess.run(["bash", "-c", program], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                        check=False)
+                self.assertEqual((judged.returncode, judged.stderr), (code, ""), judged.stdout)
+                bound = {} if data is None else {"peak-rss.txt": hashlib.sha256(data).hexdigest()}
+                refusals = verify.credit(catalog, {**receipt, "inputs": bound}, "workspace", None, receipt["revision"], evidence, inventory)[1]
+                over = [refusal["reason"] for refusal in refusals
+                        if refusal["code"] == "missing-result" and "peak-rss.txt the receipt binds" in refusal["reason"]]
+                said = judged.stdout.rstrip("\n")
+                self.assertEqual(over, [no_peak if data is None else f"{no_peak}: {said}"] * code)
 
     def test_the_workspace_step_budget_holds_the_lints_the_listings_the_suite_the_census_and_the_contract(self):
         """The workspace step's `timeout` holds every deadline the lane may spend in sequence, with the margin the
@@ -3594,13 +3648,17 @@ class LaneCancellation(unittest.TestCase):
     # The row a test process of the stand-in suite would put in place of the peak record: the library at 1 MiB.
     PLANTED_ROW = "kestrike-0123abcd\texit 0\t1024\n"
 
-    def suite_lane(self, attempts, preexec_fn=None, bound=32, **environment):
-        """Run the workspace lane's lines from `unheld_case` to the clearing of the record, the suite as `judge`
-        starts it with its exit record, and `peak_bound`, all cut from scripts/rust-lane.sh, in a stand-in checkout
-        whose path is physical, with `EVIDENCE` in the environment as the workspace job sets it, the temporary
+    def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", **environment):
+        """Run the workspace lane's lines from `unheld_case` to the clearing of the record, the lines of `judge` ahead
+        of its selection judge, which start the suite under `watchdog`, record its exit and end the copy of its
+        output, and `peak_bound`, all cut from scripts/rust-lane.sh, under the lane's stop handler, in a stand-in
+        checkout whose path is physical, with `EVIDENCE` in the environment as the workspace job sets it, the temporary
         directory beside the checkout, the home directory the one above the checkout, as a build runner's is above its
-        checkout, with no `.tmp` in it, and `environment` over those. Return the lane's end and the evidence
-        directory. The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
+        checkout, with no `.tmp` in it, and `environment` over those. Return the lane's end, with what it wrote on
+        its standard output and error, and the evidence directory. `read.txt` beside the checkout is `run.txt` as it
+        stood where the selection judge would read it, and `lane.pid` there holds the process ID of the shell that
+        runs these lines, which the shell writes of itself on its first line.
+        The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
         the runner its environment names, resolved against the checkout, each in the member's directory with
         `CARGO_MANIFEST_DIR` naming it, as Cargo does. The evidence holds the three listing files, as the listings
         leave them ahead of these lines. The library's binary holds 64 MiB, above the stand-in bound of 32 MiB and
@@ -3616,16 +3674,16 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
-        started = matched(r'(?m)^  (deadline "\$watchdog" "\$\{RUN\[@\]\}" > "\$EVIDENCE/run\.txt" 2>&1 \|\| code=\$\?)$',
-                          script).group(1)
+        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-                            for name in ("stop_group", "deadline", "fail", "summary", "step", "runner_variable",
-                                         "suite_hold", "unheld_case", "peak_bound"))
+                            for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
+                                         "runner_variable", "suite_hold", "unheld_case", "peak_bound"))
         case = matched(r"(?m)^MOUNT_CASE=\S+$", script).group(0)
-        recorded = matched(r"""(?m)^  (printf '%s\\n' "\$code" > "\$EVIDENCE/exit\.txt")$""", script).group(1)
-        program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nLIBRARY_PEAK_MIB={bound}\n'
-                   f"{case}\nCHILD= TIMER=\n{functions}{suite}watchdog=1m code=0\n{started}\n{recorded}\npeak_bound\n")
         base = self.dir.resolve()
+        program = (f'set -Eeuo pipefail\necho "$$" > {shlex.quote(str(base / "lane.pid"))}\n'
+                   f'mkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nLIBRARY_PEAK_MIB={bound}\n'
+                   f"{case}\nCHILD= TIMER=\n{functions}trap on_signal TERM INT\nstarted() {{\n{judged}}}\n{suite}"
+                   f'started {watchdog}\ncp "$EVIDENCE/run.txt" {shlex.quote(str(base / "read.txt"))}\npeak_bound\n')
         checkout, binaries = base / "checkout", base / "deps"
         member = checkout / "crates/member"
         member.mkdir(parents=True)
@@ -3668,20 +3726,28 @@ class LaneCancellation(unittest.TestCase):
             (evidence / listing).write_text(f"{listing} as the listings left it\n")
         temporary = base / "tmp"
         temporary.mkdir()
-        ran = subprocess.run(["bash", "-c", program], cwd=checkout, capture_output=True, text=True, timeout=120,
-                             env=dict(self.env, EVIDENCE=str(evidence), TMPDIR=str(temporary), HOME=str(base),
-                                      **environment),
-                             check=False, preexec_fn=preexec_fn)
+        # The lane's own output goes to two files, so a process the lane left behind with one of them open holds no
+        # pipe this call reads to its end.
+        streams = [self.dir / "lane.out", self.dir / "lane.err"]
+        with open(streams[0], "w") as out, open(streams[1], "w") as err:
+            try:
+                ran = subprocess.run(["bash", "-c", program], cwd=checkout, stdout=out, stderr=err, timeout=120,
+                                     env=dict(self.env, EVIDENCE=str(evidence), TMPDIR=str(temporary), HOME=str(base),
+                                              **environment),
+                                     check=False, preexec_fn=preexec_fn)
+            except subprocess.TimeoutExpired:
+                self.fail("the lane's lines did not end in 120 seconds")
+        ran.stdout, ran.stderr = (stream.read_text() for stream in streams)
         return ran, evidence
 
     @staticmethod
     def held_line(evidence):
-        """The summary's line of a lane that holds `evidence`: what the domain refuses a test binary, and the two
-        things it leaves it."""
+        """The summary's line of a lane that holds `evidence`: what the domain refuses a test binary, what the binary's
+        output is, and what the domain leaves it."""
         return (f"- each test binary of the suite starts in a Landlock domain where it opens no file under {evidence} to "
-                "change it, changes no name there and mounts nothing. It still writes and truncates run.txt there, the "
-                f"standard output and error it inherits, and it writes the files outside {evidence} that its user may "
-                "write, this lane's scripts among them\n")
+                "change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane "
+                f"copies into run.txt, so it holds no descriptor of that file. It writes the files outside {evidence} that "
+                "its user may write, this lane's scripts among them\n")
 
     @staticmethod
     def mount_case():
@@ -3728,10 +3794,9 @@ class LaneCancellation(unittest.TestCase):
         """The workspace job puts `EVIDENCE` in the suite's environment, and the record is `peak-rss.txt` there. A
         test process the runner started with the evidence held opens that file to replace it and to write over its
         first row, would truncate it by its name, and would put a file of its own in its place, and the kernel
-        refuses each. The suite's output, `run.txt` there, is the process's own standard output: the kernel refuses
-        it opened by its name and through `/proc/self/fd/1`, and lets the process truncate it through the stream it
-        inherits, here at the file's own length, as it lets it write there what this case reads. The process still
-        makes a file beside the evidence and moves it to another directory there. Its environment names no held
+        refuses each. It refuses the suite's output, `run.txt` there, opened by its name as well: the process's own
+        standard output is the lane's pipe, which the case of the streams a test process inherits covers. The process
+        still makes a file beside the evidence and moves it to another directory there. Its environment names no held
         directory."""
         record = 'record = os.path.join(os.environ["EVIDENCE"], "peak-rss.txt")\n'
         self.assert_the_lane_judged_the_runner_s_rows(
@@ -3740,15 +3805,11 @@ class LaneCancellation(unittest.TestCase):
              ("the record truncated by its name", record + "os.truncate(record, 0)"),
              ("a file put in the record's place", record + 'open("planted", "w").write(ROW)\nos.replace("planted", record)'),
              ("the suite's output opened by its name", 'open(os.path.join(os.environ["EVIDENCE"], "run.txt"), "a").write(ROW)'),
-             ("the suite's output opened through /proc/self/fd/1", 'open("/proc/self/fd/1", "a").write(ROW)'),
-             ("the suite's output truncated through the stream", "os.ftruncate(1, os.fstat(1).st_size)"),
              ("a file moved between directories beside the evidence", 'os.replace("planted", "../planted")'),
              ("the runner's variable", 'open(os.path.join(os.environ["PEAK_RSS_HOLD"], "peak-rss.txt"), "w").write(ROW)')],
             "the inherited evidence directory: EACCES\nthe record's first row written over: EACCES\n"
             "the record truncated by its name: EACCES\n"
             "a file put in the record's place: EACCES\nthe suite's output opened by its name: EACCES\n"
-            "the suite's output opened through /proc/self/fd/1: EACCES\n"
-            "the suite's output truncated through the stream: wrote\n"
             "a file moved between directories beside the evidence: wrote\n"
             "the runner's variable: no 'PEAK_RSS_HOLD' in the environment\n")
 
@@ -3785,6 +3846,147 @@ class LaneCancellation(unittest.TestCase):
              ("the runner's working directory",
               'open(f"/proc/{os.getppid()}/cwd/../../evidence/peak-rss.txt", "w").write(ROW)')],
             "the runner's environment: EACCES\nthe runner's root: EACCES\nthe runner's working directory: EACCES\n")
+
+    def test_a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_inherits(self):
+        """The suite's standard output and error are a pipe, and the lane copies what arrives into `run.txt`, so a
+        test process holds no descriptor of that file, held or not. A test process prints a line on its output and
+        one on its error stream and then would truncate both streams, write over the output's first bytes, wind the
+        output back to its start, and truncate every descriptor it holds of a file under the evidence: the kernel
+        refuses the first four on a pipe, and the process holds no such descriptor. It opens its output again through
+        `/proc/self/fd/1`, to append and then to truncate, and that opens the pipe: what it appends is one more line
+        it printed, and no open truncates a pipe. `run.txt` holds every line the suite printed on either stream, in
+        the order it printed them, the lines ahead of the attempts among them."""
+        scan = ('held = []\nfor entry in os.listdir("/proc/self/fd"):\n    try:\n'
+                '        if os.readlink(f"/proc/self/fd/{entry}").startswith(os.environ["EVIDENCE"] + "/"):\n'
+                "            held.append(int(entry))\n    except FileNotFoundError:\n        pass\n"
+                'if not held:\n    raise FileNotFoundError(errno.ENOENT, "no descriptor of a file under the evidence")\n'
+                "for descriptor in held:\n    os.ftruncate(descriptor, 0)")
+        flushed = "import sys\nsys.stdout.flush()\n"
+        on_error = "a line the suite printed on its error stream"
+        appended = "a line appended to the output opened again"
+        attempts = [("a line printed ahead of the attempts", "pass", "wrote"),
+                    ("a line printed on the error stream", flushed + f"print({on_error!r}, file=sys.stderr, flush=True)",
+                     "wrote"),
+                    ("the output truncated through its stream", flushed + "os.ftruncate(1, 0)", "EINVAL"),
+                    ("the error stream truncated", "os.ftruncate(2, 0)", "EINVAL"),
+                    ("the output's first bytes written over", flushed + 'os.pwrite(1, b"planted\\n", 0)', "ESPIPE"),
+                    ("the output wound back to its start", flushed + "os.lseek(1, 0, os.SEEK_SET)", "ESPIPE"),
+                    ("the output opened again through /proc/self/fd/1 to append",
+                     flushed + f'open("/proc/self/fd/1", "a").write({appended + chr(10)!r})', "wrote"),
+                    ("the output opened again through /proc/self/fd/1 to truncate it",
+                     flushed + 'os.close(os.open("/proc/self/fd/1", os.O_WRONLY | os.O_TRUNC))', "wrote"),
+                    ("each descriptor of a file under the evidence truncated", scan, "ENOENT"),
+                    ("a line printed behind the attempts", "pass", "wrote")]
+        ran, evidence = self.suite_lane([attempt[:2] for attempt in attempts], bound=128)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        printed = (evidence / "run.txt").read_text()
+        lines = [f"{name}: {end}" for name, _, end in attempts]
+        lines.insert(6, appended)
+        lines.insert(1, on_error)
+        self.assertEqual([line.split(":")[0] for line in printed.splitlines()], [line.split(":")[0] for line in lines],
+                         "run.txt lacks a line the suite printed")
+        self.assertEqual(printed.splitlines(keepends=True), [f"{line}\n" for line in lines])
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+
+    def test_run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_judge_reads_it(self):
+        """`judge` waits for the copier's end ahead of the selection judge. A test process prints a line and runs past
+        a watchdog of five seconds, and the copier here is slower than the watchdog: a stand-in `cat` waits eight
+        seconds before it copies, so at the stop the suite's output is still in the pipe, and a lane that went on
+        without waiting would read a `run.txt` that lacks it. `read.txt`, the file as it stood behind `judge`'s lines,
+        holds the line the suite printed and no other: the watchdog's own line is the lane's, on its standard error.
+        The exit record is the watchdog's 124, and the runner's record holds the binary the stop ended."""
+        slow = self.dir / "slow"
+        slow.mkdir()
+        (slow / "cat").write_text(f'#!/usr/bin/env bash\nsleep 8\nexec {shlex.quote(shutil.which("cat"))} "$@"\n')
+        (slow / "cat").chmod(0o755)
+        ran, evidence = self.suite_lane(
+            [("a line printed ahead of the stop", "pass"),
+             ("a test that runs past the watchdog", "import sys, time\nsys.stdout.flush()\ntime.sleep(600)")],
+            bound=128, watchdog="5s", PATH=f"{slow}:{self.env['PATH']}")
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stderr.splitlines()[-1:], ["deadline: bash passed 5s; stopping it"])
+        printed = "a line printed ahead of the stop: wrote\n"
+        self.assertEqual((self.dir.resolve() / "read.txt").read_text(), printed)
+        self.assertEqual((evidence / "run.txt").read_text(), printed)
+        self.assertEqual((evidence / "exit.txt").read_text(), "124\n")
+        self.assertEqual([row.split("\t")[:2] for row in (evidence / "peak-rss.txt").read_text().splitlines()],
+                         [["kestrike-0123abcd", "exit 0"], ["sim_worker-4567", "signal 15"]])
+
+    def recorded(self, name):
+        """Statements for a stand-in test process that set `pid` to the process ID in the file `name` beside the
+        checkout. A process of this test's lane wrote its own ID there, so a signal to `pid` goes to a process this
+        test started and to no process found by its place among the test process's ancestors or by its name. The
+        statements read the file once it holds its line and give it ten seconds to."""
+        path = str(self.dir.resolve() / name)
+        return ("import signal, time\nlimit = time.monotonic() + 10\n"
+                f"while not (os.path.exists({path!r}) and open({path!r}).read().endswith('\\n')):\n"
+                "    if time.monotonic() > limit:\n        raise FileNotFoundError(errno.ENOENT, 'no process ID recorded')\n"
+                f"    time.sleep(0.01)\npid = int(open({path!r}).read())\n")
+
+    # Statements that leave a process behind, in a session of its own, with the suite's pipe as its output.
+    LEFT_BEHIND = 'import subprocess\nsubprocess.Popen(["sleep", "600"], start_new_session=True)'
+
+    def test_a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_seconds(self):
+        """The copier reads until the last holder of the suite's pipe closes it. A test process leaves a process
+        behind, in a session of its own, with that pipe open, so the copier does not end with the suite: the lane
+        waits 30 seconds from the suite's end, kills the copier, says so on standard error and goes on. `run.txt`
+        holds the line the suite printed, the exit record is the suite's own 0, and of the lane's processes the one
+        left behind alone remains."""
+        began = time.monotonic()
+        ran, evidence = self.suite_lane([("a process left behind with the suite's output open", self.LEFT_BEHIND)],
+                                        bound=128)
+        spent = time.monotonic() - began
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stderr.splitlines()[-1:],
+                         ["judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt "
+                          "holds what the suite printed until now"])
+        self.assertGreaterEqual(spent, 30)
+        self.assertLess(spent, 50, "the lane waited longer than its 30 seconds for the copier's end")
+        printed = "a process left behind with the suite's output open: wrote\n"
+        self.assertEqual((self.dir.resolve() / "read.txt").read_text(), printed)
+        self.assertEqual((evidence / "run.txt").read_text(), printed)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        self.assertEqual([command for _, command in tracked(self.marker)], ["sleep 600"])
+
+    def test_a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane(self):
+        """A test process signals its user's processes, held or not, the copier among them. It kills the `cat` the
+        lane's shell started and waits for it to be gone, so what the suite prints afterwards reaches no `run.txt`:
+        the lane fails with that reason and the copier's end, ahead of the selection judge. The exit record is the
+        suite's own, 101 for the test binary that failed to print. The copier here is a stand-in `cat` that writes
+        its own process ID to `copier.pid` beside the checkout and then becomes the host's `cat` in the same process,
+        and the test process kills the process that file names."""
+        named = self.dir / "named"
+        named.mkdir()
+        (named / "cat").write_text(f'#!/usr/bin/env bash\necho "$$" > {shlex.quote(str(self.dir.resolve() / "copier.pid"))}\n'
+                                   f'exec {shlex.quote(shutil.which("cat"))} "$@"\n')
+        (named / "cat").chmod(0o755)
+        kill = (self.recorded("copier.pid") + "os.kill(pid, signal.SIGKILL)\n"
+                'while os.path.exists(f"/proc/{pid}"):\n    time.sleep(0.01)')
+        ran, evidence = self.suite_lane([("the copier of the suite's output killed", kill)], bound=128,
+                                        PATH=f"{named}:{self.env['PATH']}")
+        reason = ("the copy of the suite's output ended 137 ahead of the output's end; run.txt may lack lines the suite "
+                  "printed")
+        self.assertEqual((ran.returncode, ran.stdout), (1, f"::error::{reason}\n"), ran.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+        self.assertEqual((self.dir / "summary.md").read_text().splitlines()[-1], f"- red: {reason}")
+        self.assertEqual((evidence / "run.txt").read_text(), "")
+        self.assertEqual((evidence / "exit.txt").read_text(), "101\n")
+
+    def test_a_stop_of_the_lane_leaves_no_copier_of_its_suite_s_output(self):
+        """The copier is no member of the suite's process group, and it ends only when the last holder of the suite's
+        pipe has closed it. A test process leaves a process behind with that pipe open and then stops the lane's
+        shell while the suite runs: the stop handler stops the suite's group, kills the copier and ends the lane at
+        143 with the interrupted exit record, and of the lane's processes the one left behind alone remains."""
+        stop = self.recorded("lane.pid") + "os.kill(pid, signal.SIGTERM)\ntime.sleep(600)"
+        ran, evidence = self.suite_lane([("a process left behind with the suite's output open", self.LEFT_BEHIND),
+                                         ("the lane stopped while the suite runs", stop)])
+        self.assertEqual(ran.returncode, 143, ran.stdout + ran.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "143\n")
+        # The runner records the binary the stop killed and then ends, and a killed process can still show in /proc.
+        limit = time.monotonic() + SIGINT_GRACE
+        while len(tracked(self.marker)) > 1 and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertEqual([command for _, command in tracked(self.marker)], ["sleep 600"])
 
     def test_the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain(self):
         """Where the kernel refuses a Landlock domain, the lane says so on standard error with the kernel's reason
@@ -4012,9 +4214,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_peak_check_refuses_a_record_with_a_line_that_is_no_whole_row(self):
         """A record that holds a line other than a file name, an end and a peak of ASCII digits parted by tabs, for the
-        library's process or another, a last line with no newline behind it, or bytes that are no UTF-8 is no
-        evidence of a peak: the check exits 1 and its one line on standard output, the lane's reason, names the
-        record and the line."""
+        library's process or another, a carriage return in a row, a last line with no newline behind it, or bytes that
+        are no UTF-8 is no evidence of a peak: the check exits 1 and its one line on standard output, the lane's
+        reason, names the record and the line."""
         record = self.dir / "peak-rss.txt"
         check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+", "4096"]
         whole = b"kestrike-0a1b\texit 0\t2097152\n"
@@ -4045,6 +4247,12 @@ class LaneCancellation(unittest.TestCase):
             # figure, a C long, has at most 19.
             ("a peak of more digits than a C long holds", b"kestrike-0a1b\texit 0\t" + b"9" * 4301 + b"\n",
              f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t{'9' * 4301}'\n"),
+            # The check reads the record's bytes and parts its rows at newlines alone, so a carriage return stays in
+            # its row. A reader that takes one for a line's end reads each of these two records as whole rows.
+            ("a carriage return at the row's end", b"kestrike-0a1b\texit 0\t2097152\r\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\r'\n"),
+            ("a carriage return between two rows", whole[:-1] + b"\rsim_worker-4e5f\tsignal 9\t9437184\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\rsim_worker-4e5f\\tsignal 9\\t9437184'\n"),
             ("bytes that are no UTF-8", whole + b"\xff\xfe\texit 0\t1\n", None),
         ]:
             with self.subTest(name):

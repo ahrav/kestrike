@@ -47,10 +47,13 @@ pub(crate) fn arena() -> &'static BufferArena<TestPlatform> {
     arena_sized([COUNT; 3])
 }
 
-/// [`arena`] with `sources` read-response buffers, `receives` packet receive buffers and `headers` header buffers.
-pub(crate) fn arena_sized(
-    [sources, receives, headers]: [u32; 3],
-) -> &'static BufferArena<TestPlatform> {
+/// [`owned_arena`], leaked.
+pub(crate) fn arena_sized(sizes: [u32; 3]) -> &'static BufferArena<TestPlatform> {
+    Box::leak(Box::new(owned_arena(sizes)))
+}
+
+/// An arena a test can move or drop. `sources`, `receives` and `headers` count its read-response, packet receive and header buffers.
+pub(crate) fn owned_arena([sources, receives, headers]: [u32; 3]) -> BufferArena<TestPlatform> {
     let pools = [
         PoolSpec {
             kind: PoolKind::ReadResponse,
@@ -81,7 +84,6 @@ pub(crate) fn arena_sized(
         &mut EngineBudget::new(usize::MAX),
     )
     .unwrap();
-    let arena = Box::leak(Box::new(arena));
     arena.backing().base().as_ptr().expose_provenance();
     arena
 }
@@ -124,13 +126,16 @@ pub(super) fn unarmed_pool(
     let layout = PacketLayout::of(spec.buffer_len as usize).unwrap();
     let base =
         arena.backing().base().as_ptr().addr() + arena.config().start(kind) + layout.mbuf_offset;
-    let state: &'static OpsState = Box::leak(Box::new(OpsState::new(
-        role,
-        arena.pools().pool(kind),
-        base,
-        spec.buffer_len.trailing_zeros(),
-        spec.count,
-    )));
+    // SAFETY: the arena is leaked, so its backing stays mapped.
+    let state: &'static OpsState = Box::leak(Box::new(unsafe {
+        OpsState::new(
+            role,
+            arena.pool_anchor(kind),
+            base,
+            spec.buffer_len.trailing_zeros(),
+            spec.count,
+        )
+    }));
     let pool = mock(state);
     for index in 0..spec.count {
         // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena.
@@ -151,13 +156,16 @@ pub(crate) fn payload_pool(arena: &'static BufferArena<TestPlatform>, count: u32
     let memory: &'static mut [u64] =
         Box::leak(vec![0u64; stride / 8 * count as usize + 8].into_boxed_slice());
     let base = memory.as_mut_ptr().expose_provenance().next_multiple_of(64) + 64;
-    let state: &'static OpsState = Box::leak(Box::new(OpsState::new(
-        Role::Payload,
-        arena.pools().pool(PoolKind::ReadResponse),
-        base,
-        stride.trailing_zeros(),
-        count,
-    )));
+    // SAFETY: the arena is leaked, so its backing stays mapped.
+    let state: &'static OpsState = Box::leak(Box::new(unsafe {
+        OpsState::new(
+            Role::Payload,
+            arena.pool_anchor(PoolKind::ReadResponse),
+            base,
+            stride.trailing_zeros(),
+            count,
+        )
+    }));
     let pool = mock(state);
     for index in 0..count {
         // SAFETY: each descriptor lies inside the leaked memory.
