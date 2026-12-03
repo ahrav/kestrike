@@ -521,6 +521,30 @@ fn the_source_walk_lists_no_directory_under_the_skip_word_and_not_the_held_subtr
     );
 }
 
+#[test]
+fn the_source_walk_tests_the_skip_word_below_its_root_and_the_use_count_on_the_root_as_well() {
+    let parent = tree(&[
+        b"all_tests/root/src/kept.rs",
+        b"all_tests/root/src/in_tests/gone.rs",
+        b"all_tests/root/gone_tests.rs",
+    ]);
+    let root = format!("{parent}/all_tests/root");
+    let walked = files(&root, ".rs", "tests", None);
+    let filtered = sources(&root, ".rs", "tests", None);
+    let unfiltered = sources(&root, ".rs", "\0", None);
+    fs::remove_dir_all(&parent).expect("the directory is removed");
+    assert_eq!(walked, Ok(vec![format!("{root}/src/kept.rs")]));
+    assert_eq!(filtered, Ok(Vec::new()));
+    assert_eq!(
+        unfiltered,
+        Ok(vec![
+            format!("{root}/gone_tests.rs"),
+            format!("{root}/src/in_tests/gone.rs"),
+            format!("{root}/src/kept.rs")
+        ])
+    );
+}
+
 /// Each error case adds an invalid UTF-8 basename whose suffix selects it for both `files` and
 /// `listed`.
 #[test]
@@ -862,10 +886,11 @@ fn key(text: &Text) -> &str {
         .unwrap_or_else(|| panic!("{} holds a lone surrogate", text.repr()))
 }
 
-/// `files` returns, sorted, each path below `root` whose name ends with `suffix` and whose
-/// components all lack `skip`. It starts at `root` and prunes a child directory whose name contains
-/// `skip` or whose path equals `held`. `files` compares `suffix` with the raw name bytes. It skips
-/// an entry whose name fails UTF-8 conversion if the entry is no directory and the name lacks
+/// `files` returns, sorted, each path below `root` whose name ends with `suffix` and lacks `skip`.
+/// It starts at `root` and prunes a child directory whose name contains `skip` or whose path equals
+/// `held`. `files` queues `root` unconditionally and tests `skip` on each entry's own name, so the
+/// test covers each component below `root`. `files` compares `suffix` with the raw name bytes. It
+/// skips an entry whose name fails UTF-8 conversion if the entry is no directory and the name lacks
 /// `suffix`.
 ///
 /// # Errors
@@ -896,16 +921,31 @@ fn files(root: &str, suffix: &str, skip: &str, held: Option<&str>) -> Result<Vec
                 Err(_) => continue,
             };
             let path = format!("{directory}/{name}");
-            if ends && !path.split('/').any(|part| part.contains(skip)) {
+            let kept = !name.contains(skip);
+            if ends && kept {
                 found.push(path.clone());
             }
-            if enters && !name.contains(skip) && held != Some(path.as_str()) {
+            if enters && kept && held != Some(path.as_str()) {
                 open.push(path);
             }
         }
     }
     found.sort_unstable();
     Ok(found)
+}
+
+/// `sources` returns the paths of [`files`] if every component of `root` lacks `skip`, and an empty
+/// list if one holds it. A returned path then lacks `skip` in each of its components.
+fn sources(
+    root: &str,
+    suffix: &str,
+    skip: &str,
+    held: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if root.split('/').any(|part| part.contains(skip)) {
+        return Ok(Vec::new());
+    }
+    files(root, suffix, skip, held)
 }
 
 /// `scratch_below_top` returns the test executable's scratch root relative to the checkout's top,
@@ -1042,7 +1082,7 @@ fn retire_uses() {
         .collect();
     let mut found = vec![BTreeMap::new(); patterns.len()];
     let scratch = scratch_below_top();
-    let sources = files(
+    let sources = sources(
         mark(at(&uses, "root")),
         mark(at(&uses, "suffix")),
         mark(at(&uses, "skip")),
