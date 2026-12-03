@@ -93,6 +93,26 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
     record_name("ready", ordinal)
 }
 
+pub(crate) fn ready_record(ordinal: u64, workload_sha256: &str) -> String {
+    let value = serde_json::json!({"ordinal": ordinal, "workload_sha256": workload_sha256});
+    format!("{value}\n")
+}
+
+pub(crate) fn ready_digest(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    let name = ready_name(ordinal);
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let Some(text) = state::read(dir, &name).map_err(unread)? else {
+        return Ok(None);
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
+    let digest = value["workload_sha256"].as_str().unwrap_or("");
+    match ready_record(ordinal, digest) == text {
+        true => Ok(Some(digest.to_owned())),
+        false => Err(format!("{name} is no record")),
+    }
+}
+
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
     let unit = name.strip_suffix(".service")?;
     let ordinal = unit.strip_prefix(prefix)?;

@@ -26,8 +26,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    POLL, Systemd, Units, Unlaunched, awaited, ended, prefix, ready_name, run_words, stop_exit,
-    unit_name,
+    POLL, Systemd, Units, Unlaunched, awaited, ended, prefix, ready_digest, ready_name,
+    ready_record, run_words, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -703,7 +703,7 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
-    serial: &str,
+    (serial, workload_sha256): (&str, &str),
     shape: &Shape,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -799,7 +799,7 @@ fn tenure(
     reported(&mut rig.started);
     let noted = noted(&record);
     if noted {
-        let _ = state::publish(dir, &ready_name(ordinal), format!("{ordinal}\n").as_bytes());
+        let _ = readied(dir, ordinal, workload_sha256);
     }
     let served = match (tenure, noted) {
         (Some(tenure), true) => serve(
@@ -851,27 +851,31 @@ fn owner_command(var: Var<'_>) -> i32 {
 pub(crate) fn owner_as(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
-    serve: impl FnOnce(&Exercise, u64, &str, &Shape) -> i32,
+    serve: impl FnOnce(&Exercise, u64, (&str, &str), &Shape) -> i32,
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
-            let (_, shape) = exercise.loaded()?;
+            super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
+            let workload = exercise.snapshot()?;
+            let (_, shape) = exercise.shaped(&workload)?;
             let serial = serial_held(&exercise.base.state, &exercise.base)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
-            Ok((ordinal, shape, serial))
+            Ok((ordinal, shape, (serial, sha256_of(&workload))))
         });
         match read {
-            Ok((ordinal, shape, serial)) => serve(&exercise, ordinal, &serial, &shape),
+            Ok((ordinal, shape, (serial, loaded))) => {
+                serve(&exercise, ordinal, (&serial, &loaded), &shape)
+            }
             Err(reason) => usage(&reason),
         }
     })
 }
 
-fn served(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> i32 {
+fn served(exercise: &Exercise, ordinal: u64, loaded: (&str, &str), shape: &Shape) -> i32 {
     let serving = Serving::start(Duration::MAX);
     let exit = owned(&exercise.base, ordinal, |lock| {
-        tenure(exercise, (ordinal, lock), serial, shape)
+        tenure(exercise, (ordinal, lock), loaded, shape)
     });
     drop(serving);
     exit
@@ -1271,13 +1275,24 @@ fn unended(base: &Base, last: u64) -> Result<(), String> {
     }
 }
 
-fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
+pub(crate) fn readied(dir: &Path, ordinal: u64, workload_sha256: &str) -> std::io::Result<()> {
+    let record = ready_record(ordinal, workload_sha256);
+    state::publish(dir, &ready_name(ordinal), record.as_bytes())
+}
+
+fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    if ready_digest(dir, last)?.is_some_and(|loaded| loaded != sha256_of(workload)) {
+        let name = Reader::name("WORKLOAD");
+        return Err(format!(
+            "{name}: the owner of start {last} loaded another workload"
+        ));
+    }
     Ok((last, opening))
 }
 
@@ -1414,7 +1429,7 @@ pub(crate) fn filled<C: Call>(
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
-        let (last, opening) = last_open(exercise)?;
+        let (last, opening) = last_open(exercise, &workload)?;
         let peer = peer(exercise)?;
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
@@ -1586,7 +1601,7 @@ pub(crate) fn checked<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-        let (last, opening) = last_open(exercise)?;
+        let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         patterned(exercise, &workload)?;

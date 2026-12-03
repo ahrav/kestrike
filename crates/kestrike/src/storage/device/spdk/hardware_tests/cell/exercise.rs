@@ -46,7 +46,9 @@ Required variables:
                              for a checkpoint's last write and one for the close:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
-  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
+  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most.
+                             The owner records the SHA-256 of the file it loaded, and fill and check
+                             refuse a file of another digest than the last start's owner recorded
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
   KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset. The owner lays out

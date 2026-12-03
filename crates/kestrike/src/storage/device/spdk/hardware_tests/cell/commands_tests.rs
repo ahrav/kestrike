@@ -13,7 +13,7 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, Untaken, admitted_start, answering, blank, ceased, ceasing, check_as,
     checked, custody_exit, custody_held, end_published, end_published_by, entered, fill_as, filled,
     lifecycle, mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned,
-    peer, prelaunch, refused_cleared, released_by, relinquished, remote, ruled, ruled_by,
+    peer, prelaunch, readied, refused_cleared, released_by, relinquished, remote, ruled, ruled_by,
     settle_of, settle_step, settled_by, start_as, state_held, still_last, stop_as, stop_run,
     stopped, taken, unit_env, untaken, within, within_state, yielded,
 };
@@ -68,7 +68,7 @@ fn vars(state: &std::path::Path) -> HashMap<String, String> {
         ("DEVICE", "/dev/nvme1n1"),
         ("BYTES", "1073741824"),
         ("STATE", state.to_str().unwrap()),
-        ("LIMIT_S", "60"),
+        ("LIMIT_S", "160"),
         ("WC_MANIFEST", "/etc/kestrike/wc.json"),
         ("WORKLOAD", "/etc/kestrike/workload.json"),
         ("SEED", "7"),
@@ -617,16 +617,38 @@ fn the_owner_refuses_an_ordinal_whose_owner_has_run_with_exit_2_and_no_tenure() 
     let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
     state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
     vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let workload = include_str!("fixtures/workload.json");
     let owner = |vars: &HashMap<String, String>| {
         let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
         let mut served = 0;
-        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
-            served += 1;
-            0
-        });
+        let exit = owner_as(
+            &var,
+            (euid(), (0, &host)),
+            |exercise, ordinal, (serial, loaded), _| {
+                served += 1;
+                assert_eq!(serial, "vol-held");
+                readied(&exercise.base.state, ordinal, loaded).unwrap();
+                0
+            },
+        );
         (exit, served)
     };
+    let mut short = vars.clone();
+    short.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "159".to_owned());
+    let refused = owner(&short);
+    assert_eq!(
+        refused,
+        (2, 0),
+        "an eighth of 159 s is below twice the rig's patience"
+    );
     assert_eq!(owner(&vars), (0, 1), "an ordinal no owner has entered");
+    let loaded = super::units::ready_digest(&state, 1).unwrap();
+    let hashed = super::tools::sha256_of(workload.as_bytes());
+    assert_eq!(
+        loaded,
+        Some(hashed),
+        "the owner records the workload it loaded"
+    );
     let lock = OwnerLock::acquire(&state).unwrap();
     entered(&base, 1, &lock).unwrap();
     drop(lock);
@@ -2697,6 +2719,46 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
 }
 
 #[test]
+fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
+    let first = include_str!("fixtures/workload.json");
+    let second = first
+        .replace("[4096, 200000]", "[4032, 200000]")
+        .replace("[64, 256]", "[128, 256]");
+    let digest = |text: &str| super::tools::sha256_of(text.as_bytes());
+    let cell = Cell::new(Opened::Warm);
+    readied(cell.dir(), 1, &digest(first)).unwrap();
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0, "the workload the owner loaded");
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+
+    let other = Cell::beside(Opened::Warm);
+    let (loaded, _) = other.exercise.loaded().unwrap();
+    readied(other.dir(), 1, &digest(first)).unwrap();
+    std::fs::write(&other.exercise.workload, &second).unwrap();
+    let (split, _) = other.exercise.loaded().unwrap();
+    let totals = |pattern: &Pattern| -> Vec<usize> {
+        let total = |class: &super::ops::Class| class.metadata + class.body;
+        pattern.classes().iter().map(total).collect()
+    };
+    assert_eq!(totals(&loaded), totals(&split), "equal totals");
+    assert_ne!(loaded.classes(), split.classes(), "another split");
+    let mut mem = Mem::new();
+    assert_eq!((other.fill(&mut mem), mem.asked), (2, 0));
+    let (exit, out) = other.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+    for written in [LEDGER, "cell-pattern"] {
+        assert!(!other.dir().join(written).exists(), "{written}");
+    }
+    std::fs::write(other.dir().join("cell-ready.1"), b"1\n").unwrap();
+    assert_eq!(
+        (other.fill(&mut mem), mem.asked),
+        (2, 0),
+        "a ready record of another form"
+    );
+}
+
+#[test]
 fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);
     std::fs::write(cell.dir().join(record_name("start", 1)), b"{").unwrap();
@@ -2717,6 +2779,28 @@ fn a_took_record_that_stays_keeps_the_custody_mark() {
     std::fs::create_dir(dir.join(record_name("took", 1))).unwrap();
     assert!(!mark_cleared(dir, Some(BOOT.to_owned())));
     assert!(custody_held(dir, BOOT));
+}
+
+#[test]
+fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
+    let source = include_str!("commands.rs");
+    let body = |name: &str| {
+        let from = &source[source.find(name).unwrap()..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let tenure = body("\nfn tenure(");
+    let published = tenure.find("open_published(").unwrap();
+    let readied = tenure
+        .find("readied(dir, ordinal, workload_sha256)")
+        .unwrap();
+    assert!(published < readied, "{tenure}");
+    assert_eq!(tenure.matches("ready_name(").count(), 0, "{tenure}");
+    let served = body("\nfn served(");
+    assert!(
+        served.contains("tenure(exercise, (ordinal, lock), loaded, shape)"),
+        "{served}"
+    );
+    assert!(super::exercise::USAGE.contains("refuse a file of another digest"));
 }
 
 #[test]
