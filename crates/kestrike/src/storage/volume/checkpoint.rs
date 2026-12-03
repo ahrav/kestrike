@@ -10,6 +10,7 @@
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
+//! `stage_delta` gives a block's result and its next stage to a log whose `tenure()` is `None` or the volume's `tenure_pair()`; for a log opened under a different pair it ends the metadata `MetadataFailed` ahead of both.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
 //! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`).
