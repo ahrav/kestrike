@@ -240,12 +240,17 @@ impl<C: Case> Closing<'_, '_, C> {
     /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
     /// `err`, the one record of it on this path.
     ///
-    /// The step leaves a marker at least as strong as the one that stood. An overflow that leaves
-    /// cleanup behind the arming has recorded the fault's end as unconfirmed, so the final marker is
-    /// durable, as the arming marker was, and names the template while its deletion is unconfirmed.
-    /// For a section that holds a doubt, `hold` attempts the final marker's write when
-    /// `fault_end_unconfirmed` is truthy or `progress().lost_creation` is `None`. Otherwise `hold`
-    /// preserves the existing marker, which the run wrote as its arming marker.
+    /// The step leaves a marker at least as strong as the arming marker this run wrote. An
+    /// overflow that leaves cleanup behind the arming has recorded the fault's end as unconfirmed,
+    /// so the final marker is durable, as the arming marker was, and names the template while its
+    /// deletion is unconfirmed. For a section that holds a doubt, `hold` attempts the final
+    /// marker's write when `fault_end_unconfirmed` is truthy or `progress().lost_creation` is
+    /// `None`. Otherwise `hold` preserves the existing marker, which the run wrote as its arming
+    /// marker.
+    ///
+    /// `hold` relies on [`episode`]'s entry precondition: the caller's read of held custody shows
+    /// the host free before the episode begins. The final marker's write renames over the marker
+    /// path, whichever marker stands there.
     fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
         debug_assert!(!record.is_armed());
         if !self.doubt() {
@@ -489,6 +494,20 @@ impl From<Failure> for Halt {
     }
 }
 
+/// `episode` runs one episode of the profile `name`: the run, then cleanup, then the marker's
+/// step, the receipt and the verdict's lines. It returns the episode's exit code and its section.
+///
+/// The caller reads held custody for the custody directory before its first episode and starts
+/// an episode only when that read shows the host free, as the entry does through
+/// [`held_custody`](crate::hardware_host::held_custody) under the host reservation. For a caller
+/// that skips that read, each marker write of the episode renames over the episode's marker
+/// path, whichever marker stands there.
+///
+/// # Errors
+///
+/// `episode` propagates construction errors. If the run or cleanup fails, `episode` calls `hold`
+/// before returning the error, and a cleanup error takes precedence. `episode` propagates
+/// `settle` errors and converts `receipt` and `lines` I/O errors to [`Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub fn episode<S: Seam>(
     seam: &mut S,

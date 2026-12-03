@@ -43,9 +43,10 @@ pub(super) fn spelled_seconds(text: &Text) -> Result<f64, Error> {
     })
 }
 
-/// `positive_seconds` reads a duration above zero. It takes each decimal digit of another script
-/// as its ASCII digit and an underscore between two digits as no character, and reads the result
-/// as [`finite_seconds`] reads seconds.
+/// `positive_seconds` reads a duration above zero. It takes each decimal digit of Unicode 13.0
+/// outside ASCII as its ASCII digit and an underscore between two digits as no character, and
+/// reads the result as [`finite_seconds`] reads seconds. A decimal digit that Unicode assigned
+/// later stays as it is, and [`finite_seconds`] refuses the text that holds it.
 ///
 /// # Errors
 ///

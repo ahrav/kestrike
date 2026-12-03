@@ -1113,6 +1113,34 @@ fn held_custody_markers_refuse_an_episode_and_a_campaign_with_the_whole_line_and
 }
 
 #[test]
+fn a_marker_at_an_episode_s_name_ends_the_entry_held_and_stays_as_it_stood() {
+    for (label, inputs) in [("episode", Inputs::base()), ("campaign", both())] {
+        let fixture = Fixture::new(&format!("entry-held-at-the-name-{label}"));
+        let name = if inputs.names.len() > 1 {
+            format!("fis-{}-{}.json", inputs.episode, inputs.names[0])
+        } else {
+            format!("fis-{}.json", inputs.episode)
+        };
+        let custody = plant(&fixture, &[(name.as_str(), DURABLE)]);
+        let marker = custody.join(&name);
+        let entered = enter(&table_args(&fixture, &inputs), &fixture.environ(&[]));
+        let held = [format!(
+            "fis-read/owner (episode x): abandoned; remove {} once the hazard is confirmed over",
+            marker.display()
+        )];
+        assert_eq!(entered.code, Some(4), "{label}: {entered:?}");
+        assert_eq!(entered.out, held_line(&custody, &held), "{label}");
+        assert_eq!(entered.err, "", "{label}");
+        assert_eq!(
+            fs::read_to_string(&marker).expect("the marker stays"),
+            DURABLE,
+            "{label}: the marker at the episode's name stands as it stood"
+        );
+        no_call(&fixture, label);
+    }
+}
+
+#[test]
 fn the_host_s_reservation_is_taken_before_the_custody_markers_are_read() {
     let fixture = Fixture::new("entry-reservation-order");
     let removable = removable();
