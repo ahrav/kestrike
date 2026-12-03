@@ -481,6 +481,10 @@ const UNTRUSTED_KEY: [u8; 48] = [
 fn untrusted_tls() -> (SocketAddr, thread::JoinHandle<Option<rustls::Error>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    #[allow(
+        deprecated,
+        reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -530,6 +534,10 @@ fn trusting(address: SocketAddr) -> Vec<u8> {
     roots
         .add(CertificateDer::from(UNTRUSTED_CERTIFICATE.to_vec()))
         .unwrap();
+    #[allow(
+        deprecated,
+        reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
