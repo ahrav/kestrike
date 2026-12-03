@@ -38,6 +38,7 @@ fn the_walk_refuses_each_route_that_enters_the_state_directory_and_reads_a_file_
     symlink("away", at("plain")).unwrap();
     let within = Err("KESTRIKE_CELL_WORKLOAD: a path outside the state directory".to_owned());
     for route in [
+        "state",
         "state/workload.json",
         "into/workload.json",
         "state/cell-release/mappings.tmp/workload.json",
