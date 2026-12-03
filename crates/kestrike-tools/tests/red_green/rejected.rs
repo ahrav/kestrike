@@ -13,7 +13,7 @@ use kestrike_tools::red_green::run::resolved_by;
 use super::support::{
     Call, Fixture, MADE, UID, at, chmod, me, private_dir, read, text, words, write,
 };
-use crate::main_ref_support::{LOOKALIKES, MAIN};
+use crate::main_ref_support::{LOOKALIKES, MAIN, other_width};
 
 const NO_MAIN: &str =
     "red-green rejected: Git reads no ref refs/remotes/origin/main in this clone; name --base\n";
@@ -451,6 +451,37 @@ fn a_reply_to_the_read_that_is_no_object_id_is_rejected() {
         "red-green rejected: git show-ref --verify --hash -- {MAIN} printed no object ID\n"
     );
     rejects(&fx, "named reply", &call, &[&line]);
+}
+
+/// The stand-in Git answers `show-ref` with an object ID of the other Git hash width, and a tag of
+/// that spelling stands at the head. Git reads an ID of the other width as a name, so the tool
+/// requires the length of the head's ID before calling `git merge-base`. A head for which the
+/// stand-in prints a name fails head validation before the tool checks the reply's width. The
+/// remote-tracking ref stands at the head, so the control can obtain the fixture's base only from
+/// the stand-in's answer.
+#[test]
+fn a_reply_to_the_read_of_the_other_hash_width_is_rejected() {
+    let fx = Fixture::new();
+    let wide = other_width(&fx.head);
+    fx.git(&["update-ref", MAIN, &fx.head]);
+    fx.git(&["update-ref", &format!("refs/tags/{wide}"), &fx.head]);
+    let answering = |arm: &str| Call {
+        base: Some(String::new()),
+        env: Some(fx.git_wrapper(&format!("case \"$*\" in {arm};; esac\nexec GIT \"$@\"\n"))),
+        ..Call::default()
+    };
+    let reply = |id: &str| answering(&format!("show-ref*) echo {id}; exit 0"));
+    let line = format!(
+        "red-green rejected: git show-ref --verify --hash -- {MAIN} printed no object ID\n"
+    );
+    rejects(&fx, "the other width", &reply(&wide), &[&line]);
+    let named = answering("rev-parse*--verify*) echo origin/main; exit 0");
+    let line = "red-green rejected: git rev-parse --verify printed no object ID for the head\n";
+    rejects(&fx, "a head that is a name", &named, &[line]);
+    let done = fx.red_green(&reply(&fx.base));
+    assert_eq!(done.code, 0, "{}", done.shown());
+    assert_eq!(text(at(&fx.receipt(&done).1, "base")), fx.base);
+    assert_eq!(fx.build_legs(), ["base", "head"]);
 }
 
 /// `git merge-base` requires a commit, so it rejects the blob the remote-tracking ref names. The

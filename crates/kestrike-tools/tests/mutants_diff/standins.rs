@@ -151,8 +151,10 @@ exit "$code"
 
 /// `GIT` runs the real Git named in place of `__REAL__`, or in the mode `FAKE_GIT_MODE` names: `fail-add`
 /// exits 3 on a worktree add, `fail-main` exits 128 on `show-ref` with `fatal: refused`, `name-main`
-/// answers `show-ref` with the line `origin/main`, `drop-main` answers `show-ref` as the real Git does
-/// and deletes `refs/remotes/origin/main` of the fixture's repository before it prints the answer,
+/// answers `show-ref` with the line `origin/main`, `reply-main` answers `show-ref` with the bytes of the
+/// fixture's `main_reply`, `name-rev` answers `rev-parse --verify` with the line `origin/main`,
+/// `drop-main` answers `show-ref` as the real Git does and deletes `refs/remotes/origin/main` of the
+/// fixture's repository before it prints the answer,
 /// `plant-diff` links each run directory's `diff.patch` to the fixture's
 /// `victim` and records each link in `planted` before a diff runs, `fail-remove` refuses a worktree removal with `fatal: refused`, `hang-add`
 /// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` and `bad-base` make a successful
@@ -176,6 +178,14 @@ if has show-ref "$@" && [ "$mode" = fail-main ]; then
   exit 128
 fi
 if has show-ref "$@" && [ "$mode" = name-main ]; then
+  echo origin/main
+  exit 0
+fi
+if has show-ref "$@" && [ "$mode" = reply-main ]; then
+  cat "$state/main_reply"
+  exit 0
+fi
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; then
   echo origin/main
   exit 0
 fi

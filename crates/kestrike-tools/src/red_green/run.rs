@@ -466,7 +466,11 @@ impl Checks<'_> {
     ///
     /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
     /// in case alone.
-    fn main_id(&self) -> Result<Text, Halt> {
+    ///
+    /// The reply must be a full object ID of the length of `head`, the full ID Git printed for the
+    /// head in this repository. Git reads an ID of the other hash's length as a name, which a tag or
+    /// a branch can carry.
+    fn main_id(&self, head: &str) -> Result<Text, Halt> {
         let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
         let found = self.git(&read)?;
         if found.code != 0 {
@@ -481,7 +485,7 @@ impl Checks<'_> {
             .stdout
             .strip_suffix(b"\n")
             .and_then(|id| std::str::from_utf8(id).ok())
-            .filter(|id| git::is_object_id(id))
+            .filter(|id| git::is_object_id(id) && id.len() == head.len())
             .map(Text::from)
             .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
     }
@@ -489,8 +493,15 @@ impl Checks<'_> {
     /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
     /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
     /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
+    /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
+    /// validate the ref's object ID.
     fn main_base(&self, head: &Text) -> Result<Text, Halt> {
-        let main = self.main_id()?;
+        let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
+            return Err(Halt::Rejected(Text::from(
+                "git rev-parse --verify printed no object ID for the head",
+            )));
+        };
+        let main = self.main_id(id)?;
         let found = self.git(&[OsStr::new("merge-base"), &os(&main), &os(head)])?;
         match found.code {
             0 => Ok(found.text().strip()),

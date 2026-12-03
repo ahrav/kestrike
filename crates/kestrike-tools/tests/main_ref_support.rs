@@ -20,3 +20,9 @@ pub const LOOKALIKES: [&str; 8] = [
 
 /// The branch and the tag that carry the full name of [`MAIN`].
 pub const CARRIERS: [&str; 2] = [LOOKALIKES[2], LOOKALIKES[3]];
+
+/// `other_width` returns a full object ID of the other Git hash width: 64 digits for an ID of 40, and
+/// 40 digits otherwise. Git reads an ID of the other width as a name.
+pub fn other_width(id: &str) -> String {
+    "a".repeat(if id.len() == 40 { 64 } else { 40 })
+}

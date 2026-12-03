@@ -179,7 +179,11 @@ fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Sto
 ///
 /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`] in case
 /// alone.
-fn main_id(git_env: &Environ, top: &OsStr) -> Result<String, Stop> {
+///
+/// The reply must be a full object ID of the length of `head`, the full ID Git printed for the head in
+/// this repository. Git reads an ID of the other hash's length as a name, which a tag or a branch can
+/// carry.
+fn main_id(git_env: &Environ, top: &OsStr, head: &str) -> Result<String, Stop> {
     let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
     let found = git_output(git_env, top, &read).map_err(GitError::rejected)?;
     if !found.status.success() {
@@ -198,7 +202,7 @@ fn main_id(git_env: &Environ, top: &OsStr) -> Result<String, Stop> {
     let id = std::str::from_utf8(&found.stdout)
         .ok()
         .and_then(|id| id.strip_suffix('\n'))
-        .filter(|id| is_object_id(id));
+        .filter(|id| is_object_id(id) && id.len() == head.len());
     id.map(str::to_owned).ok_or_else(|| {
         Stop::rejected(text!(
             "git show-ref --verify --hash -- ",
@@ -210,7 +214,9 @@ fn main_id(git_env: &Environ, top: &OsStr) -> Result<String, Stop> {
 
 /// `base_commit` resolves a given `base` to its commit ID, or returns the merge base of `head` and the
 /// commit [`MAIN`] names. `base_commit` passes `git merge-base` the object ID that [`main_id`] read, so
-/// the base comes from that one read of the ref whatever the clone's refs hold afterward.
+/// the base comes from that one read of the ref whatever the clone's refs hold afterward. The default
+/// base requires a full object ID for `head` because [`main_id`] uses its length to validate the ref's
+/// object ID.
 fn base_commit(
     git_env: &Environ,
     top: &Path,
@@ -220,8 +226,13 @@ fn base_commit(
     if let Some(base) = base {
         return commit(git_env, top, base);
     }
+    if !is_object_id(head) {
+        return Err(Stop::rejected(Text::from(
+            "git rev-parse --verify printed no object ID for the head",
+        )));
+    }
     let top = top.as_os_str();
-    let main = main_id(git_env, top)?;
+    let main = main_id(git_env, top, head)?;
     let args = ["merge-base", head, &main].map(OsStr::new);
     let found = git_output(git_env, top, &args).map_err(GitError::rejected)?;
     if exit_code(found.status) == 1 && found.stdout.is_empty() {

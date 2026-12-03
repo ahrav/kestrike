@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::fixture::{self, Fixture, Out, Plan, SOURCE, Start, lib_rs};
 use super::{counts, get, one_mutant, only, run_files, string};
-use crate::main_ref_support::{CARRIERS, LOOKALIKES, MAIN};
+use crate::main_ref_support::{CARRIERS, LOOKALIKES, MAIN, other_width};
 
 const REFUSED: &str =
     "mutants rejected: Git reads no ref refs/remotes/origin/main in this clone; name --base\n";
@@ -156,6 +156,32 @@ fn a_reply_to_the_read_that_is_no_object_id_is_refused() {
     let line =
         format!("mutants rejected: git show-ref --verify --hash -- {MAIN} printed no object ID\n");
     assert_refused(&fx, &out, &line, "name-main");
+}
+
+/// The stand-in Git answers `show-ref` with an object ID of the other Git hash width, and a tag of
+/// that spelling stands at the head. Git reads an ID of the other width as a name, so the tool
+/// requires the length of the head's ID before calling `git merge-base`. A head for which the
+/// stand-in prints a name fails head validation before the tool checks the reply's width. The
+/// remote-tracking ref stands at the head, so the control can obtain the fixture's base only from
+/// the stand-in's answer.
+#[test]
+fn a_reply_to_the_read_of_the_other_hash_width_is_refused() {
+    let fx = planned("wide-reply");
+    let wide = other_width(&fx.head);
+    fx.git(&["update-ref", MAIN, &fx.head]);
+    fx.git(&["update-ref", &format!("refs/tags/{wide}"), &fx.head]);
+    let reply = fx.state.join("main_reply");
+    fs::write(&reply, format!("{wide}\n")).expect("the reply is written");
+    let out = start(&fx).env(fx.git_wrapper("reply-main")).run();
+    let line =
+        format!("mutants rejected: git show-ref --verify --hash -- {MAIN} printed no object ID\n");
+    assert_refused(&fx, &out, &line, "the other width");
+    let out = start(&fx).env(fx.git_wrapper("name-rev")).run();
+    let line = "mutants rejected: git rev-parse --verify printed no object ID for the head\n";
+    assert_refused(&fx, &out, line, "a head that is a name");
+    fs::write(&reply, format!("{}\n", fx.base)).expect("the reply is written");
+    let out = start(&fx).env(fx.git_wrapper("reply-main")).run();
+    assert_ran(&fx, &out, &fx.base, &fx.head);
 }
 
 /// Deleting the remote-tracking ref behind its read exposes a second lookup: Git would resolve the
