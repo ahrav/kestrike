@@ -21,7 +21,7 @@ use crate::restart::shell_word as word;
 
 use super::case_support::{observe, observe_with, script, verdict};
 
-fn host_program(name: &str) -> PathBuf {
+pub(super) fn host_program(name: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .map(|directory| directory.join(name))

@@ -18,7 +18,23 @@ const PYTHON: &str = "python3";
 
 const LANE: &str = "scripts/hardware-lane.py";
 
-pub const LINES: &str = r#"import importlib.util, json, sys
+/// The child runs `python3 -I -c LINES <lane file> <hardware manifest> <identity>`
+/// with the receipt on standard input. Ahead of the lane file's load it duplicates descriptor 1
+/// for its answer and points descriptor 1 at descriptor 2, so what `scripts/hardware-lane.py`
+/// prints at its load or inside `judge_launch` reaches the child's standard error and the answer
+/// stands alone on its standard output. A process forked through `os.fork` closes its copy of the
+/// duplicate. Where the duplicate's number names another file at the answer's write, the program
+/// raises `OSError` and exits nonzero.
+pub const LINES: &str = r#"import importlib.util, io, json, os, sys
+kept = [os.dup(1)]
+held = os.fstat(kept[0])
+def released():
+    while kept:
+        os.close(kept.pop())
+os.register_at_fork(after_in_child=released)
+os.dup2(2, 1)
+sys.stdout = sys.__stdout__ = io.TextIOWrapper(
+    io.FileIO(1, "w", closefd=False), sys.stdout.encoding, sys.stdout.errors, write_through=True)
 spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
 lane = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lane)
@@ -27,7 +43,11 @@ try:
     answer = lane.judge_launch(sys.argv[2], receipt, expected)
 except (*lane.FAULTS, RecursionError, lane.Stop) as error:
     answer = {"raised": str(error)}
-json.dump(answer, sys.stdout)
+out = kept.pop()
+if not os.path.samestat(os.fstat(out), held):
+    raise OSError("the answer's descriptor names another file than the child's standard output")
+with os.fdopen(out, "w") as stream:
+    json.dump(answer, stream)
 "#;
 
 const NAMED: [&str; 1] = ["the hardware judge"];

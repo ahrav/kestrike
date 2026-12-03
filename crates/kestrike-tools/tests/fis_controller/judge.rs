@@ -450,7 +450,7 @@ fn an_answer_of_another_shape_is_quoted_to_200_characters() {
 fn the_child_s_lines_are_the_ten_lines_and_name_three_names_the_lane_defines() {
     assert_eq!(
         hexdigest(LINES.as_bytes()),
-        "8e971ce9c5234e6afca18654b8f29ff034a879d5f039009d396889ba19cba145"
+        "e1eb55d55e651ea47494020a90decf0b3422ed7709537c73968709e988b4a1cb"
     );
     let lane = fs::read_to_string(tree().join("scripts/hardware-lane.py")).expect("the lane reads");
     for defined in ["def judge_launch(", "FAULTS = (", "Stop = "] {
@@ -521,4 +521,91 @@ fn a_judgment_s_debug_text_counts_the_environment_and_the_receipt() {
 
 fn unarmed() -> Record<'static> {
     Record::new(delivered())
+}
+
+const SHARED_STREAM: &str = r#"import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
+lane = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lane)
+receipt, expected = json.loads(sys.stdin.buffer.read()), json.loads(sys.argv[3])
+try:
+    answer = lane.judge_launch(sys.argv[2], receipt, expected)
+except (*lane.FAULTS, RecursionError, lane.Stop) as error:
+    answer = {"raised": str(error)}
+json.dump(answer, sys.stdout)
+"#;
+
+const LANE_FILE: &str = r#"SAID
+FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError)
+Stop = type("Stop", (Exception,), {})
+
+
+def judge_launch(manifest, receipt, expected):
+    SAID
+    credited = receipt == {"hardware": {"credited": True}} and expected["episode"] == "e1"
+    return [] if credited else [f"another launch of {manifest}"]
+"#;
+
+#[test]
+fn a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing() {
+    let python = super::judged::host_program("python3");
+    let directory = python.parent().expect("python3 stands in a directory");
+    let environ: Environ = vec![(OsString::from("PATH"), directory.into())];
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    let manifest = Path::new("/manifests/hardware.json");
+    let identity = value(IDENTITY);
+    for prints in [false, true] {
+        let scratch = Scratch::new("judge-lane-prints");
+        let said = if prints {
+            "print('the lane says')"
+        } else {
+            "pass"
+        };
+        fs::create_dir(scratch.path().join("scripts")).expect("the scripts directory is made");
+        let lane = scratch.file(
+            "scripts/hardware-lane.py",
+            LANE_FILE.replace("SAID", said).as_bytes(),
+        );
+        let judgment = Judgment {
+            top: scratch.path(),
+            hardware_manifest: manifest,
+            identity: &identity,
+            receipt,
+            limit: Duration::from_secs(60),
+            environ: &environ,
+        };
+        let judged = judge(&mut unarmed(), &judgment).expect("an unarmed record raises nothing");
+        assert_eq!(judged, reasons(&[]), "prints: {prints}");
+        let other = Judgment {
+            receipt: b"{}",
+            ..judgment
+        };
+        let judged = judge(&mut unarmed(), &other).expect("an unarmed record raises nothing");
+        let refused = reasons(&["another launch of /manifests/hardware.json"]);
+        assert_eq!(judged, refused, "prints: {prints}");
+
+        let mut shared = Command::new(&python)
+            .args(["-I", "-c", SHARED_STREAM])
+            .arg(&lane)
+            .arg(manifest)
+            .arg(IDENTITY)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the control's child starts");
+        let mut input = shared.stdin.take().expect("the control's input is piped");
+        input.write_all(receipt).expect("the receipt is written");
+        drop(input);
+        let output = shared.wait_with_output().expect("the control's child ends");
+        assert!(output.status.success(), "{output:?}");
+        let answer = String::from_utf8(output.stdout).expect("UTF-8");
+        let expected = if prints {
+            "the lane says\nthe lane says\n[]"
+        } else {
+            "[]"
+        };
+        assert_eq!(answer, expected, "an answer on the lane's stream holds its text");
+    }
 }
