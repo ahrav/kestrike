@@ -288,7 +288,7 @@ fn a_stored_signal_under_an_armed_record_starts_no_child() {
     }
 }
 
-const LISTING: &str = r#"/usr/bin/ls -l /proc/$$/fd > "$0.part" && /usr/bin/mv "$0.part" "$0"
+const LISTING: &str = r#"/usr/bin/find /proc/$$/fd -mindepth 1 -printf '%f -> %l\n' > "$0.part" && /usr/bin/mv "$0.part" "$0"
 if [ "$1" = hang ]; then exec /usr/bin/sleep 30; fi
 printf '{}'"#;
 
@@ -306,11 +306,7 @@ fn listed(path: &Path) -> Vec<(String, String)> {
     };
     text.lines()
         .filter_map(|line| line.split_once(" -> "))
-        .map(|(entry, target)| {
-            let number = entry
-                .rsplit(' ')
-                .next()
-                .expect("an entry ends in its number");
+        .map(|(number, target)| {
             let target = if target.starts_with("pipe:") {
                 "pipe"
             } else {
@@ -327,7 +323,7 @@ fn the_start_s_child_holds_the_descriptors_a_call_s_child_holds() {
     if started_again(CHILD).is_none() {
         return in_child(NAME);
     }
-    for program in ["/bin/sh", "/usr/bin/ls", "/usr/bin/mv", "/usr/bin/sleep"] {
+    for program in ["/bin/sh", "/usr/bin/find", "/usr/bin/mv", "/usr/bin/sleep"] {
         assert!(
             Path::new(program).is_file(),
             "{program} stands on this host"
