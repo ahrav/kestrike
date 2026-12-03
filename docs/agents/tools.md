@@ -130,8 +130,9 @@ removes.
 
 A caller that credits a tool's result against a revision asks for this form: the shared binary follows
 Cargo's fingerprint, which compares file times, and a fresh build compiles the sources that stand in the
-checkout. Its one caller is the rerun of `scripts/readiness.py judge`, which makes the directory inside
-a directory of its own under the checkout's `target` and removes both.
+checkout. Its two callers are the rerun of `scripts/readiness.py judge` and the rerun of the tool
+`readiness-admission`, each of which makes the directory inside a directory of its own under the
+checkout's `target` and removes both.
 
 ### Failures
 
