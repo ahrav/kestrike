@@ -13,7 +13,8 @@ Pull requests and pushes to `main` run, in dependency order:
    file, including the Verus, GenMC, and fuzz sources outside the workspace.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners.
-3. The workspace after native preflight: format, check, clippy, the ordinary
+3. The workspace after native preflight: format, check, clippy, the build of
+   the test binaries, their two listings, the ordinary
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
@@ -63,6 +64,32 @@ Pull requests and pushes to `main` run, in dependency order:
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
    and soak tests keep their state.
+
+   Check and clippy link no test binary, so the lane's step `build`,
+   `cargo test --workspace --no-run`, is its first command that compiles
+   and links the test binaries, every one of them on a runner whose
+   target directory holds none. The step has a 50-minute deadline and
+   writes `build.txt` in the evidence. The two listings behind it name
+   the same selection, so Cargo compiles no crate in them. Each listing
+   still compiles the workspace's doctests: rustdoc builds them every
+   time it lists them and keeps none, so no build step can do that ahead
+   of a listing. In a hand run on an m8g.4xlarge aarch64 host (Neoverse
+   V2, 16 CPUs) a listing took 5.3 seconds with the workspace's 168
+   doctests and 0.5 seconds without them, 5.3 seconds again pinned to
+   one CPU, at a peak under 0.5 GiB resident. The listings have 2
+   minutes each, 22 times that, so a listing that reaches its deadline
+   hung. Check has 9 minutes and clippy 15. The lane's deadlines, the
+   60 seconds of the unheld case's step and the 30 seconds of the probe
+   of the suite's hold among them, sum to 159.5 of the 165 minutes the
+   workflow gives the lane's step.
+
+   The protocol contract case's target directory holds nothing the
+   `build` step built, so where that directory is empty the `contract`
+   step compiles the worker's dependencies, the library and the worker.
+   In a hand run on the same host, from an empty directory at two Cargo
+   jobs, the step took 275 seconds, 264 of them its compile, at a peak
+   of 5.1 GiB resident in its largest process. Its 10 minutes hold
+   twice that, as the build's 50 minutes hold twice the build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -77,6 +104,53 @@ harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
 full fault matrix runs on schedule and manual events and on changes to its
 scripts, inputs, or workflow. An unavailable or uncertain change comparison
 selects the full suite.
+
+### A landing gate outside the workflow
+
+A gate that lands branches on `main` from outside this workflow takes its
+verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
+the script commands of the `comment-policy` and `lane-script` jobs. The
+`rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
+`rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
+for each judgment those jobs make beyond the suite's pass, the cover it has
+today: a command the gate runs at every landing, from the checkout's root with
+the workflow's pins in its environment; a whole run of the lane on `main`'s
+tip every two hours; or the workflow's own runs alone. An entry the gate does
+not run yet is named as one, with the commands it takes.
+
+| Job | Judgment | Cover |
+| --- | --- | --- |
+| `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
+| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, through one script that wraps the suite, as `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the suite's two listings, its kept output and its exit status |
+| `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
+| `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
+| `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
+| `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
+
+The selection entry at a landing reads three files, each holding both streams
+of its command: the listings `cargo test --workspace -- --list` and
+`cargo test --workspace -- --list --ignored`, taken in the target directory
+and profile the suite ran in so that they build nothing, and the suite's
+output. `ARCH` is the gate host's `uname -m`. An aarch64 build does not
+compile `entropy::syscall_tests`, which `scripts/test-inventory.json` declares
+under `unbuilt`, and with `--arch aarch64` the judge requires no control of
+that module and refuses a listing that holds one. The lanes pass no `--arch`
+and require every control, so on an aarch64 host
+`bash scripts/rust-lane.sh workspace` fails at its listing judge, and the
+two-hour run of that lane needs an x86-64 host. The
+workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
+alone, so the `rust-format` entry is the one cover of the Rust sources outside
+them. The peak bound is stated for four test threads, the workflow's
+`RUST_TEST_THREADS`, so a suite run on more threads is no input for
+it. The gate's suite runs outside the lane's hold, so
+its own run of `MOUNT_CASE` stands for the lane's run of that case outside
+the hold, and the selection entry requires the case's `ok`. A gate command's
+pass is no lane evidence: only a lane's receipt credits a record, as
+[the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
 ## Scheduled and manual tier
 
@@ -401,6 +475,11 @@ when the step's test selection or the nightly pin changes.
   a shared 16-vCPU Graviton4 host under Quint 0.33.0 and that host's aarch64
   build of Node.js v24.22.3, after the build, 36.81 to 36.88 seconds in the
   same three runs as the case with cargo's start,
+  the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
+  runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
+  8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
+  Node.js v24.22.3, after the build, 21.2 to 21.8 seconds in two of those
+  runs as the case with cargo's start,
   the 19 declared-hold detect cases, which took 87 seconds at eight workers
   on a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache
   0.62.1 with that host's aarch64 builds of Node.js v24.22.0 and Temurin
@@ -1197,7 +1276,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              SHA-256 (64 lowercase hex) of the key's bytes recorded before the fault from a reference
                              outside the cache; `baseline` and `run` {start, end}, the baseline window and the run
                              window, the baseline ending at or before the stop and at or after the run window's
-                             start, and the run window holding the stop;
+                             start, and the run window holding the stop; either window may start first;
                              `hosts` holds at most the MAX_HOSTS and `shards` at most the MAX_SLOTS that their
                              FLEET_BOUNDS files declare, the bounds the zone's fleet directory refuses a longer
                              listing by, and `witness` at most MAX_SLOTS keys, a working value; a longer list is
@@ -1264,13 +1343,27 @@ stands in DIR, which the judge names by its last component and opens following n
                              the file's, and its `to` at or before the seal's `time`. A span that does not cover the
                              window a rule reads leaves the rule unobserved: the run window up to the end of
                              observation, the baseline window too for
-                             origin-load and for the versions and activations one-owner-per-tenure reads, and for a
+                             origin-load and for the versions and activations one-owner-per-tenure reads, which
+                             both read from the earlier of the two windows' starts, for `witness.jsonl` and
+                             `origin.jsonl` as the two witness rules and origin-load read them, and for
+                             `blockers.jsonl` as standby-again reads it, the span from the
+                             clock error before the stop on when that precedes the start the rule reads from, and
+                             for a
                              shard's `records/` file the span from the roles read on when that read precedes the
-                             window. A rule that reads a collection ending before the end of
+                             window. A version or an activation stamped within the clock error before the
+                             reference's stamp (the roles read, or the stop behind a roles read at or after it) may
+                             follow the reference, so a shard's `records/` file, and `activations.jsonl` for
+                             one-owner-per-tenure, are needed from the clock error before that stamp when that
+                             precedes the span above. A rule that reads a collection ending before the end of
                              observation is judged as if observation ended at the earliest such end: a contradiction
                              the collected rows show still stands, a row of a longer collection after that end
                              included, and a rule that needs a row past that end (a first hit, an enrollment, a
                              takeover's end state, the version an activation is made under) reads unobserved.
+                             standby-again is contradicted by the absence of an enrollment and a blocker alone, so
+                             over a collection of its that starts after the span above it reads unobserved where
+                             the collected rows would contradict it. So do witness-first-hit and
+                             no-origin-before-hit over a `witness.jsonl` that starts after it: they take a key's
+                             first collected hit as its first, and the log may lack an earlier one.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the four optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
@@ -1324,7 +1417,8 @@ the target owns at least MIN_OWNED shards in `roles.json` and is the standby of 
 names a standby other than the target; each such standby host has a `standbys` entry reading `running` and `healthy`
 with an instance other than the target's; and the stop is shown. The stop is shown when the roles were read before
 the stop and at or after the baseline window's start; each shard's `records/` collection spans the roles read to the
-stop request; no version committed
+stop request, from `clock_error_seconds` before the read to `clock_error_seconds` after the request; no version
+committed
 from the roles read to the stop request, or stamped within `clock_error_seconds` of either, names another owner or
 standby than `roles.json`; `stop.json` names the target's instance; and
 `stopped.json` names it `stopped`, records a request of the same instance and identity as `stop.json` at a time within
@@ -1332,7 +1426,17 @@ standby than `roles.json`; `stop.json` names the target's instance; and
 end. Any of these unmet fails to inject. The conditions read before the stop (the roles, the standbys' states and
 reports) are `roles_reach`, a function of the roles mark and the package alone, which the stop controller calls before
 it sends the stop and the reach calls too. A shard with no version the roles read can have seen and that equals it
-is read from `roles.json` alone; a shard whose history starts after a late roles read's stop takes its first version
+is read from `roles.json` and every version of its file after it, behind a late roles read too: each version follows
+the read, and the read follows the stop on the controller's own clock. The version such a late read names is the
+shard's state at the stop where the file's span starts at or before `clock_error_seconds` before the stop and the
+file cannot lack that version behind its end; where the span starts later, or the file may lack it there, that
+version may follow the stop, and the shard meets no guardrail of others-keep-owner and is not refused for a
+missing witness key. That holds where what is read of the file would
+hold the version the read names, which is stamped at most `clock_error_seconds` after the read: where the file's
+collection ends before that stamp, or the end of observation lies at or before it, a version of the file may precede
+the named one, none is read as later, and each rule that reads the shard's versions reads unobserved unless another
+row contradicts it. A shard whose late roles read names a
+version committed after the stop, with none before the stop, takes its first version
 as the reference, and its later versions after it. The judge compares a standby's reported instance with the
 target's alone: the package maps no other host to its instance. Each owned shard needs a witness key, owned as the
 reference version reads (the last version before the stop for a late read, and then only a shard that each version
@@ -1344,8 +1448,12 @@ its first version in commit order after the roles read and before the end of obs
 the target; the rules that read the versions from it on read them in commit order from it. Rules 2,
 4 and 11 read each shard's versions before the run window's end from a reference version on: from a roles read before
 the stop, the version of `roles.json` and the versions committed after the version the read names; from a read at or
-after the stop, the last
-version committed before the stop (`roles.json` for a shard with none) and the versions from the stop on. After such a
+after the stop that names no version of the shard's file it can have seen, the version of `roles.json` and every
+version of the file (none where the file may lack the version the read names, as the reach's part states); from any
+other read at or after the stop, the last
+version committed before the stop (the shard's first version where it has none, `roles.json` where the end of
+observation precedes every version) and the versions from the stop on.
+After such a
 read a version stamped within the clock error of the stop may be that last version or may follow the stop, so the stop
 has one place for each such version: a rule is disproven on a shard when the versions contradict it at every place,
 unobserved when they do at some, and held when they do at none; others-keep-owner names its guardrail when it is met
@@ -1353,6 +1461,25 @@ at every place. The version
 a roles read names is the first in commit order that equals `roles.json` among the shard's last version stamped
 before the read by more than the clock error and its versions stamped within the clock error of the read, so a version
 committed after it is read even when its stamp precedes the read; a shard with no such version has every version read.
+With no clock error a version stamped at the read's own stamp precedes the read.
+The search starts from the last version surely before the read, and behind a late read the reference is the last
+version surely before the stop. A version is that one only where it is stamped at or after its file's `from`: between
+an earlier row and `from` a later version may be missing, and a version that may be missing there may be stamped
+before any collection starts, where no coverage span asks for it. So where a file covers no version surely before
+the read and versions of it precede the one the read names, a version the file lacks may be the one the read saw and
+those versions may follow the read; and where behind a late read that names a version of the file the file covers
+none surely before the stop, the shard's state at the stop is not read, and no version before the file's span stands
+as the reference unless it surely follows the stop. The stop may still follow a version before the span, or one the
+file lacks, so what holds at each place the file gives need not hold at every place of the stop: such a shard meets
+the guardrail of others-keep-owner at no place, and it is not refused for a missing witness key. The same holds for
+a shard whose late read names no version of its file where the file's span starts after `clock_error_seconds`
+before the stop, or where the file may lack the named version behind its end: the version the read names may
+follow the stop. Each rule that
+reads such a shard's versions reads unobserved unless a row contradicts it. A read
+that names no version of a file whose last version before it precedes the file's span is not refused: it may name a
+version the span lacks, and of the versions behind that last one those stamped at or after `from`, or surely after
+the read, follow it. The same holds behind a version the read names: a version behind it that precedes the file's
+span follows the read only where its stamp surely does.
 The end of observation is the run window's end, or, when the time of `injection/restoration.json` lies at or after the
 run window's start and less than `clock_error_seconds` after its end, that time less `clock_error_seconds`: the fault is over when the instance runs again, and a row stamped by
 another writer within the clock error of the controller's restoration is undecided. No rule reads a line of `records/`,
@@ -1371,7 +1498,9 @@ the stop's cut interval joined to the next as planned. A restoration at or after
 `clock_error_seconds` changes nothing.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
                          owner at the generation and volume of `roles.json`, and its takeover write and each later
-                         version before that end name that generation and volume.
+                         version before that end name that generation and volume. The last version is one stamped
+                         at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
+                         version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
                          reference's owner; a change of a shard with no role on the target meets the guardrail "a
                          takeover of a shard with no role on the stopped host".
@@ -1387,7 +1516,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          is the tenure's only activation; two activating hosts meet the guardrail "two hosts
                          activating one tenure of a shard". A conflict counts when one of its versions or activations
                          follows the reference (after a roles read before the stop, from the stop for a late read);
-                         earlier ones are compared against. An activation within the clock error of the reference is
+                         earlier ones are compared against. An activation stamped at the reference's stamp
+                         follows it. An activation within the clock error of the reference is
                          undecided: one that breaks the epoch or owner rule, or repeats a tenure activated only
                          before the reference, leaves the rule unobserved. An activation that no version read names
                          its host owner for contradicts the rule where its shard's versions are read to the run
@@ -1396,7 +1526,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          the owning version may stand unread and the rule reads unobserved. With nothing
                          contradicted, a package host with no activation line leaves it unobserved. The rule
                          compares the versions and activations of both windows, so a `records/` file or the
-                         activations collected from after the baseline window's start leave it unobserved; an owner
+                         activations collected from after the earlier of the two windows' starts leave it
+                         unobserved; an owner
                          named or a tenure activated only before the collections start is outside what it compares.
   standby-again          clause 4: each shard the target owned or stood by for has, within the drain and before the run
                          window's end, a version naming a standby other than the target and the version's owner, or a
@@ -1414,15 +1545,21 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          shorter than one interval, unless the stop lies in the last interval, which is graded over
                          [stop, run.end); with no stop the whole run window is read. A request within the clock error
                          of the stop is undecided and is counted, as a possible request, in the interval its stamp
-                         falls in or in the first graded interval, whichever is later; an interval that passes the
-                         bound only with its possible requests leaves the rule unobserved. The arithmetic is exact
+                         falls in or in the first graded interval, whichever is later. One stamped inside the
+                         baseline window is a request of the baseline where it precedes the stop and a possible
+                         request where it follows it, never both: an interval's requests surely after the stop are
+                         compared above the baseline's rate over every request stamped in its window, and those
+                         with its possible requests above the baseline's rate without the possible ones. An interval
+                         that passes the bound only in the second comparison leaves the rule unobserved, a later
+                         interval with no possible request of its own included. The arithmetic is exact
                          over the decimal values; guardrail "the
                          zone's origin request rate above its baseline past the origin-load budget".
   witness-first-hit      the witness sentence of `oracle.expected`: each requested witness key's first hit in the run
                          window is served by its successor with the pinned digest, at or after its shard's takeover
                          write; a key requested and never hit in the window contradicts it (leaves it unobserved
                          under an earlier end of observation); a key never requested leaves it unobserved. A GET
-                         within the clock error of the stop is no request after it: a hit among such GETs, which may
+                         within the clock error of the stop, one stamped before the run window's start included, is
+                         no request after it: a hit among such GETs, which may
                          be the first hit after the stop, or a key with no other GET leaves this rule and the next
                          unobserved, and any other key is judged on its GETs beyond the clock error.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
@@ -3343,13 +3480,41 @@ refuses every other mount configuration and umask.
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
-uses four Cargo workers and four Rust test threads, except the qualified lanes
+uses four Cargo workers and four Rust test threads, except the workspace
+lane's step, which the workflow gives two Cargo workers, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
 prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating
-routing.
+routing. In a hand run of the workspace lane's build on an m8g.2xlarge aarch64
+host (Neoverse V2, 8 CPUs), the `rustc` process that compiles the
+`kestrike` library test target peaked at 13.6 GiB resident at two Cargo
+jobs and 16.1 GiB at eight, and in a cgroup with a 12 GiB memory maximum and a
+four-CPU quota the kernel killed it at two jobs, which Cargo reports as
+`signal: 9, SIGKILL: kill`; those figures are observations of one host and one
+revision.
+
+No workspace build was measured on an x64 registration, so no figure here says
+whether that compile fits a runner service's 12 GiB maximum. The runners' own
+jobs say it does not. On 29 and 30 November and on 2 and 3 December 2026, three
+scheduled workspace jobs on `kestrike-ci-heavy` registrations and one push job
+on a `kestrike-vm-build` registration ended with that Cargo line for the
+`kestrike` library test target and with no deadline line, three at four
+Cargo workers and one at two. Expect that end whenever the target compiles on
+such a registration: the workspace lane then fails at its `build` step with
+`build failed` and the compiler's line in `build.txt`, and the jobs that need
+`workspace` are skipped. The `build` step's deadline does not change this; it
+bounds a compile that the memory maximum lets finish.
+
+The same build compiles the simulation worker, `sim_worker`, from the same
+module tree. In a second hand run, at two Cargo workers from an empty target
+directory on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs), the build took
+1410 seconds. The worker's `rustc` peaked at 4.9 GiB resident and ran beside
+the library test target's for 148 of its 247 seconds, and the two held at most
+11.8 GiB together. The library test target's `rustc` reached its own peak,
+14.0 GiB in that run, after the worker's had ended, so the worker's compile
+did not raise the build's peak there.
 
 Separate registrations reserve job slots without guaranteeing resource
 fairness.

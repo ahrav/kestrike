@@ -235,23 +235,48 @@ impl<C: Case> Closing<'_, '_, C> {
             .write(files, record, section, &progress, note, None, Moment::Final)
     }
 
-    /// The marker's step of an episode that an error ends ahead of its receipt. A doubt the section
-    /// holds is written as the final marker, so the host stays quarantined behind the error; with no
+    /// `hold` handles the final marker when an error ends the episode before its receipt. `hold`
+    /// attempts the write when `fault_end_unconfirmed` is truthy or when `custody_unknown` is
+    /// present and `lstat` reports `NotFound`. With no
     /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
     /// `err`, the one record of it on this path.
     ///
-    /// The step leaves a marker at least as strong as the one that stood. An overflow that leaves
-    /// cleanup behind the arming has recorded the fault's end as unconfirmed, so the final marker is
-    /// durable, as the arming marker was, and names the template while its deletion is unconfirmed.
-    /// A cleanup that ran to its end has recorded each doubt it could not resolve, and the final
-    /// marker names those.
+    /// The step leaves a marker at least as strong as the arming marker whose write returned. An
+    /// overflow that leaves cleanup behind the arming has recorded the fault's end as unconfirmed,
+    /// so the final marker is durable, as the arming marker was, and names the template while its
+    /// deletion is unconfirmed. When `fault_end_unconfirmed` is truthy, `hold` attempts the final
+    /// marker's write.
+    ///
+    /// When the section contains `custody_unknown` and `fault_end_unconfirmed` is falsy, `hold`
+    /// checks the marker path with `lstat` before the write. If `lstat` reports `NotFound`, `hold`
+    /// attempts to write the final marker. If an entry stands at the path and
+    /// `progress().lost_creation` is set, `hold` keeps that entry, which the run wrote as its
+    /// arming marker. If an entry stands and `progress().lost_creation` is `None`, `hold` leaves
+    /// the entry unchanged and names it on `err`. If `lstat` fails with another error, `hold`
+    /// names the error on `err` and returns before the marker write.
     fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
         debug_assert!(!record.is_armed());
         if !self.doubt() {
             return;
         }
+        let section = &self.episode.section;
+        let fault = section.get("fault_end_unconfirmed").is_some_and(truthy);
+        let armed = self.episode.progress().lost_creation.is_some();
+        let marker = &self.episode.marker;
+        let shown = marker.shown().clone();
+        if !fault {
+            let kept = match files.lstat(marker.path()) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => Some(SystemError::of(&error, &[marker.path()]).to_string()),
+                Ok(_) if armed => return,
+                Ok(_) => Some("an entry stands at the marker's name".to_owned()),
+            };
+            if let Some(reason) = kept {
+                let _ = writeln!(err, "quarantine marker unwritten: {shown}: {reason}");
+                return;
+            }
+        }
         if let Err(failure) = self.mark(files, record) {
-            let shown = self.episode.marker.shown();
             let _ = writeln!(err, "quarantine marker unwritten: {shown}: {failure}");
         }
     }
@@ -416,7 +441,10 @@ fn look<C: Case>(case: &mut C) -> Option<i32> {
     }
 }
 
-fn encoded(line: &Text) -> Vec<u8> {
+/// `encoded` appends a line feed. It encodes each code point representing a byte outside UTF-8
+/// as that byte unless `line` contains another surrogate, in which case it uses `Display` for the
+/// entire line.
+pub(super) fn encoded(line: &Text) -> Vec<u8> {
     let mut bytes = match line.to_os() {
         Some(raw) => raw.into_encoded_bytes(),
         None => line.to_string().into_bytes(),
@@ -480,6 +508,21 @@ impl From<Failure> for Halt {
     }
 }
 
+/// `episode` runs one episode of the profile `name`: the run, then cleanup, then the marker's
+/// step, the receipt and the verdict's lines. It returns the episode's exit code and its section.
+///
+/// The caller holds the host's reservation from before
+/// [`held_custody`](crate::hardware_host::held_custody) returned an empty result until `episode`
+/// returns, and assigns each episode under that reservation a distinct name. The
+/// arming step writes `<custody>/fis-<episode>.json`, and `settle` attempts to replace or
+/// remove the entry at that name.
+///
+/// # Errors
+///
+/// `episode` propagates construction errors. A bound's error or an overflow that escapes the run
+/// or cleanup reaches the caller after `hold` runs. A cleanup error takes precedence. `episode`
+/// records other failures from the run and cleanup in the returned section. `episode` propagates
+/// `settle` errors and converts `receipt` and `lines` I/O errors to [`Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub fn episode<S: Seam>(
     seam: &mut S,
