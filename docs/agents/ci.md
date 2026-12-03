@@ -646,9 +646,12 @@ the runner, classify it under the
 [simulation guide's class table](simulation.md#classify-every-result) before
 any change. A race on guarded cache memory breaks that site's invariant, a
 race in a test fixture is a minor bug, and a report whose exclusion the
-sanitizer cannot see is a harness result. Change no code until the owner
-answers: a stand-in and a named skip beside the filters each need the
-owner's approval. Every invocation of the step, a refused one included,
+sanitizer cannot see is a harness result. Change no code ahead of the
+decision on a stand-in or a named skip beside the filters: decide each
+yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
+to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
+request that first rests on it, where the reviewers of "Landing" read it
+before it lands. Every invocation of the step, a refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -656,7 +659,8 @@ does: the step's record names are the names every lane writes.
 
 A stand-in is a stronger ordering compiled only under the sanitizer so that
 it can see an order a fence provides. A stand-in enters production code only
-for a classified report that needs it, with the owner's approval.
+for a classified report that needs it, with that decision and its reason
+added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 ## Hardware and FIS
 
@@ -3455,7 +3459,8 @@ records with `"outcome": "timeout"`, without a class:
   in it takes its class from the table; a file compiled only under a gate
   takes one exclusion with its reason.
 - A triage rerun replaces the test selection with `--tests=ARGS`, for example
-  `--tests="--test sim_worker"`, and uses Miri only with the owner's approval.
+  `--tests="--test sim_worker"`, and uses Miri only under the conditions
+  `AGENTS.md` gives for a Miri run.
 - A pull request that cites sharded runs (`--shard K/N`) cites all N reports,
   one for each K from 0 to N-1, the tool's shard index range. The N reports
   hold one `base`, one `head`, one N, one `tests` selection, one
