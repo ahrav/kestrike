@@ -2971,11 +2971,20 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
                 format!(
                     "pre-push: the scratch directory /tmp/build/tmp is refused: the kernel \
                      refused the statx call that reads the mount of /tmp ({named}), as a \
-                     system-call filter does, so the tool cannot tell whether that mount maps \
-                     user ids; push from a sandbox that allows statx"
+                     system-call filter does and as a file system does that admits another \
+                     account alone, so the tool cannot tell whether that mount maps user ids; \
+                     push from a sandbox that allows statx, or set TMPDIR to a directory on \
+                     another file system"
                 ),
                 2
             )
+        );
+        let (top, _) = line(exposed("/", Exposure::Denied(code)));
+        assert!(
+            top.ends_with(
+                "; every path passes through /, so push from a sandbox that allows statx"
+            ),
+            "{top}"
         );
     }
     let blind = Unusable::Blind {
@@ -3678,6 +3687,48 @@ impl Entries for Named<'_> {
         }
         self.stub.mount_at(path)
     }
+}
+
+/// The walk's links can lead to a recorded mount's path of the kernel's path limit or more, which the
+/// kernel refuses as one name: the control is a status read of that path. The mount's id is then read
+/// name by name from `/`, and equals the id read through the directory's own descriptor.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
+    use std::os::fd::{AsFd, AsRawFd};
+
+    let scratch = crate::paths::tests::Scratch::new("long-mount-path");
+    let name = "d".repeat(200);
+    let entry = std::ffi::CString::new(name.as_str()).expect("the name holds no NUL");
+    let mut path = scratch.0.clone();
+    let mut held = std::fs::File::open(&scratch.0).expect("the directory opens");
+    while path.as_os_str().len() < super::PATH_LIMIT + 200 {
+        // SAFETY: `entry` is a NUL-terminated name that outlives the call, and `held` is open.
+        assert_eq!(
+            unsafe { libc::mkdirat(held.as_raw_fd(), entry.as_ptr(), 0o700) },
+            0
+        );
+        let below = super::opened(Some(held.as_fd()), &entry, super::Open::Directory);
+        held = Held::from(below.expect("the directory opens"));
+        path.push(&name);
+    }
+    let Some(through) = Kernel.mount(&held).expect("the mount reads") else {
+        eprintln!("skipped: this kernel reports no mount id, so no mount's path is read again");
+        return;
+    };
+    assert_eq!(
+        std::fs::symlink_metadata(&path)
+            .err()
+            .and_then(|error| error.raw_os_error()),
+        Some(libc::ENAMETOOLONG),
+        "the kernel refuses the path as one name"
+    );
+    assert_eq!(Kernel.mount_at(&path).ok(), Some(Some(through)));
+    assert_eq!(
+        Kernel.mount_at(&scratch.0).ok(),
+        Some(mount_of(&scratch.0)),
+        "a path below the limit is read as one name"
+    );
 }
 
 /// The walk holds `mnt` on a mount whose id the listing carries only behind a line feed inside
@@ -5139,7 +5190,10 @@ fn the_directory_open_refuses_a_file_and_a_link_that_the_probe_returns_as_themse
     let open = |name: &str, kind| {
         let path = std::ffi::CString::new(at(name).as_os_str().as_bytes()).expect("no NUL");
         super::opened(None, &path, kind)
-            .map(|entry| Kernel.status(&Held::from(entry)).expect("the status reads"))
+            .map(|entry| {
+                let entry = Held::from(entry);
+                Status::of(&entry.metadata().expect("the status reads"))
+            })
             .map_err(|error| error.raw_os_error())
     };
     let found =
@@ -5183,7 +5237,11 @@ fn the_entry_open_uses_the_probe_only_after_enotdir() {
             match (kind, errno) {
                 (Directory, Some(errno)) => Err(std::io::Error::from_raw_os_error(errno)),
                 (Directory, None) => held(&directory),
-                (_, _) => held(probed),
+                (_, _) => {
+                    let path = std::ffi::CString::new(probed.as_os_str().as_encoded_bytes())
+                        .expect("the path holds no NUL");
+                    super::opened(None, &path, kind).map(Held::from)
+                }
             }
         });
         let (expected, actions) = match (errno, probed == &directory) {
@@ -5193,7 +5251,7 @@ fn the_entry_open_uses_the_probe_only_after_enotdir() {
             (Some(errno), _) => (Err(Some(errno)), vec![Directory]),
         };
         let found = answer
-            .map(|entry| Kernel.status(&entry).expect("the status reads"))
+            .and_then(|entry| Kernel.status(&entry))
             .map_err(|error| error.raw_os_error());
         assert_eq!((found, calls), (expected, actions));
     }

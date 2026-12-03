@@ -92,7 +92,7 @@ use crate::text::{Text, strip_str};
 use super::cancel::{self, Lingering, Unwaited};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
-use super::{Exit, NAME, fail, say, shown};
+use super::{Exit, NAME, fail, failed, say, shown};
 
 const PREFIX: &str = "kestrike-pre-push-";
 /// The link that names the image this process runs, also after a build has replaced the file at the
@@ -235,57 +235,99 @@ pub(super) fn run_checks(
     let Unit {
         target, mut groups, ..
     } = unit;
-    let found = cancel::lingering(&mut groups);
-    let closed = closed(lock, &groups, found, &target.join(LOCK), tip);
+    finished(
+        lock,
+        &mut groups,
+        ran,
+        &target.join(LOCK),
+        tip,
+        say,
+        cancel::lingering,
+    )
+}
+
+/// `finished` ends a row behind its checks and its worktree's cleanup: `lingering` reaps the
+/// leaders in `groups` and probes their groups, [`closed`] ends the hold of `lock`, and [`settled`]
+/// gives the row's result from `ran`, how the checks and the cleanup ended.
+pub(super) fn finished(
+    lock: Result<Held, String>,
+    groups: &mut [(Child, PathBuf)],
+    ran: Result<Vec<String>, Exit>,
+    path: &Path,
+    tip: &Text,
+    say: impl Fn(&str) -> Result<(), Exit>,
+    lingering: impl FnOnce(&mut [(Child, PathBuf)]) -> Lingering,
+) -> Result<Vec<String>, Exit> {
+    let found = lingering(groups);
+    let closed = closed(lock, groups, found, path, tip, say);
     settled(ran, closed)
+}
+
+/// `tracked` waits for the row's `leader` with `wait` and records it in `groups` beside `locked`,
+/// the lock file of its build directory, whatever the wait returns: the group probe reads every
+/// leader the row started.
+pub(super) fn tracked(
+    groups: &mut Vec<(Child, PathBuf)>,
+    mut leader: Child,
+    locked: PathBuf,
+    wait: impl FnOnce(&mut Child) -> Result<bool, Unwaited>,
+) -> Result<bool, Unwaited> {
+    let passed = wait(&mut leader);
+    groups.push((leader, locked));
+    passed
 }
 
 /// `closed` ends the row's hold of `lock`, the lock file `path`, by what `found` says of `groups`. With
 /// every group gone the lock is unlocked. With a group that may still hold a process, `closed` drops
 /// the tool's descriptor with no unlock, so the lock stays held while a process of that group holds the
-/// descriptor it inherited, and names the group and the lock on standard error unless a signal is
-/// recorded.
+/// descriptor it inherited. The tool's descriptor is closed or unlocked ahead of every line `closed`
+/// writes through `say`: one for each leader whose reap failed, one for an unlock that failed, and
+/// one that names the group and the lock unless a signal is recorded.
 ///
 /// # Errors
 ///
 /// 1 after a line for each leader whose reap failed and for an unlock that failed, the exit code of a
-/// signal recorded by then, and 120 for a failed write of the group's line.
+/// signal recorded by then, and 120 for a failed write of a line.
 pub(super) fn closed(
     lock: Result<Held, String>,
     groups: &[(Child, PathBuf)],
     found: Lingering,
     path: &Path,
     tip: &Text,
+    say: impl Fn(&str) -> Result<(), Exit>,
 ) -> Result<(), Exit> {
-    let mut unreaped = Ok(());
-    for (leader, error) in &found.unreaped {
-        unreaped = Err(fail(
-            &format!("{NAME}: the reap of the row's process {leader} failed: {error}"),
-            1,
-        ));
-    }
     let left = found.left.map(|at| {
         let (leader, locked) = &groups[at];
         (leader.id(), locked)
     });
-    let closed = match (lock, left) {
-        (Ok(held), None) => held
-            .release()
-            .map_err(|error| fail(&format!("{NAME}: {}: {error}", shown(path)), 1)),
-        (Ok(held), Some((group, locked))) => {
+    let (unlocked, left) = match (lock, left) {
+        (Ok(held), None) => (held.release(), None),
+        (Ok(held), Some(left)) => {
             drop(held);
-            match cancel::check() {
-                Ok(()) => say(&format!(
-                    "pre-push: {}: a process of the row's process group {group} may still run, \
-                     and the lock {} stays held while it or a process it started holds the lock's \
-                     descriptor; a later push that builds into that directory waits for it",
-                    short(tip),
-                    shown(locked)
-                )),
-                Err(_) => Ok(()),
-            }
+            (Ok(()), Some(left))
         }
-        (Err(_), _) => Ok(()),
+        (Err(_), _) => (Ok(()), None),
+    };
+    let mut unreaped = Ok(());
+    for (leader, error) in &found.unreaped {
+        let written = say(&format!(
+            "{NAME}: the reap of the row's process {leader} failed: {error}"
+        ));
+        unreaped = Err(failed(written, 1));
+    }
+    let closed = match (unlocked, left) {
+        (Err(error), _) => Err(failed(say(&format!("{NAME}: {}: {error}", shown(path))), 1)),
+        (Ok(()), Some((group, locked))) => match cancel::check() {
+            Ok(()) => say(&format!(
+                "pre-push: {}: a process of the row's process group {group} may still run, \
+                 and the lock {} stays held while it or a process it started holds the lock's \
+                 descriptor; a later push that builds into that directory waits for it",
+                short(tip),
+                shown(locked)
+            )),
+            Err(_) => Ok(()),
+        },
+        (Ok(()), None) => Ok(()),
     };
     unreaped.and(closed)
 }
@@ -321,38 +363,61 @@ fn checks_at(
         ran,
         tree,
         tip,
+        say,
         || remove(environ, tree),
         || fs::remove_dir_all(tree),
     )
 }
 
-/// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place.
+/// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place, and the command
+/// that removes it, with the path as one word of a POSIX shell. For a path that is no UTF-8 the line
+/// names the command without the path, which no text of the line can carry as it stands.
 pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
-    format!(
-        "pre-push: {}: the worktree {tree} stays, since a process of the check may still run in it; \
-         once none does, remove it with git worktree remove --force --force {tree}",
-        short(tip),
-        tree = shown(tree)
-    )
+    let path = shown(tree);
+    let stays = format!(
+        "pre-push: {}: the worktree {path} stays, since a process of the check may still run in it; \
+         once none does, remove it with git worktree remove --force --force",
+        short(tip)
+    );
+    match tree.to_str() {
+        Some(_) => format!("{stays} -- {}", crate::shell::join([&path])),
+        None => format!("{stays} and the worktree's path as one argument"),
+    }
+}
+
+/// How the checks of a tip ended where their worktree is removed.
+enum Removable {
+    Ran(Vec<String>),
+    Ended(u8),
+    Git(GitError),
+    Fault(String),
 }
 
 /// `cleared` reads how the checks of `tip` ended before it removes their worktree `tree`: `remove`
 /// unregisters the worktree and `clear` removes its directory, in that order. Where the checks ended
 /// as [`Ended::Unstopped`], a process of the check may still run in the worktree, so `cleared` calls
-/// neither, prints the check's line and [`kept_line`], and returns the exit code of a signal recorded
-/// by then, else the code the checks ended with.
+/// neither and writes the check's line and [`kept_line`] through `say`. It then returns the exit code
+/// of a signal recorded by then, else the code of a write that failed, else the code the checks ended
+/// with.
 pub(super) fn cleared(
     ran: Result<Vec<String>, Ended>,
     tree: &Path,
     tip: &Text,
+    say: impl Fn(&str) -> Result<(), Exit>,
     remove: impl FnOnce() -> Result<bool, Exit>,
     clear: impl FnOnce() -> io::Result<()>,
 ) -> Result<Vec<String>, Exit> {
-    if let Err(Ended::Unstopped(code, message)) = &ran {
-        let _ = say(&format!("{NAME}: {message}"));
-        let _ = say(&kept_line(tree, tip));
-        return Err(cancel::check().err().unwrap_or(*code));
-    }
+    let ran = match ran {
+        Err(Ended::Unstopped(code, message)) => {
+            let said = say(&format!("{NAME}: {message}"));
+            let named = say(&kept_line(tree, tip));
+            return Err(failed(said.and(named), code));
+        }
+        Ok(failures) => Removable::Ran(failures),
+        Err(Ended::Cancelled(code) | Ended::Stream(code)) => Removable::Ended(code),
+        Err(Ended::Git(error)) => Removable::Git(error),
+        Err(Ended::Fault(message)) => Removable::Fault(message),
+    };
     let removed = remove();
     let cleared = match clear() {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -361,25 +426,22 @@ pub(super) fn cleared(
     cancel::check()?;
     let unstarted = !removed?;
     let failures = match ran {
-        Ok(failures) => failures,
-        Err(Ended::Cancelled(code) | Ended::Stream(code) | Ended::Unstopped(code, _)) => {
-            return Err(code);
+        Removable::Ran(failures) => failures,
+        Removable::Ended(code) => return Err(code),
+        Removable::Git(error) => {
+            let written = say(&format!("pre-push: {error}"));
+            return Err(failed(written, if unstarted { 1 } else { 2 }));
         }
-        Err(Ended::Git(error)) => {
-            return Err(fail(
-                &format!("pre-push: {error}"),
-                if unstarted { 1 } else { 2 },
-            ));
-        }
-        Err(Ended::Fault(message)) => {
-            return Err(fail(&format!("{NAME}: {message}"), 1));
+        Removable::Fault(message) => {
+            return Err(failed(say(&format!("{NAME}: {message}")), 1));
         }
     };
     if unstarted {
         return Err(1);
     }
     if let Err(error) = cleared {
-        return Err(fail(&format!("{NAME}: {}: {error}", shown(tree)), 1));
+        let written = say(&format!("{NAME}: {}: {error}", shown(tree)));
+        return Err(failed(written, 1));
     }
     Ok(failures)
 }
@@ -480,12 +542,11 @@ fn checks_in(
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
                     .env("CARGO_CACHE_RUSTC_INFO", "0");
                 cancel::check().map_err(Ended::Cancelled)?;
-                let mut leader = held
+                let leader = held
                     .spawn(started)
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
-                let passed = cancel::kept(&mut leader);
-                unit.groups.push((leader, place.build().join(LOCK)));
-                passed
+                let locked = place.build().join(LOCK);
+                tracked(&mut unit.groups, leader, locked, cancel::kept)
             }
         };
         if !passed.map_err(|unwaited| ended(program, unwaited))? {
@@ -762,14 +823,7 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         .and_then(|stdout| drain(child.stderr.take()).map(|stderr| (stdout, stderr)));
     let (stdout, stderr) = match readers {
         Ok(readers) => readers,
-        Err(error) => {
-            return Err(match cancel::stop(&mut child, false) {
-                Ok(()) => Ended::Fault(format!("git: {error}")),
-                Err(stopped) => Ended::Fault(format!(
-                    "git: {error}; the stop that followed failed: {stopped}"
-                )),
-            });
-        }
+        Err(error) => return Err(undrained(&error, cancel::stop(&mut child, false))),
     };
     let status = cancel::wait(&mut child, || stdout.is_finished() && stderr.is_finished())
         .map_err(|unwaited| ended("git", unwaited))?;
@@ -781,6 +835,19 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         });
     }
     Err(Ended::Git(git::failed(&args, &stderr)))
+}
+
+/// `undrained` is how the add ends whose reader failed to start with `error`, where the stop of Git
+/// that followed gave `stopped`. Behind a stop that failed, Git may still write the worktree, so the
+/// add ends as [`Ended::Unstopped`] with exit 1 and the worktree stays.
+pub(super) fn undrained(error: &io::Error, stopped: io::Result<()>) -> Ended {
+    match stopped {
+        Ok(()) => Ended::Fault(format!("git: {error}")),
+        Err(stopped) => Ended::Unstopped(
+            1,
+            format!("git: {error}; the stop that followed failed: {stopped}"),
+        ),
+    }
 }
 
 /// `drain` reads `stream` to its end on a thread of its own.
@@ -1237,7 +1304,7 @@ fn link_at(dir: &File, name: &str) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
-/// The opener keeps the same starting directory even if `root` is renamed or replaced. It resolves
+/// The reader that `under` returns keeps the same starting directory even if `top` is renamed or replaced. It resolves
 /// each component with `O_NOFOLLOW`, using the numeric PID read from that directory's `self` link
 /// for `self`.
 #[cfg(target_os = "linux")]
@@ -1563,16 +1630,32 @@ impl Entries for Kernel {
     type Held = File;
 
     /// The first open asks for a directory, which mounts an automount point at `name` and
-    /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file, and
-    /// a directory from it is an error.
+    /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file; a
+    /// directory from it is an error of [`Kernel::status`].
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
         let above = above.map(File::as_fd);
         directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
     }
 
+    /// A directory on a descriptor that was opened with no request for a directory came from the
+    /// second open of [`directory_or_entry`], behind a directory attempt that answered `ENOTDIR`:
+    /// its status is an error. The walk asks for the status behind the entry's mount, so the open
+    /// itself reads no status.
     fn status(&self, held: &File) -> io::Result<Status> {
-        held.metadata().map(|found| Status::of(&found))
+        let found = Status::of(&held.metadata()?);
+        // SAFETY: `F_GETFL` reads the status flags of a descriptor that is open for the borrow.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if found.kind == Kind::Directory && flags & libc::O_DIRECTORY == 0 {
+            return Err(io::Error::other(
+                "the open that asks for a directory answered ENOTDIR for a directory, as a \
+                 failed automount does",
+            ));
+        }
+        Ok(found)
     }
 
     fn mount(&self, held: &File) -> io::Result<Option<u64>> {
@@ -1588,28 +1671,36 @@ impl Entries for Kernel {
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
-    /// The open asks for no directory, so it mounts nothing at an automount point.
+    /// The open of the last name asks for no directory, so it mounts nothing at an automount
+    /// point. A path of [`PATH_LIMIT`] bytes or more, which the kernel takes as no one name, is
+    /// opened name by name from a descriptor of `/` that this call opens, and through none the
+    /// walk holds: the walk's links can lead to a path longer than the one it was given.
     fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
-        let name = CString::new(path.as_os_str().as_bytes())?;
-        let entry = opened(None, &name, Open::Probe)?;
+        let named = |name: &OsStr| CString::new(name.as_bytes());
+        if path.as_os_str().len() < PATH_LIMIT {
+            let entry = opened(None, &named(path.as_os_str())?, Open::Probe)?;
+            return mount_id(entry.as_fd());
+        }
+        let mut names = names(path);
+        let mut entry = opened(None, c"/", Open::Directory)?;
+        while let Some(name) = names.pop() {
+            let kind = if names.is_empty() {
+                Open::Probe
+            } else {
+                Open::Directory
+            };
+            entry = opened(Some(entry.as_fd()), &named(&name)?, kind)?;
+        }
         mount_id(entry.as_fd())
     }
 }
 
-/// The second open's descriptor gives the entry's kind through its status.
+/// `directory_or_entry` asks `open` for a directory and, behind `ENOTDIR` alone, for the entry as
+/// itself. It reads no status: [`Kernel::status`] refuses a directory that the second open returned.
 #[cfg(target_os = "linux")]
 fn directory_or_entry(mut open: impl FnMut(Open) -> io::Result<File>) -> io::Result<File> {
     match open(Open::Directory) {
-        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-            let entry = open(Open::Probe)?;
-            if entry.metadata()?.is_dir() {
-                return Err(io::Error::other(
-                    "the open that asks for a directory answered ENOTDIR for a directory, as a \
-                     failed automount does",
-                ));
-            }
-            Ok(entry)
-        }
+        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => open(Open::Probe),
         opened => opened,
     }
 }
@@ -2176,8 +2267,9 @@ impl Unusable {
                     ),
                     Exposure::Denied(code) => format!(
                         "the scratch directory {parent} is refused: the kernel refused the statx \
-                         call that reads the mount of {entry} ({}), as a system-call filter does, \
-                         so the tool cannot tell whether that mount maps user ids",
+                         call that reads the mount of {entry} ({}), as a system-call filter does \
+                         and as a file system does that admits another account alone, so the tool \
+                         cannot tell whether that mount maps user ids",
                         io::Error::from_raw_os_error(*code)
                     ),
                     Exposure::Owned(_)
@@ -2226,8 +2318,19 @@ impl Unusable {
                                  so the tool cannot tell whether the mount maps user ids"
                                     .to_owned()
                             }
-                            _ => "is writable by its group or by other users and has no sticky bit"
-                                .to_owned(),
+                            Exposure::Writable => {
+                                "is writable by its group or by other users and has no sticky bit"
+                                    .to_owned()
+                            }
+                            Exposure::Linked
+                            | Exposure::Procfs
+                            | Exposure::Unprobed
+                            | Exposure::Planted
+                            | Exposure::Denied(_) => {
+                                unreachable!(
+                                    "the arm above holds each exposure with a line of its own"
+                                )
+                            }
                         };
                         if parent == entry {
                             format!("the scratch directory {parent} {cause}")
@@ -2271,7 +2374,13 @@ impl Unusable {
                     Exposure::Unlisted => {
                         "push with a view of /proc whose mountinfo lists that mount".to_owned()
                     }
-                    Exposure::Denied(_) => "push from a sandbox that allows statx".to_owned(),
+                    Exposure::Denied(_) if at == Path::new("/") => {
+                        "every path passes through /, so push from a sandbox that allows statx"
+                            .to_owned()
+                    }
+                    Exposure::Denied(_) => "push from a sandbox that allows statx, or set \
+                                            TMPDIR to a directory on another file system"
+                        .to_owned(),
                     Exposure::Unmapped { .. } if at == Path::new("/") => {
                         "every path passes through /, so push with a view of /proc that shows \
                          /proc/self/uid_map, or from a host whose root directory stands on \
@@ -2408,7 +2517,7 @@ pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
     checked_under(Path::new(PROC), None, chosen)
 }
 
-/// `checked_under` pins `root` once and hands that descriptor to the reader of [`checked_with`].
+/// `checked_under` pins `root` once and hands that descriptor to the reader of [`checked_by`].
 /// On Linux, if pinning fails and `fs::symlink_metadata(root)` succeeds, `checked_under` reports
 /// [`Unusable::Unmounted`] unless cancellation or failure to resolve `chosen` to an absolute path
 /// takes precedence.
@@ -2533,7 +2642,7 @@ fn resolved(path: &Path) -> io::Result<Option<(Status, Option<u64>)>> {
         .custom_flags(libc::O_PATH)
         .open(path)
     {
-        Ok(file) => Ok(Some((Kernel.status(&file)?, Kernel.mount(&file)?))),
+        Ok(file) => Ok(Some((Status::of(&file.metadata()?), Kernel.mount(&file)?))),
         Err(error) if ignored(&error) => Ok(None),
         Err(error) => Err(error),
     }

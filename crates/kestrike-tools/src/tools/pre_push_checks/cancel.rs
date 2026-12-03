@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::lock::{Clock, Monotonic};
+use super::clock::{Clock, Monotonic};
 
 #[cfg(test)]
 #[path = "cancel_tests.rs"]
@@ -148,18 +148,35 @@ pub(super) fn wait(child: &mut Child, done: impl FnMut() -> bool) -> Result<Exit
 ///
 /// # Errors
 ///
-/// [`Unwaited::Unstopped`] where `child` has not ended [`KILL_WAIT`] after its SIGKILL, and where the
-/// SIGKILL or a poll behind it fails.
+/// [`Unwaited::Cancelled`] where a recorded signal's stop ended `child`. [`Unwaited::Unstopped`] where
+/// `child` has not ended [`KILL_WAIT`] after its SIGKILL, and where the SIGKILL or a poll behind it
+/// fails. [`Unwaited::Failed`] where the probe fails with `ECHILD`, and where it fails otherwise with
+/// no signal recorded and the stop behind it succeeds.
 pub(super) fn kept(child: &mut Child) -> Result<bool, Unwaited> {
-    kept_by(child, state, kill_group, || Monotonic(Instant::now()))
+    kept_by(child, state, killed, || Monotonic(Instant::now()))
 }
 
-/// `kept_by` is [`kept`] with `probe` in place of [`state`], `kill` in place of the group's SIGKILL, and a
+/// Whom a stop sends SIGKILL: the process group a leader leads, or the leader itself, which the
+/// caller holds unreaped.
+enum Target<'a> {
+    Group(libc::pid_t),
+    Leader(&'a mut Child),
+}
+
+/// `killed` sends SIGKILL to `target`.
+fn killed(target: Target<'_>) -> io::Result<()> {
+    match target {
+        Target::Group(group) => signal_group(group, libc::SIGKILL),
+        Target::Leader(leader) => leader.kill(),
+    }
+}
+
+/// `kept_by` is [`kept`] with `probe` in place of [`state`], `kill` in place of the two SIGKILLs, and a
 /// clock that `clock` starts once the leader's SIGKILL is sent.
 fn kept_by<C: Clock>(
     child: &mut Child,
     probe: impl Fn(&Child) -> io::Result<Option<bool>>,
-    kill: impl Fn(libc::pid_t) -> io::Result<()>,
+    kill: impl Fn(Target<'_>) -> io::Result<()>,
     clock: impl Fn() -> C,
 ) -> Result<bool, Unwaited> {
     let stop = |child: &mut Child, exited: bool| {
@@ -275,34 +292,35 @@ fn ended(child: &Child) -> io::Result<bool> {
 }
 
 /// `state` is whether `child` has ended and, where it has, whether it exited with status 0. The poll
-/// neither blocks nor reaps.
+/// neither blocks nor reaps. A poll that a signal interrupts reads as a child that runs, so the
+/// caller reads its deadline before the next poll.
 fn state(child: &Child) -> io::Result<Option<bool>> {
     let pid = libc::id_t::from(child.id());
-    loop {
-        // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call; `waitid` writes it only where a
-        // child changed state, so a zero `si_signo` reads as no change.
-        let (status, info) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let status = libc::waitid(
-                libc::P_PID,
-                pid,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-            );
-            (status, info)
-        };
-        if status == 0 {
-            if info.si_signo == 0 || !terminal(info.si_code) {
-                return Ok(None);
-            }
-            // SAFETY: `waitid` filled `info` for a child that ended, so its status field is set.
-            let status = unsafe { info.si_status() };
-            return Ok(Some(info.si_code == libc::CLD_EXITED && status == 0));
+    // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call; `waitid` writes it only where a
+    // child changed state, so a zero `si_signo` reads as no change.
+    let (status, info) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let status = libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        );
+        (status, info)
+    };
+    if status == 0 {
+        if info.si_signo == 0 || !terminal(info.si_code) {
+            return Ok(None);
         }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
+        // SAFETY: `waitid` filled `info` for a child that ended, so its status field is set.
+        let status = unsafe { info.si_status() };
+        return Ok(Some(info.si_code == libc::CLD_EXITED && status == 0));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::Interrupted {
+        Ok(None)
+    } else {
+        Err(error)
     }
 }
 
@@ -325,12 +343,7 @@ fn terminal(code: libc::c_int) -> bool {
 ///
 /// `killpg` fails otherwise, or the kill or the reap of the leader fails; the first error is returned.
 pub(super) fn stop(child: &mut Child, exited: bool) -> io::Result<()> {
-    halt(child, exited, kill_group, |child| child.wait().map(drop))
-}
-
-/// `kill_group` sends SIGKILL to the process group `group`.
-fn kill_group(group: libc::pid_t) -> io::Result<()> {
-    signal_group(group, libc::SIGKILL)
+    halt(child, exited, killed, |child| child.wait().map(drop))
 }
 
 fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
@@ -342,16 +355,16 @@ fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// `halt` is [`stop`] with `kill` in place of the group's SIGKILL and `behind` in place of the reap:
+/// `halt` is [`stop`] with `kill` in place of the two SIGKILLs and `behind` in place of the reap:
 /// `behind` runs only on a leader whose SIGKILL was sent.
 fn halt(
     child: &mut Child,
     exited: bool,
-    kill: impl FnOnce(libc::pid_t) -> io::Result<()>,
+    kill: impl Fn(Target<'_>) -> io::Result<()>,
     behind: impl FnOnce(&mut Child) -> io::Result<()>,
 ) -> io::Result<()> {
     let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-    let grouped = match kill(group) {
+    let grouped = match kill(Target::Group(group)) {
         Ok(()) => Ok(()),
         Err(error) => match error.raw_os_error() {
             Some(libc::ESRCH) => Ok(()),
@@ -363,7 +376,7 @@ fn halt(
             _ => Err(error),
         },
     };
-    let ended = child.kill().and_then(|()| behind(child));
+    let ended = kill(Target::Leader(child)).and_then(|()| behind(child));
     grouped.and(ended)
 }
 
@@ -382,15 +395,18 @@ pub(super) struct Lingering {
 /// one that may still hold a process; it reaps the leaders behind that one once and probes none of
 /// their groups.
 pub(super) fn lingering<T>(leaders: &mut [(Child, T)]) -> Lingering {
-    lingering_by(leaders, Child::try_wait, absent)
+    lingering_by(leaders, Child::try_wait, absent, || {
+        Monotonic(Instant::now())
+    })
 }
 
-/// `lingering_by` is [`lingering`] with `reap` in place of `Child::try_wait` and `probe` in place of
-/// the signal 0 that [`absent`] sends.
-fn lingering_by<T>(
+/// `lingering_by` is [`lingering`] with `reap` in place of `Child::try_wait`, `probe` in place of
+/// the signal 0 that [`absent`] sends, and a clock that `clock` starts for each group's probe.
+fn lingering_by<T, C: Clock>(
     leaders: &mut [(Child, T)],
     reap: impl Fn(&mut Child) -> io::Result<Option<ExitStatus>>,
     probe: impl Fn(libc::pid_t) -> io::Result<()>,
+    clock: impl Fn() -> C,
 ) -> Lingering {
     let mut found = Lingering {
         left: None,
@@ -400,7 +416,7 @@ fn lingering_by<T>(
         let gone = if found.left.is_some() {
             reap(leader).map(|_| true)
         } else {
-            probed(leader, &reap, &probe)
+            probed(leader, &reap, &probe, &mut clock())
         };
         match gone {
             Ok(true) => {}
@@ -422,7 +438,7 @@ fn absent(group: libc::pid_t) -> io::Result<()> {
 
 /// `probed` reaps `leader` with `reap` once it has ended, then probes its group with `probe`, and
 /// returns `true` when the probe reports `ESRCH`. Otherwise, `probed` returns `false` at the first
-/// elapsed-time check at or beyond [`GROUP_WAIT`].
+/// reading of `clock` at or beyond [`GROUP_WAIT`].
 ///
 /// # Errors
 ///
@@ -431,9 +447,9 @@ fn probed(
     leader: &mut Child,
     reap: impl Fn(&mut Child) -> io::Result<Option<ExitStatus>>,
     probe: impl Fn(libc::pid_t) -> io::Result<()>,
+    clock: &mut impl Clock,
 ) -> io::Result<bool> {
     let group = libc::pid_t::try_from(leader.id()).expect("a process id fits pid_t");
-    let start = Instant::now();
     let mut pause = FIRST_PAUSE;
     let mut reaped = false;
     loop {
@@ -442,10 +458,10 @@ fn probed(
         }
         let absent =
             reaped && probe(group).is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
-        if absent || start.elapsed() >= GROUP_WAIT {
+        if absent || clock.elapsed() >= GROUP_WAIT {
             return Ok(absent);
         }
-        thread::sleep(pause);
+        clock.pause(pause);
         pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }

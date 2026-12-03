@@ -1709,8 +1709,8 @@ with that error, is refused: the push ends with exit 1 and
 The walk's directory-first open of an automount point waits on the
 automount daemon with no bound of the tool's own (Refs #557). The walk
 reads an entry's mount id, and the listing where the mount is new to it,
-ahead of the entry's status, so a mount that the listing refuses is asked
-for no status. A
+ahead of the entry's status, and the open itself reads no status, so a
+mount that the listing refuses is asked for no status. A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the
@@ -1870,11 +1870,16 @@ allows FUSE implementations that honor it to use cached attributes for this
 mount-ID request. The tool reads the entry's owner, mode, kind, device and inode
 from a separate metadata request on the same descriptor. An `ENOSYS` from the
 mount-ID request counts as an unavailable syscall only if a separate null-path
-probe also returns `ENOSYS`. Where the
+probe also returns `ENOSYS`. The probe asks with no flag at the working
+directory, a second descriptor, so a filter that answers `ENOSYS` for the
+entry's descriptor or for the request's flags alone ends the push with exit
+1; a filter that answers every `statx` so reads as a kernel without the
+call. Where the
 kernel refuses the call with `EPERM` or `EACCES`, as a sandbox's
-system-call filter does, the tool refuses the scratch directory with exit 2
+system-call filter does and as a file system does that admits another
+account alone, the tool refuses the scratch directory with exit 2
 and a sentence that names the call and the entry, and the remedy is a
-sandbox that allows `statx`. `ENOSYS` reads as a kernel that reports no
+sandbox that allows `statx` or a `TMPDIR` on another file system. `ENOSYS` reads as a kernel that reports no
 mount id. Every other failure of the call ends the push with
 exit 1.
 The tool
@@ -2275,7 +2280,10 @@ require:
   prints
   `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
   and
-  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once none does, remove it with git worktree remove --force --force PATH`,
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once none does, remove it with git worktree remove --force --force -- PATH`,
+  with the command's PATH written as one word of a POSIX shell, or, for a
+  path that is no UTF-8, the command and the words
+  `and the worktree's path as one argument` in its place. The tool
   leaves the worktree registered and its directory in place, closes the
   lock's descriptor without an unlock, so the lock stays held while that
   `cargo` or a process it started holds the descriptor, and exits
@@ -2733,7 +2741,8 @@ beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
-prints only a failed removal and a check whose SIGKILL or reap failed, and
+prints only a failed removal, a check whose SIGKILL or reap failed with the
+line of its kept worktree, and a row's leader whose reap failed, and
 exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
 `cargo` of a row had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
