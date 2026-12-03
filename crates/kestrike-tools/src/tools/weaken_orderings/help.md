@@ -189,7 +189,9 @@ search, so a header whose signature holds a `;`, such as `[W; N]`, is
 named through its return type. A header that is empty once comments
 and white space are normalized names no item. The site must lie in
 the body at its own place, so a matching statement elsewhere in the
-text does not stand for it. A bound row's enclosing item is its
+text does not stand for it, and neither does another item whose body has
+the same text: where two items have one body text, a row scoped to the
+first whose site stands in the second is refused. A bound row's enclosing item is its
 binding's production scope, and its `find` holds the binding's call. A
 bound row whose binding has an empty production scope list, or none,
 passes the enclosing-item check; its file and call are still checked. The
@@ -211,11 +213,13 @@ it is cleared as below: an opaque invocation may declare a module that
 the file's tokens do not show. An invocation is a name, `!` and a group,
 whatever path names it (`a!`, `a::b!`, `::core::a!`, `$crate::a!`),
 where the name is raw or no strict or reserved keyword of edition 2024
-nor `_`. It starts an item where its path opens
+nor `_`, and each earlier name of its path is raw, `crate`, `self`,
+`super`, `Self` or no such keyword. It starts an item where its path opens
 the module's entries or stands behind a `;`, a group of any bracket or a
 doc comment, so behind an outer attribute it starts an item. Behind any
 other token it stands inside an item, as in `const X: T = m!();`,
-`type A = m!();` and `impl Tr for m!() {}`. An invocation inside a
+`type A = m!();`, `impl Tr for m!() {}` and `impl Tr for ::m!() {}`,
+where the path `::m` stands behind the keyword `for`. An invocation inside a
 function body or another block of code is no item of the module, and a
 `macro_rules!` definition is no invocation: the lookup reads no
 definition. An item invocation is cleared where its own tokens hold no
@@ -244,9 +248,19 @@ runs), so `worker.rs`, the root of the `sim_worker` test target, bears
 on no module of that tree. In `lib.rs` the one item invocation that
 reads exactly `::core::include!("mod.rs");` is cleared, and every other
 item invocation of it counts with those of `mod.rs`. A module counted
-once at the crate root is followed only where `lib.rs` can be read,
-holds that include once and no other opaque item invocation, and
-declares at its top a module of no like name. The lookup evaluates no
+once at the crate root is followed only where `lib.rs` can be read and
+holds that include once and no other opaque item invocation, and no
+module at its top has a like name. A test named at the crate root has
+`mod.rs` as its model source only where `lib.rs` can be read, holds
+that include once and no other opaque item invocation, and holds no
+function item, `fn` before a name, among the entries at its top: a
+function written in `lib.rs` itself may be that test, and the lookup is
+handed no name to compare. A function pointer type (`fn(..)`) is no
+function item.
+The item invocations and declarations of `mod.rs` do not bear on such
+a test, whose path names no module. A module that
+`lib.rs` alone declares has no model source: the lookup counts the
+declarations of `lib.rs` and follows none. The lookup evaluates no
 `cfg` in `lib.rs`
 either: the declaration `lib.rs` holds under `cfg(any())` is a
 declaration and no invocation, and it counts by its name. A `lib.rs` that
@@ -280,7 +294,8 @@ it exits 2. A file the lookup reads, a module file, `lib.rs` or the model
 source, that holds a carriage return with no line feed behind it ends
 the lookup the same way, with the line of that carriage return. A file
 reached with no module of the path left is the model
-source, returned with its declarations unread. A path attribute's target
+source, returned with its declarations unread; at the crate root that
+file is `mod.rs`, under the conditions on `lib.rs` above. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
 one loads from. The target is first held to the checkout, a missing
@@ -511,7 +526,7 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
 - `enclosing item`: a row without a binding and without a `scope`, or a
   row whose enclosing item resolves to other than one body (a header that
   normalizes to empty text resolves to none), whose site lies outside
-  that body's text, whose body
+  that body, in another item with the same body text included, whose body
   lacks the row's `find`, or whose site lies in an `fn` or `impl` nested in
   that body;
 - `revision`: a `kill` or `survives` row whose `revision` is no string of

@@ -308,8 +308,8 @@ fn word<'v>(value: Option<&'v Value>, what: &str) -> &'v str {
 pub(crate) struct Row {
     name: &'static str,
     used: &'static str,
-    case: Option<&'static str>,
-    value: &'static Object,
+    pub(crate) case: Option<&'static str>,
+    pub(crate) value: &'static Object,
     control: Option<&'static str>,
 }
 

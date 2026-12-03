@@ -1306,16 +1306,17 @@ struct ReadErrorCheckpoint {
     outcome: Option<Outcome>,
 }
 
-/// What one read-error run showed: the checkpoint with the ERROR queued, the one after the ERROR was sent, the one after the link returned every transmit reference it withheld, and the read buffers the device or a request still held at the end.
+/// What one read-error run showed: the checkpoint with the ERROR queued, the one after the ERROR was sent, the one after the link returned every transmit reference it withheld, and the read buffers the device or a request still held at the end. `sent_read_custody` is the read buffers out of the free stack right after the client's poll in which it first held its ending, which is the earliest point at which the run knows the ERROR was sent, or `None` when the client held no ending by the second checkpoint.
 #[derive(Debug)]
 struct ReadErrorRun {
     queued: ReadErrorCheckpoint,
     sent: ReadErrorCheckpoint,
+    sent_read_custody: Option<u32>,
     returned: ReadErrorCheckpoint,
     read_custody: u32,
 }
 
-/// Drives the scene for 400 turns from `turn` and reads the checkpoint the wait reached.
+/// Drives the scene for `turns` turns from `turn` and reads the checkpoint the wait reached.
 fn read_error_checkpoint<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     owner: &mut TestOwner<'_, '_, '_>,
@@ -1323,6 +1324,7 @@ fn read_error_checkpoint<'m>(
     nets: &[Rc<RefCell<Net<'_>>>],
     id: RequestId,
     turn: &mut u64,
+    turns: u64,
 ) -> ReadErrorCheckpoint {
     *turn = drive(
         &mut [&mut *client],
@@ -1330,7 +1332,7 @@ fn read_error_checkpoint<'m>(
         control,
         nets,
         *turn,
-        400,
+        turns,
         |_| false,
     );
     ReadErrorCheckpoint {
@@ -1341,7 +1343,7 @@ fn read_error_checkpoint<'m>(
     }
 }
 
-/// Serves the first chunk of a multi-chunk object under `release`, fails the read's next command with `Kernel(-EIO)` while both link directions block, and reads the three checkpoints, each after 400 turns. The run drops every fixture before it returns, so a test asserts with none alive.
+/// Serves the first chunk of a multi-chunk object under `release`, fails the read's next command with `Kernel(-EIO)` while both link directions block, and reads the three checkpoints, each after 400 turns. The second wait runs its rounds itself until the client holds its ending: the client's action reads the read buffers out of the free stack right after the poll in which the client first holds it, before any later action of that round, the owner's poll among them, can return one. The run drops every fixture before it returns, so a test asserts with none alive.
 fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     let object = payload(45_000, 52);
     let storage = storage(8);
@@ -1380,14 +1382,42 @@ fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     );
     control.release(second);
     let mut turn = turn;
-    let queued = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    let queued =
+        read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn, 400);
     nets[0].borrow_mut().set_faults(0, Faults::default());
-    let sent = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    let sent_by = turn + 400;
+    let mut sent_read_custody = None;
+    while turn < sent_by && sent_read_custody.is_none() {
+        round(&mut [
+            Act::new(Actor::Link(0), &mut || nets[0].borrow_mut().advance(turn)),
+            Act::new(Actor::Client(0), &mut || {
+                let _ = client.poll(turn * 100);
+                if client.outcome(id).is_some() {
+                    sent_read_custody = Some(read_custody(&buffers));
+                }
+            }),
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 100)),
+        ]);
+        turn += 1;
+    }
+    let rest = sent_by - turn;
+    let sent = read_error_checkpoint(
+        &mut client,
+        &mut owner,
+        &control,
+        &nets,
+        id,
+        &mut turn,
+        rest,
+    );
     nets[0].borrow_mut().release_tx();
-    let returned = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    let returned =
+        read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn, 400);
     ReadErrorRun {
         queued,
         sent,
+        sent_read_custody,
         returned,
         read_custody: read_custody(&buffers),
     }
@@ -1488,6 +1518,11 @@ fn an_errored_read_whose_data_returned_drains_once_its_error_is_sent() {
         (seen.sent.requests, seen.sent.share),
         read_error_census(0),
         "the ERROR was sent and no device holds the chunk: the request drained"
+    );
+    assert_eq!(
+        seen.sent_read_custody,
+        Some(0),
+        "the client holds its ending, so the ERROR was sent: no read buffer is retained, NIC-held or under a command"
     );
     assert_eq!(
         (seen.returned.requests, seen.returned.share),

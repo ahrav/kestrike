@@ -2091,8 +2091,8 @@ type Plants<'p> = Vec<(&'p str, Plant)>;
 /// Planted files by path and text.
 type Files = Vec<(&'static str, &'static str)>;
 
-/// A reader of the planted `files`, with the committed form of each root wrapper that `files`
-/// leaves unplanted.
+/// A reader of the planted `files`. The reader returns [`SPLICE`] for `lib.rs` where `files`
+/// leaves it unplanted.
 fn root_reader(files: Files) -> impl Fn(&str) -> io::Result<String> {
     move |path: &str| {
         files
@@ -5294,7 +5294,7 @@ fn the_lookup_counts_each_place_of_a_module() {
 #[test]
 fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
     let model = "crates/kestrike/src/model.rs";
-    let rows: [(&str, &str, bool); 34] = [
+    let rows: [(&str, &str, bool); 44] = [
         ("a macro another file defines", "emit!();", false),
         ("an include", "include!(\"decls.rs\");", false),
         (
@@ -5441,6 +5441,32 @@ fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
             "mod other { emit!(); }",
             true,
         ),
+        (
+            "a keyword before `::` and a macro's name in an impl's header",
+            "impl Fn(u8) for ::m!() {}",
+            true,
+        ),
+        (
+            "a name before `::` and a macro's name in an impl's header",
+            "impl Fn(u8) for a::m!() {}",
+            true,
+        ),
+        (
+            "a keyword before `::` and a macro's name behind an attribute",
+            "#[cfg(any())]\nimpl ::m!() {}",
+            true,
+        ),
+        (
+            "a keyword before `::` and a path of two names in an impl's header",
+            "impl Fn(u8) for ::a::m!() {}",
+            true,
+        ),
+        ("a path of one name from the crate root", "::m!();", false),
+        ("a path behind `crate`", "crate::emit!();", false),
+        ("a path behind `self`", "self::emit!();", false),
+        ("a path behind `super`", "super::emit!();", false),
+        ("a path behind `Self`", "Self::emit!();", false),
+        ("a path behind a raw keyword", "r#for::emit!();", false),
     ];
     for (label, beside, found) in rows {
         let tree = format!("{beside}\nmod model;\n");
@@ -5800,16 +5826,60 @@ fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
             "g::r#type::case",
             found(TREE),
         ),
+        (
+            "a brace body beside the name's file form inside another module's brace body",
+            inline("mod g { m! { mod model {} mod other { mod model; } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside the name's brace body inside another module's brace body",
+            inline("mod g { m! { mod model {} mod other { mod model {} } } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body beside a module named by a metavariable inside another module's brace body",
+            inline("mod g { m! { mod model {} mod other { mod $n {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
     }
 }
 
+/// The file [`super::module_file`] finds for `test`, and each path it asks its reader for in
+/// order. The reader gives `tree` for `mod.rs` and `wrapper` for `lib.rs`, fails with `NotFound`
+/// for a `None` one, and gives an empty text for every other path.
+fn at_root(
+    tree: Option<&str>,
+    wrapper: Option<&str>,
+    test: &str,
+) -> (Result<Option<String>, String>, Vec<String>) {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read = |path: &str| -> io::Result<String> {
+        asked.borrow_mut().push(path.to_owned());
+        let held = match path {
+            TREE => tree,
+            LIB => wrapper,
+            _ => Some(""),
+        };
+        held.map(str::to_owned)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    };
+    let found = super::module_file(test, &top(), &read)
+        .map(|found| found.map(|(path, _)| path))
+        .map_err(|unread| unread.to_string());
+    (found, asked.take())
+}
+
 /// The items of the crate root are those of `mod.rs` and of each root wrapper. A module declared
 /// once at the root qualifies for lookup when each wrapper is readable, holds
-/// `::core::include!("mod.rs");` as its sole item invocation, and declares only modules whose names
-/// differ from the sought name.
+/// `::core::include!("mod.rs");` as the sole opaque item invocation at its top, and declares at its
+/// top only modules whose names are distinct from the sought name under the lookup rule. The rule
+/// treats U+212A as `K` and considers two non-ASCII names a match.
 #[test]
 fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
     let model = "crates/kestrike/src/model.rs";
@@ -5824,22 +5894,8 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
     ];
     for (tree, test, name, file) in steps {
         let wrapper = LIB;
-        let looked = |held: Option<String>| {
-            let read = |path: &str| -> io::Result<String> {
-                match path {
-                    TREE => Ok(tree.to_owned()),
-                    LIB => held
-                        .clone()
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
-                    _ if path == model => Ok(String::new()),
-                    _ => Err(io::Error::from(io::ErrorKind::NotFound)),
-                }
-            };
-            super::module_file(test, &top(), &read)
-                .map(|found| found.map(|(path, _)| path))
-                .map_err(|unread| unread.to_string())
-        };
-        let rows: [(&str, Option<String>, Result<bool, String>); 12] = [
+        let looked = |held: Option<String>| at_root(Some(tree), held.as_deref(), test);
+        let rows: [(&str, Option<String>, Result<bool, String>); 23] = [
             ("the include alone", Some(SPLICE.to_owned()), Ok(true)),
             ("the committed wrapper", Some(committed(wrapper)), Ok(true)),
             (
@@ -5865,8 +5921,28 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
                 Ok(false),
             ),
             (
+                "the include without its leading `::`",
+                Some("core::include!(\"mod.rs\");\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include by another crate's path",
+                Some("::std::include!(\"mod.rs\");\n".to_owned()),
+                Ok(false),
+            ),
+            (
                 "the include in braces",
                 Some("::core::include! { \"mod.rs\" }\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include in braces before a `;`",
+                Some("::core::include! { \"mod.rs\" };\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include without its `;`",
+                Some("::core::include!(\"mod.rs\")\n".to_owned()),
                 Ok(false),
             ),
             (
@@ -5874,11 +5950,46 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
                 Some("::core::include!(\"tree.rs\");\n".to_owned()),
                 Ok(false),
             ),
+            (
+                "the include of a raw string",
+                Some("::core::include!(r\"mod.rs\");\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include with a comma behind its string",
+                Some("::core::include!(\"mod.rs\",);\n".to_owned()),
+                Ok(false),
+            ),
             ("the include twice", Some(SPLICE.repeat(2)), Ok(false)),
             (
                 "a declaration of the sought name under a false `cfg`",
                 Some(format!("{SPLICE}#[cfg(any())]\nmod {name};\n")),
                 Ok(false),
+            ),
+            (
+                "a declaration of the sought name inside an inline module",
+                Some(format!("{SPLICE}mod other {{ mod {name}; }}\n")),
+                Ok(true),
+            ),
+            (
+                "an inline module of the sought name inside a function",
+                Some(format!("{SPLICE}fn f() {{ mod {name} {{}} }}\n")),
+                Ok(true),
+            ),
+            (
+                "an item invocation inside an inline module",
+                Some(format!("{SPLICE}mod other {{ emit!(); }}\n")),
+                Ok(true),
+            ),
+            (
+                "the include inside an inline module beside an item invocation",
+                Some(format!("mod other {{ {SPLICE} }}\nemit!();\n")),
+                Ok(false),
+            ),
+            (
+                "a function beside the include",
+                Some(format!("{SPLICE}fn t() {{}}\n")),
+                Ok(true),
             ),
             ("a wrapper that cannot be read", None, Ok(false)),
             (
@@ -5888,42 +5999,221 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
             ),
         ];
         for (label, held, expected) in rows {
+            let followed = expected == Ok(true) && file != TREE;
             let expected = expected.map(|found| found.then(|| file.to_owned()));
-            assert_eq!(looked(held), expected, "{wrapper}: {test}: {label}");
+            let (found, asked) = looked(held);
+            assert_eq!(found, expected, "{wrapper}: {test}: {label}");
+            let reads = if followed {
+                vec![TREE, LIB, file, file]
+            } else {
+                vec![TREE, LIB]
+            };
+            assert_eq!(asked, reads, "{wrapper}: {test}: {label}");
         }
         let rewritten = [SPLICE.to_owned(), format!("{SPLICE}emit!();\n")];
         for held in [&rewritten[0], &rewritten[1], &rewritten[0]] {
             let expected = (*held == SPLICE).then(|| file.to_owned());
             assert_eq!(
-                looked(Some(held.clone())),
+                looked(Some(held.clone())).0,
                 Ok(expected),
                 "{wrapper}: {test}"
             );
         }
     }
+    let alike = [
+        ("K", "\u{212a}", false),
+        ("K", "L", true),
+        ("\u{e9}", "\u{fc}", false),
+        ("\u{e9}", "x", true),
+    ];
+    for (sought, held, found) in alike {
+        let file = format!("crates/kestrike/src/{sought}.rs");
+        let (tree, wrapper) = (format!("mod {sought};\n"), format!("{SPLICE}mod {held};\n"));
+        assert_eq!(
+            at_root(Some(&tree), Some(&wrapper), &format!("{sought}::t")).0,
+            Ok(found.then_some(file)),
+            "{sought} beside {held} at the wrapper's top"
+        );
+    }
+}
+
+/// `lib.rs` is the library target's root by `crates/kestrike/Cargo.toml`: Cargo builds that target
+/// from `src/lib.rs` when `package.autolib` is omitted or Boolean and the manifest has a `lib` table
+/// with an implicit `path` or one that normalizes to `src/lib.rs`, or has no `lib` table and
+/// `autolib` is omitted or `true`.
+#[test]
+fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
+    let rooted = |manifest: &str| {
+        let document = toml::de::DeTable::parse(manifest).expect("the manifest is TOML");
+        let document = document.get_ref();
+        let discovered = document
+            .get("package")
+            .and_then(|package| package.get_ref().get("autolib"))
+            .map_or(Some(true), |autolib| autolib.get_ref().as_bool());
+        let roots = crate::measurement_frame::manifest_roots(manifest).expect("the reader runs");
+        discovered.is_some_and(|discovered| {
+            roots.library() && (discovered || document.contains_key("lib"))
+        })
+    };
+    assert!(
+        rooted(&committed("crates/kestrike/Cargo.toml")),
+        "the manifest gives the library target another root than src/lib.rs, or none"
+    );
+    let rows = [
+        ("", true),
+        ("autolib = true\n", true),
+        ("[lib]\ndoctest = false\n", true),
+        ("[lib]\npath = \"src/lib.rs\"\n", true),
+        ("autolib = false\n[lib]\ndoctest = false\n", true),
+        ("autolib = false\n[lib]\npath = \"src/lib.rs\"\n", true),
+        ("autolib = false\n", false),
+        ("autolib = \"true\"\n", false),
+        ("autolib = \"true\"\n[lib]\npath = \"src/lib.rs\"\n", false),
+        ("[lib]\npath = \"src/worker.rs\"\n", false),
+        ("[lib]\npath = 1\n", false),
+        ("[[lib]]\ndoctest = false\n", false),
+    ];
+    for (rest, root) in rows {
+        let manifest = format!("[package]\nname = \"p\"\n{rest}");
+        assert_eq!(rooted(&manifest), root, "{manifest}");
+    }
+    assert_eq!(super::WRAPPERS, ["lib.rs"]);
+    assert!(committed(LIB).contains(SPLICE));
 }
 
 #[test]
-fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
-    let pathed = |manifest: &str| {
-        let document = toml::de::DeTable::parse(manifest).expect("the manifest is TOML");
-        let library = document
-            .get_ref()
-            .get("lib")
-            .map(|lib| match lib.get_ref() {
-                toml::de::DeValue::Table(lib) => lib.contains_key("path"),
-                _ => true,
-            });
-        library == Some(true)
-    };
-    assert!(
-        !pathed(&committed("crates/kestrike/Cargo.toml")),
-        "the manifest gives the library target another root than Cargo's default, src/lib.rs"
+fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
+    let no_rust = format!("{SPLICE}const A: u8 =\u{a0}1;\n");
+    let reason = rust_tokens::read(&no_rust)
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    let plain = Some("fn t() {}\n");
+    let found = || Ok(Some(TREE.to_owned()));
+    type Row<'r> = (
+        &'r str,
+        Option<&'r str>,
+        Option<String>,
+        Result<Option<String>, String>,
     );
-    assert!(pathed("[lib]\npath = \"src/worker.rs\"\n"));
-    assert!(!pathed("[lib]\ndoctest = false\n"));
-    assert_eq!(super::WRAPPERS, ["lib.rs"]);
-    assert!(committed(LIB).contains(SPLICE));
+    let rows: Vec<Row<'_>> = vec![
+        ("the include alone", plain, Some(SPLICE.to_owned()), found()),
+        (
+            "the cleared path beside the include",
+            plain,
+            Some(format!("{SPLICE}::core::compile_error!(\"no\");\n")),
+            found(),
+        ),
+        (
+            "a declaration beside the include",
+            plain,
+            Some(format!("{SPLICE}mod t {{}}\n")),
+            found(),
+        ),
+        (
+            "a function inside an inline module of the wrapper",
+            plain,
+            Some(format!("{SPLICE}mod m {{ fn t() {{}} }}\n")),
+            found(),
+        ),
+        (
+            "a function pointer type beside the include",
+            plain,
+            Some(format!("{SPLICE}type Callback = fn();\n")),
+            found(),
+        ),
+        (
+            "an item invocation in `mod.rs`",
+            Some("emit!();\nfn t() {}\n"),
+            Some(SPLICE.to_owned()),
+            found(),
+        ),
+        ("a wrapper that cannot be read", plain, None, Ok(None)),
+        (
+            "a second item invocation",
+            plain,
+            Some(format!("{SPLICE}emit!();\n")),
+            Ok(None),
+        ),
+        (
+            "a wrapper without the include",
+            plain,
+            Some("fn f() {}\n".to_owned()),
+            Ok(None),
+        ),
+        ("the include twice", plain, Some(SPLICE.repeat(2)), Ok(None)),
+        (
+            "the include without its leading `::`",
+            plain,
+            Some("core::include!(\"mod.rs\");\n".to_owned()),
+            Ok(None),
+        ),
+        (
+            "the include inside an inline module beside an item invocation",
+            plain,
+            Some(format!("mod other {{ {SPLICE} }}\nemit!();\n")),
+            Ok(None),
+        ),
+        (
+            "a function beside the include",
+            plain,
+            Some(format!("{SPLICE}fn t() {{}}\n")),
+            Ok(None),
+        ),
+        (
+            "a function beside the include and another function in `mod.rs`",
+            Some("fn other() {}\n"),
+            Some(format!("{SPLICE}fn t() {{}}\n")),
+            Ok(None),
+        ),
+        (
+            "a wrapper that is no Rust",
+            plain,
+            Some(no_rust.clone()),
+            Err(format!("{LIB}:2: {reason}")),
+        ),
+        (
+            "a `mod.rs` that cannot be read",
+            None,
+            Some(SPLICE.to_owned()),
+            Ok(None),
+        ),
+    ];
+    for test in ["t", ""] {
+        for (label, tree, wrapper, expected) in &rows {
+            let (found, asked) = at_root(*tree, wrapper.as_deref(), test);
+            assert_eq!(found, *expected, "{test:?}: {label}");
+            let reads = if tree.is_some() {
+                vec![TREE, LIB]
+            } else {
+                vec![TREE]
+            };
+            assert_eq!(asked, reads, "{test:?}: {label}");
+        }
+        let read = |path: &str| match path {
+            TREE => Ok("fn t() {}\n".to_owned()),
+            LIB => Ok(SPLICE.to_owned()),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
+        };
+        assert_eq!(
+            super::module_file(test, &top(), &read),
+            Ok(Some((TREE.to_owned(), "fn t() {}\n".to_owned()))),
+            "{test:?}"
+        );
+    }
+}
+
+#[test]
+fn a_module_that_the_root_wrapper_alone_declares_has_no_model_source() {
+    let model = "crates/kestrike/src/model.rs";
+    let declaring = format!("{SPLICE}mod model;\n");
+    assert_eq!(
+        at_root(Some(""), Some(&declaring), "model::t"),
+        (Ok(None), vec![TREE.to_owned()])
+    );
+    let (found, asked) = at_root(Some("mod model;\n"), Some(SPLICE), "model::t");
+    assert_eq!(found, Ok(Some(model.to_owned())));
+    assert_eq!(asked, [TREE, LIB, model, model]);
 }
 
 #[test]
