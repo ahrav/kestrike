@@ -479,34 +479,60 @@ fn hosts_up_to(c: &mut Campaign, count: usize) {
 }
 
 fn cells_up_to(c: &mut Campaign, count: usize) {
-    let cells = (0..count)
-        .map(|at| {
-            let samples = missing(c, &format!("samples-{at}"));
-            parsed(&format!(
-                r#"{{"class": "warm-takeover", "field": "hit_latency", "stratum": "idle-{at}",
-                    "evidence": "hardware", "host": "h1", "samples": {}}}"#,
-                json::line(&samples)
-            ))
-        })
-        .collect();
+    let mut cells = items(at(&c.value, "cells")).to_vec();
+    for at in cells.len()..count {
+        let samples = missing(c, &format!("samples-{at}"));
+        cells.push(parsed(&format!(
+            r#"{{"class": "warm-takeover", "field": "hit_latency", "stratum": "idle-{at}",
+                "evidence": "hardware", "host": "h1", "samples": {}}}"#,
+            json::line(&samples)
+        )));
+    }
     c.fields().insert("cells", Value::Array(cells));
 }
 
 #[test]
 fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read() {
-    let bound = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
+    let limit = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
     for (key, fill) in [
         ("hosts", hosts_up_to as fn(&mut Campaign, usize)),
         ("cells", cells_up_to),
     ] {
         let mut c = campaign();
-        fill(&mut c, bound);
-        let receipt = taken(c.report(log(), manifest(), Seams::default()));
-        assert_eq!(members(at(&receipt, key)).len(), bound, "{key}");
-        fill(&mut c, bound + 1);
-        let found = refused(c.report(log(), manifest(), Seams::default()));
+        let cell = c.hit(None, &[]);
+        hosts_up_to(&mut c, 3);
+        let absent = format!(
+            "host x2 outcome file {} is unreadable: No such file or directory",
+            quoted(at(&missing(&c, "x2"), "path"))
+        );
+        fill(&mut c, limit);
+        let calls = Cell::new(0);
+        let seams = Seams::default().reader(counted(&calls));
+        let unbound = taken(c.report(log(), manifest(), seams));
+        assert_eq!(
+            calls.get(),
+            0,
+            "{key}: with no bound run no samples file is read"
+        );
+        let calls = Cell::new(0);
+        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        let receipt = taken(c.report(log(), manifest(), seams));
+        assert_eq!(
+            calls.get(),
+            1,
+            "{key}: the bound cell's samples file is read"
+        );
+        for found in [&unbound, &receipt] {
+            assert_eq!(members(at(found, key)).len(), limit, "{key}");
+            holds(&host_reasons(found, "x2"), &absent);
+        }
+        fill(&mut c, limit + 1);
+        let calls = Cell::new(0);
+        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        let found = refused(c.report(log(), manifest(), seams));
         let expected = format!("the campaign's ['{key}'] are off their types");
         assert!(found.starts_with(&expected), "{key}: {found}");
+        assert_eq!(calls.get(), 0, "{key}: the refusal reads no samples file");
     }
 }
 
