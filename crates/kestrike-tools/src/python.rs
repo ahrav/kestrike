@@ -621,6 +621,12 @@ pub(crate) static DIGIT: LazyLock<String> =
 pub(crate) static WORD: LazyLock<String> =
     LazyLock::new(|| format!(r"[{}--[{}]]", crate::classes::WORD, later_ranges()));
 
+/// Whether `c` is a member of [`WORD`]: a word character of the crate that is no decimal digit
+/// assigned after Unicode 13.0.
+pub(crate) fn is_word(c: char) -> bool {
+    crate::classes::is_word(c) && !is_later_digit(u32::from(c))
+}
+
 /// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
 /// digit.
 pub(crate) fn is_later_digit(code: u32) -> bool {
@@ -694,4 +700,4 @@ pub(crate) fn int_digits(digits: &str) -> Result<Integer, DigitsError> {
 
 #[cfg(test)]
 #[path = "python_tests.rs"]
-mod tests;
+pub(crate) mod tests;

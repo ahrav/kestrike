@@ -1137,6 +1137,66 @@ fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_co
     }
 }
 
+/// The drift of four `load` bindings of `cell.load` over a source that holds `c` beside a place whose
+/// edge the check reads as a word edge: directly ahead of a second spelling of the callee, directly
+/// behind a second header of the scope's spelling, directly ahead of the scope's only header, and
+/// between spaces in a header that the scope spells without them.
+fn word_edge_drift(c: char) -> [Vec<String>; 4] {
+    let scratch = Scratch::new("transcription-word-edge");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    let load = "cell.load(Ordering::SeqCst);";
+    let drift = |source: String, scope: String| {
+        fs::write(scratch.0.join("src/s.rs"), source).expect("the source writes");
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/s.rs"], "strengths": [], "bindings": [
+                {{"id": "k", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+                  "production": {{"file": "src/s.rs", "scope": ["{scope}"], "call": "cell.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    [
+        drift(format!("fn f() {{ a{c}{load} {load} }}\n"), "fn f".into()),
+        drift(
+            format!("fn f{c}() {{ {load} }}\nfn f() {{ {load} }}\n"),
+            "fn f".into(),
+        ),
+        drift(format!("m{c}fn f() {{ {load} }}\n"), "fn f".into()),
+        drift(format!("fn f {c} g() {{ {load} }}\n"), format!("fn f{c}g")),
+    ]
+}
+
+/// A decimal digit that Unicode assigned after 13.0 is no word character at the left edge of a
+/// callee, at either edge of a scope's header or in the normalization: a callee behind one is a call,
+/// so the callee appears twice; a header ahead of one or behind one is a header, so the scope appears
+/// twice in the one source and once in the other; and the spaces around one close, so a scope spelled
+/// without them resolves. A digit of Unicode 13.0 in the same place hides the callee and the header
+/// and keeps its spaces. U+11F50 is the later digit and U+0663 the earlier one.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_the_normalization() {
+    let (later, earlier) = ('\u{11f50}', '\u{663}');
+    assert_eq!(
+        word_edge_drift(later),
+        [
+            vec!["k: the production cell.load appears 2 times in fn f".to_owned()],
+            vec!["k: the production scope fn f in src/s.rs appears 2 times".to_owned()],
+            Vec::new(),
+            Vec::new(),
+        ]
+    );
+    assert_eq!(
+        word_edge_drift(earlier),
+        [
+            Vec::new(),
+            Vec::new(),
+            vec!["k: the production scope fn f in src/s.rs appears 0 times".to_owned()],
+            vec![format!(
+                "k: the production scope fn f{earlier}g in src/s.rs appears 0 times"
+            )],
+        ]
+    );
+}
+
 /// A site's call is normalized as its source is, with a lone surrogate as a code point: a comment of
 /// the call goes with what it holds, so the call it leaves is found, and a surrogate that stays stands
 /// in no source, so the call appears 0 times. The kind's rule reads the last segment of the call as it

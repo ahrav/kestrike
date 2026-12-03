@@ -6387,3 +6387,134 @@ fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_commit
         assert_eq!(broken(end), (report.clone(), code), "{end:?}");
     }
 }
+
+/// The refusals of seven checks over a store planted in the fill file with `c` beside a place the check
+/// reads as a word edge. Rows one and two give the row's scope `fn extra` a second header of that
+/// spelling, with `c` directly behind it and with `c` directly ahead of it in a macro's tokens. Rows
+/// three and four plant the store under `impl Tr<c> for Extra` and name that scope without the spaces
+/// beside `c` and with them. Rows five and six pass `v<c> as u64` to the store and bind a call that
+/// spells the argument without the space behind `c` and with it. Row seven is the store with no `c`.
+fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 7] {
+    let store = "state.store(1, Ordering::Release);";
+    let function = format!("fn extra(state: &AtomicU64) {{\n    {store}\n}}");
+    let implemented = format!(
+        "impl Tr{c} for Extra {{\n    fn run(state: &AtomicU64) {{\n        {store}\n    }}\n}}"
+    );
+    let stored = |find: &str, fields: &[(&str, Value)]| {
+        let mut held = vec![
+            ("op", string("store")),
+            ("find", string(find)),
+            ("replace", string(&find.replace("Release", "Relaxed"))),
+        ];
+        held.extend(fields.iter().cloned());
+        planted_row(&held)
+    };
+    let scoped = |headers: &[&str]| stored(store, &[("scope", names(headers))]);
+    let bound = |call: String| {
+        let find = format!("state.store(v{c} as u64, Ordering::Release);");
+        let function = format!("fn extra(state: &AtomicU64, v{c}: u8) {{\n    {find}\n}}");
+        let mut planted = stored(&find, &[("binding", string("planted-binding"))]);
+        object(&mut planted).remove("scope");
+        let mut plants = with_extra(&function, vec![planted]);
+        plants.extend(declaration_with(|declared| {
+            let binding = value(&format!(
+                r#"{{"id": "planted-binding", "kind": "store", "operands": ["v{c} as u64"],
+                    "orderings": ["Release"],
+                    "production": {{"file": "{FILL}", "scope": ["fn extra"], "call": "{call}"}}}}"#
+            ));
+            match declared.get_mut("bindings") {
+                Some(Value::Array(bindings)) => bindings.push(binding),
+                _ => panic!("the declaration lists bindings"),
+            }
+        }));
+        plants
+    };
+    [
+        with_extra(
+            &format!("fn extra{c}(state: &AtomicU64) {{}}\n\n{function}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &format!("probe! {{ a{c}fn extra() {{}} }}\n\n{function}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c}for Extra"), "fn run"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c} for Extra"), "fn run"])],
+        ),
+        bound(format!("state.store(v{c}as u64")),
+        bound(format!("state.store(v{c} as u64")),
+        with_extra(&function, vec![scoped(&["fn extra"])]),
+    ]
+    .map(|plants| {
+        let (report, code) = checked(plants);
+        let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
+            .iter()
+            .map(
+                |entry| match (get(entry, "refusal"), get(entry, "message")) {
+                    (Value::String(refusal), Value::String(message)) => {
+                        (refusal.to_string(), message.to_string())
+                    }
+                    _ => panic!("a refusal names its class and its message: {entry:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(code, u8::from(!refusals.is_empty()), "{report:?}");
+        refusals
+    })
+}
+
+/// A decimal digit that Unicode assigned after 13.0 is no word character where the check normalizes
+/// a production file, a scope header, a find or a binding's call, or looks for a header: a second
+/// header with one directly behind it or ahead of it gives the scope two bodies, and the spaces beside
+/// one close, so a scope or a call spelled without them is held. A digit of Unicode 13.0 in the same
+/// place hides the second header and keeps its spaces. A scope and a call spelled as the source spells
+/// them are held with either. U+11F50 is the later digit and U+0663 the earlier one.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_binding_s_call() {
+    let two = (
+        "enclosing item".to_owned(),
+        "planted: fn extra resolves to 2 bodies, or its body lacks the find".to_owned(),
+    );
+    let (later, earlier) = ('\u{11f50}', '\u{663}');
+    assert_eq!(
+        word_edge_refusals(later),
+        [
+            vec![two.clone()],
+            vec![two],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ]
+    );
+    assert_eq!(
+        word_edge_refusals(earlier),
+        [
+            Vec::new(),
+            Vec::new(),
+            vec![(
+                "enclosing item".to_owned(),
+                format!(
+                    "planted: impl Tr{earlier}for Extra > fn run resolves to 0 bodies, or its body \
+                     lacks the find"
+                ),
+            )],
+            Vec::new(),
+            vec![(
+                "reference".to_owned(),
+                format!(
+                    "planted: binding 'planted-binding' binds 'state.store(v{earlier}as u64', which \
+                     its find lacks"
+                ),
+            )],
+            Vec::new(),
+            Vec::new(),
+        ]
+    );
+}
