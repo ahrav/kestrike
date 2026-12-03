@@ -184,8 +184,9 @@ fn a_walk_reads_on_behind_a_component_whose_lookup_fails() {
     let refused = fs::symlink_metadata(scratch.0.join(&long)).expect_err("the name is too long");
     assert_eq!(refused.raw_os_error(), Some(libc::ENAMETOOLONG));
     let whole = |rest: &str| {
-        let path = format!("{}/{long}{rest}", scratch.0.display());
-        super::walks_whole(path.as_bytes()).expect("the path is walked")
+        let mut path = scratch.0.as_os_str().as_bytes().to_vec();
+        path.extend_from_slice(format!("/{long}{rest}").as_bytes());
+        super::walks_whole(&path).expect("the path is walked")
     };
     for rest in ["", "/x", "/../real", "/../link/new"] {
         assert!(whole(rest), "{rest}");

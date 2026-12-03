@@ -1209,24 +1209,26 @@ fn a_number_or_a_letter_assigned_after_unicode_13_is_no_word_character_of_an_ord
     );
 }
 
-/// The drift of four `load` bindings of `cell.load` over a source that holds `c` beside a place whose
+/// The drift of six `load` bindings of `cell.load` over a source that holds `c` beside a place whose
 /// edge the check reads as a word edge: directly ahead of a second spelling of the callee, directly
 /// behind a second header of the scope's spelling, directly ahead of the scope's only header, and
-/// between spaces in a header that the scope spells without them.
-fn word_edge_drift(c: char) -> [Vec<String>; 4] {
+/// between spaces in a header that the scope spells without them; then, with the space on the declared
+/// side alone, in a scope and in an operand that the source spells without it.
+fn word_edge_drift(c: char) -> [Vec<String>; 6] {
     let scratch = Scratch::new("transcription-word-edge");
     fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
     let load = "cell.load(Ordering::SeqCst);";
-    let drift = |source: String, scope: String| {
+    let bound = |source: String, scope: String, operands: String| {
         fs::write(scratch.0.join("src/s.rs"), source).expect("the source writes");
         let declared = parse(&format!(
             r#"{{"package": "kernels", "transcribed": ["src/s.rs"], "strengths": [], "bindings": [
-                {{"id": "k", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+                {{"id": "k", "kind": "load", "operands": [{operands}], "orderings": ["SeqCst"],
                   "production": {{"file": "src/s.rs", "scope": ["{scope}"], "call": "cell.load"}}}}]}}"#
         ))
         .expect("JSON");
         transcription_drift(&declared, &scratch.0).expect("the source reads")
     };
+    let drift = |source: String, scope: String| bound(source, scope, String::new());
     [
         drift(format!("fn f() {{ a{c}{load} {load} }}\n"), "fn f".into()),
         drift(
@@ -1235,15 +1237,22 @@ fn word_edge_drift(c: char) -> [Vec<String>; 4] {
         ),
         drift(format!("m{c}fn f() {{ {load} }}\n"), "fn f".into()),
         drift(format!("fn f {c} g() {{ {load} }}\n"), format!("fn f{c}g")),
+        drift(format!("fn f{c}g() {{ {load} }}\n"), format!("fn f{c} g")),
+        bound(
+            format!("fn f() {{ cell.load(v{c}as u64, Ordering::SeqCst); }}\n"),
+            "fn f".into(),
+            format!(r#""v{c} as u64""#),
+        ),
     ]
 }
 
 /// A code point that Unicode assigned after 13.0 is no word character at the left edge of a callee, at
 /// either edge of a scope's header or in the normalization: a callee behind one is a call, so the
 /// callee appears twice; a header ahead of one or behind one is a header, so the scope appears twice
-/// in the one source and once in the other; and the spaces around one close, so a scope spelled
-/// without them resolves. A word character of Unicode 13.0 in the same place hides the callee and the
-/// header and keeps its spaces. U+11F50 is a later decimal digit, U+1D2C0 a later number that is no
+/// in the one source and once in the other; and the spaces around one close, in a source and in a
+/// declared scope or operand alike, so a scope or an operand spelled with a space on one side alone
+/// resolves. A word character of Unicode 13.0 in the same place hides the callee and the header and
+/// keeps its spaces. U+11F50 is a later decimal digit, U+1D2C0 a later number that is no
 /// decimal digit and U+1E4D0 a later letter; U+0663 is a digit and U+2160 a number of Unicode 13.0.
 #[test]
 fn a_code_point_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_the_normalization()
@@ -1254,6 +1263,8 @@ fn a_code_point_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_
             [
                 vec!["k: the production cell.load appears 2 times in fn f".to_owned()],
                 vec!["k: the production scope fn f in src/s.rs appears 2 times".to_owned()],
+                Vec::new(),
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             ],
@@ -1271,6 +1282,13 @@ fn a_code_point_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_
                 vec![format!(
                     "k: the production scope fn f{earlier}g in src/s.rs appears 0 times"
                 )],
+                vec![format!(
+                    "k: the production scope fn f{earlier} g in src/s.rs appears 0 times"
+                )],
+                vec![format!(
+                    "k: the production cell.load operands are [['v{earlier}as u64']], bound \
+                     ['v{earlier} as u64']"
+                )],
             ],
             "U+{:X}",
             u32::from(earlier)
@@ -1283,7 +1301,8 @@ fn a_code_point_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_
 /// space ahead of it, is another segment and no operation of the kind, though its normalized form
 /// stands in the scope. A call whose comment holds a `.` ahead of a prefix the kind takes passes the
 /// rule by that comment's text, and its normalized form, which ends ahead of the method, is then
-/// counted 0 times.
+/// counted 0 times. A method the kind takes by its prefix passes the rule with a comment behind it,
+/// and is found by its normalized form, which the source spells.
 #[test]
 fn the_kind_rule_reads_the_declared_call_and_the_count_its_normalized_form() {
     let scratch = Scratch::new("transcription-kind");
@@ -1316,6 +1335,7 @@ fn the_kind_rule_reads_the_declared_call_and_the_count_its_normalized_form() {
         ["h: the production cell. load is no load"]
     );
     assert_eq!(rmw("self.observers.fetch_sub"), none());
+    assert_eq!(rmw("self.observers.fetch_sub/* c */"), none());
     assert_eq!(
         rmw("self.observers./* c */fetch_sub"),
         ["h: the production self.observers./* c */fetch_sub is no rmw"]

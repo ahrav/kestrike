@@ -424,6 +424,7 @@ fn an_exit_file_reads_as_an_integer_or_none() {
         ("+0_42", Some("42")),
         ("x\n", None),
         ("", None),
+        ("42\n0\n", None),
         ("\u{660}", Some("0")),
         ("-\u{663}", Some("-3")),
         ("\u{10d30}", Some("0")),

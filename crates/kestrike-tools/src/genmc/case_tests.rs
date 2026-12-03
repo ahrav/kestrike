@@ -1178,17 +1178,12 @@ fn a_graph_path_keeps_its_parent_components_for_the_lookup() {
     .expect("the graph writes");
     fs::write(scratch.0.join("other/graph.dot"), violation_graph(line)).expect("the graph writes");
     let checked = |spelling: &str| {
-        let path = format!("{}/{spelling}", scratch.0.display());
-        check_graph(
-            "c",
-            &text,
-            Path::new(&path),
-            ("0", "4"),
-            ("join_kernel.rs", &at),
-        )
-        .map_err(|error| match error {
-            Error::Refusal(refusal) => refusal.reason().to_owned(),
-            other => panic!("{spelling}: a refusal, not {other:?}"),
+        let path = scratch.0.join(spelling);
+        check_graph("c", &text, &path, ("0", "4"), ("join_kernel.rs", &at)).map_err(|error| {
+            match error {
+                Error::Refusal(refusal) => refusal.reason().to_owned(),
+                other => panic!("{spelling}: a refusal, not {other:?}"),
+            }
         })
     };
     let another = format!(

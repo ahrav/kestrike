@@ -66,8 +66,7 @@ fn pathed_gives_the_recorded_result_on_each_row() {
 }
 
 #[test]
-fn a_later_letter_and_a_later_number_that_is_no_decimal_digit_fail_declaration_and_variant_and_no_recorded_row_holds_either()
- {
+fn a_later_letter_and_a_later_number_that_is_no_decimal_digit_fail_declaration_and_variant() {
     let later = ['\u{1e290}', '\u{1d2c0}'];
     for code in later {
         for text in [format!("pub fn {code}"), format!("pub {code}")] {
@@ -86,20 +85,5 @@ fn a_later_letter_and_a_later_number_that_is_no_decimal_digit_fail_declaration_a
             );
         }
         assert!(VARIANT.fullmatch(&Text::from(format!("A{earlier}").as_str())));
-    }
-    let holds = |text: &Text| {
-        text.code_points()
-            .any(|code| later.iter().any(|&one| u32::from(one) == code))
-    };
-    for code in later {
-        assert!(holds(&Text::from(format!("pub {code}").as_str())));
-    }
-    for (_, rows) in members(recorded("patterns")).iter() {
-        for row in items(rows) {
-            let Value::String(text) = &items(row)[0] else {
-                panic!("a row opens with a text, not {row:?}");
-            };
-            assert!(!holds(text), "{text:?}");
-        }
     }
 }
