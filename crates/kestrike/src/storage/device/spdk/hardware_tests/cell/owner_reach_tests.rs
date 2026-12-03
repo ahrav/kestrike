@@ -88,6 +88,78 @@ fn single_reach<'a>(
     rig
 }
 
+type Time = std::rc::Rc<std::cell::Cell<u64>>;
+
+/// When `time.get() == 0`, `held` samples `volume.serving_now()` so the clock switch preserves serving time. Advancing `time` by the report period makes the tenancy's next shard read due independently of wall time.
+fn held(volume: &mut RigVolume<'_, '_, Capped<SimDisk>>, time: &Time) {
+    if time.get() == 0 {
+        time.set(volume.serving_now());
+        let clock = crate::storage::volume_fixture::ServingTime(std::rc::Rc::clone(time));
+        volume.set_serving_clock(Box::new(clock));
+    }
+}
+
+/// Advancing the held clock by `READ_DUE_US` makes the tenancy's next shard read due.
+const READ_DUE_US: u64 = 1_000_000;
+
+/// After expiry at `Readiness::Loaded`, a shard read on the final allowed poll must still yield `Opened::Warm`.
+#[test]
+fn a_window_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::storage::Readiness;
+    const POLLS: usize = 24;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut sim, tenure).unwrap();
+    let time = Time::default();
+    let reads = std::rc::Rc::new(std::cell::Cell::new((0_usize, None, None)));
+    let noted = std::rc::Rc::clone(&reads);
+    let (mut steps, mut closed) = (0, None);
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
+        held(volume, &time);
+        steps += 1;
+        if closed.is_none() && volume.readiness() == Readiness::Loaded {
+            let now = volume.serving_now();
+            volume.authority_event(crate::failover::serving::Event::Expire { now });
+            closed = Some((steps, records.sent_at()));
+        }
+        if steps == POLLS - 1 {
+            time.set(time.get() + READ_DUE_US);
+        }
+        noted.set((steps, closed, records.sent_at()));
+    }));
+    let mut rig = Tight::<POLLS>::over(sim);
+    let storages = Storages::default();
+    let (second, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    let (steps, closed, last_read) = reads.get();
+    let (closed_at, read_ahead) = closed.expect("the load reached Loaded");
+    assert!(
+        closed_at < POLLS - 1,
+        "the window closed at poll {closed_at}"
+    );
+    assert_eq!(steps, POLLS, "the open made every poll of its patience");
+    assert_ne!(last_read, read_ahead, "the last poll made a shard read");
+    assert_eq!(
+        (second.open, second.reason_code.as_str(), second.fallback),
+        (Opened::Warm, "Open", false),
+        "{second:?}"
+    );
+    clean_stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
 #[test]
 fn a_cold_single_reach_open_whose_window_closes_at_loaded_goes_live_behind_the_next_read() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
@@ -230,11 +302,7 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
             closed = true;
         }
     }));
-    let mut rig = Tight::<POLLS> {
-        sim,
-        steps: 0,
-        fail_at: None,
-    };
+    let mut rig = Tight::<POLLS>::over(sim);
     let storages = Storages::default();
     let (second, tenure) = open(
         &mut rig,
@@ -284,9 +352,8 @@ fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failur
         }
     }));
     let mut rig = Tight::<POLLS> {
-        sim,
-        steps: 0,
         fail_at: Some(POLLS),
+        ..Tight::over(sim)
     };
     let storages = Storages::default();
     let (second, tenure) = open(
@@ -413,11 +480,7 @@ fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback
     let layout = shape().layout().unwrap();
     let unit = layout.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
     sim.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
-    let mut rig = Tight::<LOAD_POLLS> {
-        sim,
-        steps: 0,
-        fail_at: None,
-    };
+    let mut rig = Tight::<LOAD_POLLS>::over(sim);
     let storages = Storages::default();
     let (second, _tenure) = open(
         &mut rig,
