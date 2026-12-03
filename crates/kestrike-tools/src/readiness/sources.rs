@@ -21,7 +21,7 @@ use super::{
 use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
 use crate::json::{Object, Value};
-use crate::measurement_frame::{Sources, digest, repository_path, resolve};
+use crate::measurement_frame::{Sources, below, digest, repository_path, resolve};
 use crate::python;
 use crate::text::{Text, text};
 
@@ -171,8 +171,9 @@ const STEPS: Steps<'static> = Steps {
 /// first read; a non-text `symbol` bypasses both caches. On a miss, [`repository_path`] resolves a
 /// [`filled`] path, and [`open_beneath`] opens it relative to the root of `sources`;
 /// `anchored_source` checks the file size before reading once through the descriptor. For an
-/// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, [`resolve`]
-/// uses the supplied bytes and target, and reads parent module files to place a Rust source. Judging
+/// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, it passes
+/// the supplied bytes and the target's text, which [`below`] joins from the root of `sources` and
+/// `path`, and [`resolve`] reads parent module files to place a Rust source. Judging
 /// an anchor can start Git, Cargo, the lister and the Python command of `sources` on the conditions
 /// [`resolve`] states. The caller gives `sources` an absolute, resolved root, which
 /// [`repository_path`] requires.
@@ -226,12 +227,15 @@ fn anchored(
     let mut anchor = Object::new();
     anchor.insert("path", path.clone());
     anchor.insert("symbol", symbol.clone());
+    let spelled = target
+        .as_ref()
+        .map(|_| below(sources.root(), &python::str_of(path)));
     let why = resolve(
         sources,
         &Value::Object(anchor),
         true,
         Some(&data),
-        target.as_deref(),
+        spelled.as_ref(),
     )?;
     let shown = python::str_of(path);
     if let Some(why) = why {

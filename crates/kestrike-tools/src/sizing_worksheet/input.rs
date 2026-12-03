@@ -14,7 +14,7 @@ use super::malformed;
 use crate::hit_gate::{Refusal, integer, positive};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{
-    CLASSES, HEADER, Sources, UNITS as FRAME_UNITS, finite, repository_path, text,
+    CLASSES, HEADER, Sources, UNITS as FRAME_UNITS, finite, spelled_path, text,
 };
 use crate::python::{equal, repr, same, str_of, type_name};
 use crate::text::{Text, text};
@@ -104,8 +104,8 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 /// or an object as the input's `kind`, `unit`, `class`, `field`, `term`, or a member of its own or
 /// of the frame term's `evidence`; for an absent frame member a rule reads, and for one that is no
 /// object where the rule reads an object; for a frame term's `evidence` that is no list where the
-/// rule compares the input's own non-empty list with it; for a `path` that [`repository_path`]
-/// refuses behind a passed anchor; and for a `symbol` with no word. A `field` or a `term` that
+/// rule compares the input's own non-empty list with it; for a `path` that no longer resolves
+/// inside the repository behind a passed anchor; and for a `symbol` with no word. A `field` or a `term` that
 /// names no frame term, or names one of `null`, gets the rule's refusal, as does an input that
 /// names no `evidence` over a term's `evidence` that is no list or is empty. The refusals and
 /// faults of [`anchored`] and [`constant`] pass through.
@@ -340,7 +340,7 @@ fn structural(
     if let Some(problem) = anchored(sources, constants, path, symbol)? {
         return refused(text!("structural input ", name, ": ", problem));
     }
-    let target = repository_path(sources.root(), path)
+    let (_, target) = spelled_path(sources.root(), path)
         .map_err(|problem| Refusal::fault(text!("structural input ", name, ": ", problem)))?;
     let Some(word) = symbol.split().pop() else {
         return Err(Refusal::fault(text!(
@@ -349,12 +349,7 @@ fn structural(
             " names a symbol of no word"
         )));
     };
-    let found = constant(
-        sources,
-        constants,
-        &Text::from_os(target.as_os_str()),
-        &word,
-    )?;
+    let found = constant(sources, constants, &target, &word)?;
     let declared = found.map(|found| found.to_string());
     // The decimal digits of a `u128` are an integer of the JSON model.
     let matched = declared.as_ref().is_some_and(|digits| {

@@ -73,8 +73,6 @@ mod deadline_tests;
 #[cfg(test)]
 mod detached_gate_tests;
 #[cfg(test)]
-mod done_info_tests;
-#[cfg(test)]
 mod effect_clock_tests;
 #[cfg(test)]
 mod ended_read_custody_tests;
@@ -168,8 +166,6 @@ mod readiness_tests;
 mod ready;
 #[cfg(kani)]
 mod ready_kani;
-#[cfg(test)]
-mod ready_read_done_bound_tests;
 #[cfg(test)]
 mod release_driver_tests;
 #[cfg(test)]

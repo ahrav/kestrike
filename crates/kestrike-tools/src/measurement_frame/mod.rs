@@ -50,6 +50,7 @@ pub(crate) mod samples_support;
 mod sources;
 #[cfg(test)]
 pub(crate) mod sources_support;
+mod spelled;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -91,6 +92,7 @@ pub use numbers::{
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
 pub use policy::{check_policy, outcome};
 pub use power::{FloorPowers, exceedance, floor_powers, pilot_floor, sign_power};
+pub(crate) use records::spelled_path;
 pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,
@@ -99,6 +101,7 @@ pub use report::{Judges, report};
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
 pub use sources::{resolve, source_problem};
+pub use spelled::below;
 pub use statistics::check_statistics;
 pub use ticket::{bound_text, ticket};
 pub use values::{

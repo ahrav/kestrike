@@ -216,8 +216,9 @@ impl World {
         assert!(
             lease.bytes().len() == FRAGMENT_LEN as usize
                 && lease.bytes().iter().all(|&byte| byte == fill(index)),
-            "fragment {index} is handed out with the bytes of fragment {}",
-            lease.bytes()[0].wrapping_sub(0x40)
+            "fragment {index} is handed out with {} bytes, the first the fill of fragment {:?}",
+            lease.bytes().len(),
+            lease.bytes().first().map(|byte| byte.wrapping_sub(0x40))
         );
         lease
     }
@@ -342,7 +343,7 @@ fn a_fragment_at_the_grant_is_dropped_while_a_held_lease_keeps_its_entry_empty()
     drop(second);
 }
 
-/// A duplicate of a held fragment, a replay of a taken one and a fragment below the base are dropped, and the ACK each one's poll sends carries the grant unchanged.
+/// A duplicate of a held fragment above the base is dropped and queues no ACK. A replay of a taken fragment and a fragment below the base are dropped, and the ACK each one queues carries the grant unchanged.
 #[test]
 fn a_duplicate_a_replay_and_a_fragment_below_the_base_leave_the_grant_unchanged() {
     let mut world = World::new(4, 9);
@@ -356,10 +357,7 @@ fn a_duplicate_a_replay_and_a_fragment_below_the_base_leave_the_grant_unchanged(
         world.client.take(world.id).is_none(),
         "fragment 0 is still owed"
     );
-    assert!(
-        world.acks().iter().all(|&ack| ack == (0, 4)),
-        "a duplicate above the base moves no base and no grant"
-    );
+    assert_eq!(world.acks(), [], "a duplicate above the base queues no ACK");
     assert_eq!(world.offer(0), HELD);
     assert_eq!(world.acks(), [(2, 4)]);
     for below in [0, 1, 0] {
@@ -380,13 +378,18 @@ fn a_duplicate_a_replay_and_a_fragment_below_the_base_leave_the_grant_unchanged(
     assert_eq!(world.acks(), [(4, 4)]);
     let leases: Vec<_> = (0..4).map(|index| world.take(index)).collect();
     assert_eq!(world.acks(), [], "taking a fragment is not a release");
-    for replay in 0..5 {
+    for replay in 0..4 {
         assert_eq!(
             world.offer(replay),
             DROPPED,
             "a replay of fragment {replay} while four leases fill the window"
         );
     }
+    assert_eq!(
+        world.offer(4),
+        DROPPED,
+        "fragment 4 lies at the grant of 4 while four leases fill the window"
+    );
     assert_eq!(
         world.boxes(),
         4,
