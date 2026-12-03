@@ -1429,24 +1429,33 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
     let verify = "fio opens a name that is no absolute path from the directory it starts in. \
         Before fio runs, the operator verifies on its host each device's identity, that nothing \
         else uses it and that no two share a block, and then runs fio --size=BYTES ";
+    let truncates = "fio truncates the file it is given under --output before it reads the job \
+        file, so the operator names a new regular file in a directory the operator controls, and \
+        no path that resolves to a device, to the workload, shape or devices file, or to a file \
+        to keep.";
     let texts = [
         (
             tool(&["fio-shape-job"]),
             "The ",
             ". fio-shape-job and measure-judge fio-shape read",
+            "fio runs the job file with no --filename: ",
         ),
         (
             judge(&["fio-shape"]),
             "That ",
             ", and a word whose device fio-shape leaves",
+            "The output is the file fio writes under --output, with no --filename: ",
         ),
     ];
-    for (run, opening, next) in texts {
+    for (run, opening, next, runs) in texts {
         assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
         let text = stderr(&run);
         let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
         let sentence = format!("each job names its own device. {opening}{overwrite}{next}");
         assert_eq!(flat.matches(&sentence).count(), 1, "{sentence}: {text}");
+        let output = format!("{truncates} {runs}{sentence}");
+        assert_eq!(flat.matches(&output).count(), 1, "{output}: {text}");
+        assert_eq!(flat.matches(truncates).count(), 1, "{truncates}: {text}");
         assert_eq!(flat.matches(overwrite).count(), 1, "{overwrite}: {text}");
         assert_eq!(flat.matches(verify).count(), 1, "{verify}: {text}");
         let (warned, verified) = (flat.find(overwrite), flat.find(verify));

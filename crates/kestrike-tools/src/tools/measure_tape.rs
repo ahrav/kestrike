@@ -72,12 +72,15 @@ rate in sequence at table_depth - read_commands, both in requests of buffer_byte
 durations.saturation_s uncapped. It exits 1 for a shape or devices file refused or unread, a
 buffer_bytes that is 0, no multiple of 4,096, above 2,147,418,112 bytes or no divisor of the span, a
 read_commands of 0, a table_depth - read_commands below 1, and a workload whose raw_flush is true.
-fio runs it with no --filename: each job names its own device. The run overwrites every device the
-devices file names: the prefill writes each device's whole span and the write rate writes over it.
-Each name is a disposable device with nothing else using it. fio-shape-job and measure-judge
-fio-shape read the names alone, and fio opens a name that is no absolute path from the directory it
-starts in. Before fio runs, the operator verifies on its host each device's identity, that nothing
-else uses it and that no two share a block, and then runs
+fio truncates the file it is given under --output before it reads the job file, so the operator
+names a new regular file in a directory the operator controls, and no path that resolves to a
+device, to the workload, shape or devices file, or to a file to keep. fio runs the job file with no
+--filename: each job names its own device. The run overwrites every device the devices file names:
+the prefill writes each device's whole span and the write rate writes over it. Each name is a
+disposable device with nothing else using it. fio-shape-job and measure-judge fio-shape read the
+names alone, and fio opens a name that is no absolute path from the directory it starts in. Before
+fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
+that no two share a block, and then runs
   fio --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises

@@ -119,13 +119,15 @@ workload, shape and devices files and prints raw-shape-read-rate and raw-shape-w
 sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
 sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
 least and greatest window, no measured bound of the sum. Standard error holds one note for each
-device of each rate section with its word and rate. The output is the file fio writes under
---output, with no --filename: each job names its own device. That run overwrites every device the
-devices file names: the prefill writes each device's whole span and the write rate writes over it.
-Each name is a disposable device with nothing else using it, and a word whose device fio-shape
-leaves unchecked; fio opens a name that is no absolute path from the directory it starts in. Before
-fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
-that no two share a block, and then runs
+device of each rate section with its word and rate. fio truncates the file it is given under
+--output before it reads the job file, so the operator names a new regular file in a directory the
+operator controls, and no path that resolves to a device, to the workload, shape or devices file, or
+to a file to keep. The output is the file fio writes under --output, with no --filename: each job
+names its own device. That run overwrites every device the devices file names: the prefill writes
+each device's whole span and the write rate writes over it. Each name is a disposable device with
+nothing else using it, and a word whose device fio-shape leaves unchecked; fio opens a name that is
+no absolute path from the directory it starts in. Before fio runs, the operator verifies on its host
+each device's identity, that nothing else uses it and that no two share a block, and then runs
   fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
 fio-shape refuses another release than fio-3.32, global options other than size alone at the span, a
 filename among them, jobs other than the job file's in count, order or name, a job whose error is
