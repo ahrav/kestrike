@@ -1788,6 +1788,10 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
         super::bootstrap_tests::writes(&control).is_empty(),
         "the refused request submits no write"
     );
+    assert!(
+        !storage.is_closed(),
+        "the refused request leaves the storage's admission open"
+    );
     control.release(token);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     for _ in 0..8 {

@@ -5,12 +5,12 @@ use super::super::device::sim::{Media, media};
 use super::super::recovery::sealed_tests::reseal;
 use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::OneBlock;
-use super::bootstrap_tests::over_capacity;
+use super::bootstrap_tests::{over, over_capacity};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, cold, cold_faulting, cold_on, cold_then_format, constructed, planted,
     refusals, wide_root,
 };
-use super::volume_tests::storage_of;
+use super::volume_tests::{storage as plain, storage_of};
 
 pub(super) const ADMITTED: u32 = 262_144;
 
@@ -243,7 +243,9 @@ fn a_failed_or_short_read_of_slot_b_or_a_candidate_behind_a_torn_older_root_refu
                     );
                     let store = planted(0, &root);
                     let before = store.borrow().clone();
-                    let (outcome, writes, held) = cold_faulting(&store, Some((nth, fault)));
+                    let storage = plain(2);
+                    let (outcome, writes, held) =
+                        cold_on(&storage, over(&store), Some((nth, fault)));
                     assert_eq!(
                         (outcome, writes, &held[..]),
                         (
@@ -254,6 +256,7 @@ fn a_failed_or_short_read_of_slot_b_or_a_candidate_behind_a_torn_older_root_refu
                         "{case}"
                     );
                     assert!(*store.borrow() == before, "{case}: the media is unchanged");
+                    assert!(storage.is_closed(), "{case}: the refusal closes admission");
                 }
             }
         }

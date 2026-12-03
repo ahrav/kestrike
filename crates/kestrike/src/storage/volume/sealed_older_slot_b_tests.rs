@@ -4,13 +4,13 @@ use super::super::device::BlockWrite;
 use super::super::device::sim::Media;
 use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::OneBlock;
-use super::bootstrap_tests::over_capacity;
+use super::bootstrap_tests::{over, over_capacity};
 use super::sealed_older_root_tests::{ADMITTED, REFUSED, SMALL, older_root, on_small, pieces};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, beside_valid, cold_faulting, cold_on, cold_then_format, constructed,
     planted, refusals,
 };
-use super::volume_tests::storage_of;
+use super::volume_tests::{storage as plain, storage_of};
 
 const OLDER: [u32; 4] = [32_768, 65_536, 131_072, ADMITTED];
 
@@ -405,8 +405,9 @@ fn a_failed_or_short_read_at_byte_unit_behind_a_verified_slot_a_refuses_at_slot_
                 let case = format!("unit {unit}, another version {other_version}: {fault:?}");
                 let store = planted(0, &older_root(unit, other_version, Slot::A));
                 let before = store.borrow().clone();
+                let storage = plain(2);
                 assert_eq!(
-                    cold_faulting(&store, Some((nth, fault))),
+                    cold_on(&storage, over(&store), Some((nth, fault))),
                     (
                         MetadataOutcome::SlotUnreadable { slot: Slot::B },
                         0,
@@ -415,6 +416,7 @@ fn a_failed_or_short_read_at_byte_unit_behind_a_verified_slot_a_refuses_at_slot_
                     "{case}: slot A's pieces, then the faulted read at byte {unit}"
                 );
                 assert!(*store.borrow() == before, "{case}: the media is unchanged");
+                assert!(storage.is_closed(), "{case}: the refusal closes admission");
             }
         }
     }
