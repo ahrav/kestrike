@@ -308,6 +308,46 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
 }
 
 #[test]
+fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let path = scratch.path().join(LEDGER);
+    let file = || {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap()
+    };
+    let line = super::ledger::Line {
+        seq: 0,
+        op: Op::Fill,
+        key: 3,
+        version: 1,
+        session: SESSION,
+    };
+    let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
+    let size = "the line would take the ledger past its size";
+    let short = Book::unlocked(file(), 12, MAX_LEDGER - row + 1);
+    assert_eq!(short.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
+    let mut exact = Book::unlocked(file(), 12, MAX_LEDGER - row);
+    assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Ok(()));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"",
+        "a book one byte short and a book with exactly the room"
+    );
+    for (op, key, version) in [(Op::Get, 3, 1), (Op::Fill, 12, 1), (Op::Fill, 3, 0)] {
+        let asked = exact.room(op, key, version, SESSION).unwrap_err();
+        assert_eq!(exact.append(op, key, version, SESSION), Err(asked));
+    }
+    assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
+    assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
+    assert!(exact.room(Op::Fill, 3, 1, SESSION - 2).is_err());
+    assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
+}
+
+#[test]
 fn the_states_a_killed_create_leaves_read_as_no_ledger_a_refused_one_or_its_whole_header() {
     let _quiet = spawn_quiet();
     let scratch = Scratch::new();
@@ -390,6 +430,42 @@ fn a_row_whose_data_sync_fails_is_cut_back_and_the_next_open_reads_the_synced_ro
     let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
     assert_eq!(ledger.lines.len(), 1);
     assert_eq!((ledger.lines[0].key, ledger.lines[0].version), (0, 1));
+}
+
+#[test]
+fn an_append_under_a_session_below_the_last_rows_is_refused_ahead_of_any_write() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (later, last) = (SESSION + 2, SESSION + 4);
+    let mut book = Book::create(dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 0, 1, later).unwrap().seq, 0);
+    let standing = std::fs::read(&path).unwrap();
+    let refused = book.append(Op::Fill, 1, 1, SESSION).unwrap_err();
+    assert!(refused.contains("session below"), "{refused}");
+    assert_eq!(std::fs::read(&path).unwrap(), standing);
+    assert_eq!(
+        book.append(Op::Fill, 1, 1, later).unwrap().seq,
+        1,
+        "the refusal leaves the book whole, and an equal session lands"
+    );
+    drop(book);
+
+    let standing = std::fs::read(&path).unwrap();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 2);
+    assert!(
+        book.append(Op::Fill, 2, 1, SESSION).is_err(),
+        "a reopened book holds the last row's session"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), standing);
+    assert_eq!(book.append(Op::Fill, 2, 1, last).unwrap().seq, 2);
+    assert!(book.append(Op::Fill, 3, 1, later).is_err());
+    drop(book);
+    let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
+    let sessions: Vec<u64> = ledger.lines.iter().map(|line| line.session).collect();
+    assert_eq!(sessions, [later, later, last]);
 }
 
 fn planted(path: &std::path::Path) -> std::time::SystemTime {
