@@ -1502,6 +1502,11 @@ fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        let mut reads = crate::storage::store_tests::client(&world.store);
+        let shard = reads.read::<ShardRecord>(key()).expect("the shard record");
+        let active = shard.value().active;
+        let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
+        owner.observe_shard_view(active, Some(&shard), volume.as_ref(), None, world.now());
         let (rising, built) = inline(|| {
             let mut built = Vec::new();
             for _ in 0..4_000 {
@@ -1525,20 +1530,23 @@ fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_
             State::Recovering,
             "{held:?}: the authority stands"
         );
+        let (last, earlier) = built.split_last().expect("a turn");
         assert!(
-            built.iter().all(Option::is_none),
-            "{held:?}: the bring-up's turns build no entry: {built:?}"
+            !earlier.is_empty(),
+            "{held:?}: premise: turns ahead of the last one"
         );
-        let mut reads = crate::storage::store_tests::client(&world.store);
-        let shard = reads.read::<ShardRecord>(key()).expect("the shard record");
-        let active = shard.value().active;
-        let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
-        owner.observe_shard_view(active, Some(&shard), volume.as_ref(), None, world.now());
-        let entry = owner
-            .report_entry(world.now(), &Observed::UNAVAILABLE)
-            .expect("an entry over the recorded view");
+        for entry in earlier {
+            let entry = entry.as_ref().expect("an entry over the recorded view");
+            assert!(
+                entry.metadata != Some(Metadata::ForeignFormat) && !entry.flip,
+                "{held:?}: an entry before the last turn: {entry:?}"
+            );
+        }
+        let last = last
+            .as_ref()
+            .expect("the last turn's entry over the recorded view");
         assert_eq!(
-            (entry.serving, entry.metadata, entry.flip),
+            (last.serving, last.metadata, last.flip),
             (
                 Some(State::Recovering),
                 Some(Metadata::ForeignFormat),
