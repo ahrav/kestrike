@@ -594,7 +594,8 @@ fn a_committed_fire_drill_injects_each_control_in_a_window_of_its_own_after_the_
  {
     let row = words("runbooks", DRILL, "prerequisites");
     let path = string(at(&row, "document"));
-    let length = match region(&read(path), at(&row, "region"), path) {
+    let text = String::from_utf8(pinned(path)).unwrap_or_else(|_| panic!("{path}: no UTF-8"));
+    let length = match region(&text, at(&row, "region"), path) {
         Region::Text(text) => Some(text.chars().count()),
         Region::Value(value) => python::len(&value),
     };
@@ -611,11 +612,14 @@ fn a_committed_fire_drill_injects_each_control_in_a_window_of_its_own_after_the_
     );
 }
 
+fn pinned(path: &str) -> Vec<u8> {
+    readiness::optional_file(&top(), path, readiness::INPUT_LIMIT)
+        .unwrap_or_else(|refusal| panic!("{path}: {refusal}"))
+        .unwrap_or_else(|| panic!("{path}: absent"))
+}
+
 fn entries(index: &str) -> Vec<Value> {
-    let bytes = readiness::optional_file(&top(), index, readiness::INPUT_LIMIT)
-        .unwrap_or_else(|refusal| panic!("{index}: {refusal}"))
-        .unwrap_or_else(|| panic!("{index}: absent"));
-    readiness::read_index(Some(&bytes))
+    readiness::read_index(Some(&pinned(index)))
         .unwrap_or_else(|refusal| panic!("{index}: read_index refuses: {refusal}"))
         .0
 }
@@ -847,7 +851,7 @@ fn retire_sweep() {
     let path = string(at(&sweep, "document"));
     let field = region_text(&read(path), at(&sweep, "region"), path);
     let stem = mark(at(&sweep, "stem"));
-    let [open, named, target, slug, tail] = strings(at(&sweep, "link"))[..] else {
+    let [open, named, target, slug, tail] = marks(at(&sweep, "link"))[..] else {
         panic!(
             "{} is no link of five parts",
             json::line(at(&sweep, "link"))
