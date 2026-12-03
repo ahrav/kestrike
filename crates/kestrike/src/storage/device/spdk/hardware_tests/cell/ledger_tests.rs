@@ -392,6 +392,42 @@ fn a_row_whose_data_sync_fails_is_cut_back_and_the_next_open_reads_the_synced_ro
     assert_eq!((ledger.lines[0].key, ledger.lines[0].version), (0, 1));
 }
 
+#[test]
+fn an_append_under_a_session_below_the_last_rows_is_refused_ahead_of_any_write() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (later, last) = (SESSION + 2, SESSION + 4);
+    let mut book = Book::create(dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 0, 1, later).unwrap().seq, 0);
+    let standing = std::fs::read(&path).unwrap();
+    let refused = book.append(Op::Fill, 1, 1, SESSION).unwrap_err();
+    assert!(refused.contains("session below"), "{refused}");
+    assert_eq!(std::fs::read(&path).unwrap(), standing);
+    assert_eq!(
+        book.append(Op::Fill, 1, 1, later).unwrap().seq,
+        1,
+        "the refusal leaves the book whole, and an equal session lands"
+    );
+    drop(book);
+
+    let standing = std::fs::read(&path).unwrap();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 2);
+    assert!(
+        book.append(Op::Fill, 2, 1, SESSION).is_err(),
+        "a reopened book holds the last row's session"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), standing);
+    assert_eq!(book.append(Op::Fill, 2, 1, last).unwrap().seq, 2);
+    assert!(book.append(Op::Fill, 3, 1, later).is_err());
+    drop(book);
+    let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
+    let sessions: Vec<u64> = ledger.lines.iter().map(|line| line.session).collect();
+    assert_eq!(sessions, [later, later, last]);
+}
+
 fn planted(path: &std::path::Path) -> std::time::SystemTime {
     let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     let file = OpenOptions::new().write(true).open(path).unwrap();
