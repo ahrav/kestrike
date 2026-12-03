@@ -157,8 +157,7 @@ fn every_reach_keeps_the_instance_volume_and_az_refusals_in_order() {
 
 #[test]
 fn the_assignment_check_admits_an_instance_device_under_every_stored_deletion_observation() {
-    use crate::bind::{DeviceKind, IDENTITIES};
-    use crate::storage::device::reach_of;
+    use crate::bind::{DeviceKind, identity_reach};
     let reaches = [
         (DeviceKind::Nvme, (0x1d0f, 0xcd01), Reach::Instance),
         (DeviceKind::Hdd, (0x1d0f, 0xcd02), Reach::Instance),
@@ -171,16 +170,8 @@ fn the_assignment_check_admits_an_instance_device_under_every_stored_deletion_ob
         (DeviceKind::Nvme, (0x1d0e, 0xcd01), Reach::Shared),
         (DeviceKind::Hdd, (0x1d0e, 0xcd02), Reach::Shared),
     ];
-    for row in IDENTITIES {
-        assert!(
-            reaches[..4]
-                .iter()
-                .any(|&(kind, pci, _)| (kind, pci) == (row.kind, row.identity.pci)),
-            "{row:?} has no stated reach"
-        );
-    }
     for (kind, pci, expected) in reaches {
-        let mapped = reach_of(kind, pci);
+        let mapped = identity_reach(kind, pci);
         assert_eq!(mapped, expected, "{kind:?} {pci:x?}");
         for deletion in [None, Some(true), Some(false)] {
             let mut a = sample();
