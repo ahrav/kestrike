@@ -1796,7 +1796,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// after the attach event names another generation, volume or owner.
     /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
     ///
-    /// The caller must keep `successor.volume` exclusive to this shard.
+    /// The caller must keep `successor.volume` exclusive to this shard: between the step's read of
+    /// `Key::Volume(successor.volume)` and the creation, two shards' steps or a concurrent create can name one volume.
     pub fn supersede(
         &mut self,
         shard: Shard,
@@ -1854,10 +1855,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         match self.client.replace(read, *read.value()) {
             Ok(_) => Err(ReconcileError::Retry),
             Err(StoreError::Refused(Refusal::Condition)) => {
-                let moved = self
-                    .client
-                    .read::<ShardRecord>(Key::Shard(shard))
-                    .map_err(|_| StoreError::Unknown)?;
+                let moved = self.client.read::<ShardRecord>(Key::Shard(shard)).map_err(
+                    |error| match error {
+                        StoreError::Unavailable => StoreError::Unknown,
+                        other => other,
+                    },
+                )?;
                 match successor.started(moved.value()) {
                     true => self.create_successor(shard, successor),
                     false => outrun(moved.value(), evidence),

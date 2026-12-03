@@ -1878,3 +1878,37 @@ fn a_decider_on_an_open_outcome_behind_the_owner_s_bump_retains_with_the_owner_s
         assert_eq!(store.release(), [], "{reach:?}");
     }
 }
+
+#[test]
+fn a_failed_watermark_log_at_the_reread_behind_a_lost_write_back_returns_the_log_s_error_and_withdraws_the_client()
+ {
+    use crate::storage::store::Alarm;
+    let read = populated(Reach::Instance);
+    let store = store_of(read);
+    let before = commits(&store);
+    let log = MemLog::default();
+    let failing = log.fail.clone();
+    let armed = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        armed.schedule(Arm::Timeout { commit: true });
+        failing.set(true);
+    });
+    let next = successor("vol-0c");
+    let mut decider = Reconciler::new(Client::open(hook, log).unwrap());
+    assert_eq!(
+        decider.supersede(shard(), ended(b"incarn-7"), next),
+        Err(ReconcileError::Store(StoreError::Log)),
+        "the reread behind the lost write-back read the committed successor and the log refused its mark"
+    );
+    assert_eq!(decider.store_state().0, Alarm::Log);
+    assert_eq!(commits(&store), before + 1, "the successor write alone");
+    assert_eq!(stored(&store).1, expected(&read, next));
+    assert!(!volume_held(&store, next.volume));
+    assert_eq!(
+        decider.supersede(shard(), ended(b"incarn-7"), next),
+        Err(ReconcileError::Store(StoreError::Withdrawn)),
+        "the withdrawn client refuses the next call"
+    );
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert_started(&rerun, next);
+}
