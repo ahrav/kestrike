@@ -82,9 +82,9 @@ through the hit that reads its key again. Each span is null unless all of these 
 cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
 one boot (start records its boot id and whether it read its clock in the host's time namespace, the owner states
 the same of the reading in each hit reply, and check tests its own); for first_hit_ms, the first counted hit
-carries a reading that is at or before check's reading at its receipt; and, for refill_s, check read its clock
-at the last counted hit and every key whose last ledger line is a fill answers a counted hit. A kernel with no
-time namespaces counts as the host's.";
+carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its
+receipt; and, for refill_s, check read its clock at the last counted hit and every key whose last ledger line is
+a fill answers a counted hit. A kernel with no time namespaces counts as the host's.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -731,16 +731,20 @@ pub(crate) fn check(
     if let Some(call) = call {
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
+            let sent = clock();
             let reply = call.call(asked(pattern, Op::Get, key, 0))?;
             pinned(accepted, &reply)?;
             let received = clock();
+            let exchange = sent.zip(received);
             let answer = match reply.replied {
                 Replied::Hit {
                     version,
                     bytes,
                     at_us,
                 } => {
-                    let at_us = at_us.filter(|at| received.is_some_and(|received| *at <= received));
+                    let at_us = at_us.filter(|at| {
+                        exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
+                    });
                     Answer::hit(pattern, key, version, &bytes, at_us)
                 }
                 Replied::Miss => Answer::Miss,

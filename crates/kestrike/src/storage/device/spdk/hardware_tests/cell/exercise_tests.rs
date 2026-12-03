@@ -28,6 +28,14 @@ const BOOT: &str = "boot-a";
 const STEP_US: u64 = 1_000;
 const CHECK_US: u64 = 500_000;
 
+fn at_a_send_then_at_its_receipt(clock: Rc<Cell<u64>>) -> impl FnMut() -> Option<u64> {
+    let mut sending = false;
+    move || {
+        sending = !sending;
+        Some(clock.get() + if sending { 0 } else { CHECK_US })
+    }
+}
+
 pub(crate) fn shape() -> Shape {
     Shape {
         bytes: 64 << 20,
@@ -251,6 +259,17 @@ impl Cycle {
         peer: Option<(&Opening, &Ledger)>,
         call: Option<&mut dyn Call>,
     ) -> Result<Value, String> {
+        let mut now = at_a_send_then_at_its_receipt(Rc::clone(&self.clock));
+        self.judged_by(event, peer, call, &mut now)
+    }
+
+    fn judged_by(
+        &self,
+        event: Event,
+        peer: Option<(&Opening, &Ledger)>,
+        call: Option<&mut dyn Call>,
+        now: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<Value, String> {
         let pattern = self.pattern.clone();
         let dir = self.dir();
         let last = last_start(dir).unwrap();
@@ -265,9 +284,7 @@ impl Cycle {
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
-        let clock = Rc::clone(&self.clock);
-        let mut now = move || Some(clock.get() + CHECK_US);
-        check(&scene, (ledger, &mut book), call, &mut now)
+        check(&scene, (ledger, &mut book), call, now)
     }
 }
 
@@ -880,8 +897,7 @@ fn admitted_times_of(
             start_us: start_reading(&start, boot, host_time),
         };
         let (ledger, mut book) = cycle.ledger();
-        let clock = Rc::clone(&cycle.clock);
-        let mut now = move || Some(clock.get() + CHECK_US);
+        let mut now = at_a_send_then_at_its_receipt(Rc::clone(&cycle.clock));
         check(&scene, (ledger, &mut book), call, &mut now).unwrap()
     });
     assert_eq!(value["ok"].as_bool(), Some(true), "{value}");
@@ -1172,7 +1188,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A hit counts where its bytes are the pattern's at the version of its key's last ledger fill",
         "a refill counts through the hit that reads its key again",
         "Each span is null unless all of these hold",
-        "for first_hit_ms, the first counted hit carries a reading that is at or before check's reading at its receipt",
+        "for first_hit_ms, the first counted hit carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its receipt",
         "for refill_s, check read its clock at the last counted hit and every key whose last ledger line is a fill answers a counted hit",
         "that deadline bounds the admission of a step, and a step admitted ahead of it may complete behind it",
         "the last start's owner has ended or its end record is unreadable",
@@ -3115,6 +3131,70 @@ fn a_hit_s_reading_ahead_of_check_s_reading_at_its_receipt_gives_no_first_hit_ti
         let first_hit_ms = &value["first_hit_ms"];
         assert_eq!(first_hit_ms.is_u64(), timed, "{ahead} us ahead: {value}");
     }
+}
+
+#[test]
+fn a_hit_s_reading_before_check_s_reading_ahead_of_its_request_gives_no_first_hit_time() {
+    for (before, timed) in [(STEP_US, true), (STEP_US + 1, false)] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        cycle.filled(&mut rig, End::Clean);
+        let mut first = true;
+        let (warm, result) = cycle.checked(&mut rig, Event::Plain, None, |call| {
+            cycle.clock.set(cycle.clock.get() + 2 * STEP_US);
+            Box::new(Planted {
+                inner: call,
+                plant: move |_: &Request, reply: &mut Reply| {
+                    if let (true, Replied::Hit { at_us, .. }) = (first, &mut reply.replied) {
+                        *at_us = at_us.map(|at| at - before);
+                        first = false;
+                    }
+                },
+            })
+        });
+        assert_eq!(warm.open, Opened::Warm);
+        let value = result.unwrap();
+        assert_eq!(verdict(&Ok(value.clone())), (true, warm.reason_code));
+        let first_hit_ms = &value["first_hit_ms"];
+        let since_start = timed.then_some(2 * STEP_US / 1_000);
+        assert_eq!(
+            first_hit_ms.as_u64(),
+            since_start,
+            "{before} us before: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_clock_check_cannot_read_ahead_of_a_request_or_at_a_receipt_nulls_the_span_that_reading_bounds()
+{
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    dropped_then_admitted(&cycle, &mut rig);
+    let (admitted, values) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let call = call.unwrap();
+        [None, Some(true), Some(false)].map(|unreadable| {
+            let mut readable = at_a_send_then_at_its_receipt(Rc::clone(&cycle.clock));
+            let mut sending = false;
+            let mut now = || {
+                sending = !sending;
+                readable().filter(|_| unreadable != Some(sending))
+            };
+            cycle
+                .judged_by(Event::Plain, None, Some(&mut *call), &mut now)
+                .unwrap()
+        })
+    });
+    assert_eq!((admitted.open, admitted.owner_file), (Opened::Cold, false));
+    let spans = values.each_ref().map(|value| {
+        assert_eq!(value["ok"].as_bool(), Some(true), "{value}");
+        (value["first_hit_ms"].is_u64(), value["refill_s"].is_f64())
+    });
+    assert_eq!(
+        spans,
+        [(true, true), (false, true), (false, false)],
+        "every reading, none ahead of a request, none at a receipt: {values:?}"
+    );
 }
 
 #[test]
