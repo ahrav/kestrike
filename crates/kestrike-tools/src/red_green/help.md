@@ -191,6 +191,7 @@ acts on it as above. The waits for the lock and for a runner have no
 deadline: the lock's ends at the holder's release or a signal, and a runner's
 at its exit and the end of both its streams. Once the legs end, the command
 ignores SIGTERM, SIGHUP and SIGINT, and the Git children that remove the
-worktrees start with them ignored. SIGXFSZ is ignored from the start, so a
-write past the file size limit fails and reaches the refusals, and every Git
-child and runner starts with SIGXFSZ at its default action.
+worktrees start with them ignored. SIGXFSZ is caught from the start by a
+handler that does nothing, so a write past the file size limit fails and
+reaches the refusals, and every Git child and runner starts with SIGXFSZ at
+its default action.

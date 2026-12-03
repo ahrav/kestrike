@@ -5,8 +5,9 @@
 //! before it reads its arguments; the receipt's `scripts` digests those bytes, and each leg runs a fresh
 //! copy of them. Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
 //! default action, in the invoking directory except the overlay's checkout, which starts in the base
-//! worktree; the run changes no variable of its own process. The run ignores SIGXFSZ, so a write past
-//! the soft file size limit fails with `EFBIG` and reaches the run's refusals. The handlers of SIGINT,
+//! worktree; the run preserves its process environment. The run catches SIGXFSZ with a handler that
+//! does nothing, so a write past the soft file size limit fails with `EFBIG` and reaches the run's
+//! refusals, and `execve` resets the signal to its default action in each child. The handlers of SIGINT,
 //! SIGTERM and SIGHUP record into the facts' record whatever disposition the process inherited. Until
 //! the run directory stands, a recorded signal ends the run at the next check with 128 plus its number
 //! and no output, and a Git child that runs then is killed. Once the legs end, the three signals are
@@ -23,7 +24,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -174,16 +174,12 @@ impl Done {
     }
 }
 
-/// The child restores the default SIGXFSZ action before `exec`.
 fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
     let mut command = git::command(env, "git");
     command.args(args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    // SAFETY: the hook runs in the forked child before `exec` and calls only
-    // `file_size_signal_default`, whose contract states that it calls only async-signal-safe functions.
-    unsafe { command.pre_exec(process::file_size_signal_default) };
     command
 }
 
@@ -811,11 +807,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// no thread of its own then.
 ///
 /// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
-/// `Facts::spawn` requires the run to be the runner's only waiter. SIGXFSZ stays ignored after every
-/// return, help and argument errors included.
+/// `Facts::spawn` requires the run to be the runner's only waiter. Once installed, the SIGXFSZ handler
+/// stays for the life of the process, through help and argument errors too.
 pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
-    if let Err(error) = process::ignore_file_size_signal() {
-        return failed(&text!("SIGXFSZ cannot be ignored: ", error.to_string()));
+    if let Err(error) = crate::stream::catch_file_size_signal() {
+        return failed(&text!("SIGXFSZ cannot be caught: ", error.to_string()));
     }
     let sources = match read_sources(top) {
         Ok(sources) => sources,

@@ -6,7 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 pub use crate::pre_push_checks::push::executable;
 
 use super::standins;
+use crate::process_support::{Pinned, Stat, marker};
 use crate::restart::{role_needs_its_token, shell_token, started_by_shell};
 
 pub const TEST: &str = "storage::device::table_tests::a_poll_reports_each_completion_once";
@@ -353,7 +354,7 @@ impl Fixture {
             private_dir(directory);
         }
         executable(&state.join("kestrike"), &standins::executable());
-        executable(&state.join("cargo"), standins::CARGO);
+        executable(&state.join("cargo"), &standins::cargo());
         executable(
             &state.join("rustc"),
             "#!/bin/sh\necho 'rustc 1.99.0 (00000000 2026-01-01)'\n",
@@ -492,6 +493,104 @@ impl Fixture {
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin")));
         self.with_env(&[("PATH", &path)])
+    }
+
+    /// `pinned` holds the process whose id `file` names by a pidfd, where that process carries this
+    /// fixture's state directory as `FAKE_STATE`, which the fixture's environment gives to the tool
+    /// and through it to each stand-in and its children. A signal through the handle reaches that
+    /// process alone, and the handle's drop sends it SIGKILL.
+    ///
+    /// # Errors
+    ///
+    /// `pinned` propagates the errors of [`marker`] and of [`Pinned::carrying`]. It returns
+    /// `InvalidData` unless the entire file is one canonical decimal id above 1.
+    pub fn pinned(&self, file: &Path) -> io::Result<Pinned> {
+        let text = marker(file)?;
+        match std::str::from_utf8(&text).ok().and_then(canonical) {
+            Some(id) if id > 1 => self.pinned_id(id),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} holds no process id above 1", file.display()),
+            )),
+        }
+    }
+
+    pub fn pinned_id(&self, pid: libc::pid_t) -> io::Result<Pinned> {
+        Pinned::carrying(pid, "FAKE_STATE", self.state.as_os_str())
+    }
+
+    /// `record` is the pair a stand-in of `leg` wrote to `<leg>.standin`: its own id and the id of the
+    /// parent it had then.
+    ///
+    /// # Errors
+    ///
+    /// `record` propagates the errors of [`marker`]. It returns `InvalidData` unless the entire file
+    /// matches `"<own> <parent>\n"` and both ids are canonical positive decimals.
+    pub fn record(&self, leg: &str) -> io::Result<(libc::pid_t, libc::pid_t)> {
+        let path = self.state.join(format!("{leg}.standin"));
+        let text = marker(&path)?;
+        std::str::from_utf8(&text)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n'))
+            .and_then(|line| line.split_once(' '))
+            .and_then(|(own, parent)| Some((canonical(own)?, canonical(parent)?)))
+            .ok_or_else(|| {
+                let what = format!("{} holds no line of two ids", path.display());
+                io::Error::new(io::ErrorKind::InvalidData, what)
+            })
+    }
+
+    /// `recorded_parent` holds, by a pidfd, the process that the stand-in of `leg` recorded as its
+    /// parent, where the kernel names that process as the stand-in's parent.
+    ///
+    /// `recorded_parent` rejects `parent <= 1` and this test process's own id. This test process
+    /// adopts the orphans of its cases, so a stand-in that had lost its starter when it wrote names
+    /// its adopter. The parent that `/proc/<stand-in>/stat` reports must match the recorded id.
+    /// `recorded_parent` then pins that id as [`Fixture::pinned`] does, then checks the
+    /// kernel-reported parent again. A parent lives for as long as the kernel names it for its
+    /// child, so where the second check names the recorded id, the process pinned between the two
+    /// checks is the stand-in's parent.
+    ///
+    /// # Errors
+    ///
+    /// `recorded_parent` propagates record, stat, and pin errors. It returns `InvalidData` for a
+    /// rejected parent id or if the stand-in is missing or its parent id differs at either check. A
+    /// failed first check returns before pinning. A failure at the second check releases the pin
+    /// through [`Pinned::released`].
+    pub fn recorded_parent(&self, leg: &str) -> io::Result<Pinned> {
+        self.recorded_parent_with(leg, || ())
+    }
+
+    /// `recorded_parent_with` follows [`Fixture::recorded_parent`] but calls `pinned` after pinning
+    /// the parent and before the second check, so a case can change the stand-in's parent between
+    /// the two.
+    pub fn recorded_parent_with(&self, leg: &str, pinned: impl FnOnce()) -> io::Result<Pinned> {
+        let (standin, parent) = self.record(leg)?;
+        let refused = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+        if parent <= 1 || parent == own {
+            return Err(refused(format!(
+                "the stand-in {standin} of {leg} recorded the parent {parent}, which adopts orphans"
+            )));
+        }
+        let named = |check: &str| match Stat::read(standin)? {
+            Some(stat) if stat.parent == parent => Ok(()),
+            other => Err(refused(format!(
+                "at the {check} check the kernel names {:?} as the parent of the stand-in \
+                 {standin} of {leg}, and its record names {parent}",
+                other.map(|stat| stat.parent)
+            ))),
+        };
+        named("first")?;
+        let held = self.pinned_id(parent)?;
+        pinned();
+        match named("second") {
+            Ok(()) => Ok(held),
+            Err(error) => {
+                held.released();
+                Err(error)
+            }
+        }
     }
 
     /// `command` is the tool's argument list for `call`.
@@ -817,6 +916,13 @@ pub fn assert_gone(pid: i32) {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("process {pid} outlived the command");
+}
+
+/// `canonical` is the positive process id that `text` writes in decimal with no sign, space or
+/// leading zero.
+fn canonical(text: &str) -> Option<libc::pid_t> {
+    let id: libc::pid_t = text.parse().ok()?;
+    (id > 0 && id.to_string() == text).then_some(id)
 }
 
 pub fn pid_in(path: &Path) -> i32 {
