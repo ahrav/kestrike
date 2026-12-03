@@ -124,7 +124,8 @@ fn tags_of(state: &Path) -> Value {
 
 /// `signal_parent` reads the process id in the state's file `signal-target` and sends `signal` to
 /// the target once if the parent PID check matches, then waits until the parent PID changes or the
-/// fixture's limit passes. The file `signal-sent` records `sent` or `withheld`.
+/// fixture's limit passes. The file `signal-sent` records `sent` or `withheld`, and `signal_parent`
+/// writes `sent` before it calls `kill`, whose failure fails the role.
 fn signal_parent(state: &Path, signal: libc::c_int) {
     let target: libc::pid_t = read(&state.join("signal-target"))
         .trim()
@@ -136,10 +137,10 @@ fn signal_parent(state: &Path, signal: libc::c_int) {
         write(&state.join("signal-sent"), "withheld");
         return;
     }
+    write(&state.join("signal-sent"), "sent");
     // SAFETY: `kill` takes both integer arguments by value.
     let sent = unsafe { libc::kill(target, signal) };
     assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
-    write(&state.join("signal-sent"), "sent");
     let held = Instant::now() + super::process::LIMIT;
     while parent() == target && Instant::now() < held {
         sleep(0.02);

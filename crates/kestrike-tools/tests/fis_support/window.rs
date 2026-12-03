@@ -98,13 +98,26 @@ fn waited(mut command: Command, name: &str, role: &str) -> Output {
     let stderr = drain(Box::new(child.stderr.take().expect("piped")));
     let begun = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait().expect("the window is waited for") {
+        let ended = child.try_wait().expect("the window is waited for");
+        if let Some(status) = ended
+            && stdout.is_finished()
+            && stderr.is_finished()
+        {
             break status;
         }
         if begun.elapsed() > WINDOW {
-            let killed = child.kill();
-            let reaped = child.wait();
-            panic!("{shown} ran past {WINDOW:?}; kill {killed:?}, wait {reaped:?}");
+            let killed = ended.is_none().then(|| child.kill());
+            let until = Instant::now() + Duration::from_secs(30);
+            let mut end = ended;
+            while end.is_none() && Instant::now() < until {
+                end = child.try_wait().ok().flatten();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let streams = (stdout.is_finished(), stderr.is_finished());
+            std::thread::spawn(move || child.wait());
+            panic!(
+                "{shown} ran past {WINDOW:?}; kill {killed:?}, end {end:?}, streams ended {streams:?}"
+            );
         }
         std::thread::sleep(Duration::from_millis(5));
     };
