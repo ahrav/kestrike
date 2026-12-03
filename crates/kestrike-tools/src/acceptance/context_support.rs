@@ -182,8 +182,9 @@ fn index(len: usize, at: &crate::json::Integer) -> usize {
         .unwrap_or_else(|| panic!("the index {at} lies outside an array of {len}"))
 }
 
-/// `step` returns the member of `value` that `key` names: an object's member under a text key or an
-/// array's member at an integer index that [`index`] resolves.
+/// `step` returns the member of `value` that `key` names: an object's member under a UTF-8 text key
+/// or an array's member at an integer index that [`index`] resolves. It panics on a text key that
+/// contains invalid UTF-8.
 pub(crate) fn step<'v>(value: &'v mut Value, key: &Value) -> &'v mut Value {
     match (value, key) {
         (Value::Object(object), Value::String(key)) => object
