@@ -572,9 +572,7 @@ impl<P: Platform> Storage<P> {
     }
 
     pub(crate) fn attached_pair(&self) -> Option<(crate::net::ownership::Shard, u64)> {
-        let words = self.live_pool()?.journal_words();
-        words.block_write()?;
-        words.attached()
+        self.live_pool()?.journal_words().attachment()?.1
     }
 
     #[cfg(test)]
@@ -617,12 +615,11 @@ impl<P: Platform> Storage<P> {
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
-        let words = pool.journal_words();
-        let write = words.block_write();
-        if let Some(write) = write {
+        let attachment = pool.journal_words().attachment();
+        if let Some((write, _)) = attachment {
             capture.suffix.seals(write);
         }
-        let attached = write.and_then(|_| words.attached());
+        let attached = attachment.and_then(|(_, pair)| pair);
         let result = f(&mut capture.suffix, attached);
         pool.suffix_wake(&capture.suffix);
         Ok(result)

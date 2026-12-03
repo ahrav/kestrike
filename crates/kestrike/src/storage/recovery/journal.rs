@@ -68,10 +68,16 @@ impl JournalWords {
     }
 
     /// `attached` returns `None` if either `attached_shard` or `attached_session` is zero.
-    pub(crate) fn attached(&self) -> Option<(Shard, u64)> {
+    fn attached(&self) -> Option<(Shard, u64)> {
         let shard = Shard::new(self.attached_shard.load(Ordering::Relaxed))?;
         let session = self.attached_session.load(Ordering::Relaxed);
         (session != 0).then_some((shard, session))
+    }
+
+    /// A write verdict remains available when the shard or session is unset.
+    pub(crate) fn attachment(&self) -> Option<(BlockWrite, Option<(Shard, u64)>)> {
+        let write = self.block_write()?;
+        Some((write, self.attached()))
     }
 }
 
