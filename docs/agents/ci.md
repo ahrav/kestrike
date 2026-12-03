@@ -76,6 +76,53 @@ full fault matrix runs on schedule and manual events and on changes to its
 scripts, inputs, or workflow. An unavailable or uncertain change comparison
 selects the full suite.
 
+### A landing gate outside the workflow
+
+A gate that lands branches on `main` from outside this workflow takes its
+verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
+the script commands of the `comment-policy` and `lane-script` jobs. The
+`rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
+`rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
+for each judgment those jobs make beyond the suite's pass, the cover it has
+today: a command the gate runs at every landing, from the checkout's root with
+the workflow's pins in its environment; a whole run of the lane on `main`'s
+tip every two hours; or the workflow's own runs alone. An entry the gate does
+not run yet is named as one, with the commands it takes.
+
+| Job | Judgment | Cover |
+| --- | --- | --- |
+| `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
+| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, through one script that wraps the suite, as `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the suite's two listings, its kept output and its exit status |
+| `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
+| `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
+| `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
+| `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
+
+The selection entry at a landing reads three files, each holding both streams
+of its command: the listings `cargo test --workspace -- --list` and
+`cargo test --workspace -- --list --ignored`, taken in the target directory
+and profile the suite ran in so that they build nothing, and the suite's
+output. `ARCH` is the gate host's `uname -m`. An aarch64 build does not
+compile `entropy::syscall_tests`, which `scripts/test-inventory.json` declares
+under `unbuilt`, and with `--arch aarch64` the judge requires no control of
+that module and refuses a listing that holds one. The lanes pass no `--arch`
+and require every control, so on an aarch64 host
+`bash scripts/rust-lane.sh workspace` fails at its listing judge, and the
+two-hour run of that lane needs an x86-64 host. The
+workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
+alone, so the `rust-format` entry is the one cover of the Rust sources outside
+them. The peak bound is stated for four test threads, the workflow's
+`RUST_TEST_THREADS`, so a suite run on more threads is no input for
+it. The gate's suite runs outside the lane's hold, so
+its own run of `MOUNT_CASE` stands for the lane's run of that case outside
+the hold, and the selection entry requires the case's `ok`. A gate command's
+pass is no lane evidence: only a lane's receipt credits a record, as
+[the lane evidence rules](#lane-evidence-and-flaky-tests) state.
+
 ## Scheduled and manual tier
 
 The daily 06:17 UTC schedule and manual runs add, after the workspace: the
