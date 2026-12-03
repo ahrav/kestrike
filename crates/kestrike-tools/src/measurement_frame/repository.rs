@@ -121,7 +121,8 @@ impl Sources {
 
 /// `git_show` returns the bytes of the blob at `path` in `revision`'s tree, or `Ok(None)` when Git's lookup
 /// of `revision:path` exits other than 0 after the commit check. Both `rev-parse` calls pass `--end-of-options` so Git treats a leading `-` in
-/// `revision` as part of the revision name.
+/// `revision` as part of the revision name. `git_show` returns a fault when the blob's bytes differ
+/// in length from the size Git gave.
 pub fn git_show(
     sources: &Sources,
     revision: &Text,

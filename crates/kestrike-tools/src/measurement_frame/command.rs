@@ -178,7 +178,8 @@ fn usage(help: &str) -> &str {
 /// size limit before its first byte, and its refusal of the `--output` file is the refusal line with
 /// exit 2. A write of a standard stream past the soft file size limit returns `EFBIG` where the
 /// process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under
-/// SIGXFSZ's default action that write ends the process.
+/// SIGXFSZ's default action that write ends the process. `floors` refuses, with exit 2, a
+/// `--requests` above 18446744073709551615, after it reads the records and before it checks them.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));

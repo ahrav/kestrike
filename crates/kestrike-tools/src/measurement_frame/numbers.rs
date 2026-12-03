@@ -98,6 +98,9 @@ fn refusal(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
 }
 
+/// `block_contrast` returns a fault where `block` holds no list `positions`, and where a position
+/// it reads is no object, holds no object `outcomes`, or holds a value that [`observation`] reads
+/// and names no arm `A` or `B`.
 pub fn block_contrast(
     block: &Value,
     member: &Text,
@@ -286,6 +289,7 @@ pub fn order_rank(n: u64, tail: f64) -> Result<u64, Refusal> {
     ranks(tail, n).try_fold(0, |_, pair| pair.map(|(_, k)| k))
 }
 
+/// `order_bound` returns a fault where the rank is above 0 and an interval holds a NaN.
 pub fn order_bound(intervals: &[(f64, f64)], tail: f64) -> Result<[Option<f64>; 2], Refusal> {
     let count = u64::try_from(intervals.len()).expect("a slice's length fits a u64");
     let k = order_rank(count, tail)?;

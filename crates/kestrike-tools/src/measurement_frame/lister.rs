@@ -78,6 +78,8 @@ pub(super) struct Listed {
 /// cannot be encoded as a path, for standard output that is not UTF-8 from a lister that exited 0
 /// and for a row of other than three fields. A fault of [`output_within`] passes through.
 /// `rust_declarations` returns a fault for a row whose build is neither `production` nor `gated`.
+/// The build's count of executables takes each compiler-artifact line of `source-anchors` whose
+/// `executable` is a non-empty text.
 pub fn rust_declarations(
     sources: &mut Sources,
     content: &str,

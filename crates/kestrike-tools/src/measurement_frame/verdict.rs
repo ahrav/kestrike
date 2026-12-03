@@ -81,6 +81,8 @@ fn listed<'a>(items: impl IntoIterator<Item = &'a Text>) -> String {
 /// `authority_gaps` returns the gaps [`safety_gaps`] gives over the campaign's `safety` and
 /// `campaign` and the bound resources, then the budget and host hours the policy's campaign authority
 /// leaves unapproved.
+/// [`safety_gaps`] reads `deadline` in the one form `YYYY-MM-DDTHH:MM:SSZ`, seconds 00 to 59, and
+/// gives `no budget or UTC deadline` for a deadline in another form or off the calendar.
 ///
 /// The bound resources are each `instance` of the admitted hosts object `hosts`, each volume of the
 /// campaign's `blocks` and each volume of its truthy `calibration`'s phases. A null
