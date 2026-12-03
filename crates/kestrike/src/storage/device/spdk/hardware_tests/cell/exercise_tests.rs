@@ -2222,6 +2222,92 @@ fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_it
         (
             other.path(),
             "the socket's directory is not the tenure's; stop stop-driver",
+#[test]
+fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure()
+{
+    let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
+    for (seen, later, limit_s) in [
+        (Some(0), None, 60),
+        (None, Some(0), 60),
+        (Some(u64::MAX - quarter + 1), Some(0), 60),
+        (Some(0), Some(0), u64::MAX),
+    ] {
+        let (scratch, arena) = (Scratch::new(), arena());
+        let mut rig = rig(&arena);
+        let (dir, shape) = (scratch.path(), shape());
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        rig.control().unwrap().set_halted(true);
+        rig.control().unwrap().set_quiesce(QuiesceMode::Unproven);
+        let asked = Rc::new(Cell::new(false));
+        let stopping = Rc::clone(&asked);
+        let mut client = one_fill(dir, key_of(Fate::Once));
+        let mut readings = 0u32;
+        let clock = move || {
+            readings += u32::from(stopping.get());
+            match readings {
+                0 => Some(0),
+                1 => seen,
+                _ => later,
+            }
+        };
+        let requested = move || {
+            let stop = client();
+            asked.set(stop);
+            stop
+        };
+        let served = super::exercise::serve(
+            &mut rig,
+            dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            requested,
+            (clock, || true, limit_s),
+        );
+        let cut = served.err().map(|cut| cut.what);
+        assert!(
+            cut.as_ref()
+                .is_some_and(|what| what.starts_with("an operation stayed in flight")),
+            "{seen:?} then {later:?} under {limit_s} s: {cut:?}"
+        );
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_listener_error_cuts_serve_behind_its_stop() {
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape) = (scratch.path(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let socket = dir.join(super::channel::SOCKET);
+    let mut asked = 0u32;
+    let requested = move || {
+        asked += 1;
+        if asked == 1 {
+            super::channel_tests::unlistened(&socket);
+        }
+        asked > 64
+    };
+    let served = super::exercise::serve(
+        &mut rig,
+        dir,
+        (&shape, SEED),
+        ("made-run-1", 4),
+        tenure.unwrap(),
+        requested,
+        (|| Some(0), || true, 60),
+    );
+    let cut = served.err().map(|cut| cut.what);
+    assert!(
+        cut.as_ref().is_some_and(|what| what.starts_with("socket ")),
+        "{cut:?}"
+    );
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+}
+
         ),
     ] {
         let storages = Storages::default();

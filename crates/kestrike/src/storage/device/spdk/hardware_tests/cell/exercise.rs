@@ -464,7 +464,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(cut.behind(stop(rig, tenure)));
         }
     };
-    let (drained, checkpoint) = match Local::new(rig, &mut tenure, seed, &shape.classes) {
+    let served = match Local::new(rig, &mut tenure, seed, &shape.classes) {
         None => {
             drop(server);
             return Err(Cut::new("reader").behind(stop(rig, tenure)));
@@ -487,9 +487,10 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                     server.ended(outcome, verified, stamp);
                 }
             };
-            while !requested() {
+            let mut listening = Ok(());
+            while listening.is_ok() && !requested() {
                 turn(&mut ops, &mut server, &mut clock);
-                server.turn(&mut ops);
+                listening = server.turn(&mut ops);
             }
             let seen = clock();
             let end = |us_per_limit_s: u64| {
@@ -498,7 +499,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             };
             let deadline = end(DRAIN_US_PER_LIMIT_S);
             let drained = loop {
-                if ops.in_flight() == 0 {
+                if listening.is_err() || ops.in_flight() == 0 {
                     break true;
                 }
                 if !deadline
@@ -509,7 +510,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 }
                 turn(&mut ops, &mut server, &mut clock);
             };
-            (drained, end(CHECKPOINT_US_PER_LIMIT_S))
+            listening.map(|()| (drained, end(CHECKPOINT_US_PER_LIMIT_S)))
         }
     };
     drop(server);
@@ -532,6 +533,13 @@ fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
         class: pattern.class(key),
     }
 }
+    let (drained, checkpoint) = match served {
+        Ok(served) => served,
+        Err(error) => {
+            let cut = Cut::new(format!("socket {:?}", error.kind()));
+            return Err(cut.behind(stop(rig, tenure)));
+        }
+    };
 
 /// For an accepted open, `pinned` requires `reply.session` to match the session in the open record. For a refused open, `pinned` accepts any reply session.
 fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
