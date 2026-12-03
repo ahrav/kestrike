@@ -881,6 +881,7 @@ type Probing = (Option<u64>, Option<Routed>, Option<u64>, u64);
 thread_local! {
     static CLAMPED: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
     static ROUTED: Cell<Option<Probing>> = const { Cell::new(None) };
+    static PROBE_TICK: Cell<Option<(Option<u64>, u64)>> = const { Cell::new(None) };
 }
 
 const NEAR_CLAMP: u64 = (u32::MAX as u64 - 2) * SECOND_NS;
@@ -1125,6 +1126,36 @@ fn a_next_generation_probe_that_kept_keys_resident_fails_by_the_restore_rule() {
         assert!(PLANTED.with(Cell::get), "next-opened at {root}");
         assert_eq!(ended.1, expect.failure(), "next-opened at {root}");
         assert_eq!(ended.0, completed(Ending::Violation), "at {root}");
+    }
+}
+
+fn probe_same_generation_sampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |_| true);
+    let ran = probe_generation(world, now, false);
+    let sampled = warm_state(world).probe_sampled;
+    PROBE_TICK.with(|tick| tick.set(Some((sampled, ticks(now)))));
+    ran
+}
+
+static SAME_SAMPLED: [Step; 14] = replaced(
+    WL6_SAME,
+    "probe-same-generation",
+    step("probe-sampled", relaunchable, probe_same_generation_sampled),
+);
+
+#[test]
+fn a_same_generation_probe_loads_at_its_steps_tick() {
+    for root in ROOTS {
+        PROBE_TICK.with(|tick| tick.set(None));
+        let witnessed = (&SAME_SAMPLED[..], WL6_SAME_WITNESSES);
+        let first = run_witnessed("probe-sampled", witnessed, Expect::Pass, &[], 1, root);
+        assert!(PLANTED.with(Cell::get), "probe-sampled at {root}");
+        assert_eq!(first, Ok(None), "probe-sampled at {root}");
+        let Some((sampled, tick)) = PROBE_TICK.with(Cell::get) else {
+            panic!("probe-sampled at {root}: the step did not run");
+        };
+        assert!(tick > 0, "probe-sampled at {root}");
+        assert_eq!(sampled, Some(tick), "probe-sampled at {root}");
     }
 }
 
