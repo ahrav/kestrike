@@ -749,8 +749,7 @@ fn a_file_the_kernel_denies_is_passed_for_the_stand_in_behind_it() {
     }
     assert!(
         matches!(answered, Ok(()) | Err(Some(libc::ENOSYS | libc::EPERM))),
-        "the kernel grants the file, as it does to user 0, or the host refuses the probe: {answered:?} for real user {}",
-        crate::ownership::real_uid()
+        "the kernel grants the file, as it does to user 0, or the host refuses the probe: {answered:?}"
     );
     assert_eq!(
         located(&sources),
