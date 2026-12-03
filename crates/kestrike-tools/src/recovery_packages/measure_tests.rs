@@ -288,19 +288,29 @@ fn new_every_row_names_a_function_a_case_runs_and_no_name_twice() {
     assert_eq!(names.len(), all.len());
 }
 
+/// `off` returns the name of each row for which `held` panics, so a case names every row that is off
+/// its recorded outcome.
+fn off(
+    rows: impl Iterator<Item = &'static Value>,
+    held: impl Fn(&'static Value),
+) -> Vec<&'static Text> {
+    rows.filter(|row| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held(row))).is_err())
+        .map(name)
+        .collect()
+}
+
 #[test]
 fn new_each_row_of_measure_gives_the_recorded_measurements_or_sentence() {
-    let mut taken = 0;
-    let mut refused = 0;
-    for row in rows("measure") {
+    let taken = std::cell::Cell::new(0);
+    let refused = std::cell::Cell::new(0);
+    let failed = off(rows("measure"), |row| {
         let given = measure(injection(row), &lines(row));
-        match &given {
-            Ok(_) => taken += 1,
-            Err(_) => refused += 1,
-        }
+        let count = if given.is_ok() { &taken } else { &refused };
+        count.set(count.get() + 1);
         agrees(row, given.map(|measurements| measurements.value()));
-    }
-    assert_eq!((taken, refused), (51, 121));
+    });
+    assert_eq!(failed, Vec::<&Text>::new());
+    assert_eq!((taken.get(), refused.get()), (51, 121));
 }
 
 /// `alone` returns the sentence with which `measure` refuses each of the row's two faults beside the
