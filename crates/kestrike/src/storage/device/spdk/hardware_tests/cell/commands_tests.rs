@@ -15,7 +15,7 @@ use super::commands::{
     lifecycle, mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned,
     peer, prelaunch, refused_cleared, released_by, relinquished, remote, ruled, ruled_by,
     settle_of, settle_step, settled_by, start_as, state_held, still_last, stop_as, stop_run,
-    stopped, taken, unit_env, within, within_state, yielded,
+    stopped, taken, unit_env, untaken, within, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, record_name, start_record,
@@ -548,6 +548,61 @@ fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
         assert!(!relinquished(dir, (1, BOOT, true), &standing, unbound));
         assert!(custody_held(dir, BOOT), "a mark found standing stays");
     }
+}
+
+#[test]
+fn a_refusal_ahead_of_the_attach_removes_the_took_record_on_a_host_with_an_iommu() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    started(dir, 1);
+    taken(dir, 1, BOOT, false).unwrap();
+    let took = record_name("took", 1);
+    assert!(dir.join(&took).is_file());
+    assert!(untaken(dir, 1, None));
+    assert!(!dir.join(&took).exists());
+    taken(dir, 1, BOOT, true).unwrap();
+    assert!(untaken(dir, 1, Some(Some(BOOT.to_owned()))));
+    assert!(!dir.join(&took).exists() && !custody_held(dir, BOOT));
+}
+
+#[test]
+fn the_owner_refuses_an_ordinal_whose_owner_has_run_with_exit_2_and_no_tenure() {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(scratch.path(), euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: the owner's rows need the host's PID namespace and a private scratch directory (host's \
+             namespace {in_host}, private {premise})"
+        );
+        return;
+    }
+    let state = scratch.path().join("state");
+    let base = {
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        super::inputs::Reader(&var).base().unwrap()
+    };
+    let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let owner = |vars: &HashMap<String, String>| {
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let mut served = 0;
+        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+            served += 1;
+            0
+        });
+        (exit, served)
+    };
+    assert_eq!(owner(&vars), (0, 1), "an ordinal no owner has entered");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    entered(&base, 1, &lock).unwrap();
+    drop(lock);
+    assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
 }
 
 const UNIT: &str = "made-run-1-4-1";
@@ -1466,11 +1521,11 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     assert!(!dir.join("cell-identity").exists(), "no identity claimed");
     std::fs::remove_dir(dir.join("cell-start.1")).unwrap();
     std::fs::write(dir.join("cell-start.1"), b"{").unwrap();
-    let refused = admitted_start(&base, euid(), |_| Ok(bindable(&base))).err();
-    assert!(
-        refused.is_some_and(|(exit, _)| exit == 2),
-        "a torn start record"
-    );
+    let (exit, refused) = admitted_start(&base, euid(), |_| Ok(bindable(&base)))
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(exit, 2, "a torn start record");
+    assert!(refused.starts_with("KESTRIKE_CELL_STATE: "), "{refused}");
     assert!(!dir.join("cell-identity").exists(), "no identity claimed");
     started(dir, 1);
     for name in ["cell-record", "cell-samples"] {

@@ -293,8 +293,9 @@ impl Listing {
         loop {
             match handed {
                 Ok(Ok(chunk)) if chunk.is_empty() => self.ended = true,
-                Ok(Ok(chunk)) if self.over || self.text.len() + chunk.len() > LISTING_BYTES => {
-                    self.over = true;
+                Ok(Ok(chunk)) if self.text.len() + chunk.len() > LISTING_BYTES => {
+                    (self.over, self.ended) = (true, true);
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
                 }
                 Ok(Ok(chunk)) => self.text.extend_from_slice(&chunk),
                 Ok(Err(error)) => {
@@ -457,16 +458,14 @@ pub(crate) fn ran(
         let read = |listing: &mut Listing| listing.read(Duration::ZERO);
         listing.as_mut().map_or(Ok(()), read)
     };
-    let status = reaped(&mut child, name, (clock, limit_us), &mut between)?;
+    let over = || unknown(format!("{name}: past {LISTING_BYTES} bytes of output"));
+    let reaped = reaped(&mut child, name, (clock, limit_us), &mut between);
     let Some(mut listing) = listing else {
-        return Ok((status, String::new()));
+        return Ok((reaped?, String::new()));
     };
-    closed(&mut listing, name, (clock, limit_us))?;
-    if listing.over {
-        return Err(unknown(format!(
-            "{name}: past {LISTING_BYTES} bytes of output"
-        )));
-    }
+    let status = reaped.map_err(|ran| if listing.over { over() } else { ran })?;
+    let closed = closed(&mut listing, name, (clock, limit_us));
+    closed.map_err(|ran| if listing.over { over() } else { ran })?;
     let text = listing.text;
     let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
     Ok((status, text))

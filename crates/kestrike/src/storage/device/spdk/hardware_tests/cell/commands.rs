@@ -180,26 +180,34 @@ pub(crate) fn admitted_start(
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
 ) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
-    let mut next = None;
+    let mut next = Err("the start history".to_owned());
     let admitted = admit(base, owner, |lock| {
-        let last = last_start(&base.state)
-            .map_err(|error| format!("the start history: {:?}", error.kind()))?;
-        super::units::none_above(&base.state, last)?;
-        if last > 0 {
-            started(&base.state, last, base)?;
+        next = history(base);
+        match &next {
+            Ok(_) => probe(lock),
+            Err(broken) => Err(broken.clone()),
         }
-        next = Some(
-            last.checked_add(1)
-                .ok_or("the cycle's starts are past u64")?,
-        );
-        probe(lock)
     });
+    if let Err(broken) = &next {
+        return Err((2, format!("{}: {broken}", Reader::name("STATE"))));
+    }
     let Admitted { device, lock, left } = admitted.map_err(|why| (2, why))?;
     if let Some(left) = left {
         return Err((1, format!("{IDENTITY_UNSYNCED}: {left}")));
     }
-    let next = next.ok_or((2, "the start history".to_owned()))?;
+    let next = next.map_err(|broken| (2, broken))?;
     Ok((device, lock, next))
+}
+
+fn history(base: &Base) -> Result<u64, String> {
+    let last = last_start(&base.state)
+        .map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    super::units::none_above(&base.state, last)?;
+    if last > 0 {
+        started(&base.state, last, base)?;
+    }
+    last.checked_add(1)
+        .ok_or_else(|| "the cycle's starts are past u64".to_owned())
 }
 
 /// `stop`'s step for the mappings file it reads under the owner lock.
@@ -486,8 +494,6 @@ pub(crate) fn took_record(ordinal: u64, boot: &str) -> String {
     )
 }
 
-/// On refusal, `refused_cleared` uses start's took record of `ordinal` and `boot` as proof of custody before
-/// attempting to clear the custody mark.
 pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
     let name = record_name("took", ordinal);
     let own = boot.as_deref().is_some_and(|boot| {
@@ -499,6 +505,13 @@ pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) ->
         return false;
     }
     mark_cleared(dir, boot)
+}
+
+pub(crate) fn untaken(dir: &Path, ordinal: u64, early: Option<Option<String>>) -> bool {
+    match early {
+        Some(boot) => refused_cleared(dir, ordinal, boot),
+        None => took_cleared(dir),
+    }
 }
 
 pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
@@ -690,8 +703,8 @@ fn tenure(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
     let handed = |lock: OwnerLock, marked: bool| {
-        if marked && no_iommu_allowed() {
-            refused_cleared(dir, ordinal, boot_id());
+        if marked {
+            untaken(dir, ordinal, no_iommu_allowed().then(boot_id));
         }
         drop(lock);
         let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
@@ -1263,10 +1276,6 @@ fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
 
 /// `answering` dials `dir/owner.sock` once without blocking. A nonblocking Unix socket connect can report
 /// `WouldBlock` when the listener's accept queue is full, so that result counts as a listening owner.
-///
-/// # Errors
-///
-/// `answering` returns any other connect error by its kind.
 pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::symlink_metadata(dir.join(SOCKET)) {

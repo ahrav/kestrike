@@ -830,17 +830,17 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
 }
 
 #[test]
-fn a_listing_child_that_outlives_the_limit_beside_a_writer_that_never_pauses_ends_at_the_limit() {
+fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes_the_budget() {
     let begun = Instant::now();
     let ran = ran(
         "sh",
         shell("yes & exec sleep 4"),
         true,
-        (&mut clock_us, within(300)),
+        (&mut clock_us, within(2_000)),
     );
-    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     assert!(
-        begun.elapsed() < Duration::from_secs(3),
+        begun.elapsed() < Duration::from_secs(1),
         "{:?}",
         begun.elapsed()
     );
