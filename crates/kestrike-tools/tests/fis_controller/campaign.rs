@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::time::Duration;
 
 use kestrike_tools::host_stop::{Delivered, Signal};
 use kestrike_tools::json::Value;
@@ -352,6 +353,18 @@ fn a_panic_caught_in_cleanup_stops_the_campaign_behind_an_unconfirmed_end() {
     );
 }
 
+fn at_the_abandon_mark_alone() -> Run {
+    let lane = LanePlan::default();
+    Run {
+        closing: Some(Closing {
+            stays: true,
+            ..Closing::of(&lane)
+        }),
+        lane,
+        ..Run::default()
+    }
+}
+
 fn long_windows(label: &str, poll: f64) -> (Campaigned, String) {
     long_run(label, poll, Run::default(), Vec::new())
 }
@@ -391,7 +404,12 @@ fn long_run(label: &str, poll: f64, run: Run, taps: Vec<Tap>) -> (Campaigned, St
 
 #[test]
 fn a_sleep_past_the_clock_s_range_ends_the_campaign_behind_its_cleanup_with_no_receipt() {
-    let (ran, out) = long_windows("campaign-overflow", 1e300);
+    let (ran, out) = long_run(
+        "campaign-overflow",
+        1e300,
+        at_the_abandon_mark_alone(),
+        Vec::new(),
+    );
     assert_eq!(ran.code, 1, "{out}{}", ran.err);
     assert_eq!(out, "", "no verdict, unrun or matrix line");
     assert!(
@@ -405,10 +423,35 @@ fn a_sleep_past_the_clock_s_range_ends_the_campaign_behind_its_cleanup_with_no_r
         ran.err
     );
     assert_eq!(ran.receipt, None, "the episode wrote no receipt");
-    assert!(
-        ran.calls.iter().any(|call| call == "fis stop-experiment"),
-        "cleanup ran: {:?}",
-        ran.calls
+    let behind: Vec<&str> = ran
+        .calls
+        .iter()
+        .skip_while(|call| *call != "fis stop-experiment")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        behind,
+        [
+            "fis stop-experiment",
+            "fis get-experiment",
+            "ec2 describe-volume-status",
+            "fis delete-experiment-template",
+            "fis list-experiments"
+        ],
+        "cleanup went on behind the stop to the template's deletion"
+    );
+    assert_eq!(
+        ran.waits,
+        [
+            Some(Duration::from_secs(10_000_000_000)),
+            Some(Duration::from_secs(100))
+        ],
+        "cleanup ended the case: one effect timeout behind the abandon mark, then the lane's close"
+    );
+    assert_eq!(
+        ran.signals,
+        Vec::<&str>::new(),
+        "the case, which ends at the abandon mark alone, ended without a signal"
     );
     assert_eq!(
         ran.calls
@@ -530,6 +573,17 @@ fn a_campaign_goes_on_past_episodes_that_exit_1_or_2_and_returns_the_most_severe
     assert!(!out.contains("- fis-pause: unrun"), "{out}");
     assert!(out.ends_with("; 5 unrun\n"), "{out}");
     assert_eq!(ran.code, 2, "{out}{}", ran.err);
+    assert_eq!(starts(&ran), 0, "{:?}", ran.calls);
+
+    let (ran, out) = two_codes("campaign-1-then-1", vec![Value::Null], vec![Value::Null]);
+    assert!(out.starts_with("fis-read-latency: INCONCLUSIVE: "), "{out}");
+    assert!(
+        out.contains("\nfis-pause: INCONCLUSIVE: "),
+        "{out}{}",
+        ran.err
+    );
+    assert!(out.ends_with("; 5 unrun\n"), "{out}");
+    assert_eq!(ran.code, 1, "two episodes that exit 1: {out}{}", ran.err);
     assert_eq!(starts(&ran), 0, "{:?}", ran.calls);
 }
 
@@ -659,4 +713,85 @@ fn an_overflow_first_met_in_cleanup_s_reconciliation_is_recorded_and_the_close_o
         "the controller failed: panic: a planted panic at get-experiment 1",
         "- fis-pause: unrun; the previous fault's end is unconfirmed\n",
     );
+}
+
+#[test]
+fn a_case_wait_past_the_largest_float_ends_the_entry_with_the_overflow_s_line_and_exit_1() {
+    let mut scene = Scene::new("episode-wait-overflow", LATENCY);
+    scene.profile_set("case_seconds", &format!("1{}", "0".repeat(309)));
+    let mut out = Vec::new();
+    let run = at_the_abandon_mark_alone();
+    let ran = scene.campaigned(run, Vec::new(), "e1", &EPISODE, &mut out);
+    assert_eq!(
+        (ran.code, String::from_utf8(out).expect("UTF-8"), ran.err),
+        (
+            1,
+            String::new(),
+            "fis-controller: OverflowError: a wait's seconds pass the largest float\n".to_owned()
+        )
+    );
+    assert_eq!(ran.receipt, None, "the episode wrote no receipt");
+    assert_eq!(
+        ran.waits,
+        [Some(Duration::from_secs(2)), Some(Duration::from_secs(100))],
+        "cleanup ended the case"
+    );
+    assert_eq!(
+        ran.signals,
+        Vec::<&str>::new(),
+        "the case, which ends at the abandon mark alone, ended without a signal"
+    );
+    assert_eq!(
+        ran.calls.last().map(String::as_str),
+        Some("fis list-experiments"),
+        "cleanup deleted the template: {:?}",
+        ran.calls
+    );
+    assert!(ran.marker.is_some(), "the arming marker stands");
+
+    let mut control = Scene::new("episode-wait-largest", LATENCY);
+    control.profile_set("case_seconds", &format!("1{}", "0".repeat(308)));
+    let mut out = Vec::new();
+    let ran = control.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut out);
+    assert_eq!(
+        (ran.code, String::from_utf8(out).expect("UTF-8")),
+        (0, "fis-read-latency: HELD\n".to_owned()),
+        "{}",
+        ran.err
+    );
+    assert!(ran.receipt.is_some() && ran.marker.is_none());
+}
+
+#[test]
+fn a_campaign_whose_first_receipt_stands_at_the_next_episode_s_marker_name_runs_both_episodes() {
+    let mut scene = Scene::new("campaign-shared-name", "a");
+    let Value::Object(file) = &mut scene.profiles else {
+        panic!("the profiles file is an object");
+    };
+    let Some(Value::Object(declared)) = file.get_mut("profiles") else {
+        panic!("the profiles file declares its profiles");
+    };
+    let mut renamed = kestrike_tools::json::Object::new();
+    for (name, profile) in declared.iter() {
+        let name = match name.to_str().expect("UTF-8") {
+            LATENCY => "a",
+            "fis-pause" => "a-a",
+            other => other,
+        };
+        renamed.insert(name, profile.clone());
+    }
+    *declared = renamed;
+    scene.custody_name = "artifacts";
+    let words = ["campaign", "--profiles", "a a-a", "--episode", "a"];
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), Vec::new(), "a-a", &words, &mut out);
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert!(out.starts_with("a: HELD\n"), "{out}{}", ran.err);
+    assert!(
+        out.contains("\na-a: INCONCLUSIVE: the controller failed: FileNotFoundError: "),
+        "the next profile ran to its case's start, which the one queued case cannot serve: {out}{}",
+        ran.err
+    );
+    assert!(out.ends_with("; 5 unrun\n"), "{out}");
+    assert_eq!(ran.code, 1, "{out}{}", ran.err);
 }
