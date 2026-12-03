@@ -5689,8 +5689,11 @@ class EventPolicy(unittest.TestCase):
                     self.assertIn("needs: [preflight, workspace]", self.jobs[name])
                 self.assertNotIn(name, self.verify.selected_jobs("schedule"))
         triggers = HARDWARE_WORKFLOW.read_text().partition("\npermissions:")[0]
-        self.assertIn("on:\n  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n", triggers,
-                      "the hardware workflow starts from a completed agent-checks run")
+        # A key beside `types` filters the completed runs out before the gate reads one: a `branches` key withholds
+        # the run of a dispatched branch it does not name. The block under `on:` is compared whole.
+        self.assertEqual(triggers.partition("\non:\n")[2],
+                         "  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n",
+                         "the hardware workflow starts from a completed agent-checks run and from no other event")
         self.assertNotIn("pull_request", triggers)
         gate = self.jobs["gate"]
         self.assertIn("(github.event.workflow_run.event == 'schedule' ||\n      github.event.workflow_run.event == 'workflow_dispatch') &&\n"
@@ -5843,10 +5846,24 @@ class EventPolicy(unittest.TestCase):
         self.assertNotIn("rust-lane.sh toolchains", job)
         self.assertIn("persist-credentials: false", job)
 
+    def test_build_workflow_starts_on_a_main_push_a_pull_request_the_daily_schedule_and_a_dispatch(self):
+        # The jobs' conditions, the gate, the hardware workflow and the close signal read the event of an agent-checks
+        # run, never its trigger. An `edited` type under `pull_request` starts a run the gate refuses, which cancels
+        # the run in progress; a `branches` key there withholds the run of a pull request whose base it does not
+        # name; without `schedule` and `workflow_dispatch` no run starts the heavy lanes or admits the hardware lane.
+        # The block under `on:` is compared whole.
+        self.assertEqual(WORKFLOW.read_text().partition("\non:\n")[2].partition("\npermissions:")[0],
+                         '  push:\n    branches: [main]\n  pull_request:\n  schedule:\n    - cron: "17 6 * * *"\n'
+                         "  workflow_dispatch:\n")
+
     def test_closed_signal_matches_pr_group_without_running_a_job_or_gate(self):
         text = (ROOT / ".github/workflows/agent-checks-cancel-closed.yml").read_text()
         header, jobs = text.split("\njobs:\n", 1)
-        self.assertIn("on:\n  pull_request:\n    types: [closed]", header)
+        # Each run of this workflow takes the pull request's group and cancels the agent-checks run in it. A second
+        # event under `on:` would cancel on that event too, and a `branches` key would withhold the close of a pull
+        # request whose base it does not name. The block under `on:` is compared whole.
+        self.assertEqual(header.partition("\non:\n")[2].partition("\npermissions:")[0],
+                         "  pull_request:\n    types: [closed]\n")
         for trigger in ("pull_request_target:", "push:", "schedule:", "workflow_dispatch:"):
             self.assertNotIn(trigger, header)
         self.assertIn("permissions: {}", header)
