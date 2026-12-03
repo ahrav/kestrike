@@ -2162,7 +2162,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {",
-        "        cpus,\n    };\n",
+        "    let mut provenance = Provenance {",
+        "        io: None,\n        cpus,\n    };\n",
         "let tape = taped(",
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
@@ -2192,8 +2193,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("tenures(", 1),
         ("limit_reached =", 1),
         ("checked(var)", 1),
-        ("cpus()", 0),
-        ("Cpus", 0),
+        ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");
     }
