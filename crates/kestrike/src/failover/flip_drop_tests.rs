@@ -500,10 +500,8 @@ fn negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back
     );
 }
 
-/// The same owner publishes `NAMED` at attempt 1 and reads the candidate clear at attempt 2.
-fn a_read_above_the_capturing_tenure(
-    candidate: impl Fn(ShardRecord) -> ShardRecord,
-) -> (Result<(), StoreError>, Alarm) {
+/// The owner publishes `NAMED` at attempt 1, so the published record is the owner's last observation.
+fn published_at_attempt_one() -> (Shared, Client<Shared, MemLog>, ShardRecord) {
     let store = seeded();
     let mut owner = client(&store);
     let read = owner.read::<ShardRecord>(key()).unwrap();
@@ -517,13 +515,61 @@ fn a_read_above_the_capturing_tenure(
             },
         )
         .unwrap();
-    let above = ShardRecord {
+    (store, owner, *published.value())
+}
+
+/// The first `put` advances the store version while preserving the published checkpoint.
+fn a_read_above_the_capturing_tenure(
+    candidate: impl Fn(ShardRecord) -> ShardRecord,
+) -> (Result<(), StoreError>, Alarm) {
+    let (store, mut owner, published) = published_at_attempt_one();
+    let bumped = ShardRecord {
         attempts: 2,
-        ..cleared_of(published.value())
+        ..published
     };
-    put(&store, candidate(above));
+    put(&store, bumped);
+    put(&store, candidate(cleared_of(&bumped)));
     let read = owner.read::<ShardRecord>(key()).map(drop);
     (read, owner.alarm())
+}
+
+/// One write raises `E` from 1 to 2 and clears the checkpoint. [`bumped`] keeps the checkpoint and [`dropped`]
+/// keeps `E`, so raising `E` and clearing the checkpoint takes at least two commits.
+fn a_read_of_a_clear_one_version_above_the_named_record() -> Observed {
+    let (store, mut owner, published) = published_at_attempt_one();
+    let named = store.0.borrow().current(&key()).cloned().unwrap().version;
+    let above = ShardRecord {
+        attempts: 2,
+        ..cleared_of(&published)
+    };
+    assert!(cleared(&NAMED, &above), "the record's fields are a clear's");
+    put(&store, above);
+    let unnamed = store.0.borrow().current(&key()).cloned().unwrap().version;
+    assert_eq!(Some(unnamed), named.next(), "one version above");
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    (read, owner.alarm())
+}
+
+#[test]
+fn an_unnamed_record_one_version_above_a_named_one_of_a_lower_e_is_no_clear() {
+    assert_eq!(
+        a_read_of_a_clear_one_version_above_the_named_record(),
+        (
+            Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+            Alarm::Checkpoint
+        ),
+        "one write that raises E and clears the checkpoint"
+    );
+}
+
+#[test]
+fn negative_control_a_client_that_compares_no_presence_admits_a_clear_one_version_above() {
+    let _planted = Planted::new(Break::IgnoresPresence);
+    assert_eq!(
+        a_read_of_a_clear_one_version_above_the_named_record(),
+        (Ok(()), Alarm::Clear),
+        "one write that raises E and clears the checkpoint"
+    );
 }
 
 #[test]
@@ -728,10 +774,14 @@ fn a_clear_read_behind_a_newer_observed_checkpoint(attempts: u32) -> Observed {
     put(&store, renamed);
     let observed = owner.read::<ShardRecord>(key()).unwrap();
     assert_eq!(observed.value().checkpoint, Some(newer));
-    let unnamed = ShardRecord {
+    let bumped = ShardRecord {
         attempts,
-        ..cleared_of(&renamed)
+        ..renamed
     };
+    if bumped != renamed {
+        put(&store, bumped);
+    }
+    let unnamed = cleared_of(&bumped);
     assert!(cleared(&NAMED, &unnamed), "the adopted floor admits it");
     put(&store, unnamed);
     let read = owner.read::<ShardRecord>(key()).map(drop);
