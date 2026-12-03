@@ -23,6 +23,7 @@ use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::restart::{self as restart_seq, Check, Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::execution_bytes;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{
     b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
 };
@@ -883,7 +884,7 @@ pub(super) fn traced_recovery<'a, C, R>(
 ) -> (Recovery<'a, TestPlatform, Reserving>, Vec<(bool, Key)>)
 where
     C: FnOnce() -> Connected<Reserving>,
-    R: LocalSource + LocalRecords,
+    R: HoldSource + HoldRecords,
 {
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
@@ -1364,6 +1365,26 @@ impl LocalRecords for Unreadable {
 
     fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!("the restart releases no refusal")
+    }
+}
+
+impl HoldSource for Unreadable {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        unreachable!("the restart reads no hold behind an unreadable record")
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        unreachable!("the restart releases no hold behind an unreadable record")
+    }
+}
+
+impl HoldRecords for Unreadable {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        unreachable!("the restart writes no hold")
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        unreachable!("the restart releases no fresh hold")
     }
 }
 
