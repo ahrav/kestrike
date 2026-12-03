@@ -164,6 +164,11 @@ next. List every behavior change, including small ones.
   a file the self-test reads (the header of `scripts/pre-push-checks.py` lists
   them), run `python3 -I scripts/test-host-stop-controller.py`. The pre-push
   hook runs it on the pushed tips that need it; no CI job runs it yet.
+- Before pushing a change to `scripts/suite-with-selection.py`, its self-test
+  or a file the self-test reads through the selection judge (the header of
+  `scripts/pre-push-checks.py` lists them), run
+  `python3 -I scripts/test-suite-with-selection.py`. The pre-push hook runs it
+  on the pushed tips that need it; no CI job runs it yet.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over

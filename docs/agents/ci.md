@@ -123,17 +123,41 @@ not run yet is named as one, with the commands it takes.
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
-| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, through one script that wraps the suite, as `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the suite's two listings, its kept output and its exit status |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `python3 scripts/suite-with-selection.py` as its suite command in place of `cargo test --workspace --no-fail-fast`. The script runs the suite, its two listings and then `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 
 The selection entry at a landing reads three files, each holding both streams
-of its command: the listings `cargo test --workspace -- --list` and
-`cargo test --workspace -- --list --ignored`, taken in the target directory
-and profile the suite ran in so that they build nothing, and the suite's
-output. `ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
+of its command: the suite's output and the listings
+`cargo test --workspace -- --list` and
+`cargo test --workspace -- --list --ignored`. A command of the gate sees
+neither the output nor the exit status of the command before it, so the gate
+takes the entry with `scripts/suite-with-selection.py` as its suite command,
+which makes the three files itself. The script runs
+`cargo test --workspace --no-fail-fast` with the
+arguments and the environment the gate gives it, prints the suite's output as
+the suite writes it, takes the listings in the same target directory and
+profile so that they build nothing, and runs the judge. It ends with the
+suite's exit status where that is nonzero, else with the status of a listing
+that failed, else with the judge's: a suite that passed is red where its
+build lacks a required test, ignores a test that has no registry row, or ran
+with a listed test filtered out. The judge's report and its line follow the
+suite's output, and the script's last line names the four statuses. No job
+of this workflow runs the script or its self-test,
+`python3 scripts/test-suite-with-selection.py`: the "Script self-checks" step
+of the `comment-policy` job would take that line. Until it does,
+[the pre-push hook](#pre-push-checks) runs the self-test for a push that
+changes the script, the self-test, the judge or a file the judge loads. The
+gate takes the self-test into its list as a command of its own, behind the
+script's landing; a change that breaks the self-test then does not land
+through the gate. The `workspace` lane does not call the script: the lane
+judges its listings ahead of the suite, copies the suite's output through a
+pipe so that no test process holds `run.txt`, and binds each file in its
+receipt.
+
+`ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
 `--arch` the judge requires no control of a module that
 `scripts/test-inventory.json` declares under `unbuilt` for that architecture,
 no runnable test of a required module at or below it and no ignored test of
@@ -1711,8 +1735,12 @@ pinned validator `chaos/tools/validate_contract.py` with
 `chaos/tests/test_judges.py` run in the hook and by hand; no CI job runs them.
 The game-day judge's self-test `scripts/test-gameday-judge.py` runs in the
 hook, for a change to a file it reads, and by hand; no CI job runs it yet.
-The hook starts `scripts/pre-push-checks.py`, each chaos check and the
-game-day self-test as
+The same holds for `scripts/test-suite-with-selection.py`, the self-test of
+the landing gate's suite command: the hook runs it for a change to
+`scripts/suite-with-selection.py`, to the self-test, or to a file the
+self-test reads through the selection judge.
+The hook starts `scripts/pre-push-checks.py`, each chaos check, the
+game-day self-test and the suite script's self-test as
 `python3 -I`, so a file beside the program and the `PYTHON*` variables have
 no effect on its imports.
 The hook runs the contract check for a push that changes `chaos` or a path

@@ -763,6 +763,64 @@ class PrePushChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("failed: python3 -I scripts/test-gameday-judge.py", result.stderr)
 
+    def test_a_suite_script_input_runs_its_self_test_at_a_tip_that_holds_it(self):
+        hook = hook_module()
+        self.assertEqual(hook.SUITE_TEST, (("python3", "-I", "scripts/test-suite-with-selection.py"),))
+        own = ("scripts/suite-with-selection.py", "scripts/test-suite-with-selection.py")
+        # The self-test runs the script over the committed judge. Each file the judge loads is an input.
+        judge = (ROOT / "scripts/select-tests.py").read_text(encoding="utf-8")
+        loaded = {"INVENTORY": "scripts/test-inventory.json", "REGISTRY": "scripts/test-registry.json",
+                  "CATALOG": "verification/obligations.json"}
+        for name, path in loaded.items():
+            with self.subTest(judge_loads=name):
+                lines = re.findall(rf"(?m)^{name} = (.+)$", judge)
+                self.assertEqual(len(lines), 1)
+                self.assertIn(f'"{Path(path).name}")', lines[0])
+        inputs = ("scripts/select-tests.py", *loaded.values())
+        for path in (*own, *inputs):
+            with self.subTest(path=path):
+                self.assertIn(hook.SUITE_TEST[0], hook.checks_for([path], set(), set()))
+        # A tip cut before the self-test existed runs it for none of its inputs; a change to the script or its
+        # self-test runs it there too, so a push that removes the self-test fails on the missing file.
+        for path in inputs:
+            with self.subTest(path=path, held=False):
+                self.assertNotIn(hook.SUITE_TEST[0], hook.checks_for([path], set(), set(), suite_held=False))
+        for path in own:
+            with self.subTest(path=path, held=False):
+                self.assertEqual(hook.checks_for([path], set(), set(), suite_held=False), list(hook.SUITE_TEST))
+        for path in ("scripts/test-select-tests.py", "scripts/rust-lane.sh", "docs/agents/ci.md",
+                     "verification/control-less.json"):
+            with self.subTest(path=path, unrelated=True):
+                self.assertNotIn(hook.SUITE_TEST[0], hook.checks_for([path], set(), set()))
+        # The run order holds the self-test, so sorting the selected commands never fails on it.
+        self.assertIn(hook.SUITE_TEST[0], hook.ORDER)
+
+    def test_a_suite_script_input_push_runs_the_isolated_self_test_and_its_failure_blocks(self):
+        suite = "test-suite-with-selection.py"
+        head = self.commit({"scripts/test-inventory.json": "{}\n"})
+        self.assertEqual(self.push(head, self.base).returncode, 0)
+        self.assertNotIn(suite, self.ran())
+        # A module beside the self-test shadows its import and exits 0, so the self-test fails the
+        # push only when it runs on the interpreter's own module.
+        held = self.commit({"scripts/colorsys.py": "raise SystemExit(0)\n",
+                            "scripts/test-suite-with-selection.py": "import colorsys\n" + STUB})
+        tip = self.commit({"scripts/test-inventory.json": "{}\n\n"})
+        for remote in (held, ZERO):
+            with self.subTest(base="none" if remote == ZERO else "held"):
+                self.log.unlink(missing_ok=True)
+                if remote == ZERO:
+                    self.git("update-ref", "-d", "refs/remotes/origin/main")
+                result = self.push(tip, remote, test_suite_with_selection=1)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(suite, self.ran())
+                self.assertIn("failed: python3 -I scripts/test-suite-with-selection.py", result.stderr)
+                self.assertEqual("no comparison base" in result.stderr, remote == ZERO)
+        self.git("rm", "-q", "--", "scripts/test-suite-with-selection.py")
+        self.git("commit", "-q", "-m", "remove")
+        result = self.push(self.git("rev-parse", "HEAD"), tip)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("failed: python3 -I scripts/test-suite-with-selection.py", result.stderr)
+
     def test_a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it(self):
         hook = hook_module()
         self.assertEqual(hook.HOST_STOP_TEST, (("python3", "-I", "scripts/test-host-stop-controller.py"),))

@@ -64,11 +64,18 @@ worktree of the tip:
   tip that holds the controller's self-test:
   `scripts/test-host-stop-controller.py`. A change to the controller or its
   self-test runs it at any tip, so a push that removes the self-test fails on
-  the missing file.
+  the missing file;
+- `scripts/suite-with-selection.py`, `scripts/test-suite-with-selection.py`,
+  or a file the self-test reads through the selection judge
+  (`scripts/select-tests.py`, `scripts/test-inventory.json`,
+  `scripts/test-registry.json` or `verification/obligations.json`), at a tip
+  that holds the self-test: `scripts/test-suite-with-selection.py`. A change
+  to the script or its self-test runs it at any tip, so a push that removes
+  the self-test fails on the missing file.
 
-The contract check, the receipt replay, the judges' test and the game-day
-judge's and the host stop controller's self-tests each start as
-`python3 -I`: their imports come from the interpreter's installation, so a
+The contract check, the receipt replay, the judges' test and the self-tests
+of the game-day judge, the host stop controller and the suite script each
+start as `python3 -I`: their imports come from the interpreter's installation, so a
 file beside the program at the pushed tip and the `PYTHON*` variables have no
 effect on them. `.githooks/pre-push` starts this script the same way.
 
@@ -122,9 +129,9 @@ commit pushed under a new name. A deleted ref needs no check. A ref line with
 no comparison base runs every worktree check, the links checks only at a tip
 that holds the registry or the links check, the contract check only at a tip
 that holds `chaos/ledger.json`, the judges' test only at a tip that holds
-`chaos/tests/test_judges.py`, and the game-day judge's and the host stop
-controller's self-tests each only at a tip that holds that self-test, and
-guards that tip's chaos records. A malformed
+`chaos/tests/test_judges.py`, and the self-tests of the game-day judge, the
+host stop controller and the suite script each only at a tip that holds that
+self-test, and guards that tip's chaos records. A malformed
 line fails the push.
 
 `admit` runs as `scripts/verify-receipts.py admit --base BASE` at a tip whose
@@ -209,8 +216,15 @@ HOST_STOP_OWN = ("scripts/host-stop-controller.py", HOST_STOP)
 HOST_STOP_INPUTS = (*HOST_STOP_OWN, "scripts/fis-controller.py", *JUDGE_READS)
 HOST_STOP_FIXTURES = ("scripts/host-stop-fixtures/", GAMEDAY_FIXTURES)
 HOST_STOP_TEST = (("python3", "-I", HOST_STOP),)
+SUITE = "scripts/test-suite-with-selection.py"
+SUITE_OWN = ("scripts/suite-with-selection.py", SUITE)
+# The self-test runs the script over the committed selection judge, which loads the inventory, the registry and
+# the catalog.
+SUITE_INPUTS = (*SUITE_OWN, "scripts/select-tests.py", "scripts/test-inventory.json", "scripts/test-registry.json",
+                "verification/obligations.json")
+SUITE_TEST = (("python3", "-I", SUITE),)
 ORDER = (SELECTION + RECONCILE + LINKS_CHECK + LINKS_SELFTEST + CONTRACT_CHECK + REPLAY_CHECK + JUDGES_TEST
-         + GAMEDAY_TEST + HOST_STOP_TEST)
+         + GAMEDAY_TEST + HOST_STOP_TEST + SUITE_TEST)
 RECORD_DIRS = ("chaos/receipts", "chaos/runs", "chaos/tests/receipts", "chaos/tests/runs")
 CHAOS_TREES = ("chaos", "chaos/tests", *RECORD_DIRS)
 PATHSPEC_MODES = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
@@ -417,7 +431,7 @@ def gameday_input(path):
 
 
 def checks_for(paths, sources, links, ignore_changed=False, *, judges_held=True, replay_held=False,
-               gameday_held=True, host_stop_held=True):
+               gameday_held=True, host_stop_held=True, suite_held=True):
     """Return the commands the changed paths require, in run order.
 
     `judges_held` says whether the tip holds the judges' test; a change to a
@@ -427,7 +441,8 @@ def checks_for(paths, sources, links, ignore_changed=False, *, judges_held=True,
     fails on the missing file. `gameday_held` says whether it holds `GAMEDAY`,
     which a change to a game-day judge input runs only then; a change to the
     judge or its self-test runs it at any tip. `host_stop_held` says the same
-    of `HOST_STOP` and the host stop controller's inputs.
+    of `HOST_STOP` and the host stop controller's inputs, and `suite_held` of
+    `SUITE` and the inputs of the suite script's self-test.
     """
     commands = []
     if ignore_changed or any(p in SELECTION_INPUTS or SELECTION_PATTERN.match(p) or p.startswith(INTAKE_PREFIX)
@@ -453,6 +468,8 @@ def checks_for(paths, sources, links, ignore_changed=False, *, judges_held=True,
         commands += GAMEDAY_TEST
     if any(p in HOST_STOP_OWN for p in paths) or host_stop_held and any(host_stop_input(p) for p in paths):
         commands += HOST_STOP_TEST
+    if any(p in SUITE_OWN for p in paths) or suite_held and any(p in SUITE_INPUTS for p in paths):
+        commands += SUITE_TEST
     return commands
 
 
@@ -640,6 +657,8 @@ def main(lines, destination=""):
                 commands += GAMEDAY_TEST
             if holds(local, HOST_STOP):
                 commands += HOST_STOP_TEST
+            if holds(local, SUITE):
+                commands += SUITE_TEST
             guard = True
         else:
             if (base, local) not in scans:
@@ -653,7 +672,9 @@ def main(lines, destination=""):
                                   gameday_held=not any(p in GAMEDAY_OWN for p in paths)
                                   and any(gameday_input(p) for p in paths) and holds(local, GAMEDAY),
                                   host_stop_held=not any(p in HOST_STOP_OWN for p in paths)
-                                  and any(host_stop_input(p) for p in paths) and holds(local, HOST_STOP))
+                                  and any(host_stop_input(p) for p in paths) and holds(local, HOST_STOP),
+                                  suite_held=not any(p in SUITE_OWN for p in paths)
+                                  and any(p in SUITE_INPUTS for p in paths) and holds(local, SUITE))
             guard = chaos_change(paths)
         since = admit_base(local) if ADMIT in commands else None
         if since:
