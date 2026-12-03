@@ -107,7 +107,7 @@ pub(super) fn open_lock(path: &Path) -> io::Result<File> {
 
 /// `tree_holds_lock` holds when `tree/Cargo.lock` is a regular file of exactly the bytes of `lock`,
 /// read through one [`open_lock`] descriptor, at most one byte past `lock`.
-pub(super) fn tree_holds_lock(tree: &Path, lock: &[u8]) -> bool {
+fn tree_holds_lock(tree: &Path, lock: &[u8]) -> bool {
     open_lock(&tree.join("Cargo.lock"))
         .and_then(|file| lock_bytes(file, lock))
         .is_ok_and(|read| read.as_deref() == Some(lock))

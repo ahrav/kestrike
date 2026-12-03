@@ -733,7 +733,17 @@ fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_bo
             text_of(seen.get("lockfile").expect("a lockfile")),
             CHECKOUT_LOCK
         );
+        let kept = std::fs::read_to_string(fx.work.join(place).join("archive/Cargo.lock"));
+        assert_eq!(kept.expect("the kept lockfile reads"), CHECKOUT_LOCK);
     }
+    let status = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        "Cargo.lock",
+    ];
+    assert_eq!(fx.git(&status), "");
 }
 
 /// A proof setup that fails is kept, and every plant reports its first cause; the proof's worktree is
@@ -744,7 +754,7 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
         let mut fx = Fixture::new();
         std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
         let (lock, target) = (fx.repo.join("Cargo.lock"), fx.scratch.join("outside.lock"));
-        std::fs::write(&target, "# outside the tree\n").expect("written");
+        std::fs::write(&target, CHECKOUT_LOCK).expect("written");
         if row == "a link" {
             std::fs::remove_file(&lock).expect("removed");
             std::os::unix::fs::symlink(&target, &lock).expect("linked");
@@ -754,7 +764,7 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
             std::fs::write(lock.join("member"), "").expect("written");
         }
         fx.commit("a head that tracks Cargo.lock");
-        let entry = if row == "other bytes" {
+        let working = if row == "other bytes" {
             "# another resolution\n"
         } else {
             CHECKOUT_LOCK
@@ -764,7 +774,7 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
         } else {
             std::fs::remove_file(&lock).expect("removed");
         }
-        std::fs::write(&lock, entry).expect("written");
+        std::fs::write(&lock, working).expect("written");
         let added = fx.scratch.join("added");
         let (name, path) = fx.git_shim("add", &format!("echo \"$*\" >> {}", added.display()));
         let done = fx.run(&["p-miss", "p-catch"], &[(name, &path)]);
@@ -788,11 +798,11 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
         assert!(!fx.work.join("proof/tree").exists());
         assert_eq!(
             std::fs::read_to_string(&lock).expect("reads"),
-            entry,
+            working,
             "{row}"
         );
         let kept = std::fs::read_to_string(&target).expect("the link's target reads");
-        assert_eq!(kept, "# outside the tree\n", "{row}");
+        assert_eq!(kept, CHECKOUT_LOCK, "{row}");
     }
 }
 

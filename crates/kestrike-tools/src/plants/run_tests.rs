@@ -81,23 +81,42 @@ fn the_lockfile_rule_takes_a_file_of_the_run_s_bytes_and_refuses_every_other_ent
     };
     let refused = Err(REFUSED.to_owned());
     let equal = tree("equal", Some(LOCK));
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    let opened = std::fs::File::options()
+        .write(true)
+        .open(equal.join("Cargo.lock"));
+    opened
+        .and_then(|file| file.set_modified(past))
+        .expect("the time is set");
     let status = |tree: &Path| {
-        let status = std::fs::metadata(tree.join("Cargo.lock")).expect("its status reads");
+        let found = std::fs::metadata(tree.join("Cargo.lock")).expect("its status reads");
         let read = std::fs::read(tree.join("Cargo.lock")).expect("reads");
-        (status.ino(), status.modified().expect("a time"), read)
+        (found.ino(), found.modified().expect("a time"), read)
     };
     let before = status(&equal);
     assert_eq!(put(&equal), Ok(()));
     assert_eq!(status(&equal), before);
-    assert_eq!(before.2, LOCK);
+    assert_eq!((before.1, &before.2[..]), (past, LOCK));
+    let mut flipped = LOCK.to_vec();
+    flipped[0] ^= 1;
+    assert_eq!(put(&tree("flipped", Some(&flipped))), refused);
     assert_eq!(put(&tree("shorter", Some(&LOCK[1..]))), refused);
     assert_eq!(put(&tree("longer", Some(&[LOCK, b"\n"].concat()))), refused);
+    let to_equal = tree("to-equal", None);
+    std::os::unix::fs::symlink(equal.join("Cargo.lock"), to_equal.join("Cargo.lock"))
+        .expect("linked");
+    assert_eq!(put(&to_equal), refused);
+    assert_eq!(status(&equal), before);
     let (absent, linked) = (tree("absent", None), tree("linked", None));
     std::os::unix::fs::symlink(absent.join("Cargo.lock"), linked.join("Cargo.lock"))
         .expect("linked");
     assert_eq!(put(&linked), refused);
     assert!(std::fs::symlink_metadata(absent.join("Cargo.lock")).is_err());
     assert_eq!(put(&absent), Ok(()));
+    assert_eq!(
+        std::fs::read(absent.join("Cargo.lock")).expect("reads"),
+        LOCK
+    );
     assert_eq!(
         std::fs::read(linked.join("Cargo.lock")).expect("reads"),
         LOCK
