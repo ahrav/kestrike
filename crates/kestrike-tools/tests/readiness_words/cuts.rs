@@ -84,13 +84,46 @@ impl fmt::Display for Cut {
     }
 }
 
-pub(super) fn cut_all(text: &str, cuts: &[Cut]) -> Result<Region, String> {
-    cut_from(Region::Text(text.to_owned()), cuts)
+/// The cause of a cut's failure: `Surrogate` where a text the cut reached holds a lone surrogate, and
+/// `Other` for each further reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fault {
+    Surrogate,
+    Other,
 }
 
-pub(super) fn cut_from(mut region: Region, cuts: &[Cut]) -> Result<Region, String> {
+/// A cut's failure: its cause and its line, `{cut}: {reason}` once the failing cut is named.
+#[derive(Debug)]
+pub(super) struct Failure {
+    pub(super) fault: Fault,
+    pub(super) line: String,
+}
+
+impl From<String> for Failure {
+    fn from(line: String) -> Self {
+        Self {
+            fault: Fault::Other,
+            line,
+        }
+    }
+}
+
+impl Failure {
+    fn of(self, cut: &Cut) -> Self {
+        Self {
+            fault: self.fault,
+            line: format!("{cut}: {}", self.line),
+        }
+    }
+}
+
+pub(super) fn cut_all(text: &str, cuts: &[Cut]) -> Result<Region, String> {
+    cut_from(Region::Text(text.to_owned()), cuts).map_err(|failure| failure.line)
+}
+
+fn cut_from(mut region: Region, cuts: &[Cut]) -> Result<Region, Failure> {
     for each in cuts {
-        region = apply(region, each).map_err(|reason| format!("{each}: {reason}"))?;
+        region = apply(region, each).map_err(|failure| failure.of(each))?;
     }
     Ok(region)
 }
@@ -100,20 +133,23 @@ pub(super) fn cut_from(mut region: Region, cuts: &[Cut]) -> Result<Region, Strin
 ///
 /// # Errors
 ///
-/// `cut_element` returns the first failure of a cut as `{cut}: {reason}`, and a refusal where the first
-/// cut is no `member` cut.
-pub(super) fn cut_element(item: &Value, region: &[Cut]) -> Result<Region, String> {
+/// `cut_element` returns the first failure of a cut, whose line is `{cut}: {reason}`, and a refusal
+/// where the first cut is no `member` cut.
+pub(super) fn cut_element(item: &Value, region: &[Cut]) -> Result<Region, Failure> {
     let Some((first @ Cut::Member(path), rest)) = region.split_first() else {
-        return Err("an entries row's region opens with a member cut".to_owned());
+        return Err("an entries row's region opens with a member cut"
+            .to_owned()
+            .into());
     };
     let found = walk(item, path)
+        .map_err(Failure::from)
         .and_then(to_region)
         .and_then(filled)
-        .map_err(|reason| format!("{first}: {reason}"))?;
+        .map_err(|failure| failure.of(first))?;
     cut_from(found, rest)
 }
 
-fn apply(region: Region, each: &Cut) -> Result<Region, String> {
+fn apply(region: Region, each: &Cut) -> Result<Region, Failure> {
     let cut = match region {
         Region::Text(text) => cut_text(&text, each)?,
         Region::Value(Value::Array(items)) if matches!(each, Cut::Flat) => {
@@ -121,24 +157,26 @@ fn apply(region: Region, each: &Cut) -> Result<Region, String> {
             for item in &items {
                 match item {
                     Value::String(item) => texts.push(plain(item)?),
-                    _ => return Err("the region is a list that holds no text".to_owned()),
+                    _ => return Err("the region is a list that holds no text".to_owned().into()),
                 }
             }
             Region::Text(joined(&texts.join(" ")))
         }
-        Region::Value(_) => return Err("the region is no text".to_owned()),
+        Region::Value(_) => return Err("the region is no text".to_owned().into()),
     };
     filled(cut)
 }
 
-fn filled(region: Region) -> Result<Region, String> {
+fn filled(region: Region) -> Result<Region, Failure> {
     match region {
-        Region::Text(text) if text.is_empty() => Err("the cut leaves an empty text".to_owned()),
+        Region::Text(text) if text.is_empty() => {
+            Err("the cut leaves an empty text".to_owned().into())
+        }
         region => Ok(region),
     }
 }
 
-fn cut_text(text: &str, each: &Cut) -> Result<Region, String> {
+fn cut_text(text: &str, each: &Cut) -> Result<Region, Failure> {
     Ok(Region::Text(match each {
         Cut::Member(path) => {
             let value = json::parse_unique(text)
@@ -165,19 +203,21 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, String> {
             let lead = format!("| {row} |");
             let opened = lines_opening(text, &lead);
             let [start] = opened[..] else {
-                return Err(if opened.is_empty() {
+                return Err(Failure::from(if opened.is_empty() {
                     "no line opens with it".to_owned()
                 } else {
                     format!("{} lines open with it", opened.len())
-                });
+                }));
             };
             let line = line_at(text, start);
             let mark = format!("{lead} ");
             if !line.starts_with(&mark) {
-                return Err("its line has no blank behind the name's cell".to_owned());
+                return Err("its line has no blank behind the name's cell"
+                    .to_owned()
+                    .into());
             }
             if line.len() < mark.len() + 2 || !line.ends_with(" |") {
-                return Err("its line has no closing \" |\"".to_owned());
+                return Err("its line has no closing \" |\"".to_owned().into());
             }
             line[mark.len()..line.len() - 2].to_owned()
         }
@@ -189,7 +229,7 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, String> {
                 .map(|(_, line)| line)
                 .collect();
             let [line] = lines[..] else {
-                return Err(format!("{} decision rows lead with it", lines.len()));
+                return Err(format!("{} decision rows lead with it", lines.len()).into());
             };
             let cells: Vec<&str> = text::strip_str(line)
                 .trim_matches('|')
@@ -197,10 +237,9 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, String> {
                 .map(text::strip_str)
                 .collect();
             if cells.len() != 5 {
-                return Err(format!(
-                    "its row holds {} cells, and five are asked",
-                    cells.len()
-                ));
+                return Err(
+                    format!("its row holds {} cells, and five are asked", cells.len()).into(),
+                );
             }
             cells
                 .get(*cell)
@@ -267,15 +306,14 @@ fn line_at(text: &str, start: usize) -> &str {
     text[start..].split('\n').next().unwrap_or_default()
 }
 
-pub(super) const SURROGATE: &str = "holds a lone surrogate";
-
-fn plain(text: &Text) -> Result<String, String> {
-    text.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("the text {} {SURROGATE}", text.repr()))
+fn plain(text: &Text) -> Result<String, Failure> {
+    text.to_str().map(str::to_owned).ok_or_else(|| Failure {
+        fault: Fault::Surrogate,
+        line: format!("the text {} holds a lone surrogate", text.repr()),
+    })
 }
 
-fn to_region(value: Value) -> Result<Region, String> {
+fn to_region(value: Value) -> Result<Region, Failure> {
     Ok(match value {
         Value::String(text) => Region::Text(plain(&text)?),
         value => Region::Value(value),
