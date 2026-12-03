@@ -940,7 +940,7 @@ fn a_fault_of_an_anchor_s_check_is_not_kept_and_the_anchor_asked_after_it_gives_
     let file = "crate/src/lib.rs";
     let reply = rows.join(digest(&planted.root, file));
     let listed = fs::read_to_string(&reply).expect("the planted reply is read");
-    replied(rows, &planted.root, file, "neither\titem\tpub const A\n");
+    fs::write(&reply, "neither\titem\tpub const A\n").expect("the reply is replaced");
     let path = planted.path(file);
     let (declared, missing) = (Text::from("pub const A"), Text::from("pub const MISSING"));
     let mut constants = Constants::new();
@@ -955,7 +955,7 @@ fn a_fault_of_an_anchor_s_check_is_not_kept_and_the_anchor_asked_after_it_gives_
         );
     }
     assert!(constants.anchors.is_empty(), "{:?}", constants.anchors);
-    replied(rows, &planted.root, file, &listed);
+    fs::write(&reply, &listed).expect("the planted reply is put back");
     let resolved = anchored(&mut planted.sources(), &mut constants, &path, &declared);
     assert_eq!(resolved, Ok(None));
     let problem = anchored(&mut planted.sources(), &mut constants, &path, &missing)
