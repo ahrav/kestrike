@@ -59,7 +59,10 @@ NAME whole, and prints one line with the largest of their peaks, in whole MiB ro
 when that figure is at most BOUND_MIB, and 1 when it is above the bound, when no line matches or when RECORD is
 missing. A RECORD that is not UTF-8 text, that holds a line of any file name that is not three fields parted by tabs
 with the last 1 to 19 ASCII digits, or whose last line ends with no newline is no evidence of a peak: the check exits 1,
-and its one line names RECORD and, for such a line, its number and text.
+and its one line names RECORD and, for such a line, its number and text. The check reads RECORD's bytes and ends a row
+at a newline alone: a carriage return is a character of the field it stands in, and one ahead of the newline leaves
+the last field no peak. The workspace receipt names the record's digest, and `scripts/verify-receipts.py credit` gives
+the bytes of that digest to the same check, `verdict`, under the lane's NAME and BOUND_MIB.
 """
 
 import ctypes
@@ -179,21 +182,20 @@ def run(argv):
     return code
 
 
-def check(record, name, bound_mib):
+def verdict(data, record, name, bound_mib):
+    """Returns the exit status and the one line of `check` for `data`, the bytes of the record whose file name is
+    `record`. The lane's `check` and the credit of a workspace receipt, `peak_gap` of scripts/verify-receipts.py, both
+    judge a record's bytes here, so one record has one verdict. A row ends at a newline and nowhere else: a carriage
+    return is a character of the field it stands in, and one at a row's end leaves the last field no peak."""
     pattern = re.compile(name)
     try:
-        text = Path(record).read_text(encoding="utf-8")
-    except OSError as error:
-        print(f"no peak resident memory recorded: {error}")
-        return 1
+        text = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        print(f"{Path(record).name} is not UTF-8 text: {error}")
-        return 1
+        return 1, f"{record} is not UTF-8 text: {error}"
     # The runner ends each row with a newline, so the text behind the last newline is a row cut short.
     *lines, cut = text.split("\n")
     if cut:
-        print(f"{Path(record).name} line {len(lines) + 1} ends with no newline, as a row cut short does: {cut!r}")
-        return 1
+        return 1, f"{record} line {len(lines) + 1} ends with no newline, as a row cut short does: {cut!r}"
     peaks = []
     for number, line in enumerate(lines, 1):
         # The peak is 1 to 19 ASCII digits, the most the kernel's figure, a C long, has, as the runner writes it.
@@ -201,25 +203,31 @@ def check(record, name, bound_mib):
         # within any bound, and it raises on more digits than the interpreter's limit on integer text.
         row = re.fullmatch(r"([^\t]*)\t([^\t]*)\t([0-9]{1,19})", line)
         if not row:
-            print(f"{Path(record).name} line {number} is not a file name, an end and a peak in KiB parted by tabs: "
-                  f"{line!r}")
-            return 1
+            return 1, f"{record} line {number} is not a file name, an end and a peak in KiB parted by tabs: {line!r}"
         binary, end, peak = row.groups()
         if pattern.fullmatch(binary):
             peaks.append((int(peak), binary, end))
     if not peaks:
-        print(f"no peak resident memory recorded for a test process named {name} in {Path(record).name}")
-        return 1
+        return 1, f"no peak resident memory recorded for a test process named {name} in {record}"
     peak, binary, end = max(peaks)
     # Whole MiB, rounded up: a peak above the bound by less than one MiB prints as the bound plus one.
     mib = -(-peak // 1024)
     if mib > bound_mib:
-        print(f"the library's test process {binary} ({end}) peaked at {mib} MiB resident, above its bound of "
-              f"{bound_mib} MiB")
+        return 1, (f"the library's test process {binary} ({end}) peaked at {mib} MiB resident, above its bound of "
+                   f"{bound_mib} MiB")
+    return 0, (f"the library's test process {binary} ({end}) peaked at {mib} MiB resident, within its bound of "
+               f"{bound_mib} MiB")
+
+
+def check(record, name, bound_mib):
+    try:
+        data = Path(record).read_bytes()
+    except OSError as error:
+        print(f"no peak resident memory recorded: {error}")
         return 1
-    print(f"the library's test process {binary} ({end}) peaked at {mib} MiB resident, within its bound of "
-          f"{bound_mib} MiB")
-    return 0
+    code, line = verdict(data, Path(record).name, name, bound_mib)
+    print(line)
+    return code
 
 
 def holds(directory):
