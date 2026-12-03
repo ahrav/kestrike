@@ -509,13 +509,15 @@ fn a_grant_while_reading_is_kept_and_spent_by_the_next_submit() {
     assert_eq!(submits(&control), 2, "the grant was spent");
 }
 
-/// The statuses of the `Done` events among `events`, in order.
+/// The statuses of `events`, each of which is a `Done`; a `Chunk` among them fails the test.
 fn statuses(events: &[ReadEvent<'_>]) -> Vec<ReadStatus> {
     events
         .iter()
-        .filter_map(|event| match event {
-            ReadEvent::Chunk { .. } => None,
-            ReadEvent::Done { status, .. } => Some(*status),
+        .map(|event| match event {
+            ReadEvent::Chunk { .. } => {
+                panic!("a chunk from a read that was cancelled or timed out")
+            }
+            ReadEvent::Done { status, .. } => *status,
         })
         .collect()
 }
