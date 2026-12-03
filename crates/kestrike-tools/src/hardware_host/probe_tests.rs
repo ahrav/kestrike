@@ -22,7 +22,7 @@ impl Drop for Reaped {
     }
 }
 
-const DIRECTORY: &str = "KESTRIKE_TOOLS_HARDWARE_HOST_PROBE";
+pub(crate) const DIRECTORY: &str = "KESTRIKE_TOOLS_HARDWARE_HOST_PROBE";
 const STARTED: &str = "KESTRIKE_TOOLS_HARDWARE_HOST_PROBE_STARTED";
 
 const LIMIT: Duration = Duration::from_secs(120);
