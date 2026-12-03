@@ -3852,16 +3852,12 @@ pub(crate) fn held_final(record: &ShardRecord, run: Run) -> Status {
     };
     let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
     recovery.start(crate::failover::report::RecoveryKind::Restart, 0);
+    recovery.refuse(unknown_bump(Target::of(record)));
     let exit = Exit::Held {
         recovery: Target::of(record),
     };
-    super::super::recover::held_status(
-        (&holder, record.shard, run),
-        (&exit, Some(unknown_bump(Target::of(record)))),
-        recovery,
-        5,
-    )
-    .expect("a held restart's final status")
+    super::super::recover::held_status((&holder, record.shard, run), &exit, &recovery, 5)
+        .expect("a held restart's final status")
 }
 
 /// The report entries the agent seals at `now` with `statuses` received at that turn and, when given, `records`
@@ -4861,8 +4857,9 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
     }
 }
 
-/// `held_status` builds a final status only for a restart held after a bump whose reply is unknown: another exit,
-/// another bump error, no refusal, no started attempt and a read at `E = 0` give none.
+/// `held_status` builds a final status only from a recovery status whose last attempt is a restart held after a
+/// bump whose reply is unknown, as `recover` leaves it: another exit, another bump error, an attempt that still
+/// runs, a completed attempt, an attempt of another kind, no attempt and a read at `E = 0` give none.
 #[test]
 fn held_status_builds_only_the_held_restart_s_final_status() {
     use super::super::recover::held_status;
@@ -4875,52 +4872,54 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         volume: read.active,
         ..crate::failover::takeover::tests::holder_of(host(OWN))
     };
-    let mut started = RecoveryStatus::NO_ATTEMPT;
-    started.start(RecoveryKind::Restart, 0);
+    let mut running = RecoveryStatus::NO_ATTEMPT;
+    running.start(RecoveryKind::Restart, 0);
     let held = Exit::Held { recovery: target };
     let unavailable = RecoveryRefusal::from(&Refused {
         check: Check::Bump(StoreError::Unavailable),
         flip: None,
         recovery: Some(target),
     });
-    let built = |exit: &Exit, refusal, recovery| {
-        held_status((&holder, read.shard, run(7)), (exit, refusal), recovery, 5)
+    let refused = |mut status: RecoveryStatus, refusal| {
+        status.refuse(refusal);
+        status
     };
-    let status = built(&held, Some(unknown_bump(target)), started).unwrap();
+    let unknown = refused(running, unknown_bump(target));
+    let built = |exit: &Exit, recovery: RecoveryStatus| {
+        held_status((&holder, read.shard, run(7)), exit, &recovery, 5)
+    };
+    let status = built(&held, unknown).unwrap();
     assert_eq!(
         (status.phase, status.tenure, status.target, status.ended),
         (Phase::Held, None, Some(target), Some(Ended::Held))
     );
     assert_eq!((status.io, status.completions, status.pending), (0, 0, 0));
     assert!(status.entry.unwrap().held_restart());
+    assert_eq!(built(&Exit::Stopped, unknown), None);
     assert_eq!(
-        built(&Exit::Stopped, Some(unknown_bump(target)), started),
-        None
-    );
-    assert_eq!(built(&held, Some(unavailable), started), None);
-    assert_eq!(built(&held, None, started), None);
-    assert_eq!(
-        built(
-            &held,
-            Some(unknown_bump(target)),
-            RecoveryStatus::NO_ATTEMPT
-        ),
-        None
-    );
-    let mut ended = started;
-    ended.refuse(unavailable);
-    assert_eq!(
-        built(&held, Some(unknown_bump(target)), ended),
+        built(&held, refused(running, unavailable)),
         None,
         "an attempt another refusal ended"
     );
+    assert_eq!(built(&held, running), None, "an attempt that still runs");
+    let mut completed = running;
+    completed.complete();
+    assert_eq!(built(&held, completed), None, "a completed attempt");
+    let mut fresh = RecoveryStatus::NO_ATTEMPT;
+    fresh.start(RecoveryKind::Fresh, 0);
+    assert_eq!(
+        built(&held, refused(fresh, unknown_bump(target))),
+        None,
+        "an attempt of another kind"
+    );
+    assert_eq!(built(&held, RecoveryStatus::NO_ATTEMPT), None);
     let unread = Exit::Held {
         recovery: Target {
             attempts: 0,
             ..target
         },
     };
-    assert_eq!(built(&unread, Some(unknown_bump(target)), started), None);
+    assert_eq!(built(&unread, unknown), None);
 }
 
 /// The control: a latch that seals only while its status is fresh drops the held restart's entry from the report
