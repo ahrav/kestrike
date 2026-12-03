@@ -11,6 +11,7 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::Suffix;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
+use crate::host::fallback::{Held, Verdict};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Role, Tenure};
 use crate::host::recover_tests::{fresh_own, own_holds, recovered, tenure};
@@ -1768,6 +1769,8 @@ struct HeldLoad {
     last: Option<crate::host::link::Status>,
     /// The final status the bring-up returned as not handed over.
     unpublished: Option<crate::host::link::Status>,
+    /// The cold fallback's verdict the bring-up returned.
+    verdict: Option<crate::host::fallback::Verdict>,
     /// What the volume's recovery status, as `recover` left it for the restart, reads at the bring-up's last turn.
     recovery: crate::failover::report::Recovery,
     /// Each report the agent sealed after the hand-over: its time since the hand-over's turn, its entries of the
@@ -1941,6 +1944,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         exit,
         custody,
         unpublished,
+        verdict,
     } = *unbrought;
     drop(release(custody, &control));
 
@@ -1962,6 +1966,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         load,
         last,
         unpublished: unpublished.map(|status| *status),
+        verdict: verdict.map(|decided| decided.verdict),
         recovery: attempts.recovery(at.get()),
         reports,
         unhealthy_from,
@@ -1991,6 +1996,11 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         let renewed = held.renewed;
         assert_eq!(held.exit, Exit::Held { recovery: renewed }, "{block:?}");
         assert_eq!(renewed.attempts, 5, "{block:?}: the restart's own bump");
+        if block == Block::Damaged {
+            falls_back_with_no_final_status(&held, refusal);
+            continue;
+        }
+        assert_eq!(held.verdict, Some(Verdict::Hold(Held::Cause)), "{block:?}");
         assert!(
             (held.reports.iter()).any(|(since, ..)| *since > STALE_US),
             "{block:?}: a report past the staleness bound"
@@ -2040,11 +2050,43 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         );
         let load = RefusedLoad {
             refusal,
+            cause: entry.load_cause,
             retention: entry.retention,
             served: 0,
         };
         assert_eq!(held.load, Some(load), "{block:?}");
     }
+}
+
+fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {
+    use crate::storage::LoadCause;
+    assert_eq!(held.verdict, Some(Verdict::Drop));
+    assert_eq!(
+        held.exit,
+        Exit::Held {
+            recovery: held.renewed
+        }
+    );
+    assert_eq!((held.last, held.unpublished), (None, None));
+    let load = held.load.expect("the refused load stays reportable");
+    assert_eq!(
+        (load.refusal, load.cause),
+        (refusal, Some(LoadCause::Saved))
+    );
+    assert!(
+        load.retention.is_some(),
+        "the load's account stays reportable"
+    );
+    assert!(!held.reports.is_empty());
+    for (since, entries, _) in &held.reports {
+        assert!(entries.is_empty(), "{since} us after: {entries:?}");
+    }
+    let grace = crate::host::agent::RESTART_GRACE_US;
+    let unhealthy = held.unhealthy_from;
+    assert!(
+        unhealthy.is_none_or(|since| since >= grace),
+        "no held status latches: {unhealthy:?}"
+    );
 }
 
 /// A bring-up held on a refused warm load hands over its final status itself, with the recovery part of the
@@ -2067,6 +2109,11 @@ fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_r
     for (block, refusal) in rows {
         let held = held_load(block, false);
         assert_eq!(held.unpublished, None, "{block:?}");
+        if block == Block::Damaged {
+            falls_back_with_no_final_status(&held, refusal);
+            continue;
+        }
+        assert_eq!(held.verdict, Some(Verdict::Hold(Held::Cause)), "{block:?}");
         let last = held.last.expect("the status the bring-up handed over");
         assert_eq!(
             (last.run(), last.phase, last.tenure, last.target, last.ended),
@@ -2107,13 +2154,15 @@ fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_r
 fn a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished() {
     use crate::failover::report::{Ended, Phase};
     use crate::storage::LoadRefusal;
-    let held = held_load(Block::Damaged, true);
+    falls_back_with_no_final_status(&held_load(Block::Damaged, true), LoadRefusal::StaleWrite);
+    let held = held_load(Block::Unreadable, true);
     assert_eq!(
         held.exit,
         Exit::Held {
             recovery: held.renewed
         }
     );
+    assert_eq!(held.verdict, Some(Verdict::Hold(Held::Cause)));
     assert_eq!(held.last, None, "the cell holds nothing");
     let kept = held.unpublished.expect("the status the bring-up kept");
     assert_eq!(
@@ -2121,7 +2170,7 @@ fn a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished() 
         (Phase::Held, None, Some(held.renewed), Some(Ended::Held))
     );
     let entry = kept.entry.expect("the final status's entry");
-    assert_eq!(entry.load_refusal, Some(LoadRefusal::StaleWrite));
+    assert_eq!(entry.load_refusal, Some(LoadRefusal::Unreadable));
     assert_eq!(entry.recovery, held.recovery);
     assert!(!held.reports.is_empty());
     for (since, entries, _) in &held.reports {

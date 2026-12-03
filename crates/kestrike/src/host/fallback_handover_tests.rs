@@ -1,0 +1,194 @@
+use super::tests::{Planted, commits, incarnation, incarnation_clocked, owner};
+use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
+use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::report::alarm_tests::{fired_on_entries, signal_on_entry};
+use crate::failover::report::{FellBack, Observed, RecoveryKind, RecoveryStatus, RefusedLoad};
+use crate::failover::restart::tests::shard_now;
+use crate::host::HostGate;
+use crate::host::recover::held_load_status;
+use crate::host::recover_tests::own_holds;
+use crate::host::serve::tests::{warm_volume, warm_volume_with};
+use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::store_tests::client;
+use crate::storage::{LoadCause, LoadRefusal, MetadataOutcome, Readiness};
+
+fn no_attempt() -> RecoveryStatus {
+    RecoveryStatus::NO_ATTEMPT
+}
+
+#[test]
+fn fall_back_acts_on_the_stored_verdict_and_makes_no_second_decision() {
+    assert_eq!(planted_verdicts(), Ok(()));
+}
+
+#[test]
+fn negative_control_a_fall_back_that_decides_again_overrules_the_stored_verdict() {
+    let _planted = Planted::new(Plant::DecidesAgain);
+    let refused = planted_verdicts().expect_err("the plant overrules a stored verdict");
+    assert!(
+        refused.starts_with("a stored hold over a dropping account"),
+        "{refused}"
+    );
+}
+
+fn planted_verdicts() -> Result<(), String> {
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media, _) = warm_volume_with(true);
+    let before = shard_now(&store);
+    let held = incarnation((&store, &registry, &media), |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let decided = unbrought.verdict.clone().expect("the bring-up's verdict");
+        assert_eq!(decided.verdict, Verdict::Drop, "the load's own account");
+        unbrought.verdict = Some(Decided {
+            verdict: Verdict::Hold(Held::Root),
+            ..decided
+        });
+        let at = commits(&store);
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut no_attempt());
+        (fallen, commits(&store) - at)
+    });
+    let kept = shard_now(&store).checkpoint == before.checkpoint;
+    if held != (Fallback::Held(Held::Root), 0) || !kept {
+        return Err(format!("a stored hold over a dropping account: {held:?}"));
+    }
+    let (store, media) = warm_volume();
+    let world = (&store, &registry, &media);
+    let dropped = incarnation_clocked(world, None, ScriptedClock::untrusted(), |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live under an untrusted clock");
+        };
+        let reason = owner(unbrought).open_reason().to_string();
+        assert_eq!(reason, "LoadRefusal::Unrestorable cause=Clock");
+        let decided = unbrought.verdict.clone().expect("the bring-up's verdict");
+        assert_eq!(
+            decided.verdict,
+            Verdict::Hold(Held::Cause),
+            "the load's own account"
+        );
+        unbrought.verdict = Some(Decided {
+            verdict: Verdict::Drop,
+            ..decided
+        });
+        fall_back(&gate, unbrought, &mut client(&store), &mut no_attempt())
+    });
+    match dropped {
+        Fallback::Dropped(_) => Ok(()),
+        other => Err(format!("a stored drop over a holding account: {other:?}")),
+    }
+}
+
+#[test]
+fn a_final_status_or_an_unpublished_one_changes_no_verdict() {
+    assert_eq!(reports_beside_the_verdict(), Ok(()));
+}
+
+#[test]
+fn negative_control_a_verdict_that_reads_the_unpublished_status_changes_with_it() {
+    let _planted = Planted::new(Plant::CauseOfStatus);
+    let refused = reports_beside_the_verdict().expect_err("the plant reads the status");
+    assert!(
+        refused.contains("beside a final status, against"),
+        "{refused}"
+    );
+}
+
+fn reports_beside_the_verdict() -> Result<(), String> {
+    use crate::failover::restart::tests::host;
+    use crate::failover::takeover::tests::holder_of;
+    let registry = own_holds();
+    let (store, media, _) = warm_volume_with(true);
+    incarnation((&store, &registry, &media), |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let stored = unbrought.verdict.clone().expect("the bring-up's verdict");
+        assert_eq!(stored.verdict, Verdict::Drop);
+        let load = unbrought.refused_load().expect("the refused load");
+        assert_eq!(load.cause, Some(LoadCause::Saved));
+        let clocked = RefusedLoad {
+            cause: Some(LoadCause::Clock),
+            ..load
+        };
+        let place = (
+            &holder_of(host()),
+            crate::storage::store_tests::shard(),
+            crate::host::link::tests::run(2),
+        );
+        let status = held_load_status(place, (&unbrought.exit, Some(clocked)), no_attempt(), 0)
+            .expect("a held final status");
+        let link = crate::host::link::Link::default();
+        assert!(link.status.publish(status), "the cell takes the status");
+        unbrought.unpublished = Some(Box::new(status));
+        match verdict(unbrought) {
+            Some(again) if again == stored => Ok(()),
+            again => Err(format!(
+                "{again:?} beside a final status, against {stored:?}"
+            )),
+        }
+    })
+}
+
+#[test]
+fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() {
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media, _) = warm_volume_with(true);
+    let world = (&store, &registry, &media);
+    let mut status = no_attempt();
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    let fallen = incarnation(world, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        fall_back(&gate, unbrought, &mut client(&store), &mut status)
+    });
+    assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    let dropped = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    assert_eq!(status.fallen_back(), Some(dropped));
+    status.start(RecoveryKind::Restart, 1_000);
+    status.complete();
+    let entry = incarnation(world, |brought, _, _| {
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        let opened = (owner.readiness(), owner.volume_metadata_outcome());
+        assert_eq!(opened, (Readiness::Live, MetadataOutcome::Open));
+        let mut reads = client(&store);
+        let key = crate::storage::store::Key::Shard(shard_now(&store).shard);
+        let shard = reads.read::<ShardRecord>(key).expect("the shard record");
+        let active = shard.value().active;
+        let volume = reads.read::<VolumeRecord>(crate::storage::store::Key::Volume(active));
+        owner.observe_shard_view(active, Some(&shard), volume.ok().as_ref(), None, 2_000);
+        let observed = Observed {
+            recovery: Some(status),
+            ..Observed::UNAVAILABLE
+        };
+        owner.report_entry(2_000, &observed)
+    });
+    let entry = entry.expect("the cold owner's entry");
+    let carried = (entry.metadata, entry.load_refusal, entry.load_cause);
+    let open = Some(crate::failover::report::Metadata::Open);
+    assert_eq!(carried, (open, Some(dropped.refusal), Some(dropped.cause)));
+    assert!(!entry.held_load(), "the cold tenure is no held load");
+    let encoded = entry.encode().expect("the entry encodes");
+    let decoded = crate::failover::report::VolumeEntry::decode(&encoded);
+    assert_eq!(decoded, Ok(entry));
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+    assert_eq!(
+        signal_on_entry("load-refused", entry),
+        serde_json::json!("stale-write")
+    );
+    status.start(RecoveryKind::Restart, 3_000);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the next attempt forgets the drop"
+    );
+}

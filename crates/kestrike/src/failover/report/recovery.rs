@@ -7,6 +7,7 @@ use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
 use crate::storage::store::StoreError;
+use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryRefusal {
@@ -18,12 +19,21 @@ pub struct RecoveryRefusal {
     lineage: bool,
 }
 
-/// One volume's recovery attempts since the writer's boot: their count and the last attempt's kind, start time and
-/// outcome, on the owner's turn clock.
+/// RecoveryStatus tracks one volume's attempt count since writer boot, the last attempt's kind, start time on the
+/// owner's turn clock, and outcome, and any retained cold-fallback record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryStatus {
     attempts: u32,
     last: Option<Attempt>,
+    /// The cold-fallback record, and whether an attempt has completed since `fell_back` set it.
+    fell_back: Option<(FellBack, bool)>,
+}
+
+/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FellBack {
+    pub refusal: LoadRefusal,
+    pub cause: LoadCause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +54,15 @@ impl RecoveryStatus {
     pub const NO_ATTEMPT: Self = Self {
         attempts: 0,
         last: None,
+        fell_back: None,
     };
 
-    /// A start while an attempt runs replaces that attempt, which stays counted.
+    /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
+    /// record if an attempt has completed since `fell_back` set the record.
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
+        if self.fell_back.is_some_and(|(_, reached)| reached) {
+            self.fell_back = None;
+        }
         self.attempts = self.attempts.saturating_add(1);
         self.last = Some(Attempt {
             kind,
@@ -105,6 +120,16 @@ impl RecoveryStatus {
         })
     }
 
+    /// Sets the cold-fallback record to `refusal` and `cause`. The record stands until a start that follows the
+    /// completion of a later attempt, so the entries of that attempt's tenure report it.
+    pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause) {
+        self.fell_back = Some((FellBack { refusal, cause }, false));
+    }
+
+    pub fn fallen_back(&self) -> Option<FellBack> {
+        self.fell_back.map(|(fell_back, _)| fell_back)
+    }
+
     fn end(&mut self, outcome: Outcome) {
         if let Some(attempt) = self
             .last
@@ -112,6 +137,9 @@ impl RecoveryStatus {
             .filter(|attempt| attempt.outcome == Outcome::Running)
         {
             attempt.outcome = outcome;
+            if let (Outcome::Completed, Some((_, reached))) = (outcome, self.fell_back.as_mut()) {
+                *reached = true;
+            }
         }
     }
 

@@ -499,6 +499,7 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
     let mut full = RecoveryStatus {
         attempts: u32::MAX,
         last: None,
+        fell_back: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -974,4 +975,41 @@ fn a_restart_refused_at_a_check_that_is_no_lineage_step_keeps_kind_restart() {
             "{check:?}"
         );
     }
+}
+
+#[test]
+fn a_cold_fallback_record_stands_through_refused_attempts_and_the_tenure_of_the_next_completed_one()
+{
+    use super::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let dropped = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    status.fell_back(dropped.refusal, dropped.cause);
+    assert_eq!(status.fallen_back(), Some(dropped));
+    status.start(RecoveryKind::Restart, 10);
+    status.refuse(RecoveryRefusal {
+        check: RecoveryCheck::Bump,
+        next: RecoveryNext::Restart,
+        store: None,
+        lineage: false,
+    });
+    status.start(RecoveryKind::Restart, 20);
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "a refused attempt keeps it"
+    );
+    status.complete();
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "the completed tenure reports it"
+    );
+    status.start(RecoveryKind::Restart, 30);
+    assert_eq!(status.fallen_back(), None, "the next start forgets it");
 }
