@@ -5189,7 +5189,9 @@ Abstractions:
   evidence, and the Rust `retire` checks neither rule: it judges the volume
   by the record of the shard it is given and by the shard the volume's own
   record names, which is the abandon's shard for a volume that the create
-  under its receipt named. The receipt clause of
+  under its receipt named, and for a volume record short of active it
+  reads that shard's receipt and refuses while it reads issued. The receipt
+  clause of
   `HostLossCreatesNothing` checks the replacement step's decision, its
   provider-call clause follows from the create step's receipt read, which
   refuses an absent receipt as `create_replacement` does, and its
@@ -5552,8 +5554,17 @@ refusal, and the model's shard read and then its volume read of that flip make
 no request. The
 retired-state write of `retire` also answers its settling write of the shard
 record, and the volume read of `abandon` that finds the volume retired also
-answers `retire`'s shard read and settling write. The receipt recheck of a
-flip also answers `flip`'s read of the displaced active volume's record,
+answers `retire`'s shard read and settling write. The shard read of `abandon`
+that does not end it `named`, after a volume read that found the volume
+record provisioned, also answers `retire`'s read of the shard's receipt
+(RETIRE-AFTER-ISSUED-CREATE in `failover/reconcile.rs`). The model holds no
+step for that read. While the receipt reads issued the code refuses
+`Conflict` there and sends no write, where the model goes on to its
+retirement write. That takes another abandon that retires the volume and
+raises the attempt, and a create that issues the next attempt, between this
+abandon's volume read and its shard read; the model's retirement write then
+fails its condition. No committed trace holds that schedule. The receipt
+recheck of a flip also answers `flip`'s read of the displaced active volume's record,
 before the receipt read. A write request is matched by its key, and its
 condition and value are compared through the stored records once it commits.
 At the end of a trace each operation still running must be the operation and
