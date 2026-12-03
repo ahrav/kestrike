@@ -13,7 +13,8 @@ Pull requests and pushes to `main` run, in dependency order:
    file, including the Verus, GenMC, and fuzz sources outside the workspace.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
-3. The workspace after native preflight: format, check, clippy, the ordinary
+3. The workspace after native preflight: format, check, clippy, the build of
+   the test binaries, their two listings, the ordinary
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
@@ -63,6 +64,32 @@ Pull requests and pushes to `main` run, in dependency order:
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
    and soak tests keep their state.
+
+   Check and clippy link no test binary, so the lane's step `build`,
+   `cargo test --workspace --no-run`, is its first command that compiles
+   and links the test binaries, every one of them on a runner whose
+   target directory holds none. The step has a 50-minute deadline and
+   writes `build.txt` in the evidence. The two listings behind it name
+   the same selection, so Cargo compiles no crate in them. Each listing
+   still compiles the workspace's doctests: rustdoc builds them every
+   time it lists them and keeps none, so no build step can do that ahead
+   of a listing. In a hand run on an m8g.4xlarge aarch64 host (Neoverse
+   V2, 16 CPUs) a listing took 5.3 seconds with the workspace's 168
+   doctests and 0.5 seconds without them, 5.3 seconds again pinned to
+   one CPU, at a peak under 0.5 GiB resident. The listings have 2
+   minutes each, 22 times that, so a listing that reaches its deadline
+   hung. Check has 9 minutes and clippy 15. The lane's deadlines, the
+   60 seconds of the unheld case's step and the 30 seconds of the probe
+   of the suite's hold among them, sum to 159.5 of the 165 minutes the
+   workflow gives the lane's step.
+
+   The protocol contract case's target directory holds nothing the
+   `build` step built, so where that directory is empty the `contract`
+   step compiles the worker's dependencies, the library and the worker.
+   In a hand run on the same host, from an empty directory at two Cargo
+   jobs, the step took 275 seconds, 264 of them its compile, at a peak
+   of 5.1 GiB resident in its largest process. Its 10 minutes hold
+   twice that, as the build's 50 minutes hold twice the build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -2096,13 +2123,41 @@ refuses every other mount configuration and umask.
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
-uses four Cargo workers and four Rust test threads, except the qualified lanes
+uses four Cargo workers and four Rust test threads, except the workspace
+lane's step, which the workflow gives two Cargo workers, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
 prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating
-routing.
+routing. In a hand run of the workspace lane's build on an m8g.2xlarge aarch64
+host (Neoverse V2, 8 CPUs), the `rustc` process that compiles the
+`kestrike` library test target peaked at 13.6 GiB resident at two Cargo
+jobs and 16.1 GiB at eight, and in a cgroup with a 12 GiB memory maximum and a
+four-CPU quota the kernel killed it at two jobs, which Cargo reports as
+`signal: 9, SIGKILL: kill`; those figures are observations of one host and one
+revision.
+
+No workspace build was measured on an x64 registration, so no figure here says
+whether that compile fits a runner service's 12 GiB maximum. The runners' own
+jobs say it does not. On 29 and 30 November and on 2 and 3 December 2026, three
+scheduled workspace jobs on `kestrike-ci-heavy` registrations and one push job
+on a `kestrike-vm-build` registration ended with that Cargo line for the
+`kestrike` library test target and with no deadline line, three at four
+Cargo workers and one at two. Expect that end whenever the target compiles on
+such a registration: the workspace lane then fails at its `build` step with
+`build failed` and the compiler's line in `build.txt`, and the jobs that need
+`workspace` are skipped. The `build` step's deadline does not change this; it
+bounds a compile that the memory maximum lets finish.
+
+The same build compiles the simulation worker, `sim_worker`, from the same
+module tree. In a second hand run, at two Cargo workers from an empty target
+directory on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs), the build took
+1410 seconds. The worker's `rustc` peaked at 4.9 GiB resident and ran beside
+the library test target's for 148 of its 247 seconds, and the two held at most
+11.8 GiB together. The library test target's `rustc` reached its own peak,
+14.0 GiB in that run, after the worker's had ended, so the worker's compile
+did not raise the build's peak there.
 
 Hetzner keeps the root-owned aggregate limit of six CPUs and 12 GiB across all
 runner services; each service keeps its 11 GiB memory-high threshold, 12 GiB
