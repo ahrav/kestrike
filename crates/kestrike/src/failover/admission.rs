@@ -35,9 +35,6 @@ pub enum AdmissionError {
     Assignment(super::assignment::AssignmentError),
     RecordCodec(RecordError),
     DurableWrite,
-    /// The mapped device is one the driver's attach refuses before its connect: a supply of its kind and PCI pair has
-    /// no mechanism, or its recorded serial breaks its identity row's serial rule. A writer returns it before any
-    /// local-record access.
     Unattached,
 }
 
