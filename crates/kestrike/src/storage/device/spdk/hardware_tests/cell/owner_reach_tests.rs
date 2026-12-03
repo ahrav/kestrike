@@ -102,9 +102,8 @@ fn held(volume: &mut RigVolume<'_, '_, Capped<SimDisk>>, time: &Time) {
 /// Advancing the held clock by `READ_DUE_US` makes the tenancy's next shard read due.
 const READ_DUE_US: u64 = 1_000_000;
 
-/// After expiry at `Readiness::Loaded`, a shard read on the final allowed poll must still yield `Opened::Warm`.
-#[test]
-fn a_window_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
+/// If the window expires while the warm open waits at `waiting`, a shard read on the final allowed poll reopens the window and the open returns `Opened::Warm`.
+fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readiness) {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
     const POLLS: usize = 24;
@@ -119,21 +118,26 @@ fn a_window_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
     drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
     clean_stop(&mut sim, tenure).unwrap();
     let time = Time::default();
-    let reads = std::rc::Rc::new(std::cell::Cell::new((0_usize, None, None)));
+    let reads = std::rc::Rc::new(std::cell::Cell::new((0_usize, None, None, None)));
     let noted = std::rc::Rc::clone(&reads);
-    let (mut steps, mut closed) = (0, None);
+    let (mut steps, mut closed, mut held_in) = (0, None, None);
     sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
         held(volume, &time);
         steps += 1;
         if closed.is_none() && volume.readiness() == Readiness::Loaded {
+            if waiting == Readiness::Replaying {
+                let begun = super::super::binding::begin_replay(volume, Some(&mut *records));
+                assert!(matches!(begun, Ok(Some(true))), "{begun:?}");
+            }
             let now = volume.serving_now();
             volume.authority_event(crate::failover::serving::Event::Expire { now });
             closed = Some((steps, records.sent_at()));
         }
         if steps == POLLS - 1 {
+            held_in = Some((volume.readiness() == waiting, volume.record_window_open()));
             time.set(time.get() + READ_DUE_US);
         }
-        noted.set((steps, closed, records.sent_at()));
+        noted.set((steps, closed, records.sent_at(), held_in));
     }));
     let mut rig = Tight::<POLLS>::over(sim);
     let storages = Storages::default();
@@ -144,11 +148,16 @@ fn a_window_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
         &storages,
         &mut || Ok(()),
     );
-    let (steps, closed, last_read) = reads.get();
+    let (steps, closed, last_read, held_in) = reads.get();
     let (closed_at, read_ahead) = closed.expect("the load reached Loaded");
     assert!(
         closed_at < POLLS - 1,
         "the window closed at poll {closed_at}"
+    );
+    assert_eq!(
+        held_in,
+        Some((true, false)),
+        "the open waited at {waiting:?} under a closed window ahead of its last poll"
     );
     assert_eq!(steps, POLLS, "the open made every poll of its patience");
     assert_ne!(last_read, read_ahead, "the last poll made a shard read");
@@ -158,6 +167,16 @@ fn a_window_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
         "{second:?}"
     );
     clean_stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+#[test]
+fn a_window_closed_at_loaded_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
+    a_window_reopens_on_the_warm_wait_s_last_poll(crate::storage::Readiness::Loaded);
+}
+
+#[test]
+fn a_window_closed_at_replaying_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
+    a_window_reopens_on_the_warm_wait_s_last_poll(crate::storage::Readiness::Replaying);
 }
 
 #[test]
