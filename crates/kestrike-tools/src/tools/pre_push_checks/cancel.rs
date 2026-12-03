@@ -117,8 +117,8 @@ fn code(signal: i32) -> u8 {
 
 /// Why a check gave no exit status.
 pub(super) enum Unwaited {
-    /// On a recorded signal, `wait` sent SIGKILL to the check's group and leader, then reaped the leader;
-    /// the field is the exit code.
+    /// On a recorded signal, `wait` sent SIGKILL to the check's group and leader, then reaped the leader,
+    /// and [`kept`] sent both and then saw the leader's end; the field is the exit code.
     Cancelled(u8),
     /// The SIGKILL or the wait behind it failed, or the wait of [`kept`] reached [`KILL_WAIT`], so the
     /// check's group may still run and its leader may stand unreaped. The fields are the exit code,

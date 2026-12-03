@@ -352,7 +352,8 @@ pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
 /// `cleared` reads how the checks of `tip` ended before it removes their worktree `tree`: `remove`
 /// unregisters the worktree and `clear` removes its directory, in that order. Where the checks ended
 /// as [`Ended::Unstopped`], a process of the check may still run in the worktree, so `cleared` calls
-/// neither, prints the check's line and [`kept_line`], and returns the exit code.
+/// neither, prints the check's line and [`kept_line`], and returns the exit code of a signal recorded
+/// by then, else the code the checks ended with.
 pub(super) fn cleared(
     ran: Result<Vec<String>, Ended>,
     tree: &Path,
@@ -363,7 +364,7 @@ pub(super) fn cleared(
     if let Err(Ended::Unstopped(code, message)) = &ran {
         let _ = say(&format!("{NAME}: {message}"));
         let _ = say(&kept_line(tree, tip));
-        return Err(*code);
+        return Err(cancel::check().err().unwrap_or(*code));
     }
     let removed = remove();
     let cleared = match clear() {
@@ -1610,7 +1611,9 @@ impl Entries for Kernel {
 
 /// `timed` runs `open` on a thread of its own and returns its result once the thread has sent it.
 /// Where `timed` returns ahead of `open`, the thread stays in its open until the kernel answers or
-/// the process ends, and it closes a descriptor it then gets.
+/// the process ends, and it closes a descriptor it then gets. The tool's process ends once the
+/// kernel lets that thread go: at once for a wait a fatal signal ends, as the wait for an automount
+/// daemon is, and at the answer for a wait the kernel holds against every signal.
 ///
 /// # Errors
 ///

@@ -1714,7 +1714,12 @@ for a slow server. At that bound the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open has not returned within 30 seconds, as at an automount point whose daemon gives no answer or on a filesystem whose server gives none; push again once the entry is mounted, or set TMPDIR to a directory on another file system`.
 The mount request stays with the daemon, so a second push finds the mount
 in place once the daemon has finished. A signal recorded while an open
-waits ends the push once that open returns or reaches its bound. The walk
+waits ends the push once that open returns or reaches its bound. The
+thread stays in its open past the bound, and the tool's process ends once
+the kernel lets it go: at once where a fatal signal ends the wait, as it
+does the wait for an automount daemon, and at the answer where the kernel
+holds the wait against every signal, as for a FUSE request its server has
+read and not answered. The walk
 reads an entry's mount id, and the listing where the mount is new to it,
 ahead of the entry's status, so a mount that the listing refuses is asked
 for no status. A

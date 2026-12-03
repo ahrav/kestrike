@@ -1699,6 +1699,15 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
         ("cancelled 143".to_owned(), (1, 1, Err(143))),
         "the stop succeeds"
     );
+    RECORD.store(libc::SIGHUP, Ordering::SeqCst);
+    let unstopped = Unwaited::Unstopped(1, std::io::Error::other("a stop that failed"));
+    let late = cleared_after(&tree, unstopped);
+    RECORD.store(0, Ordering::SeqCst);
+    assert_eq!(
+        late,
+        (0, 0, Err(129)),
+        "a signal recorded by the row's end outranks the exit 1"
+    );
 }
 
 /// A leader whose reap fails may no longer be this process's child: its group gets no probe, the lock is

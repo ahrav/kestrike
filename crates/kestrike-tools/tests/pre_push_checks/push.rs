@@ -28,8 +28,10 @@
 //! and `CARGO_CACHE_RUSTC_INFO` with the state of its working directory's `Cargo.lock` (`absent`,
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
-//! `STUB_LOG.args`, and its physical working directory to `STUB_LOG.cwd`, and exits with the value of
-//! `STUB_CARGO`, or 0.
+//! `STUB_LOG.args`, its physical working directory to `STUB_LOG.cwd`, and its process id to
+//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. With `STUB_LEAVE_AT` set to a
+//! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
+//! `STUB_LEAVE`.
 //!
 //! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
@@ -570,6 +572,7 @@ impl Fixture {
             ".argv",
             ".child",
             ".leader",
+            ".leaders",
             ".lingering",
             ".links",
             ".links-stat",
