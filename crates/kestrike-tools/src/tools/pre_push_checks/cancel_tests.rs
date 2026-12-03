@@ -56,12 +56,14 @@ fn bounded(
 
 /// `pair` starts a leader that reads one line of its standard input and exits 0, in a process group of
 /// its own, and then a `sleep 600` in that group as this process's own child, so the sleeper's end reads
-/// from its own wait status while the leader still runs.
+/// from its own wait status while the leader still runs. Both write to the null device.
 fn pair() -> (Child, Child) {
     let leader = Command::new("sh")
         .args(["-c", "read line; exit 0"])
         .process_group(0)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("the leader starts");
     let group = libc::pid_t::try_from(leader.id()).expect("a process id fits pid_t");
@@ -354,18 +356,18 @@ fn nonblocking(fd: &std::os::fd::OwnedFd, set: bool) {
     }
 }
 
-/// `drained` reads every byte `read` holds now, through a nonblocking read end.
-fn drained(read: &std::os::fd::OwnedFd) -> usize {
+/// `drained` reads every byte `read` holds now, through a nonblocking read end, and returns them.
+fn drained(read: &std::os::fd::OwnedFd) -> Vec<u8> {
     use std::io::Read;
     nonblocking(read, true);
     let mut file = std::fs::File::from(read.try_clone().expect("the read end is duplicated"));
-    let mut total = 0;
+    let mut bytes = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
         match file.read(&mut buffer) {
-            Ok(0) => return total,
-            Ok(read) => total += read,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return total,
+            Ok(0) => return bytes,
+            Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return bytes,
             Err(error) => panic!("the pipe is read: {error}"),
         }
     }
@@ -407,7 +409,7 @@ fn a_recorded_signal_ends_the_wait_for_room_between_slices_of_a_line() {
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(said, Ok(Err(143)), "the wait for the second slice ends");
     assert_eq!(
-        drained(&read),
+        drained(&read).len(),
         filled - 4096 + super::super::SLICE,
         "the first slice alone is written"
     );
@@ -422,7 +424,7 @@ fn a_stream_with_room_takes_a_line_with_a_record_stored() {
     let said = super::super::said(write.as_fd(), &format!("{}\n", "é".repeat(400)));
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(said, Ok(()), "the line is written");
-    assert_eq!(drained(&read), 801, "every byte is written");
+    assert_eq!(drained(&read).len(), 801, "every byte is written");
 }
 
 #[test]
@@ -435,38 +437,155 @@ fn a_stream_without_a_reader_fails_the_line_with_120() {
     assert_eq!(super::super::said(write.as_fd(), "line\n"), Err(120));
 }
 
+/// A failure line of the unit rows, as [`super::super::say`] writes it.
+const FAILURE_LINE: &str = "pre-push: a failure line of a unit row\n";
+
+/// A signal recorded by the time the write returns outranks the line's code and the 120 of a write
+/// that failed, and with no record each stands.
 #[test]
 fn a_record_stored_by_the_time_a_failure_line_is_written_outranks_its_code() {
+    use std::os::fd::AsFd;
+
+    use super::super::{failed, said};
     let _serial = serial();
+    let (read, write) = pipe();
     RECORD.store(libc::SIGHUP, Ordering::SeqCst);
-    let failed = super::super::fail("pre-push: a failure line of a unit row", 2);
+    let written = failed(said(write.as_fd(), FAILURE_LINE), 2);
+    let unwritten = failed(Err(120), 2);
     RECORD.store(0, Ordering::SeqCst);
-    assert_eq!(failed, 129);
+    assert_eq!(written, 129, "the record outranks the line's code");
+    assert_eq!(unwritten, 129, "the record outranks a failed write");
     assert_eq!(
-        super::super::fail("pre-push: a failure line of a unit row", 2),
-        2
+        drained(&read),
+        FAILURE_LINE.as_bytes(),
+        "the line is written with the record stored"
     );
+    assert_eq!(failed(said(write.as_fd(), FAILURE_LINE), 2), 2);
+    assert_eq!(drained(&read), FAILURE_LINE.as_bytes());
+    assert_eq!(failed(Err(120), 2), 120);
+}
+
+/// `LINE_ROLE` identifies the child role when the test executable restarts to run one case; the
+/// role's standard error is a pipe that the starting case reads.
+const LINE_ROLE: &str = "KESTRIKE_PRE_PUSH_LINE_ROLE";
+
+/// On Linux, `ended` uses this timeout for roles identified by [`LINE_ROLE`].
+#[cfg(target_os = "linux")]
+const ROLE_LIMIT: Duration = Duration::from_secs(120);
+
+/// `ended` starts `role` through [`crate::restart::bounded`], with the null device as standard input
+/// and both output streams piped, and returns its output after exit. If `role` is still running after
+/// [`ROLE_LIMIT`], `ended` kills it, and the case fails.
+#[cfg(target_os = "linux")]
+fn ended(role: Command) -> std::process::Output {
+    crate::restart::bounded(role, ROLE_LIMIT)
+}
+
+/// `ended` sets `role`'s standard input to the null device and returns the output of
+/// `Command::output`, which captures each output stream that `role` leaves at its default.
+#[cfg(not(target_os = "linux"))]
+fn ended(mut role: Command) -> std::process::Output {
+    role.stdin(Stdio::null()).output().expect("the role starts")
+}
+
+/// `written_by` reruns only this module's `name` test case with [`LINE_ROLE`] marking the restart and
+/// returns the child's standard error.
+///
+/// # Panics
+///
+/// The role's case fails, the role claims no start, or its standard error is not UTF-8.
+fn written_by(name: &str) -> String {
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("the module lies under the crate");
+    let mut role = Command::new(std::env::current_exe().expect("the test executable has a path"));
+    role.args(["--exact", "--test-threads=1"])
+        .arg(format!("{module}::{name}"));
+    let start = crate::restart::Start::of(&mut role, LINE_ROLE);
+    let output = ended(role);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8(output.stderr).expect("the role writes UTF-8");
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "the role's case passes: {}\n{stdout}{stderr}",
+        output.status
+    );
+    start.expect_taken();
+    stderr
+}
+
+/// `fail` writes its line and a line feed to standard error and returns what [`super::super::failed`]
+/// gives for that write. The pipe write supplies a reference for both the exit code and the bytes on
+/// standard error.
+#[test]
+fn a_failure_line_reaches_standard_error_with_the_code_of_the_same_write_to_a_pipe() {
+    use std::os::fd::AsFd;
+
+    use super::super::{fail, failed, said};
+    let name = "a_failure_line_reaches_standard_error_with_the_code_of_the_same_write_to_a_pipe";
+    let line = FAILURE_LINE
+        .strip_suffix('\n')
+        .expect("the line ends in a line feed");
+    if crate::restart::started_again(LINE_ROLE).is_some() {
+        let (read, write) = pipe();
+        for (signal, code) in [(libc::SIGHUP, 129), (0, 2)] {
+            RECORD.store(signal, Ordering::SeqCst);
+            let composed = failed(said(write.as_fd(), FAILURE_LINE), 2);
+            let returned = fail(line, 2);
+            RECORD.store(0, Ordering::SeqCst);
+            assert_eq!((returned, composed), (code, code), "signal {signal}");
+        }
+        assert_eq!(drained(&read), FAILURE_LINE.repeat(2).as_bytes());
+        return;
+    }
+    assert_eq!(written_by(name), FAILURE_LINE.repeat(2));
 }
 
 #[test]
 fn a_failed_batch_read_is_refused_with_exit_1() {
-    let _serial = serial();
-    let failure = crate::hook::Failure::Git(crate::git::GitError::Io(std::io::Error::other(
-        "a batch read of a unit row",
-    )));
-    assert_eq!(super::super::refused(&failure), 1);
+    if crate::restart::started_again(LINE_ROLE).is_some() {
+        let failure = crate::hook::Failure::Git(crate::git::GitError::Io(std::io::Error::other(
+            "a batch read of a unit row",
+        )));
+        assert_eq!(super::super::refused(&failure), 1);
+        return;
+    }
+    assert_eq!(
+        written_by("a_failed_batch_read_is_refused_with_exit_1"),
+        "pre-push-checks: git cat-file --batch: a batch read of a unit row\n"
+    );
 }
 
 /// Git that cannot start for a reason that is no system error, as the standard library reports an
 /// argument it refuses, is a refusal of the push and not a failed step of the tool's own.
 #[test]
 fn a_start_error_with_no_system_code_is_refused_with_exit_2() {
-    let _serial = serial();
-    let failure = crate::hook::Failure::Git(crate::git::GitError::Start(std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        "a start error of a unit row",
-    )));
-    assert_eq!(super::super::refused(&failure), 2);
+    if crate::restart::started_again(LINE_ROLE).is_some() {
+        let failure = crate::hook::Failure::Git(crate::git::GitError::Start(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a start error of a unit row",
+        )));
+        assert_eq!(super::super::refused(&failure), 2);
+        return;
+    }
+    assert_eq!(
+        written_by("a_start_error_with_no_system_code_is_refused_with_exit_2"),
+        "pre-push: git: a start error of a unit row\n"
+    );
+}
+
+/// Each case of [`LINE_ROLE`], started where the variable names a directory without a token, runs its
+/// own rows and starts its role once.
+#[cfg(target_os = "linux")]
+#[test]
+fn each_line_role_runs_only_with_the_token_of_its_start() {
+    for name in [
+        "a_failure_line_reaches_standard_error_with_the_code_of_the_same_write_to_a_pipe",
+        "a_failed_batch_read_is_refused_with_exit_1",
+        "a_start_error_with_no_system_code_is_refused_with_exit_2",
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, LINE_ROLE, &[], 1);
+    }
 }
 
 /// A signal recorded by the time the scratch parent's status is read outranks what the read gave: a
