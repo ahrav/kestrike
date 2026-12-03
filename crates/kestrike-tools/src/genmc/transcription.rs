@@ -107,7 +107,7 @@ fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
 /// The two forms [`normal_forms`] gives, with each surrogate read as a private-use code point of one
 /// plane and then of another, differ exactly where a surrogate stays, and there the result takes the
 /// surrogate. A private-use code point of the text itself is the same in both forms and stays.
-fn normalized_text(text: &Text) -> Text {
+pub(crate) fn normalized_text(text: &Text) -> Text {
     if let Some(plain) = text.to_str() {
         return Text::from(normalized(plain));
     }

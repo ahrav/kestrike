@@ -32,7 +32,7 @@ use crate::index::{
 };
 
 /// A control bit outside every lane, which no store ever sets.
-const RESERVED_BIT: u64 = 1 << 60;
+pub(super) const RESERVED_BIT: u64 = 1 << 60;
 const _: () = assert!(RESERVED_BIT & CONTROL_MASK == 0);
 
 pub(super) const PAGE: usize = 4096;

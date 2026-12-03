@@ -1,13 +1,16 @@
 //! Layout refusals of a fill reservation after admission closed.
 //!
-//! Disclosed behavior of `storage::writable`: drained and geometry refusals precede the
-//! cutoff read, so `TornDown` and `Layout` are possible after close, as they are for the decision itself.
-//! In cache code `admitted_geometry` (storage/writable.rs) lays the lengths out under the storage's caps
-//! before it reads the closed flag, and both `FillAttempt::reserve_storage` and
-//! `FillAttempt::promise_storage` call it before any other step.
+//! A reservation refuses a drained storage `TornDown` and lengths that do not lay out under the storage's
+//! caps `Layout` before the cutoff read, its read of the closed flag, so both refusals are possible after
+//! close, as they are for the decision itself. A decision made for other lengths is refused `Superseded`
+//! next, and `Closed` follows. `FillAttempt::reserve_storage` and `FillAttempt::promise_storage` run these
+//! checks in this order; on a storage without a sequence arena `promise_storage` refuses
+//! `Layout(MultipleExtents)` after the cutoff read.
 //!
 //! Every case builds its own storage, takes the admission decision and begins its fill attempt while the
-//! storage is open, closes admission with `Storage::close`, and then reserves with a budget of zero steps.
+//! storage is open, and reserves with a budget of zero steps. Every case closes admission with
+//! `Storage::close` before it reserves, except the open premise of
+//! `a_promise_after_close_refuses_closed_before_multiple_extents`.
 //!
 //! - `a_reservation_after_close_refuses_layout_before_closed`: a (4, 20) object on the one-extent storage
 //!   whose caps are 16 metadata bytes and 200 body bytes, through `reserve_storage`. An unknown metadata
