@@ -7,17 +7,23 @@
 //! The scenario publishes one object, so the key's index pair names its slot at the incarnation the slot's
 //! lifetime word carries. It then plants one fault in that word under an unchanged shard sequence: other
 //! incarnation bits than the pair's, a zero count, or a reserved bit. A registered lookup of the key must end
-//! `Contended`, counted once as a rejection before access, with no clock sample, no lease credit and the word as
-//! planted, and never `Missing`. The sibling steps run in the same storage with the word put back: the same
-//! lookup returns the lease of the published object, and a lookup of a key with no pair returns `Missing`.
+//! `Contended`, counted once as a rejection before access, with no clock sample, no lease credit, no coordination
+//! attempt and the word as planted, and never `Missing`. The sibling steps run in the same storage with the word
+//! put back: the same lookup returns the lease of the published object, and a lookup of a key with no pair
+//! returns `Missing`.
+//!
+//! The coordination attempts are what show where the call stopped. A lookup that read on to the record's
+//! fingerprint would reach the reservation, which pays for a credit attempt and a right attempt before the retain
+//! refuses a word with a zero count or a reserved bit; that call also ends `Contended` with one rejection, no
+//! sample, no credit and the word as planted. A call that stops at the lifetime word pays for none.
 //!
 //! Each run decides its answers into values, puts the word back and ends the registration and the storage
 //! before any assertion.
 
 use super::lookup::{LookupError, REJECTED_BEFORE_ACCESS};
-use super::lookup_tests::{body, key, lookup, publish, ready, reserved, samples, ticks};
+use super::lookup_tests::{body, key, publish, ready, reserved, samples, ticks};
 use super::owner::Storage;
-use super::publish_tests::RETRIES;
+use super::publish_tests::{RETRIES, budget};
 use super::test_platform::TestPlatform;
 use super::word::{self, REF, RESERVED, VISITED};
 use super::{AllocationId, Registration};
@@ -45,8 +51,8 @@ fn reserved_bit(word: u64) -> u64 {
     word | (RESERVED & RESERVED.wrapping_neg())
 }
 
-/// What one lookup did: its answer, and what it added to the rejections before access and to the clock samples,
-/// with the lease credits and the slot word read after it returned.
+/// What one lookup did: its answer, what it added to the rejections before access and to the clock samples, and
+/// the coordination attempts its budget counted, with the lease credits and the slot word read after it returned.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
     answer: Result<AllocationId, LookupError>,
@@ -54,6 +60,8 @@ struct Seen {
     samples: usize,
     reserved: usize,
     word: u64,
+    /// The credit and right reservation attempts the lookup paid for.
+    attempts: usize,
 }
 
 /// One run: the published identity, the slot word before and after the fault was planted, and the three lookups.
@@ -82,13 +90,17 @@ fn seen(
     slot: usize,
 ) -> Seen {
     let (rejections, taken) = (rejected(), samples(storage));
-    let answer = lookup(reader, key, RETRIES).map(|lease| lease.id());
+    let mut spent = budget();
+    let answer = reader
+        .lookup(key, RETRIES, &mut spent)
+        .map(|lease| lease.id());
     Seen {
         answer,
         rejections: rejected() - rejections,
         samples: samples(storage) - taken,
         reserved: reserved(storage),
         word: storage.live_pool().unwrap().word(slot),
+        attempts: spent.counters().coordination_attempts,
     }
 }
 
@@ -140,7 +152,7 @@ fn premises(run: &Run) {
 }
 
 /// Over the planted word: the lookup ends `Contended`, never `Missing`, counted once as a rejection
-/// before access, with no clock sample, no lease credit and the word as planted.
+/// before access, with no clock sample, no lease credit, no coordination attempt and the word as planted.
 fn refused_contended(run: &Run) {
     assert_eq!(
         run.faulted,
@@ -150,6 +162,7 @@ fn refused_contended(run: &Run) {
             samples: 0,
             reserved: 0,
             word: run.planted,
+            attempts: 0,
         },
         "a candidate that fails a check before the fingerprint ends the call Contended: {run:?}"
     );
@@ -157,7 +170,9 @@ fn refused_contended(run: &Run) {
 
 /// The siblings of a run: over the word put back the same lookup returns the published object's lease on one
 /// clock sample with no rejection, leaving the word as published but for the visited bit a hit's retain sets;
-/// and the key with no pair is `Missing` with no rejection, no sample and the word as the hit left it.
+/// and the key with no pair is `Missing` with no rejection, no sample, no coordination attempt and the word as
+/// the hit left it. The hit's attempts are the premise of the zero the planted word must show: a lookup that
+/// reaches the reservation pays for at least one, and for more when a weak exchange fails spuriously.
 fn siblings(run: &Run) {
     assert_eq!(
         (
@@ -170,6 +185,10 @@ fn siblings(run: &Run) {
         (Ok(run.id), 0, 1, 0, run.original | VISITED),
         "over the untouched word the lookup returns the lease: {run:?}"
     );
+    assert!(
+        run.restored.attempts > 0,
+        "premise: a lookup that reaches the reservation pays for a coordination attempt: {run:?}"
+    );
     assert_eq!(
         run.absent,
         Seen {
@@ -178,6 +197,7 @@ fn siblings(run: &Run) {
             samples: 0,
             reserved: 0,
             word: run.restored.word,
+            attempts: 0,
         },
         "a key with no pair in the chain is Missing: {run:?}"
     );

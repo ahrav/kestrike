@@ -172,13 +172,16 @@ fn burst_logic_refuses_misassigned_pools_and_a_zero_batch() {
     let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
     let mut wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     // A 64-byte header stride holds no mbuf, so it has no packet layout.
-    let unshaped: &'static OpsState = Box::leak(Box::new(OpsState::new(
-        Role::Header,
-        arena.pools().pool(PoolKind::PacketHeader),
-        0,
-        6,
-        1,
-    )));
+    // SAFETY: the arena is leaked, so its backing stays mapped.
+    let unshaped: &'static OpsState = Box::leak(Box::new(unsafe {
+        OpsState::new(
+            Role::Header,
+            arena.pool_anchor(PoolKind::PacketHeader),
+            0,
+            6,
+            1,
+        )
+    }));
     let swapped = [receive.state, payload.state, header.state];
     let pools = [header.state, payload.state, receive.state];
     let unlaid = [unshaped, payload.state, receive.state];

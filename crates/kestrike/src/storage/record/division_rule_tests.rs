@@ -798,11 +798,18 @@ fn a_header_past_window_0_counts_from_the_first_payload_window() {
                 k - exact.first,
                 "the windows from the first payload window to boundary {k} are counted, chunk_len {chunk}"
             );
-            for end in [k * chunk - 1, k * chunk + 1] {
+            // A record one byte short of boundary `k` has a byte in `k` windows from window 0, and one that
+            // ends one byte past it in `k + 1`.
+            for (end, to_end) in [(k * chunk - 1, k), (k * chunk + 1, k + 1)] {
                 let beside = judged(units, payload_ending_at(chunk, end));
+                assert!(
+                    beside.first >= 1,
+                    "premise: the first payload byte of the record that ends at {end} lies past window 0, \
+                     chunk_len {chunk}: {beside:?}"
+                );
                 assert_eq!(
                     beside.count,
-                    ceil_div(end, chunk) - beside.first,
+                    to_end - beside.first,
                     "the partial window of a record that ends at {end} is counted, chunk_len {chunk}"
                 );
             }

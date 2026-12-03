@@ -8,7 +8,7 @@ use super::super::ledger::EngineBudget;
 use super::super::owner::Storage;
 use super::super::record::{HeaderMismatch, RecordConfig, RecordIdentity};
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{attached, drive, drive_from};
+use super::super::volume_fixture::{attached, drive, drive_from, nothing_follows};
 use super::read::Command;
 use super::volume_tests::{
     CHUNK, DEPTH, KEY, Record, SESSION, TICK, TestVolume, arena, arena_with, arena_with_read_len,
@@ -90,8 +90,8 @@ fn census(
 }
 
 /// A header-valid empty payload ends `Complete` with
-/// its record's full identity and zero lengths, emits no `Chunk`, and leaves
-/// every response buffer where it started.
+/// its record's full identity and zero lengths, emits no `Chunk`, is followed
+/// by no event, and leaves every response buffer where it started.
 #[test]
 fn an_empty_payload_completes_with_its_verified_info_and_no_chunk() {
     let storage = storage(2);
@@ -116,13 +116,16 @@ fn an_empty_payload_completes_with_its_verified_info_and_no_chunk() {
         (info.metadata_len(), info.body_len(), info.payload_len()),
         (0, 0, 0)
     );
+    nothing_follows(&mut volume, &control);
     assert_eq!(census(&arena), before, "the pool census is unchanged");
     assert!(volume.read_drained(op));
 }
 
 /// Every `Chunk` and the `Done` of a read whose header
 /// verified carry the record's identity and both lengths, also when a later
-/// chunk fails its checksum.
+/// chunk fails its checksum: that read ends `ChunkMismatch` naming the failed
+/// chunk, with exactly the chunks before it handed off and no event after its
+/// `Done`.
 #[test]
 fn every_event_after_a_verified_header_carries_its_identity_and_lengths() {
     let storage = storage(2);
@@ -147,23 +150,48 @@ fn every_event_after_a_verified_header_carries_its_identity_and_lengths() {
     );
     let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
     let delivered = drive(&mut volume, &control, op);
-    assert!(matches!(delivered.status, ReadStatus::ChunkMismatch { .. }));
+    assert_eq!(delivered.status, ReadStatus::ChunkMismatch { index: 2 });
+    assert_eq!(
+        delivered.bytes,
+        record.payload[..record.layout.chunks(0, 2).end as usize],
+        "exactly the two chunks before the failed one were handed off"
+    );
     assert_eq!(
         delivered.info,
         Some(info),
         "the header verified before the chunk failed"
     );
+    nothing_follows(&mut volume, &control);
 }
 
-/// A corrupt header crc, magic, version, lengths,
-/// allocation, session or key ends the read `Done` with no information and
-/// exposes no byte.
+/// A corrupt magic or version, a flipped key byte, which fails the header
+/// crc, a read whose extent is one unit shorter than the record, a read naming
+/// another allocation or key, or a record sealed under another session ends
+/// the read `Done` with no information and exposes no byte. The record the
+/// faults are applied to, read first with no fault, completes with its
+/// information and payload, and no event follows the `Done` of any of these
+/// reads.
 #[test]
 fn every_header_failure_carries_no_info_and_exposes_no_byte() {
     let storage = storage(2);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let good = record(0, 0, CHUNK, SESSION, 8);
+    place(&storage, &control, &good);
+    let op = volume.read_raw(&good.read, u64::MAX).expect("admitted");
+    let delivered = drive(&mut volume, &control, op);
+    assert_eq!(delivered.status, ReadStatus::Complete, "no fault");
+    let info = delivered.info.expect("the header verified");
+    let identity = RecordIdentity {
+        key: KEY,
+        allocation: 8,
+        session: SESSION,
+        version: 0,
+    };
+    assert_eq!(*info.identity(), identity, "no fault");
+    assert_eq!((info.metadata_len(), info.body_len()), (0, CHUNK));
+    assert_eq!(delivered.bytes, good.payload, "no fault");
+    nothing_follows(&mut volume, &control);
     let flipped = |at: usize| {
         let mut bytes = good.bytes.clone();
         bytes[at] ^= 0x01;
@@ -181,6 +209,8 @@ fn every_header_failure_carries_no_info_and_exposes_no_byte() {
     let cases: [(&str, Vec<u8>, RawRead); 7] = [
         ("magic", flipped(0), good.read),
         ("version", flipped(8), good.read),
+        // Byte 20 is a key byte (the key holds bytes 16..48), which the header crc covers; the crc check
+        // runs ahead of the identity check, so the read ends `HeaderCrc`.
         ("crc", flipped(20), good.read),
         ("lengths", good.bytes.clone(), short),
         (
@@ -223,6 +253,7 @@ fn every_header_failure_carries_no_info_and_exposes_no_byte() {
         assert!(expected, "{name}: {mismatch:?}");
         assert_eq!(delivered.info, None, "{name}");
         assert!(delivered.bytes.is_empty(), "{name}");
+        nothing_follows(&mut volume, &control);
     }
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
 }
@@ -509,13 +540,15 @@ fn a_grant_while_reading_is_kept_and_spent_by_the_next_submit() {
     assert_eq!(submits(&control), 2, "the grant was spent");
 }
 
-/// The statuses of the `Done` events among `events`, in order.
+/// The statuses of `events`, each of which is a `Done`; a `Chunk` among them fails the test.
 fn statuses(events: &[ReadEvent<'_>]) -> Vec<ReadStatus> {
     events
         .iter()
-        .filter_map(|event| match event {
-            ReadEvent::Chunk { .. } => None,
-            ReadEvent::Done { status, .. } => Some(*status),
+        .map(|event| match event {
+            ReadEvent::Chunk { .. } => {
+                panic!("a chunk from a read that was cancelled or timed out")
+            }
+            ReadEvent::Done { status, .. } => *status,
         })
         .collect()
 }
@@ -888,7 +921,7 @@ fn a_read_drains_only_when_its_record_frees_not_at_its_done() {
             ReadStatus::Cancelled
         };
         assert!(
-            matches!(done.as_slice(), [ReadEvent::Done { status, info: None, .. }] if *status == expected),
+            matches!(done.as_slice(), [ReadEvent::Done { op: of, status, info: None }] if *of == op && *status == expected),
             "{done:?}"
         );
         drop(done);

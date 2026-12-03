@@ -15,13 +15,14 @@
 //!   leave exactly R free.
 //! - `a_claim_one_unit_past_the_bound_refuses_clean_reserve_on_both_paths_and_changes_nothing`: with
 //!   `claimable_units == C - 1`, both paths refuse `CleanReserve`; the pool state with its slot ledger, the
-//!   raw ledger, the free runs of the extent bitmap and every slot word read as before; the direct claim
-//!   debited one gate attempt, one update and no visit, and the fill's claim no visit.
+//!   raw ledger, the free runs of the extent bitmap, the free-slot set and every slot word read as before;
+//!   the direct claim and the fill's claim each debited one gate attempt, one update and nothing else.
 //!
 //! Each case's observations are copied into plain values and the storage is dropped before any of them is
 //! asserted, so a failed assertion unwinds through no fixture.
 
 use super::attempt_tests::{begin, service};
+use super::budget::WorkCounters;
 use super::clean_reserve_tests::{TWO_UNIT_BODY, admitted, budget, snapshot, storage_reserving};
 use super::owner::Storage;
 use super::publish_tests::{TRIES, key};
@@ -182,17 +183,17 @@ fn a_claim_at_the_bound_passes_on_both_paths_and_leaves_the_reserve() {
 }
 
 /// What a claim one unit past the bound left: the domain before it, each path's answer, whether the
-/// snapshot read equal after each, the direct claim's gate attempts, updates and visits, the fill claim's
-/// visits, and the fill records the service released afterwards.
+/// snapshot read equal after each, every counter of the budget each path's claim debited, and the fill
+/// records the service released afterwards.
 #[derive(Debug)]
 struct PastBound {
     before: (u64, u64, u64),
     direct: Result<u64, ReserveError>,
     direct_unchanged: bool,
-    direct_spent: (u64, u64, u64),
+    direct_spent: WorkCounters,
     fill: Result<(), FillReserveError>,
     fill_unchanged: bool,
-    fill_visits: u64,
+    fill_spent: WorkCounters,
     departed: usize,
 }
 
@@ -210,12 +211,7 @@ fn past_bound(case: Case) -> PastBound {
         .map(|claim| u64::from(claim.locator().len_units()))
         .map_err(|&error| error);
     drop(claim);
-    let counters = spent.counters();
-    let direct_spent = (
-        counters.coordination_attempts as u64,
-        counters.updates as u64,
-        counters.visits as u64,
-    );
+    let direct_spent = spent.counters();
 
     let attempt = begin(&storage, &key(2)).unwrap();
     let words = snapshot(&storage);
@@ -229,7 +225,7 @@ fn past_bound(case: Case) -> PastBound {
     );
     let fill_unchanged = snapshot(&storage) == words;
     let fill = fill.map(|fill| fill.abort());
-    let fill_visits = spent.counters().visits as u64;
+    let fill_spent = spent.counters();
     let departed = service(&storage).released;
     drop(held);
     PastBound {
@@ -239,13 +235,13 @@ fn past_bound(case: Case) -> PastBound {
         direct_spent,
         fill,
         fill_unchanged,
-        fill_visits,
+        fill_spent,
         departed,
     }
 }
 
 /// With free == C + R - 1, both claim paths refuse `CleanReserve` and nothing a claim could mutate
-/// changed; the refusal spent the gate attempt and the update, and no visit.
+/// changed; on each path the refusal spent one gate attempt, one update and nothing else.
 #[test]
 fn a_claim_one_unit_past_the_bound_refuses_clean_reserve_on_both_paths_and_changes_nothing() {
     for case in CASES {
@@ -253,6 +249,13 @@ fn a_claim_one_unit_past_the_bound_refuses_clean_reserve_on_both_paths_and_chang
             reserve, charged, ..
         } = case;
         let seen = past_bound(case);
+        // The gate attempt and the update that precede the check under the gate, and no visit, comparison
+        // or hash.
+        let refusal = WorkCounters {
+            coordination_attempts: 1,
+            updates: 1,
+            ..WorkCounters::default()
+        };
         assert_eq!(
             seen.before,
             (charged + reserve - 1, charged - 1, reserve),
@@ -268,9 +271,8 @@ fn a_claim_one_unit_past_the_bound_refuses_clean_reserve_on_both_paths_and_chang
             "the refusal changes no slot, free set, extent or ledger: {case:?}"
         );
         assert_eq!(
-            seen.direct_spent,
-            (1, 1, 0),
-            "the refusal spent the gate attempt and the update, and no visit: {case:?}"
+            seen.direct_spent, refusal,
+            "the refusal spent one gate attempt, one update and nothing else: {case:?}"
         );
         assert_eq!(
             seen.fill,
@@ -282,8 +284,8 @@ fn a_claim_one_unit_past_the_bound_refuses_clean_reserve_on_both_paths_and_chang
             "the fill's refusal changes no slot, free set, extent or ledger: {case:?}"
         );
         assert_eq!(
-            seen.fill_visits, 0,
-            "the fill's refusal debited no visit: {case:?}"
+            seen.fill_spent, refusal,
+            "the fill's refusal spent one gate attempt, one update and nothing else: {case:?}"
         );
         assert_eq!(
             seen.departed, 1,
