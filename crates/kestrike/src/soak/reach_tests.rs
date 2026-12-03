@@ -1656,6 +1656,36 @@ fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
 }
 
 #[test]
+fn a_run_whose_last_turn_reached_live_and_whose_window_expired_ends_unrenewed() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-live-last-turn");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        for _ in 0..400 {
+            scene.step();
+            if live(&scene.soak) {
+                break;
+            }
+        }
+        assert!(live(&scene.soak), "premise: the last turn reached Live");
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        assert_eq!(scene.soak.failure(), None);
+        scene.now.set(WINDOW);
+        assert!(!scene.soak.volume.record_window_open(), "premise: expired");
+    })
+    .unwrap();
+    let unrenewed = SoakFailure::Unrenewed {
+        reads: 0,
+        store: None,
+    };
+    assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    assert!(code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
 fn begin_replay_ahead_of_loaded_writes_no_label() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::Readiness as State;
