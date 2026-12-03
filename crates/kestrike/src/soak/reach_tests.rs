@@ -1686,6 +1686,32 @@ fn a_run_whose_last_turn_reached_live_and_whose_window_expired_ends_unrenewed() 
 }
 
 #[test]
+fn asking_whether_the_soak_is_paused_counts_no_closure_and_a_paused_turn_counts_one() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-ask-paused");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        scene.step();
+        let before = scene.soak.closures;
+        scene.now.set(WINDOW);
+        assert!(scene.soak.paused() && scene.soak.paused());
+        assert_eq!(scene.soak.closures, before, "asking counts nothing");
+        shard_mode(lock, 0o644);
+        scene.step();
+        shard_mode(lock, 0o600);
+        assert_eq!(scene.soak.closures, before + 1, "the turn counts one");
+        assert!(scene.soak.paused() && scene.soak.paused());
+        assert_eq!(scene.soak.closures, before + 1, "asking counts nothing");
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
 fn begin_replay_ahead_of_loaded_writes_no_label() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::Readiness as State;
@@ -2016,13 +2042,16 @@ fn a_read_behind_a_renewed_closure(
     let read = scene.soak.reads.last().unwrap();
     let (op, closures) = (read.op, read.closures);
     scene.now.set(WINDOW);
-    assert!(scene.soak.paused(), "the window closes");
+    assert!(scene.soak.observed_pause(), "the window closes");
     assert_eq!(scene.soak.closures, closures + 1);
     assert_eq!(
         super::open::read_step(&mut scene.soak.volume, scene.records),
         Ok(super::open::Step::Renewed)
     );
-    assert!(!scene.soak.paused(), "the next due read renews the window");
+    assert!(
+        !scene.soak.observed_pause(),
+        "the next due read renews the window"
+    );
     if withdraw {
         scene
             .soak

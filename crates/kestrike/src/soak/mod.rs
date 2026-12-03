@@ -646,7 +646,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 return Ok(());
             }
         }
-        let paused = self.paused();
+        let paused = self.observed_pause();
         let outcome = if paused {
             self.paused_turns += 1;
             self.pause();
@@ -706,13 +706,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
-    /// workload actions; polling continues. A call that reads closed after one that read open increments
-    /// `closures`. Each poll with a live read calls `paused()`. If the poll observes an open-to-closed transition,
-    /// `closures` differs from the read's admission count even if renewal reopens the window before the next turn.
+    /// workload actions; polling continues.
     fn paused(&mut self) -> bool {
-        let paused = self.volume.window_basis() == Some(crate::storage::Basis::Record)
+        self.volume.window_basis() == Some(crate::storage::Basis::Record)
             && self.volume.authority_withdrawal().is_none()
-            && !self.volume.record_window_open();
+            && !self.volume.record_window_open()
+    }
+
+    /// Each turn and each poll with a live read or an open fill calls `observed_pause()`. If the poll observes an
+    /// open-to-closed transition, `closures` differs from the read's admission count even if renewal reopens the
+    /// window before the next turn.
+    fn observed_pause(&mut self) -> bool {
+        let paused = self.paused();
         self.closures += u64::from(paused && !self.was_paused);
         self.was_paused = paused;
         paused
@@ -1169,7 +1174,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        let closed = (!self.reads.is_empty() || self.filling.is_some()) && self.paused();
+        let closed = (!self.reads.is_empty() || self.filling.is_some()) && self.observed_pause();
         if self
             .filling
             .as_ref()
