@@ -902,6 +902,124 @@ fn every_cut_of_the_enrollment_ends_as_stated_with_the_own_a_blank_and_another_d
 }
 
 #[test]
+fn a_stepped_enrollment_held_between_its_reset_roots_writes_no_commit_until_the_second_root_s_terminal()
+ {
+    use crate::storage::device::sim::Captured;
+    let world = World::new();
+    let arena = arena_with(16, 9);
+    let device = media(MEDIA);
+    let blank = device.borrow().clone();
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
+    let read = crate::storage::store_tests::client(&world.store)
+        .read::<ShardRecord>(key())
+        .expect("the bumped record");
+    tenure.authority = tenure
+        .authority
+        .labeled(crate::host::recover::labeled(read.value()));
+    tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    let (storage, wire) = (storage(1), Wire::new());
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+        Some(&mut renewal),
+    );
+    let Ok(mut owner) = started else {
+        panic!("premise: the stepped bring-up starts")
+    };
+    let writes = || {
+        let events = control.capture().events;
+        let tokens = events.iter().filter_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                ..
+            } => Some(token),
+            _ => None,
+        });
+        tokens.collect::<Vec<_>>()
+    };
+    let stored = |world: &World| shard_now(&world.store).1.label;
+    let pending = |world: &World| stored(world).filter(|label| label.state == LabelState::Pending);
+    let ids = |store: &Media| crate::storage::volume_fixture::root_formats(store, 4096);
+    let turn_on = |owner: &mut Serving<'_, '_, '_>, renewal: &mut Renewal<'_>| {
+        inline(|| turn(owner, &control, &gate, Some(renewal), &world))
+    };
+    let second = loop {
+        assert_eq!(
+            turn_on(&mut owner, &mut renewal),
+            Rising::Initializing,
+            "the bring-up holds Initializing until the second RESET is submitted"
+        );
+        if let [_, second] = writes()[..] {
+            control.hold(second);
+            break second;
+        }
+    };
+    let id = pending(&world)
+        .expect("the label stays pending at the second RESET")
+        .id;
+    let slot = ROOT_SLOTS / 2;
+    assert_eq!(
+        (
+            ids(&device)[0],
+            device.borrow()[slot..ROOT_SLOTS] == blank[slot..ROOT_SLOTS]
+        ),
+        (Some(id), true),
+        "premise: slot A holds the pending label's root and slot B is untouched"
+    );
+    let snapshot = cut_with(&device, None);
+    let at_hold = stored(&world);
+    for unexecuted in [true, false] {
+        if !unexecuted {
+            control.execute(second);
+            assert_eq!(
+                ids(&device),
+                [Some(id); 2],
+                "premise: the second root's bytes moved"
+            );
+        }
+        for _ in 0..64 {
+            assert_eq!(turn_on(&mut owner, &mut renewal), Rising::Initializing);
+            assert_eq!(
+                stored(&world),
+                at_hold,
+                "{unexecuted}: no committed-label write while the second RESET's terminal is held"
+            );
+        }
+    }
+    assert_eq!(writes().len(), 2, "one root write at a time");
+    control.release(second);
+    let delivered = control.delivered(Operation::Write);
+    let rising = loop {
+        let rising = turn_on(&mut owner, &mut renewal);
+        if rising != Rising::Initializing {
+            break rising;
+        }
+    };
+    assert_eq!(delivered, 1, "premise: the second terminal was withheld");
+    assert_eq!(control.delivered(Operation::Write), 2);
+    assert_eq!(rising, Rising::Live);
+    assert_eq!(stored(&world), label(LabelState::Committed, id));
+    assert_eq!(
+        ids(&device),
+        [Some(id); 2],
+        "both roots carry the pending ID at the commit"
+    );
+    each_device_at_the_cut(&snapshot, at_hold, |run| {
+        assert_eq!(enrolled(run), id, "the own device keeps its pending ID");
+    });
+}
+
+#[test]
 fn a_device_with_other_roots_ends_other_device_under_every_label_state() {
     let id = FormatId([0x41; 16]);
     for held in [
