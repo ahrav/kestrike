@@ -486,12 +486,7 @@ pub fn soak_bound<W: Write>(
         mut client,
         read,
     } = opened;
-    let mut records = (reach != Reach::Shared).then(|| {
-        let mut records = Renewal::new(&mut client);
-        records.enroll(Some(read));
-        records
-    });
-    let limits = reservations.filter(|_| reach == Reach::Shared);
+    let (mut records, limits) = composed(reach, &mut client, read, reservations);
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a
@@ -552,6 +547,20 @@ pub fn soak_bound<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+pub(super) fn composed<'c>(
+    reach: Reach,
+    client: &'c mut super::store::SoakClient,
+    read: crate::host::recover::Enrollment,
+    reservations: Option<ReservationLimits>,
+) -> (Option<Renewal<'c>>, Option<ReservationLimits>) {
+    let records = (reach != Reach::Shared).then(|| {
+        let mut records = Renewal::new(client);
+        records.enroll(Some(read));
+        records
+    });
+    (records, reservations.filter(|_| reach == Reach::Shared))
 }
 
 pub(super) fn store_opened(

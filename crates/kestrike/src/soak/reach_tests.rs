@@ -852,6 +852,58 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
     }
 }
 
+#[test]
+fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_shared_reach() {
+    let limits = crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap();
+    let volume_serial = crate::bind::serial_of("vol-0a").unwrap();
+    let attached = super::bound_tests::binding(DeviceKind::Hdd, 0x8061, &volume_serial);
+    for (name, assumed, bound, reach) in [
+        (
+            "composed-shared",
+            DeviceKind::Nvme,
+            binding(DeviceKind::Ebs, 0x8061),
+            Reach::Shared,
+        ),
+        (
+            "composed-instance",
+            DeviceKind::Nvme,
+            nvme(),
+            Reach::Instance,
+        ),
+        (
+            "composed-attached",
+            DeviceKind::Hdd,
+            attached,
+            Reach::Attached,
+        ),
+    ] {
+        let _assumed = crate::storage::device::assume_supplies(assumed);
+        let (state, mut lock) = scratch(name);
+        let Opened {
+            mut client, read, ..
+        } = open(&mut lock, &bound).unwrap();
+        assert_eq!(super::store::reach(&bound), reach, "{name}");
+        let bumped = read.read().clone();
+        let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));
+        match reach {
+            Reach::Shared => {
+                assert!(records.is_none(), "{name}: a shared run holds no handle");
+                assert_eq!(kept, Some(limits), "{name}");
+            }
+            Reach::Instance | Reach::Attached => {
+                let records = records.expect("a single-reach run holds a handle");
+                assert!(
+                    records.enrolled() == Some(&bumped),
+                    "{name}: the handle's enrolled read is the bump's"
+                );
+                assert_eq!(kept, None, "{name}");
+            }
+        }
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// The shipped loop hands its store handle to each step: a run of the loop over a blank single-reach disk serves
 /// and drains, and the same loop with the record read planted out ends `NeverServing`.
 #[test]
