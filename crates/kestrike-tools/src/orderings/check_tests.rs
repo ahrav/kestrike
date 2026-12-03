@@ -6636,10 +6636,10 @@ fn a_call_of_a_lone_surrogate_stands_in_no_private_use_text_of_its_find() {
 /// module segments of the test path. The checker rejects a failure message absent from that file. A
 /// lone surrogate in the crate's first segment, in a file module's segment, or in place of the inline
 /// module's name causes a lookup failure, as does a segment `ü` below the module that declares
-/// `mod café {}`. The checker reports that single refusal, awards zero credit, and exits with status
-/// 1. The lookup treats a single `:` as part of its segment: the checker accepts a test name that
-/// ends in one and rejects a file module's segment that holds one, with or without a letter behind
-/// the colon.
+/// `mod café {}`. The checker reports that single refusal, awards zero credit, and exits with
+/// status 1. The lookup treats a single `:` as part of its segment: the checker accepts a test name
+/// that ends in one and rejects a file module's segment that holds one, with or without a letter
+/// behind the colon.
 #[test]
 fn a_lone_surrogate_below_an_inline_module_stays_out_of_the_lookup() {
     const READINESS: &str = "crates/kestrike/src/storage/readiness.rs";
