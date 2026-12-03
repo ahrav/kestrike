@@ -204,6 +204,7 @@ fn judged(
         &Text::from(judge_sha256),
     )?;
     let text = hit_gate::render(&receipt);
+    // The command prints the receipt when `--output` is omitted, empty, or exactly `--`.
     match values
         .get("--output")
         .filter(|path| !path.is_empty() && *path != "--")
