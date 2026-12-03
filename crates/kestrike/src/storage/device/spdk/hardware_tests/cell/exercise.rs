@@ -126,7 +126,7 @@ thread_local! {
     pub(crate) static SNAPSHOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-const WORKLOAD_BYTES: u64 = 1 << 20;
+pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -183,16 +183,9 @@ impl Exercise {
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
-        self.snapshot_of(|_| true)
-    }
-
-    pub(crate) fn snapshot_of(
-        &self,
-        accept: impl FnOnce(&std::fs::Metadata) -> bool,
-    ) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         SNAPSHOTS.set(SNAPSHOTS.get() + 1);
-        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, accept)
+        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true)
             .map_err(|_| Reader::name("WORKLOAD"))
     }
 

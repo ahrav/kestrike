@@ -37,6 +37,7 @@ use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 use super::units::{Live, Stopped, Units, Unlaunched, own_unit, ready_digest, ready_record};
 use super::units_tests::{Listed, Unlisted};
+use super::workload::{STEPS, Step};
 
 struct Fake {
     live: Vec<String>,
@@ -1023,6 +1024,77 @@ fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_r
     restored();
     let admitted = (super::tools::sha256_of(first.as_bytes()), shaped(first).1);
     assert_eq!(owner(), (0, vec![admitted]), "the checked workload");
+}
+
+#[test]
+fn the_owner_refuses_a_workload_under_its_state_directory_that_a_parent_swap_hides_from_the_walk() {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("state");
+    let at = |name: &str| scratch.path().join(name);
+    let first = include_str!("fixtures/workload.json");
+    let second = first.replace("[1, 3]", "[3, 1]");
+    std::fs::rename(at("inputs"), at("other")).unwrap();
+    std::fs::write(at("other").join("workload.json"), &second).unwrap();
+    std::fs::create_dir(state.join("held")).unwrap();
+    std::fs::write(state.join("held/workload.json"), first).unwrap();
+    std::os::unix::fs::symlink(state.join("held"), at("inputs")).unwrap();
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
+    let turned = |aside: &str, back: &str| -> Step {
+        let (inputs, aside, back) = (at("inputs"), at(aside), at(back));
+        Some(Box::new(move || {
+            std::fs::rename(&inputs, aside).unwrap();
+            std::fs::rename(back, &inputs).unwrap();
+        }))
+    };
+    let swapped = || STEPS.set([turned("aside", "other"), turned("other", "aside")]);
+    let restored = || {
+        let left = STEPS.take();
+        assert!(
+            left.iter().all(Option::is_none),
+            "the parent was swapped and put back"
+        );
+        let read = std::fs::read_to_string(&exercise.workload).unwrap();
+        assert_eq!(
+            read, first,
+            "the path names the workload under the state directory"
+        );
+    };
+    let within = Err("KESTRIKE_CELL_WORKLOAD: a path outside the state directory".to_owned());
+    assert_eq!(admitted_workload(&exercise), within, "a path that stays");
+    swapped();
+    let before = SNAPSHOTS.get();
+    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(
+        admitted_workload(&exercise),
+        refused,
+        "the walk entered the outside directory, and the path names another file than it opened"
+    );
+    assert_eq!(SNAPSHOTS.get(), before, "refused ahead of any read");
+    restored();
+
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let identity = super::record::identity(&exercise.base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&exercise.base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    swapped();
+    let mut served = 0;
+    let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+        served += 1;
+        0
+    });
+    assert_eq!((exit, served), (2, 0), "the owner serves no workload");
+    assert_eq!(SNAPSHOTS.get(), before, "the owner read no workload");
+    restored();
 }
 
 const UNIT: &str = "made-run-1-4-1";
