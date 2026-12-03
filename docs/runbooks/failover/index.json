@@ -951,8 +951,8 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/storage/device/reach.rs",
-     "symbol": "pub(crate) fn reach_of",
+     "path": "crates/kestrike/src/bind/identity.rs",
+     "symbol": "pub(crate) fn identity_reach",
      "sha256": null
     },
     {
