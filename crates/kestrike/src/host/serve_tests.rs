@@ -919,12 +919,6 @@ fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request()
     assert!(*media.borrow() == before, "the media is unchanged");
 }
 
-/// STORED-FORMAT-RETIRES asks for the retirement only under an authority that stands. Over a volume another build
-/// formatted, a bring-up whose authority withdrew with no flip request holds at the tenure's `(g, owner, E)`, as it
-/// does over any other volume: a later tenure, a deposing status, a recorded or absent holder, a lapsed deferral and
-/// a planned exit each leave the request to the tenure that next attaches the volume (ROLE-BOUND,
-/// `SupersededRequestsNoFlip`, `TransferRetainsVolume`). A withdrawal that requested the flip parks at its own
-/// request, and an authority that stands parks `Retire` at the tenure.
 #[test]
 fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     use crate::failover::report::tests::authority;
@@ -1085,18 +1079,6 @@ fn entries_over_an_earlier_format(
     (entries, target)
 }
 
-/// STORED-FORMAT-RETIRES, read from the entries a bring-up builds. A parked status keeps the entry of the last status
-/// its process published, and the zone loop reads an entry of `foreign-format` beside a serving state that stands as
-/// a retirement request, whatever exit parked it. Over a volume another build formatted, no entry reads
-/// `foreign-format` before the bring-up's last turn, and the last turn's entry reads the authority its exit read:
-/// `recovering` beside `Exit::Retire` at the tenure, and `withdrawn` with no flip request beside `Exit::Held`, both
-/// where the Report of an earlier turn withdrew the authority and where the Report and the second root probe end in
-/// one poll. So whichever turn's entry a process published last, it requests the retirement only for a bring-up that
-/// ended `Retire`.
-///
-/// Control: a turn that returns `Initializing` from the poll that ended the bootstrap leaves an entry of
-/// `foreign-format` beside `recovering`, and the bring-up holds once its next poll's Report withdraws the authority:
-/// that entry is a request the host did not raise.
 #[test]
 fn a_bring_up_that_holds_over_a_volume_another_build_formatted_builds_no_entry_that_requests_its_retirement()
  {
