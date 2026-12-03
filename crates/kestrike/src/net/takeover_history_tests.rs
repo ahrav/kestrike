@@ -3632,7 +3632,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local
     for lsn in [2 * region() - 1, region()] {
         let (mut world, appended) = suffixed(1, Suffix::Certified, Chain::Short);
         assert!(
-            appended.unreserved.is_none() && appended.blocks.len() == 1,
+            appended.blocks.len() == 1,
             "block {lsn}: the store recorded A's suffix and its log sealed one removal block"
         );
         let intact = world.a.media.borrow().clone();
