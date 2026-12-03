@@ -140,6 +140,19 @@ fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Re
     );
     let mut spec = package(&document, case.package);
     (case.spec)(&mut spec);
+    for (key, handed) in [
+        ("manifest", &document),
+        ("spec", &Value::Object(spec.clone())),
+    ] {
+        if let Some(pinned) = member(row(name), key) {
+            let digest = crate::python::hexdigest(json::line_sorted(handed).as_bytes());
+            assert_eq!(
+                string(&digest),
+                *pinned,
+                "{name}: the {key} handed to admit"
+            );
+        }
+    }
     let path = Text::from((case.path)(&scratch.0));
     let identity = format!(
         "{}-{}-r{}",
@@ -765,6 +778,13 @@ fn further_shapes() -> Vec<Case> {
             ..case_of("an injection of a number")
         },
         Case {
+            manifest: |document| {
+                let Some(Value::Object(roles)) = cr1_profile(document).get_mut("roles") else {
+                    panic!("the profile's roles are an object");
+                };
+                let owner = roles.get("owner").expect("the owner role").clone();
+                roles.insert("0", owner);
+            },
             spec: |spec| spec.insert("role", Value::Integer(0_u64.into())),
             build: |run| {
                 run.edit = Some(|section| start(section, "role", Value::Integer(0_u64.into())));
@@ -852,6 +872,96 @@ fn further_shapes() -> Vec<Case> {
 
 const OTHER: &str =
     "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s";
+
+fn replaced(document: &mut Value) {
+    witnesses(document).extend([string("out=\u{fffd}"), string("err=\u{fffd}")]);
+}
+
+fn absent_witnesses(document: &mut Value, names: [&str; 2]) {
+    let declared = names.map(|name| (name, Value::Integer(1_u64.into())));
+    manifest_case(document).insert("witnesses", object(declared));
+}
+
+fn start_without_case(section: &mut Object) {
+    match entry(section).get_mut("start") {
+        Some(Value::Object(start)) => {
+            start.remove("case");
+        }
+        other => panic!("the start event is an object, not {other:?}"),
+    }
+}
+
+/// `follow` returns the recorder's final cases: a two-item summary starting with the printed summary, a
+/// declared witness that the receipt counts once more than the artifacts hold, an object of two
+/// absent witnesses in each order, and a package case of null beside a defect that `admit` checks
+/// before validating the case text and another that `admit` checks afterward.
+fn follow() -> Vec<Case> {
+    vec![
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    let summary = vec![string(SUMMARY), Value::Integer(1_u64.into())];
+                    entry(section).insert("summary", Value::Array(summary));
+                });
+            },
+            ..case_of("a summary item that is no text behind the printed summary")
+        },
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    let surrogate = Text::from_code_points([0xdc80]).expect("a code point");
+                    let summary = vec![string(SUMMARY), Value::String(surrogate)];
+                    entry(section).insert("summary", Value::Array(summary));
+                });
+            },
+            ..case_of("a summary item with a lone surrogate behind the printed summary")
+        },
+        Case {
+            manifest: replaced,
+            built: true,
+            build: |run| {
+                run.edit = Some(|section| {
+                    for (witness, count) in [("out=\u{fffd}", 2_u64), ("err=\u{fffd}", 1)] {
+                        counts(section).insert(witness, Value::Integer(count.into()));
+                    }
+                });
+            },
+            after: |written| {
+                appended(&written.stdout, b"out=\xff\n");
+                appended(&written.stderr, b"err=\xff\n");
+            },
+            ..case_of("a replacement character counted twice by the receipt")
+        },
+        Case {
+            manifest: |document| {
+                absent_witnesses(document, ["an absent witness", "another absent witness"]);
+            },
+            ..case_of("witnesses that are an object of two absent witnesses")
+        },
+        Case {
+            manifest: |document| {
+                absent_witnesses(document, ["another absent witness", "an absent witness"]);
+            },
+            ..case_of("witnesses that are an object of two absent witnesses in the other order")
+        },
+        Case {
+            spec: |spec| spec.insert("case", Value::Null),
+            build: |run| {
+                run.edit = Some(|section| {
+                    start_without_case(section);
+                    mappings(section).remove("volume");
+                });
+            },
+            ..case_of("a package case of null and no bound volume")
+        },
+        Case {
+            spec: |spec| spec.insert("case", Value::Null),
+            build: |run| run.edit = Some(start_without_case),
+            after: |written| std::fs::remove_file(&written.stdout).expect("stdout is removed"),
+            ..case_of("a package case of null and no raw stdout artifact")
+        },
+    ]
+}
 
 fn both_summaries(section: &mut Object) {
     let summary = Value::Array(vec![string(SUMMARY), string(OTHER)]);
@@ -1091,6 +1201,7 @@ fn each_further_row_gives_the_scripts_outcome() {
         .chain(further_bindings())
         .chain(ordered())
         .chain(further_shapes())
+        .chain(follow())
         .collect();
     let mut expected: Vec<String> = recorded_rows("admit/")
         .into_iter()
@@ -1700,6 +1811,30 @@ fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_
     );
 }
 
+/// One counter holds the retained-event count. The counter uses fixed space as the event count
+/// grows.
+#[test]
+fn the_events_of_one_name_are_counted_in_the_same_bytes_whatever_their_count() {
+    let (entry, stdout, stderr) = lines_input("lines/three observed events of one name");
+    let Some(Value::Array(events)) = entry.get("observed") else {
+        panic!("the row holds its observed events");
+    };
+    let retained = events.last().expect("the row ends with a retained event");
+    let with = |count: usize| {
+        let mut events = events[..4].to_vec();
+        events.extend(std::iter::repeat_n(retained.clone(), count - 1));
+        let mut entry = entry.clone();
+        entry.insert("observed", Value::Array(events));
+        let (found, bytes) = measured(&entry, &stdout, &stderr);
+        let sentence = format!(
+            "the receipt records {count} retained lines, not the one the raw stderr artifact holds"
+        );
+        assert_eq!(found, Err(sentence));
+        bytes
+    };
+    assert_eq!(with(10), with(99));
+}
+
 /// For a 1 MiB detail, the test allows fewer than 4096 extra bytes, ruling out a second full copy.
 #[test]
 fn lines_asks_for_one_copy_of_a_long_detail() {
@@ -2062,7 +2197,11 @@ fn ordered() -> Vec<Case> {
 
 /// `FAULTS` maps each case name to the expected library error message when the script raises an
 /// exception other than its refusal.
-const FAULTS: [(&str, &str); 35] = [
+const FAULTS: [(&str, &str); 36] = [
+    (
+        "a package case of null and no raw stdout artifact",
+        "the package's case is no text: None",
+    ),
     (
         "a receipt that is a list",
         "the receipt has no item 'hardware': list",
