@@ -1040,3 +1040,16 @@ fn the_floors_check_groups_each_safety_and_retention_item_once() {
     assert_eq!(held("safety") + held("retention"), 61);
     assert_eq!(ITEMS_GROUPED.get(), 61);
 }
+
+#[test]
+fn the_class_table_is_searched_once_for_each_item_of_a_class() {
+    let (record, ctx, ids) = inputs(row("the base record"));
+    let classed = items(record.get("items").expect("the record holds items"))
+        .iter()
+        .filter(|item| matches!(members(item).get("class"), Some(Value::String(_))))
+        .count();
+    assert_eq!(classed, 83);
+    TABLE_SEARCHES.set(0);
+    let _report = check_items(&record, &ctx, &ids).expect("the base record passes");
+    assert_eq!(TABLE_SEARCHES.get(), 83);
+}

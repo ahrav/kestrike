@@ -20,8 +20,10 @@ use crate::text::{Piece, Text, text};
 
 #[cfg(test)]
 thread_local! {
-    /// Per thread, `ITEMS_GROUPED` counts the floor items that [`by_class`] places under their class.
+    /// Per thread, `ITEMS_GROUPED` counts the floor items that [`by_class`] places under their class,
+    /// and `TABLE_SEARCHES` counts the searches of the record's class table for an item's class.
     pub(super) static ITEMS_GROUPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static TABLE_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -125,7 +127,11 @@ fn classes(record: &Object) -> Result<&Value, Refusal> {
 fn class_row<'a>(record: &'a Object, class: &Value) -> Result<Option<&'a Object>, Refusal> {
     let rows = object(classes(record)?, "the readiness record's classes")?;
     let row = match class {
-        Value::String(class) => rows.get_text(class),
+        Value::String(class) => {
+            #[cfg(test)]
+            counted(&TABLE_SEARCHES, 1);
+            rows.get_text(class)
+        }
         Value::Array(_) | Value::Object(_) => {
             return Err(fault(
                 "an item's class is an array or an object, which names no row",
@@ -170,6 +176,18 @@ pub fn item_source(
     record: &Object,
     ctx: &Context,
     runbook_ids: &BTreeSet<Text>,
+) -> Result<(), Refusal> {
+    sourced(item, record, ctx, runbook_ids, None)
+}
+
+/// `sourced` holds the rules of [`item_source`]. `row` is the class row of the item's class where the
+/// caller has found it in the record's class table, and `sourced` looks the class up otherwise.
+fn sourced(
+    item: &Object,
+    record: &Object,
+    ctx: &Context,
+    runbook_ids: &BTreeSet<Text>,
+    row: Option<&Object>,
 ) -> Result<(), Refusal> {
     let id = member(item, "id", "the item")?;
     let name = python::str_of(id);
@@ -217,7 +235,11 @@ pub fn item_source(
     let (head, rest) = source.partition(b':');
     let class = member(item, "class", "the item")?;
     let floor = member(item, "floor", "the item")?;
-    let delegated = match class_row(record, class)? {
+    let row = match row {
+        Some(row) => Some(row),
+        None => class_row(record, class)?,
+    };
+    let delegated = match row {
         Some(row) => row
             .get("delegated")
             .is_some_and(|by| among(by, &[DELEGATE])),
@@ -479,6 +501,17 @@ pub fn item_source(
     }
 }
 
+/// What an item's class names in the record's class table.
+enum Named<'a> {
+    /// A null class, which reads an empty class row.
+    Absent,
+    /// The row that an object table holds under the class.
+    Row(&'a Value),
+    /// A table that is an array or a text and holds the class as a member or a run of its code
+    /// points. Reading the class's row from such a table is a fault.
+    Listed(&'a Value),
+}
+
 /// Checks the criterion and domain, then the class, the requirement's form, the requirement against
 /// the class row, the kind, the applicability, the floor of an item that reads not applicable, the
 /// exclusions, the invalidators, the age, the floor and the gap owner, then the source through
@@ -513,11 +546,16 @@ pub fn check_item(
         SUBJECT,
     )?;
     let named = match class {
-        Value::Null => Some(None),
-        Value::String(class) => holds(classes(record)?, class, || {
-            text!("the readiness record's classes")
-        })?
-        .then_some(Some(class)),
+        Value::Null => Some(Named::Absent),
+        Value::String(class) => match classes(record)? {
+            Value::Object(rows) => {
+                #[cfg(test)]
+                counted(&TABLE_SEARCHES, 1);
+                rows.get_text(class).map(Named::Row)
+            }
+            table => holds(table, class, || text!("the readiness record's classes"))?
+                .then_some(Named::Listed(table)),
+        },
         _ => None,
     };
     let named = needed(named, || text!("item ", &name, " names no class row"))?;
@@ -528,14 +566,17 @@ pub fn check_item(
         SUBJECT,
     )?;
     let empty = Object::new();
-    let row = match named {
-        None => &empty,
-        Some(class) => {
-            let rows = object(classes(record)?, "the readiness record's classes")?;
-            let row = rows
-                .get_text(class)
-                .expect("a class the record's classes hold names a row");
-            object(row, text!("class row ", class))?
+    let (row, found) = match named {
+        Named::Absent => (&empty, None),
+        Named::Row(row) => {
+            let row = object(row, text!("class row ", python::str_of(class)))?;
+            (row, Some(row))
+        }
+        Named::Listed(table) => {
+            return Err(fault(text!(
+                "the readiness record's classes is no object but ",
+                python::type_name(table)
+            )));
         }
     };
     let required = row.get("requirement").unwrap_or(&Value::Null);
@@ -666,7 +707,7 @@ pub fn check_item(
         || text!("item ", &name, " names no gap owner"),
         SUBJECT,
     )?;
-    item_source(item, record, ctx, runbook_ids)
+    sourced(item, record, ctx, runbook_ids, found)
 }
 
 type ByFloor<'a> = [(&'static str, Vec<&'a Object>)];
