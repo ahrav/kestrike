@@ -12,6 +12,10 @@ use super::support::{
     Call, Fixture, Running, SPAWN, assert_alive, at, executable, pid_in, private_dir, real_git,
     state_of, text, wait_for, write,
 };
+use crate::pre_push_checks::file_size::started;
+use crate::scratch_support::{
+    FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
+};
 
 fn quoted(path: &Path) -> String {
     json::text(&Value::String(Text::from_os(path.as_os_str())))
@@ -464,5 +468,92 @@ fn a_result_line_that_cannot_be_written_exits_120() {
         );
         let (_, receipt) = fx.receipt(&done);
         assert!(text(at(&receipt, "result")).starts_with(result), "{plan}");
+    }
+}
+
+/// A `git` first on `PATH` without an interpreter line fails the first Git step's start with the
+/// kernel's `ENOEXEC` (os error 8), and its text never runs. The same text under an interpreter line
+/// runs, writes the marker and lets the run prove the fix.
+#[test]
+fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let fx = Fixture::new();
+        let first = fx.root.join("first");
+        private_dir(&first);
+        executable(
+            &first.join("git"),
+            &delegating(interpreter, MARK, "REAL_GIT"),
+        );
+        let mut env = fx.path_env(&first);
+        env.push(("REAL_GIT".into(), real_git().into_os_string()));
+        let done = fx.tool(&Call {
+            env: Some(env),
+            ..Call::default()
+        });
+        let ran = first
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{}", done.shown());
+        if interpreter {
+            assert_eq!(done.code, 0, "{}", done.shown());
+        } else {
+            assert_eq!(done.code, 1, "{}", done.shown());
+            assert!(
+                done.stderr.contains("Exec format error (os error 8)"),
+                "{}",
+                done.shown()
+            );
+        }
+    }
+}
+
+/// Each Git child and each runner starts with SIGXFSZ out of its ignored set, whether the tool itself
+/// starts with the signal at its default or ignored. The same Git wrapper started under a shell that
+/// ignores SIGXFSZ records the signal in its set.
+#[test]
+fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let python = executable_on("python3", &path);
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let fx = Fixture::new();
+        let first = fx.root.join("first");
+        private_dir(&first);
+        let mut env = fx.path_env(&first);
+        for (program, delegate, real) in [
+            ("git", "REAL_GIT", real_git()),
+            ("python3", "REAL_PYTHON3", python.clone()),
+        ] {
+            executable(
+                &first.join(program),
+                &delegating(true, &mask_record(program), delegate),
+            );
+            env.push((delegate.into(), real.into_os_string()));
+        }
+        let call = Call {
+            env: Some(env),
+            ..Call::default()
+        };
+        let mut command = fx.start_tool(&call);
+        started(&mut command, disposition, None);
+        let done = Running::start(command).finish();
+        assert_eq!(done.code, 0, "{disposition:?}: {}", done.shown());
+        let (gits, runners) = (
+            ignored_masks(&first, "git"),
+            ignored_masks(&first, "python3"),
+        );
+        assert!(gits.len() >= 4, "{disposition:?}: {gits:x?}");
+        assert!(runners.len() >= 2, "{disposition:?}: {runners:x?}");
+        for mask in gits.iter().chain(&runners) {
+            assert_eq!(
+                mask & FILE_SIZE,
+                0,
+                "{disposition:?}: {gits:x?} {runners:x?}"
+            );
+        }
+        assert_eq!(
+            ignoring_file_size(&first.join("git"), "REAL_GIT", &real_git()),
+            [FILE_SIZE]
+        );
     }
 }
