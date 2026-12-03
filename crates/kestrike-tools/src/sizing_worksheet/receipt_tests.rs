@@ -1,8 +1,9 @@
 //! The tests hold `check_values`, `receipt_shape`, `receipt_problem` and `calibration_problem` to the
-//! rows of `receipt_recorded.json`. Its first member names the commit, the interpreter's release, the
-//! machine, the C library, the frame judge's digest, the files the recorder compared with that commit's
-//! blobs once its rows had run, what it read unchecked, the SHA-256 of the recorder's program and the
-//! command that ran it with the program as `$RECORDER`. Each row specifies edits to the recorded inputs
+//! rows of `receipt_recorded.json`. Its first member names the commit, the interpreter's release
+//! and recursion limit, the machine, the C library, the frame judge's digest, the files the
+//! recorder compared with that commit's blobs once its rows had run, what it read unchecked, the
+//! SHA-256 of the recorder's program and the command that ran it with the program as
+//! `$RECORDER`. Each row specifies edits to the recorded inputs
 //! and records the script's outcome. Where a row includes `library`, that field records the library's
 //! differing outcome and is the row's expected outcome; otherwise the script's outcome is. A row whose
 //! expected outcome fails names a control row that differs from it in one member and has another
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{calibration_problem, check_values, receipt_problem, receipt_shape};
 use crate::hit_gate::{DIGEST, Kind, Refusal};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::test_support::Opens;
 use crate::measurement_frame::{COMMIT, RecordKind, load};
 use crate::paths::tests::Scratch;
@@ -95,6 +96,9 @@ fn provenance(document: &Object) -> Result<(), String> {
         if !DIGEST.fullmatch(text(member(recorded, field))) {
             return Err(field.to_owned());
         }
+    }
+    if recorded.get("recursion_limit") != Some(&Value::Integer(Integer::from(1000u64))) {
+        return Err("recursion_limit".to_owned());
     }
     let texts = |field: &str, count: Option<usize>| match recorded.get(field) {
         Some(Value::Array(items))
@@ -645,7 +649,9 @@ fn passes(outcome: &Value) -> bool {
 /// `provenance` requires `recorded` as the document's first member, holding `commit`, `python`,
 /// `machine`, `frame_judge_sha256`, `checked`, `unchecked`, `recorder_sha256`, `command` and `libc`,
 /// with 40 lowercase hexadecimal digits for `commit`, 64 for each digest, a nonempty list of nonempty
-/// strings for `checked` and exactly two nonempty strings for `libc`.
+/// strings for `checked` and exactly two nonempty strings for `libc`. The case also asserts that
+/// `provenance` refuses a document without `recursion_limit` and one whose `recursion_limit` is 999,
+/// the float 1000.0 or the text `1000`.
 #[test]
 fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command() {
     assert_eq!(provenance(&RECORDED), Ok(()));
@@ -654,6 +660,7 @@ fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command(
     for field in [
         "commit",
         "python",
+        "recursion_limit",
         "machine",
         "libc",
         "frame_judge_sha256",
@@ -674,14 +681,17 @@ fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command(
         ("recorder_sha256", string("52dd814c")),
         ("checked", Value::Array(Vec::new())),
         ("libc", Value::Array(vec![string("glibc"), string("")])),
+        ("recursion_limit", Value::Integer(Integer::from(999u64))),
+        ("recursion_limit", Value::Float(1000.0)),
+        ("recursion_limit", string("1000")),
     ] {
         let mut changed = fields.clone();
-        changed.insert(field, value);
+        changed.insert(field, value.clone());
         let mut document = Object::new();
         document.insert("recorded", Value::Object(changed));
         assert!(
             provenance(&document).is_err(),
-            "a document with a short {field}"
+            "a document whose {field} is {value:?}"
         );
     }
     let mut later = Object::new();
