@@ -66,6 +66,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             version,
             bytes,
             at_us,
+            judged_error: false,
         } = remote.call(asked(Op::Get, key, 0)).unwrap().replied
         else {
             panic!("the filled key misses");
@@ -130,6 +131,61 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
 }
 
 #[test]
+fn a_remote_read_the_owner_judged_an_error_settles_as_an_error_and_keeps_its_bytes_for_a_call() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let base = base(&dir);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let key = 5;
+    let content = pattern().content(key, 1);
+    assert!(!content.is_empty());
+    for (seed, settled) in [(SEED, Outcome::Hit), (SEED ^ 1, Outcome::Error)] {
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
+        let session = record.session.unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let (ended, there, ids) = (Arc::clone(&done), dir.clone(), base.clone());
+        let client = std::thread::spawn(move || {
+            struct Done(Arc<AtomicBool>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let _done = Done(ended);
+            let ids = (ids.run.as_str(), ids.cycle, session);
+            let mut remote = Remote::connect(&there, ids, 200_256, (clock_us, LIMIT)).unwrap();
+            if seed == SEED {
+                let acked = remote.call(asked(Op::Fill, key, 1)).unwrap();
+                assert_eq!(acked.replied, Replied::Acked);
+            }
+            assert_eq!(remote.start(0, asked(Op::Get, key, 0)), None);
+            let mut ended = Vec::new();
+            remote.step(&mut ended);
+            let raw = remote.call(asked(Op::Get, key, 0)).unwrap().replied;
+            (ended, raw)
+        });
+        let served = serve(
+            &mut rig,
+            &dir,
+            (&shape(), seed),
+            (&base.run, base.cycle),
+            tenure.unwrap(),
+            || done.load(Ordering::Relaxed),
+            (clock_us, || true, 60),
+        );
+        assert_eq!(served.unwrap().session, session);
+        let (ended, raw) = client.join().unwrap();
+        assert_eq!(ended, [(0, settled)], "the owner's seed is {seed}");
+        let Replied::Hit { version, bytes, .. } = raw else {
+            panic!("the owner's seed is {seed}: {raw:?}");
+        };
+        assert_eq!((version, bytes), (1, content.clone()), "seed {seed}");
+    }
+}
+
+#[test]
 fn an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_client_drops() {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
@@ -165,6 +221,7 @@ fn an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_cl
         version: 1,
         bytes: pattern().content(5, 1),
         at_us: None,
+        judged_error: false,
     };
     let read = client.join().unwrap();
     assert_eq!(read.map(|reply| reply.replied), Ok(hit));
@@ -232,7 +289,8 @@ fn a_reply_of_another_id_form_or_shape_is_refused() {
             Replied::Hit {
                 version: 1,
                 bytes,
-                at_us: Some(7)
+                at_us: Some(7),
+                judged_error: false,
             }
         )
     );
@@ -965,6 +1023,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
         version: 2,
         bytes: vec![1, 2],
         at_us: Some(7),
+        judged_error: true,
     };
     assert_eq!(parse_reply(mismatched.trim_end(), 3).unwrap().replied, hit);
     assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
@@ -985,6 +1044,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
             version: 2,
             bytes: vec![1, 2],
             at_us: None,
+            judged_error: false,
         },
         "a verified read with no clock reading is a hit"
     );

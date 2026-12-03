@@ -441,6 +441,7 @@ impl Call for Hitting {
                 version,
                 bytes: pattern().content(request.key, version),
                 at_us: Some(0),
+                judged_error: false,
             },
             None => Replied::Miss,
         };
@@ -556,6 +557,7 @@ fn a_hit_at_an_invalidated_version_fails_rule_2() {
                         version: 1,
                         bytes: bytes.clone(),
                         at_us: Some(0),
+                        judged_error: false,
                     };
                 }
             },
@@ -1277,6 +1279,7 @@ fn a_cold_open_at_the_ledgers_generation_fails_rule_4_and_two_failures_name_the_
                         version: 1,
                         bytes: covered.clone(),
                         at_us: Some(0),
+                        judged_error: false,
                     };
                 }
             },
@@ -1722,6 +1725,7 @@ fn a_hit_behind_an_unadmitted_cold_open_gives_null_times_and_no_refill() {
                         version: 1,
                         bytes: bytes.clone(),
                         at_us: Some(at_us),
+                        judged_error: false,
                     };
                 }
             },

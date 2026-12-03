@@ -745,6 +745,7 @@ pub(crate) fn check(
                     version,
                     bytes,
                     at_us,
+                    ..
                 } => {
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
