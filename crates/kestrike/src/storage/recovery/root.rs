@@ -249,6 +249,10 @@ impl Wide {
     }
 
     /// The caller supplies the same `area` passed to [`candidate`](Self::candidate) or [`probe`] and the bytes read at [`block`](Self::block) in that area. `feed` requests the next block or returns the decode result. A whole root with a matching crc32c yields its refusal. A crc32c failure, a candidate byte offset past the `u32` range, a candidate block that `area` places at another byte offset, or a first block that fails root validation for the candidate's expected unit yields `Invalid`.
+    ///
+    /// # Panics
+    ///
+    /// Every continuation `bytes` must be exactly `layout.unit` bytes, the size [`Fold::begin`] saved; a slice of any other length panics in [`Fold::piece`].
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let placed = |unit: u32| {
             self.next.checked_mul(u64::from(area.layout().unit)) == Some(u64::from(unit))

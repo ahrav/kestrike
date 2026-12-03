@@ -637,6 +637,35 @@ fn a_candidate_fed_under_an_area_that_places_its_block_at_another_byte_offset_re
 }
 
 #[test]
+fn a_wide_read_panics_on_a_continuation_of_another_length_than_the_area_unit() {
+    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    let slot_a = || match super::root::probe(crc, &sealed, &recording(8192), Slot::A, true) {
+        Probe::Read(wide) => wide,
+        other => panic!("slot A's header of 8,192 bytes begins no fold: {other:?}"),
+    };
+    let slot_b = || match Wide::candidate(&sealed, 2).feed(crc, &sealed, &recording(8192)) {
+        Probe::Read(wide) => wide,
+        other => panic!("the candidate at block 2 begins no fold: {other:?}"),
+    };
+    for (slot, wide) in [("A", &slot_a as &dyn Fn() -> Wide), ("B", &slot_b)] {
+        for len in [4095, 4097] {
+            let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wide().feed(crc, &sealed, &vec![0; len])
+            }));
+            assert!(
+                fed.is_err(),
+                "slot {slot}: a {len}-byte continuation decoded"
+            );
+        }
+        let whole = wide().feed(crc, &sealed, &[0; 4096]);
+        assert!(
+            matches!(whole, Probe::Decoded(Err(Undecodable::Invalid))),
+            "slot {slot}: {whole:?}"
+        );
+    }
+}
+
+#[test]
 fn a_fold_begins_over_no_first_piece_shorter_than_the_block_header() {
     let crc = Crc32c::detect();
     let magic = recording(8192);
