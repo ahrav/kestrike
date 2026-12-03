@@ -26,7 +26,7 @@ holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold 
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
 whose session is below the ledger's last row's gets no refill, and check judges the ledger as read: replace
-then reads check:4 and cut check:7.
+then reads check:4, and cut reads check:7 where the open's generation is not the ledger's.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -36,8 +36,9 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. The
-                             owner refuses a limit whose eighth is below its rig's patience for a close:
-                             below 80 on a bound volume
+                             owner refuses a limit whose eighth is below twice its rig's patience, one
+                             for a checkpoint's last write and one for the close:
+                             below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
@@ -61,7 +62,9 @@ refuses or the channel ends. stop exits 0 in three cases, each with the device r
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
 IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
-and a proven stop removes. stop exits 1 otherwise.
+and a proven stop removes. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
+the admission of a step, and a step admitted ahead of it may complete behind it.
 check exits 0 where it printed both RESULT and CLOCK. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's owner has ended or its end record is
 unreadable; behind a refused open, the socket's probe fails or an owner listens and the connect fails; no owner
@@ -77,9 +80,10 @@ hit counts where its bytes are the pattern's at the version of its key's last le
 through the hit that reads its key again. Each span is null unless all of these hold: the open is warm or a
 cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
 one boot (start records its boot id and whether it read its clock in the host's time namespace, the owner states
-the same of the reading in each hit reply, and check tests its own); the first counted hit carries a reading
-that is at or before check's reading at its receipt; and, for refill_s, every key whose last ledger line is a
-fill answers a counted hit. A kernel with no time namespaces counts as the host's.";
+the same of the reading in each hit reply, and check tests its own); for first_hit_ms, the first counted hit
+carries a reading that is at or before check's reading at its receipt; and, for refill_s, check read its clock
+at the last counted hit and every key whose last ledger line is a fill answers a counted hit. A kernel with no
+time namespaces counts as the host's.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -436,19 +440,26 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     let mut before = listed("open")?;
     before.extend(listed("start")?);
     before.extend(listed("tenure")?);
+    before.extend(listed("end")?);
     before.retain(|&before| before < ordinal);
     before.sort_unstable_by(|a, b| b.cmp(a));
     before.dedup();
     for before in before {
         started(dir, before, base)?;
-        match opening(dir, before, base)? {
-            Some((open, _)) if open.open == Opened::Refused => {}
-            Some(_) => return Ok(end_status(dir, before, base)? == Some(0)),
-            None => {
-                if entered(dir, before, base)? {
-                    return Ok(false);
-                }
-            }
+        let ended = end_status(dir, before, base)?;
+        let entered = match opening(dir, before, base)? {
+            Some((open, _)) if open.open == Opened::Refused => false,
+            Some(_) => return Ok(ended == Some(0)),
+            None => entered(dir, before, base)?,
+        };
+        if ended == Some(0) {
+            let name = record_name("end", before);
+            return Err(format!(
+                "{name} reads a clean stop of a start with no accepted open"
+            ));
+        }
+        if entered {
+            return Ok(false);
         }
     }
     Ok(false)
@@ -468,18 +479,17 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 /// A close gets one eighth of the command limit to accommodate the rig's wall-clock patience.
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
-/// # Errors
-///
-/// `stoppable` returns the limit variable's name in `Err` when `R::PATIENCE` specifies more whole microseconds of wall time than the close budget allows.
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
     let close_us = u128::from(limit_s) * u128::from(CLOSE_US_PER_LIMIT_S);
     match R::PATIENCE {
-        Patience::Wall(patience) if close_us < patience.as_micros() => Err(Reader::name("LIMIT_S")),
+        Patience::Wall(patience) if close_us < 2 * patience.as_micros() => {
+            Err(Reader::name("LIMIT_S"))
+        }
         _ => Ok(()),
     }
 }
 
-/// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. An empty drain enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline.
+/// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. `serve` reads `clock` before each look at the operations in flight, so a turn that settles the last operation at or past the drain deadline returns the drain cut as well. An empty drain behind a reading inside the deadline enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline; a step admitted ahead of that deadline may complete behind it.
 pub(crate) fn serve<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -529,6 +539,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 turn(&mut ops, &mut server, &mut clock);
                 listening = server.turn(&mut ops);
             }
+            ops.keep_hits = false;
             let seen = clock();
             let end = |us_per_limit_s: u64| {
                 let window = limit_s.checked_mul(us_per_limit_s);
@@ -630,8 +641,7 @@ pub(super) fn filled(
 }
 
 /// Where `peer` holds a former owner, one whose session is below `open`'s, `successor_pattern` bases the pattern
-/// one version above the maximum across the former owner's ledger versions and the version its pattern issues for
-/// the key of its first unjudged act, whose ledger line may be lost, so every act of the successor stands above
+/// so every act of the successor stands above
 /// the former's as rule 6 requires.
 pub(crate) fn successor_pattern(
     pattern: Pattern,
@@ -672,7 +682,7 @@ pub(crate) struct Scene<'c> {
     pub(crate) start_us: Option<u64>,
 }
 
-/// If the key's last ledger line is a fill, `timed_hit` returns `Some(at_us)` for an intact hit at that version; `Some(None)` means the owner supplied no clock reading, and the outer `None` means the answer does not qualify.
+/// If the key's last ledger line is a fill, `timed_hit` returns `Some(at_us)` for an intact hit at that version; `Some(None)` means the hit carries no reading that `check` accepted, and the outer `None` means the answer does not qualify.
 fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
     match answer {
         Answer::Hit(hit) if hit.intact() && Some(hit.version()) == fill => Some(hit.at_us()),
@@ -718,9 +728,10 @@ pub(crate) fn check(
         (None, _) => return Err("no owner answers".to_owned()),
     };
     if let Some(call) = call {
+        let accepted = open.session.filter(|_| open.open != Opened::Refused);
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
             let reply = call.call(asked(pattern, Op::Get, key, 0))?;
-            pinned(open.session, &reply)?;
+            pinned(accepted, &reply)?;
             let received = clock();
             let answer = match reply.replied {
                 Replied::Hit {
