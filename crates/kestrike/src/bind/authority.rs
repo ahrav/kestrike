@@ -712,7 +712,6 @@ impl crate::failover::single_reach::HoldRecords for FreshRecords<'_> {
     }
 
     fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        self.own_record(record)?;
-        crate::failover::single_reach::HoldSource::release_held(self.lock, record)
+        crate::failover::single_reach::HoldSource::release_held(self, record)
     }
 }
