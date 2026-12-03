@@ -615,8 +615,9 @@ it has one. A `case`, a `document` or a table's file name that holds a control c
 U+2029 stands written as JSON writes a text, so each failure stays one line.
 
 The case directory is compiled on Linux alone.
-`cargo test -p kestrike-tools --test tools -- readiness_words` runs the walking cases and each case
-module whose name begins with `readiness_words`, so the modules that read hand rows run with them. A
+`cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing` runs, by its two
+filters together, the walking cases and every case module that reads a row of a word table: the
+modules whose names begin with `readiness_words`, and `readiness_routing`. A
 module that reads hand rows holds, in one case, the list of the `(case, label)` pairs it reads equal
 to `hand_rows` of its tables.
 
