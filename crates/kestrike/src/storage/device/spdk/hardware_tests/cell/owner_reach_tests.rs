@@ -473,3 +473,136 @@ fn the_device_rig_refuses_a_single_reach_mapping_at_its_admission_ahead_of_the_s
     assert_eq!(admitted, Ok(Some("mappings".to_owned())));
     assert!(!state.join(crate::soak::STORE_DIR).exists());
 }
+
+type Sighted = (
+    Option<crate::storage::recovery::FormatId>,
+    Option<crate::failover::records::Label>,
+);
+
+/// `sighted_open` pairs the `OpenRecord` with the root format ID and enrolled label last observed by `turn`, if `turn` ran.
+fn sighted_open(
+    rig: &mut Sim<'_>,
+    dir: &std::path::Path,
+    sighted: &std::cell::Cell<Option<Sighted>>,
+) -> (OpenRecord, Option<Sighted>) {
+    sighted.set(None);
+    let storages = Storages::default();
+    let (record, tenure) = open(rig, dir, &shape(), &storages, &mut || Ok(()));
+    if let Some(tenure) = tenure {
+        clean_stop(rig, tenure).unwrap();
+    }
+    (record, sighted.take())
+}
+
+/// Refusing a pre-zeroing store on single reach preserves the label-root invariant even if the removal's second directory sync fails: warm opens after settlement and after recovery load roots whose format ID equals the replacement store's committed label ID.
+#[test]
+fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_roots_it_formatted() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::failover::records::{LabelState, Reach};
+    use std::collections::VecDeque;
+    let _gated = crate::storage::gated();
+    let sync = RecordStep::DirectorySync;
+    for cut in [true, false] {
+        let mut setup = crate::bind::authority_tests::Setup::new();
+        let dir = setup.state.clone();
+        let store = dir.join(crate::soak::STORE_DIR);
+        let mut mappings = setup.lock.mappings().unwrap();
+        let recorded = mappings.nvme.take().unwrap();
+        mappings.nvme = Some(crate::bind::NvmeBinding {
+            kind: crate::bind::DeviceKind::Nvme,
+            pci: (0x1d0f, 0xcd01),
+            serial: "AWS1F2E3D4C5B6A7980".into(),
+            ..recorded
+        });
+        mappings.write(&dir.join("mappings")).unwrap();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let pair = crate::storage::gate_fixture::own();
+        let lock = std::cell::RefCell::new(&mut setup.lock);
+        let pending = std::cell::RefCell::new(VecDeque::new());
+        let sighted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let noted = std::rc::Rc::clone(&sighted);
+        let mut rig = Sim::new(&arena, shape().bytes);
+        rig.reach = Some(super::super::sim::SingleReach {
+            draw: Box::new(|| {
+                let drawn = pending.borrow_mut().pop_front();
+                let drawn =
+                    drawn.unwrap_or_else(|| crate::soak::draw(&mut lock.borrow_mut(), pair));
+                drawn.take(&lock.borrow()).unwrap()
+            }),
+            pair,
+            reach: Reach::Instance,
+            records: None,
+            failed: None,
+            turn: Some(Box::new(move |volume, records| {
+                let label = records.enrolled().and_then(|read| read.value().label);
+                noted.set(Some((volume.format_id(), label)));
+            })),
+        });
+        assert_eq!(zero(&mut rig, &dir, &shape()), Ok(()));
+        let (first, earlier) = sighted_open(&mut rig, &dir, &sighted);
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let (earlier_roots, Some(earlier)) = earlier.unwrap() else {
+            panic!("the first open committed a label");
+        };
+        assert_eq!(earlier.state, LabelState::Committed);
+        assert_eq!(earlier_roots, Some(earlier.id));
+        let held = dir.join("held-store");
+        std::fs::rename(&store, &held).unwrap();
+        assert_eq!(zero(&mut rig, &dir, &shape()), Ok(()));
+        std::fs::rename(&held, &store).unwrap();
+        let refusing = identity_of(&store);
+
+        let mut script = vec![(sync, Scripted::Pass); usize::from(cut)];
+        script.extend(cut.then_some((sync, Scripted::Errno(libc::EIO))));
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            if calls == 1 {
+                return VecDeque::from([Err(Refused::new("store"))]);
+            }
+            assert!(!store.exists() && !dir.join(owner::KEPT).exists());
+            VecDeque::from([Ok(crate::soak::draw(&mut lock.borrow_mut(), pair))])
+        };
+        let behind = || owner::drawn_behind_zero(&dir, draw);
+        let (drawn, _) = scripted(script, Box::new(|_| {}), behind);
+        assert_eq!((drawn.is_err(), calls), (cut, if cut { 1 } else { 2 }));
+        assert!(!store.exists(), "{cut}");
+        pending
+            .borrow_mut()
+            .extend(drawn.into_iter().flatten().flatten());
+        let (second, fresh) = sighted_open(&mut rig, &dir, &sighted);
+        assert_eq!(
+            (second.open, second.reason_code.as_str()),
+            (Opened::Cold, "Open"),
+            "{cut}: {second:?}"
+        );
+        let (fresh_roots, Some(fresh)) = fresh.unwrap() else {
+            panic!("the second open committed a label");
+        };
+        assert_eq!(fresh.state, LabelState::Committed, "{cut}");
+        assert_eq!(fresh_roots, Some(fresh.id), "{cut}");
+        assert_ne!(fresh.id, earlier.id, "{cut}");
+        let created = identity_of(&store);
+        assert_ne!(created, refusing, "{cut}");
+
+        type Step<'s> = (&'s str, &'s dyn Fn() -> Result<(), Cut>);
+        let mut steps: [Step<'_>; 2] = [
+            ("the settlement", &|| owner::settle_store(&dir, true)),
+            ("the next start", &|| owner::recover_store(&dir)),
+        ];
+        if cut {
+            steps.reverse();
+        }
+        for (step, run) in steps {
+            assert_eq!(run(), Ok(()), "{step} {cut}");
+            let (warm, read) = sighted_open(&mut rig, &dir, &sighted);
+            assert_eq!(
+                (warm.open, warm.reason_code.as_str(), warm.fallback),
+                (Opened::Warm, "Open", false),
+                "{step} {cut}: {warm:?}"
+            );
+            assert_eq!(read, Some((Some(fresh.id), Some(fresh))), "{step} {cut}");
+            assert_eq!(identity_of(&store), created, "{step} {cut}");
+        }
+    }
+}

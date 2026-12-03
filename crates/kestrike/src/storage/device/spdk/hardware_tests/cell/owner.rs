@@ -1524,22 +1524,13 @@ pub(crate) fn redrawn<T>(
     }
 }
 
-/// `drawn_behind_zero` draws through `draw` directly behind a zeroing that ran to its end, so no root on the device stands under a session of the store in `dir`. A refused draw moves the store that refused it aside once and draws again from a fresh store. The store moved aside is removed behind the second draw, whatever that draw returned.
+/// Call `drawn_behind_zero` immediately after zeroing completes. If any session from `draw` returns `Refused`, `drawn_behind_zero` calls [`remove_store`] on `dir`. If removal succeeds, the function retries `draw` once from a fresh store. It returns `Err(Cut)` if removal fails or any session on retry returns `Refused`.
 pub(crate) fn drawn_behind_zero<T>(
     dir: &Path,
     draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
 ) -> Result<VecDeque<Result<T, Refused>>, Cut> {
-    let aside = std::cell::Cell::new(false);
-    let drawn = redrawn(draw, || {
-        let kept = keep_store(dir).map_err(|cut| cut.what);
-        kept.map(|()| aside.set(true))
-    });
-    match (drawn, settle_store(dir, aside.get())) {
-        (Ok(drawn), Ok(())) => Ok(drawn),
-        (Ok(_), Err(kept)) => Err(kept),
-        (Err(refused), Ok(())) => Err(Cut::new(refused)),
-        (Err(refused), Err(kept)) => Err(Cut::new(format!("{refused}; {}", kept.what))),
-    }
+    let retire = || remove_store(dir).map_err(|cut| cut.what);
+    redrawn(draw, retire).map_err(Cut::new)
 }
 
 pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {

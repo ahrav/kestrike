@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::binding::{
-    BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
+    BOOT, Check, Host, OwnerLock, Record, RecordStep, Recorded, Scripted, admitted_volume,
+    controller_of, moved,
 };
 use super::device::{
     Sessions, allows_no_iommu, arena, attachable, authorities, drawn, taken_authorities, unmarked,
@@ -15,10 +16,10 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
-    store_absent,
+    Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, clean_stop, drawn_behind_zero,
+    identity, keep_store, open, recover_store, remove_store, settle_store, store_absent, zero,
 };
-use super::owner_tests::{Scratch, shape};
+use super::owner_tests::{Scratch, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
 use super::phases_tests::{TAPE, form, plan};
 use super::record::Binding;
@@ -558,7 +559,7 @@ fn no_mappings(dir: &Path) {
     std::fs::remove_file(super::binding::mappings_path(dir)).unwrap();
 }
 
-/// A store that refuses the draw behind the second zeroing is moved aside once, the draw is made again from a fresh store, and the store moved aside is removed: the refill opens under the first session of a fresh store. Where the second draw is refused too, the run is cut by name with no open behind that zeroing, and nothing but the fresh store's directory entry is left.
+/// After the second zeroing, a draw refusal triggers store removal and one retry from a fresh store. A successful retry opens the refill under the fresh store's first session. A second refusal cuts the run by name before the refill opens.
 #[test]
 fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_the_run_where_refused_twice()
  {
@@ -593,6 +594,226 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert_eq!(standings(&bench.draws)[1], behind_zero(1, &[]));
     assert!(bench.zeroed() && store_absent(dir).unwrap());
     assert_eq!(leftovers(dir), Vec::<String>::new());
+}
+
+fn identity_of(root: &Path) -> String {
+    identity(&std::fs::File::open(root).unwrap()).unwrap().1
+}
+
+fn retirement_steps() -> Vec<RecordStep> {
+    let scratch = BuildScratch::new();
+    unreadable_watermark(scratch.path());
+    let removal = || remove_store(scratch.path());
+    let (removed, reached) = scripted(Vec::new(), Box::new(|_| {}), removal);
+    assert_eq!(removed, Ok(()));
+    assert_eq!(leftovers(scratch.path()), Vec::<String>::new());
+    reached.into_iter().map(|(step, _)| step).collect()
+}
+
+/// `refusing_behind_zero` returns the owner lock, the first sessions from the store used before zeroing, and the identity of the store installed at `soak-store` with an unreadable watermark after zeroing.
+fn refusing_behind_zero(
+    scratch: &BuildScratch,
+    rig: &mut Sim<'_>,
+) -> (OwnerLock, Vec<u64>, String) {
+    let dir = scratch.path();
+    let (lock, earlier) = stored(scratch);
+    assert_eq!(zero(rig, dir, &shape(), &mut || Ok(())), Ok(()));
+    assert_eq!(leftovers(dir), Vec::<String>::new());
+    unreadable_watermark(dir);
+    let refusing = identity_of(&dir.join("soak-store"));
+    (lock, earlier, refusing)
+}
+
+fn opened_under(
+    rig: &mut Sim<'_>,
+    dir: &Path,
+    taken: VecDeque<Result<ServingAuthority, Refused>>,
+) -> (Opened, Option<u64>) {
+    rig.drawn = Some(taken);
+    let storages = Storages::default();
+    let (record, tenure) = open(rig, dir, &shape(), &storages, &mut || Ok(()));
+    let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    clean_stop(rig, tenure, &mut || Ok(())).unwrap();
+    assert!(!record.fallback, "{record:?}");
+    (record.open, record.session)
+}
+
+/// Settlement and recovery, recovery first where `cut` is set, must each preserve `created` at `soak-store` and allow the device to reopen warm with a session greater than its last open's session (`roots`).
+fn settled_and_recovered_under(
+    rig: &mut Sim<'_>,
+    (dir, lock): (&Path, &mut OwnerLock),
+    (created, cut): (&str, bool),
+    mut roots: u64,
+) {
+    type Step<'s> = (&'s str, &'s dyn Fn() -> Result<(), Cut>);
+    let mut steps: [Step<'_>; 2] = [
+        ("the settlement", &|| settle_store(dir, true)),
+        ("the next start", &|| recover_store(dir)),
+    ];
+    if cut {
+        steps.reverse();
+    }
+    for (step, run) in steps {
+        assert_eq!(run(), Ok(()), "{step}");
+        assert_eq!(identity_of(&dir.join("soak-store")), created, "{step}");
+        assert!(!dir.join(KEPT).exists() && !dir.join(KEEPING).exists());
+        let next = taken_authorities(lock, 2);
+        let session = numbers(&next)[0];
+        assert!(session > roots, "{step}: {session} {roots}");
+        let warm = opened_under(rig, dir, next);
+        assert_eq!(warm, (Opened::Warm, Some(session)), "{step}");
+        roots = session;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Second {
+    Eager,
+    Deferred,
+    Refused,
+}
+
+/// After a refused draw, one removal completes through its last `DirectorySync` before the retry, and the retry finds the list of store entries empty. An eager retry creates the replacement store; a deferred retry leaves creation to the next take. The replacement retains the `soak-store` name through settlement and recovery, and the device reopens warm under its sessions. A second refusal ends the run after two draws; the next take creates a fresh store.
+#[test]
+fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_later_step_installs_it()
+ {
+    let retirement = retirement_steps();
+    assert_eq!(retirement.last(), Some(&RecordStep::DirectorySync));
+    for second in [Second::Eager, Second::Deferred, Second::Refused] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let noted = Rc::clone(&seen);
+        let (mut calls, mut ahead, mut found) = (0, 0, None);
+        let draw = || {
+            calls += 1;
+            if calls == 1 {
+                let first = authorities(&mut lock, 1);
+                ahead = seen.borrow().len();
+                return first.into_iter().map(|drawn| drawn.map(Some)).collect();
+            }
+            found = Some((leftovers(dir), seen.borrow()[ahead..].to_vec()));
+            match second {
+                Second::Eager => {
+                    let drawn = authorities(&mut lock, 2);
+                    drawn.into_iter().map(|drawn| drawn.map(Some)).collect()
+                }
+                Second::Deferred => VecDeque::from([Ok(None)]),
+                Second::Refused => VecDeque::from([Err(Refused::new("store"))]),
+            }
+        };
+        let observe = Box::new(move |step| noted.borrow_mut().push(step));
+        let (drawn, _) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
+        assert_eq!(calls, 2, "{second:?}");
+        let at_redraw = (Vec::<String>::new(), retirement.clone());
+        assert_eq!(found, Some(at_redraw), "{second:?}");
+        if second == Second::Refused {
+            let twice = Cut::new("the soak store refuses a session");
+            assert_eq!(drawn.err(), Some(twice));
+            assert_eq!(recover_store(dir), Ok(()));
+            assert_eq!(leftovers(dir), Vec::<String>::new());
+            let fresh = numbers(&taken_authorities(&mut lock, 1));
+            assert_eq!(
+                (fresh, leftovers(dir)),
+                (vec![earlier[0]], vec!["soak-store".to_owned()])
+            );
+            continue;
+        }
+        let mut taken = VecDeque::new();
+        for drawn in drawn.unwrap().into_iter().flat_map(Result::unwrap) {
+            taken.push_back(Ok(drawn.take(&lock.0).unwrap().authority));
+        }
+        if second == Second::Deferred {
+            assert_eq!(leftovers(dir), Vec::<String>::new());
+            taken = taken_authorities(&mut lock, 2);
+        }
+        assert_eq!(numbers(&taken), &earlier[..2], "{second:?}");
+        let created = identity_of(&dir.join("soak-store"));
+        assert_ne!(created, refusing, "{second:?}");
+        let cold = opened_under(&mut rig, dir, taken);
+        assert_eq!(cold, (Opened::Cold, Some(earlier[0])), "{second:?}");
+        settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, false), earlier[0]);
+        assert_eq!(leftovers(dir), ["soak-store"], "{second:?}");
+    }
+}
+
+/// On a directory sync failure after a refused draw, removal returns `Err` after exactly one draw. If the marker sync fails, recovery preserves `soak-store` and `RETIRING`, and `zero` removes both. If a later sync fails, the next take creates a new `soak-store`. Recovery and settlement each preserve its identity and allow a warm reopen with a higher session.
+#[test]
+fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs_a_store() {
+    let sync = RecordStep::DirectorySync;
+    let failed = (sync, Scripted::Errno(libc::EIO));
+    let syncs = retirement_steps().into_iter().filter(|step| *step == sync);
+    let syncs = syncs.count();
+    assert!(syncs >= 3, "{syncs}");
+    for passed in 0..syncs {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
+        let mut script = vec![(sync, Scripted::Pass); passed];
+        script.push(failed);
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            VecDeque::from([Err::<(), _>(Refused::new("store"))])
+        };
+        let (drawn, reached) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, draw));
+        assert!(reached.contains(&(failed.0, Some(failed.1))), "{passed}");
+        assert!(drawn.is_err(), "{passed}");
+        assert_eq!(calls, 1, "{passed}");
+        assert!(!dir.join(KEPT).exists() && !dir.join(KEEPING).exists());
+        if passed == 0 {
+            let standing = || (identity_of(&live), leftovers(dir));
+            let marked = vec!["soak-store".to_owned(), RETIRING.to_owned()];
+            let marked = (refusing.clone(), marked);
+            assert_eq!(standing(), marked);
+            assert_eq!(numbers(&taken_authorities(&mut lock, 1)), [0]);
+            assert_eq!(recover_store(dir), Ok(()));
+            assert_eq!(standing(), marked);
+            assert_eq!(zero(&mut rig, dir, &shape(), &mut || Ok(())), Ok(()));
+            assert_eq!(leftovers(dir), Vec::<String>::new());
+            continue;
+        }
+        assert!(!live.exists(), "{passed}");
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{passed}");
+        let created = identity_of(&live);
+        let cold = opened_under(&mut rig, dir, taken);
+        assert_eq!(cold, (Opened::Cold, Some(earlier[0])), "{passed}");
+        settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, true), earlier[0]);
+        assert_eq!(remove_store(dir), Ok(()), "{passed}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{passed}");
+    }
+}
+
+/// When every session accepts, `drawn_behind_zero` calls `draw` once, executes zero state-directory record steps, and preserves the directory entries and store identity.
+#[test]
+fn a_draw_that_every_session_accepts_is_made_once_and_reaches_no_file_of_the_state_directory() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (_lock, _) = stored(&scratch);
+    let standing = || {
+        let names = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        (names, identity_of(&dir.join("soak-store")))
+    };
+    let before = standing();
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        VecDeque::from([Ok::<_, Refused>(()), Ok(())])
+    };
+    let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || {
+        drawn_behind_zero(dir, draw)
+    });
+    assert_eq!(drawn.map(|drawn| drawn.len()), Ok(2));
+    assert_eq!((calls, reached, standing()), (1, Vec::new(), before));
 }
 
 #[test]
