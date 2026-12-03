@@ -2,8 +2,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::plane::{ALARMS, Action, CALLER, STATUS, State};
-use super::steps::{Step, links, syncs};
+use super::sealing::{marks_in, window_end};
+use super::steps::{Step, errno, links, syncs};
 use super::{COPY, Case, listing, text_of};
+use crate::host_stop_support::free_lock;
 
 fn panic_in_the_sync_after(case: &Case, name: &'static str) {
     let mut linked = false;
@@ -63,6 +65,95 @@ fn a_panic_after_the_abort_marks_link_leaves_it_uncounted() {
         "{}",
         case.stderr()
     );
+}
+
+/// A sync panic after the link of `collected.json` unwinds before `seal` counts the mark as
+/// written: `seal` exits 2 with a line that ends `nothing written`, and `collected.json` stands in
+/// `injection/` beside the marks the seal found there.
+#[test]
+fn a_panic_after_the_seals_link_leaves_it_uncounted() {
+    let mut case = Case::new("seal-panic-after-link");
+    let root = case.restored_copy();
+    case.advance_to(window_end().0 + 30.0);
+    let mut marks = marks_in(&root);
+    panic_in_the_sync_after(&case, "collected.json");
+    let at = case.lengths();
+    assert_eq!(case.seal_at(&root), 2, "{}", case.output());
+    assert_eq!(
+        case.since(at),
+        (
+            String::new(),
+            "host-stop-controller: panic: a planted sync fault; nothing written\n".to_owned()
+        )
+    );
+    marks.push("collected.json".to_owned());
+    marks.sort();
+    assert_eq!(marks_in(&root), marks);
+    drop(free_lock(&root.join("injection")));
+}
+
+/// The planted hook returns `EIO` on the first sync after the link of `name`, causing the write to
+/// unlink the mark, and panics at the directory sync that follows the unlink, before the write
+/// returns.
+fn panic_in_the_sync_after_the_unlink_of(case: &Case, name: &'static str) {
+    let mut at = 0;
+    case.plant(Box::new(move |_, step| {
+        match at {
+            0 if links(step, name) => at = 1,
+            1 if syncs(step) => {
+                at = 2;
+                return Some(errno(libc::EIO));
+            }
+            2 if matches!(step, Step::Unlink(unlinked) if *unlinked == name) => at = 3,
+            3 if matches!(step, Step::FsyncDirectory(_)) => {
+                at = 4;
+                panic!("a planted sync fault");
+            }
+            _ => {}
+        }
+        None
+    }));
+}
+
+/// When the directory sync after the mark's unlink panics, `seal` exits 2 with a line ending in
+/// `nothing written`, and `injection/` holds the marks the seal found there. `run` exits 2 with the
+/// refusal that says `injection/` is removed, and the evidence directory holds the package's copy
+/// alone.
+#[test]
+fn a_panic_after_a_marks_unlink_leaves_the_name_vacant_and_the_mark_uncounted() {
+    let mut case = Case::new("seal-panic-after-unlink");
+    let root = case.restored_copy();
+    case.advance_to(window_end().0 + 30.0);
+    let marks = marks_in(&root);
+    panic_in_the_sync_after_the_unlink_of(&case, "collected.json");
+    let at = case.lengths();
+    assert_eq!(case.seal_at(&root), 2, "{}", case.output());
+    assert_eq!(
+        case.since(at),
+        (
+            String::new(),
+            "host-stop-controller: panic: a planted sync fault; nothing written\n".to_owned()
+        )
+    );
+    assert_eq!(marks_in(&root), marks);
+    drop(free_lock(&root.join("injection")));
+
+    let mut case = Case::new("roles-panic-after-unlink");
+    panic_in_the_sync_after_the_unlink_of(&case, "roles.json");
+    assert_eq!(case.run(), 2, "{}", case.output());
+    assert_eq!(
+        (case.stdout(), case.stderr()),
+        (
+            String::new(),
+            format!(
+                "host-stop-controller: refused: panic: a planted sync fault before roles.json \
+                 stood; {} is removed; nothing written\n",
+                case.evidence.join("injection").display()
+            )
+        )
+    );
+    assert_eq!(case.ops(), [CALLER, STATUS]);
+    assert_eq!(listing(&case.evidence), [COPY]);
 }
 
 /// The controller treats `EACCES` from the `injection/` lookup as a missing entry. `mkdir` then

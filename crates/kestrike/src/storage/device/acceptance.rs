@@ -51,7 +51,8 @@ use std::fmt;
 
 use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
-use crate::bind::{DeviceKind, format_pci, identity_reach};
+
+use crate::bind::{DeviceKind, format_pci};
 use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 
@@ -287,7 +288,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
             Some(Mechanism::ControlPlaneListing),
         ],
         DeviceKind::Nvme | DeviceKind::Hdd => {
-            let reach = identity_reach(kind, pci);
+            let reach = crate::bind::identity_reach(kind, pci);
             let ownership = match reach {
                 Reach::Instance | Reach::Attached => Some(Mechanism::SingleReach),
                 Reach::Shared => None,
@@ -330,6 +331,12 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
+#[cfg(not(test))]
+const _: () = assert!(
+    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    "only the crate's tests select a kind whose supplies are assumed"
+);
+
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
@@ -359,9 +366,6 @@ const _: () = {
     let _ = <Assumed as AmbiguousIfSend<_>>::item;
 };
 
-/// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
-/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
-/// unit below [`UNIT_BYTES`] bytes.
 pub(crate) fn mechanism(kind: DeviceKind, pci: (u16, u16), supply: Supply) -> Option<Mechanism> {
     mechanisms(kind, pci)[supply.index()]
 }
@@ -505,7 +509,7 @@ impl DeviceAcceptance {
         let decoded = facts.identify.decoded();
         let loss = match (
             row[Supply::Loss.index()],
-            LossState::of(identity_reach(kind, identity.pci)),
+            LossState::of(crate::bind::identity_reach(kind, identity.pci)),
         ) {
             (Some(Mechanism::LabelAtOpen), Some(state)) => LossReading::LabelAtOpen { state },
             _ => LossReading::NothingAtAttach,

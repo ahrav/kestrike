@@ -186,11 +186,7 @@ pub fn admit_fresh(
     if crate::bind::identity_reach(mapped.kind, mapped.pci) != reach {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(
-            super::checks::IdentityPart::Namespace,
-        ));
-    }
+    super::checks::recorded_namespace(mapped).map_err(SpdkAttachError::Identity)?;
     Ok(FreshAdmission { authority, config })
 }
 

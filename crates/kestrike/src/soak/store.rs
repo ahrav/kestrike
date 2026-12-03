@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Mappings, NvmeBinding, OwnerLock, identity_reach};
+use crate::bind::identity_reach;
+use crate::bind::{Mappings, NvmeBinding, OwnerLock};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
@@ -280,6 +281,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
             nvme.kind
         ));
     }
+    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
     if crate::storage::device::recorded_identity(nvme).is_err() {
         return Err(format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",

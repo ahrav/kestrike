@@ -3721,7 +3721,6 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
 
-/// The client, the witness and the session of one acknowledged bump of the shard record `store` holds.
 fn bumped_witness(store: &Shared) -> (Client<Shared, MemLog>, Enrolled, crate::storage::Session) {
     let mut writer = client(store);
     let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -3731,10 +3730,6 @@ fn bumped_witness(store: &Shared) -> (Client<Shared, MemLog>, Enrolled, crate::s
     (writer, enrolled, session)
 }
 
-/// Each label write refuses `Stale(Target)` before any request for a witness of another tenure (the session's
-/// `(g, owner, E)` on another active volume, which the pure label writes would accept), a pending write over
-/// a committed label and a commit over no label or another ID; a withdrawn client refuses each with `Withdrawn`
-/// first. The scheduled unavailable arm stays unused and no write commits.
 #[test]
 fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_first() {
     use crate::failover::records::{Label, LabelState};
@@ -3808,10 +3803,6 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
     }
 }
 
-/// Each label write's guard refuses alone with `Stale(Target)` and no request over a witness of an acknowledged write:
-/// a pending write over the confirming write of a record at `E = 0`, one on a record of Shared reach and a commit of
-/// the same ID over its committed label. An accepted pending write and commit change only the label and return the
-/// next witness, and each refuses `Refused(Condition)` with no commit over a witness whose version moved.
 #[test]
 fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version_refuses_its_condition()
  {

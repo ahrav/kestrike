@@ -1570,7 +1570,7 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     use super::connect::{admit_fresh, connect_single_fresh};
     use crate::bind::authority_tests::Placement;
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::tests::{Locals, fresh_for, fresh_store, single};
+    use crate::failover::single_reach::tests::{fresh_for, fresh_store, single};
     use crate::host::fencer::{Admitted, Fencer, Kept, Release};
     use crate::storage::store_tests::client;
     let bdf = "0000:5e:12.7";
@@ -1589,10 +1589,12 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     );
     let gate = crate::host::HostGate::qualified();
     let before = calls().len();
+    let holds = || crate::bind::authority_tests::hold_files(&setup);
     let connect = Admitted(|kept: Kept| {
         let Kept::Admission(admitted) = kept else {
             panic!("the fresh sequence runs its admission");
         };
+        assert_eq!(holds(), 1, "the attach runs under the hold");
         ready_reads(4);
         connect_single_fresh::<Scripted>(
             setup.host(),
@@ -1609,15 +1611,24 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
         &entry,
         (
             connect,
-            Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)),
+            Box::new(|reach| {
+                assert_eq!(holds(), 1, "the admission runs under the hold");
+                admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)
+            }),
         ),
         &arena,
     )
     .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let mut records = crate::bind::authority_tests::owner_records(&setup);
     let run = fresh_for(Reach::Attached)
-        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .run(&mut client(&store), &mut records, &mut fencer)
         .map(drop)
         .map_err(|refused| refused.check);
+    assert_eq!(
+        holds(),
+        0,
+        "the hold is released behind the confirming write"
+    );
     let Release::Driver(disk) = fencer.release() else {
         panic!("the fresh connect attached the driver: {run:?}");
     };

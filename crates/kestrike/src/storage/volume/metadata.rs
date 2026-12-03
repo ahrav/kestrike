@@ -824,7 +824,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// A sealed cold bootstrap scans slot B candidates before writing a RESET or returning `Unformatted`. A sealed warm bootstrap with a pending outcome from `warm_gate_under` returns that outcome on scan exhaustion. `Invalid` advances the scan. A verified root yields the refusal from `beside`; a root that decodes under this layout yields `FormatMismatch`; an unread candidate yields `SlotUnreadable` for slot B.
+    /// A slot B candidate that yields an outcome from `scan_step` takes precedence over the pending decision for the nominal pair.
     fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block, warm } =
             std::mem::replace(&mut self.metadata.phase, Phase::Ended)

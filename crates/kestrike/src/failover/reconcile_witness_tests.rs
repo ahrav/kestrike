@@ -20,12 +20,13 @@ use crate::storage::store_tests::{OWNER, SPARE, UNKNOWN, committed, record, shar
 
 /// `record_attach`: the volume read, then the attach write.
 const ATTACH_WRITE: usize = 1;
-/// `retire` of a fresh volume: the volume read, the shard read, then the retired-state write.
-const RETIRED_WRITE: usize = 2;
+/// `retire` of a fresh volume: the volume read, the shard read, the read of the shard's receipt, then the
+/// retired-state write.
+const RETIRED_WRITE: usize = 3;
 /// `retire` of a fresh volume: the settling shard write follows the retired-state write.
-const SETTLING_WRITE: usize = 3;
+const SETTLING_WRITE: usize = 4;
 
-/// The volume every step here acts on; the shard record never names it.
+/// The volume every step here acts on; the shard record never names it, and its own record names the shard.
 fn displaced() -> VolumeId {
     VolumeId::new("vol-0c").unwrap()
 }
@@ -36,7 +37,7 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
 }
 
 /// A store holding the shard created with no spare, its active volume provisioned and attached to the owner,
-/// and [`displaced`] provisioned with no attach event.
+/// and [`displaced`] provisioned with no attach event and with the shard named on its record.
 fn world() -> Shared {
     let store = Shared::new();
     Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
@@ -50,7 +51,9 @@ fn world() -> Shared {
     reconciler
         .record_attach(record().active, host(OWNER), ERA)
         .unwrap();
-    reconciler.provision(displaced(), layout()).unwrap();
+    reconciler
+        .provision_for(sid(), displaced(), layout())
+        .unwrap();
     store
 }
 

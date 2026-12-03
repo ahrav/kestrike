@@ -608,8 +608,9 @@ const SPELLED: &str = "an_output_spelled_by_other_bytes_of_a_recorded_path_is_ev
 const NESTED: &str =
     "a_record_nested_past_the_interpreters_recursion_is_read_within_the_parsers_bound";
 const EXACT: &str = "an_output_is_held_to_the_exact_bytes_of_the_paths_recorded";
-const WALK: &str = "the_path_walk_keys_a_link_by_its_bytes_and_names_a_loop_by_its_display";
-const CASES: [&str; 13] = [
+const WALK: &str = "a_link_in_progress_is_keyed_by_the_paths_text_as_spelled";
+const TREE: &str = "the_reruns_tree_is_the_path_the_spelled_walk_gives_its_evidence";
+const CASES: [&str; 14] = [
     RUN_RECORD_CASE,
     TYPED,
     REHEARSAL,
@@ -623,6 +624,7 @@ const CASES: [&str; 13] = [
     NESTED,
     EXACT,
     WALK,
+    TREE,
 ];
 
 #[test]
@@ -1438,80 +1440,134 @@ fn a_path_lies_inside_a_tree_by_whole_components_of_its_exact_bytes() {
     }
 }
 
-/// The path walk keys a link still being resolved by the path's bytes, where the script keys it by
-/// the path's text as spelled, so a path that spells valid UTF-8 bytes by surrogate escapes takes one
-/// lap fewer: the library gives each escaped spelling the answer both give its plain spelling. The
-/// walk's own loop sentence writes a byte off UTF-8 as U+FFFD, where the script names the path with
-/// its escaped byte. Each row holds the script's recorded answer beside the library's.
+/// `beside_its_plain_spelling` returns the row named by the `plain` member of `row`. It requires both
+/// rows to have equal `before` fields, and the field named by `path` of `row` to be the returned
+/// row's with one or more occurrences of `é` written as the surrogates U+DCC3 U+DCA9.
+fn beside_its_plain_spelling(row: &Object, path: &str) -> &'static Object {
+    let decoded = named(plain(field(row, "plain")));
+    assert!(decoded.get("plain").is_none(), "{}", name_of(decoded));
+    assert_eq!(field(row, "before"), field(decoded, "before"));
+    let (spelled, unspelled) = (string(field(row, path)), string(field(decoded, path)));
+    assert_ne!(spelled, unspelled, "{}: two spellings", name_of(row));
+    let escapes = Text::from_code_points([0xdcc3, 0xdca9]).expect("two code points of a text");
+    assert_eq!(escapes.to_os(), Text::from("é").to_os());
+    assert_eq!(
+        &spelled.replace(&escapes, &Text::from("é")),
+        unspelled,
+        "{}: one path's bytes",
+        name_of(row)
+    );
+    decoded
+}
+
+/// The path walk keys a link still being resolved by the path's text as spelled, so a path that spells
+/// valid UTF-8 bytes by surrogate escapes reaches the link again under the key its target decodes
+/// to. Each row records the script's result; each escaped row's `plain` field names its
+/// decoded counterpart. An escaped row that names a `control` yields a different outcome from its
+/// decoded counterpart, and a link that resolves gives both spellings one value. Behind a component
+/// that holds a NUL or a surrogate with no bytes, where the prefix walk stops at a link loop, the
+/// library's loop reason names the path by the text of its bytes, while the script preserves the
+/// original spelling: the test compares the library's loop reason with the decoded row's recorded
+/// reason.
 #[test]
-fn the_path_walk_keys_a_link_by_its_bytes_and_names_a_loop_by_its_display() {
-    let mut spelled = 0;
+fn a_link_in_progress_is_keyed_by_the_paths_text_as_spelled() {
+    const NAMES: &str = "the spelling of the path a loop names";
+    let (mut differing, mut same, mut named_by_bytes) = (0, 0, 0);
     for row in of_case(WALK) {
-        let Some(control) = row.get("control") else {
+        let bench = Bench::new();
+        placed_before(&bench, row);
+        let root = &bench.root.0;
+        if row.get("differs").map(plain) != Some(NAMES) {
+            resolved_row(row, root);
+        }
+        if row.get("plain").is_none() {
             continue;
-        };
-        spelled += 1;
-        let control = named(plain(control));
-        assert!(control.get("differs").is_none(), "{}", name_of(control));
-        assert!(
-            ["the value", "the outcome"].contains(&plain(field(row, "differs"))),
-            "{}",
-            name_of(row)
-        );
-        controlled(row);
-        assert_eq!(field(row, "before"), field(control, "before"));
-        let (plain_path, escaped) = (string(field(control, "path")), string(field(row, "path")));
-        assert_ne!(plain_path, escaped, "{}: two spellings", name_of(row));
-        assert_eq!(
-            plain_path.to_os(),
-            escaped.to_os(),
-            "{}: one path's bytes",
-            name_of(row)
-        );
-        for path in [plain_path, escaped] {
-            let bench = Bench::new();
-            placed_before(&bench, row);
-            let root = &bench.root.0;
-            let path = moved(&Value::String(path.clone()), root);
-            let found = resolved(string(&path), plain(field(row, "what")))
-                .map(|path| Value::String(Text::from_os(path.as_os_str())));
+        }
+        let decoded = beside_its_plain_spelling(row, "path");
+        if let Some(control) = row.get("control") {
+            assert_eq!(plain(control), name_of(decoded), "{}", name_of(row));
+            differing += 1;
+        } else if row.get("differs").map(plain) == Some(NAMES) {
+            let path = string(&moved(field(row, "path"), root)).clone();
+            let what = plain(field(row, "what"));
+            let lead = format!("{what} {} does not resolve: ", path.repr());
+            let loops = |row: &Object| {
+                let script = plain(field(members(field(row, "expected")), "refusal"));
+                let (_, reason) = script
+                    .split_once(" does not resolve: ")
+                    .expect("a recorded refusal of a path that does not resolve");
+                let reason = string(&moved(&Value::String(Text::from(reason)), root)).to_string();
+                library_reason(" does not resolve: ", &reason).expect("a loop's reason")
+            };
+            assert_ne!(loops(row), loops(decoded), "the script names two spellings");
+            let refusal = resolved(&path, what).expect_err("the final path loops");
+            assert_eq!(refusal.kind(), Kind::Refused, "{}", name_of(row));
             assert_eq!(
-                outcome(found),
-                moved(field(control, "expected"), root),
-                "{}: the library's answer is the plain spelling's",
+                refusal.sentence().to_string(),
+                format!("{lead}{}", loops(decoded)),
+                "{}",
                 name_of(row)
             );
+            named_by_bytes += 1;
+        } else if members(field(row, "expected")).get("value").is_some() {
+            assert_eq!(field(row, "expected"), field(decoded, "expected"));
+            same += 1;
         }
     }
     assert_eq!(
-        spelled, 3,
-        "three escaped spellings, each beside its control"
+        (differing, same, named_by_bytes),
+        (5, 1, 2),
+        "the escaped spellings that differ from their plain rows, agree with them, and loop"
     );
-    assert_eq!(of_case(WALK).len(), 7);
+    assert_eq!(of_case(WALK).len(), 21);
 
     let looped = named("a link loop named by a byte off UTF-8");
-    let bench = Bench::new();
-    placed_before(&bench, looped);
-    let path = string(&moved(field(looped, "path"), &bench.root.0)).clone();
-    let what = plain(field(looped, "what"));
-    let lead = format!("{what} {} does not resolve: ", path.repr());
-    let script = moved(field(looped, "expected"), &bench.root.0);
-    assert_eq!(
-        plain(field(members(&script), "refusal")),
-        format!("{lead}Symlink loop from {}", path.repr())
-    );
-    assert_eq!(plain(field(looped, "differs")), " does not resolve: ");
-    let name = path.to_os().expect("an escaped byte is a byte");
+    let name = string(field(looped, "path"))
+        .to_os()
+        .expect("an escaped byte is a byte");
     assert!(Path::new(&name).to_str().is_none(), "the name is off UTF-8");
-    let refusal = resolved(&path, what).expect_err("the link loops");
-    assert_eq!(
-        refusal.sentence(),
-        &text!(
-            lead.as_str(),
-            "symlink loop from ",
-            Path::new(&name).display().to_string().as_str()
-        )
-    );
+}
+
+/// For evidence behind a link to its parent that the path spells by escapes, the rerun's tree is one
+/// directory above the tree of the decoded spelling, so each spelling refuses the output the other
+/// admits.
+#[test]
+fn the_reruns_tree_is_the_path_the_spelled_walk_gives_its_evidence() {
+    singles(TREE);
+    let mut spelled = 0;
+    for row in of_case(TREE) {
+        if row.get("plain").is_none() {
+            continue;
+        }
+        spelled += 1;
+        let decoded = beside_its_plain_spelling(row, "file");
+        assert_ne!(field(row, "trees"), field(decoded, "trees"));
+        let admitted = |row: &Object| -> Vec<(String, bool)> {
+            items(field(row, "guards"))
+                .iter()
+                .map(|guard| {
+                    let guard = items(guard);
+                    let admitted = members(&guard[1]).get("value").is_some();
+                    (plain(&guard[0]).to_owned(), admitted)
+                })
+                .collect()
+        };
+        assert_eq!(
+            admitted(row),
+            [
+                ("file/out.json".to_owned(), false),
+                ("F/file/out.json".to_owned(), true)
+            ]
+        );
+        assert_eq!(
+            admitted(decoded),
+            [
+                ("file/out.json".to_owned(), true),
+                ("F/file/out.json".to_owned(), false)
+            ]
+        );
+    }
+    assert_eq!(spelled, 1, "one escaped spelling beside its plain row");
 }
 
 #[test]

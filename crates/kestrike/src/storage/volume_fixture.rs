@@ -677,6 +677,22 @@ pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {
     decoded_roots(store, root_layout(unit)).map(|root| root.map(|(_, root)| root.generation))
 }
 
+pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery::FormatId>; 2] {
+    (1..=1024)
+        .map(|metadata_units| {
+            decoded_roots(
+                store,
+                super::recovery::Layout {
+                    unit,
+                    metadata_units,
+                },
+            )
+        })
+        .find(|roots| roots.iter().any(Option::is_some))
+        .unwrap_or([None, None])
+        .map(|root| root.map(|(format, _)| format))
+}
+
 pub(crate) use super::recovery::Undecodable as RootRefusal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,22 +727,6 @@ pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
         Probe::Decoded(Err(refusal)) => RootProbe::Refused(refusal),
         Probe::Read(_) => RootProbe::Unread,
     }
-}
-
-pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery::FormatId>; 2] {
-    (1..=1024)
-        .map(|metadata_units| {
-            decoded_roots(
-                store,
-                super::recovery::Layout {
-                    unit,
-                    metadata_units,
-                },
-            )
-        })
-        .find(|roots| roots.iter().any(Option::is_some))
-        .unwrap_or([None, None])
-        .map(|root| root.map(|(format, _)| format))
 }
 
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.

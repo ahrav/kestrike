@@ -178,6 +178,8 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_binding_of_another_operation_in_the_same_file_is_refused",
             "a_nested_site_after_a_normalized_lookalike_is_refused",
             "an_empty_scope_header_resolves_to_no_body",
+            "a_site_in_another_item_with_the_same_body_text_is_refused",
+            "a_site_directly_behind_its_scoped_body_is_refused",
         ],
     ),
     ("revision", &["a_decided_row_without_a_revision_is_refused"]),
