@@ -486,12 +486,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return 0;
         }
-        // At submission, slot and checkpoint-unit commands and probe reads staged from `wider` charge their byte counts
-        // against the recovery I/O share. If the share has insufficient capacity, the command keeps its staged buffer.
+        // Probe I/O counts against the recovery I/O share only during wider recovery or scans.
+        // If the share has insufficient capacity, the command keeps its staged buffer.
         // Device rejection releases the charge.
         let charged = match target {
             Target::Slot | Target::UnitWrite { .. } | Target::UnitRead { .. } => true,
-            Target::Probe(_) => metadata.wider.is_some(),
+            Target::Probe(_) => {
+                metadata.wider.is_some() || matches!(metadata.phase, Phase::Scan { .. })
+            }
             Target::Root | Target::Delta(_) => false,
         }
         .then(|| u64::from(command.recorded.range.byte_len()));
@@ -876,9 +878,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|probed| matches!(probed, Some(Err(Undecodable::ForeignLayout))));
         let read = (&read[..to], self.metadata.root_read);
         match elsewhere(self.crc, &self.metadata.area, read, from, layouts)? {
-            Some(Ok(format)) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
-            Some(Ok(_)) => Some(MetadataOutcome::OtherDevice),
-            Some(Err(whole)) => Some(beside(&pair.0, &pair.1, whole)),
+            Some((_, Ok(format))) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
+            Some((_, Ok(_))) => Some(MetadataOutcome::OtherDevice),
+            Some((slot, Err(whole))) => Some(beside(&pair.0, &pair.1, (slot, whole))),
             None => Some(MetadataOutcome::SlotUnreadable {
                 slot: if pair.0.is_none() { Slot::A } else { Slot::B },
             }),
@@ -896,7 +898,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match (atomic, candidate) {
             (true, None) => self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
             (false, Some(Err(whole))) if whole != Undecodable::Invalid => {
-                self.end(beside(&pair.0, &pair.1, whole));
+                self.end(beside(&pair.0, &pair.1, (Slot::B, whole)));
             }
             _ => self.scan(pair, block, warm),
         }

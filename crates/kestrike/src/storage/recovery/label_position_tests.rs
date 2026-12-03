@@ -6,7 +6,7 @@ use super::super::super::device::{BlockWrite, PersistenceProfile, TransferLimits
 use super::super::super::record::Crc32c;
 use super::super::block::{Undecodable, verified};
 use super::super::persisted::Area;
-use super::super::root::{ROOT_AREA, Root, candidates, elsewhere, encode_in};
+use super::super::root::{ROOT_AREA, Root, beside, candidates, elsewhere, encode_in};
 use super::super::{FormatId, Slot};
 use super::{OTHER, OWN};
 
@@ -90,7 +90,7 @@ fn a_root_of_each_other_layout_is_found_at_its_own_slot_under_every_unit() {
                     let case = format!("unit {unit}, {layout} slot {slot:?}");
                     assert_eq!(
                         elsewhere(crc, &area, (&read, READ), 0, [false; 2]),
-                        Some(Some(Ok(format))),
+                        Some(Some((slot, Ok(format)))),
                         "{case}"
                     );
                     assert_eq!(
@@ -160,7 +160,18 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     let area = atomic_area(8192);
     assert_eq!(
         elsewhere(crc, &area, (&image(&foreign, Slot::B), READ), 0, [false; 2]),
-        Some(Some(Err(Undecodable::Foreign { version: 0x8003 })))
+        Some(Some((
+            Slot::B,
+            Err(Undecodable::Foreign { version: 0x8003 })
+        )))
+    );
+    assert_eq!(
+        elsewhere(crc, &area, (&image(&foreign, Slot::A), READ), 0, [false; 2]),
+        Some(Some((
+            Slot::A,
+            Err(Undecodable::Foreign { version: 0x8003 })
+        ))),
+        "a whole root of another version at byte 0 is found at slot A"
     );
     let flipped = |block: &[u8], at: usize| {
         let mut block = block.to_vec();
@@ -246,6 +257,36 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
 }
 
 #[test]
+fn a_whole_root_of_another_version_is_refused_at_the_slot_of_the_layout_that_holds_it() {
+    use super::super::MetadataOutcome::{ForeignFormat, Unsupported};
+    let version = 0x8003;
+    let foreign = Undecodable::Foreign { version };
+    let unsupported = Undecodable::Unsupported { version };
+    let (valid, invalid) = (super::below(OWN), super::invalid());
+    for slot in [Slot::A, Slot::B] {
+        for (a, b) in [(&valid, &invalid), (&invalid, &valid), (&valid, &valid)] {
+            for whole in [foreign, unsupported] {
+                assert_eq!(
+                    beside(a, b, (slot, whole)),
+                    Unsupported { slot, version },
+                    "{whole:?} at {slot:?} beside {a:?} and {b:?}"
+                );
+            }
+        }
+        assert_eq!(
+            beside(&invalid, &invalid, (slot, foreign)),
+            ForeignFormat { slot, version },
+            "{slot:?}"
+        );
+        assert_eq!(
+            beside(&invalid, &invalid, (slot, unsupported)),
+            Unsupported { slot, version },
+            "{slot:?}"
+        );
+    }
+}
+
+#[test]
 fn an_atomic_area_s_candidates_are_its_blocks_behind_the_nominal_pair_inside_the_root_area() {
     let blocks = |unit| candidates(&atomic_area(unit), None).collect::<Vec<_>>();
     assert_eq!(blocks(4096), [2, 3, 4, 5, 6, 7]);
@@ -265,7 +306,7 @@ fn a_12288_byte_area_finds_a_16384_byte_slot_b_only_behind_its_third_block() {
     );
     assert_eq!(
         elsewhere(crc, &area, (&read, READ), 0, [false; 2]),
-        Some(Some(Ok(OTHER)))
+        Some(Some((Slot::B, Ok(OTHER))))
     );
 }
 
@@ -280,11 +321,11 @@ fn a_slot_that_ends_at_or_before_the_covered_end_is_not_verified_again() {
     );
     assert_eq!(
         elsewhere(crc, &area, (&read, READ), 32_767, [false; 2]),
-        Some(Some(Ok(OTHER)))
+        Some(Some((Slot::B, Ok(OTHER))))
     );
     assert_eq!(
         elsewhere(crc, &area, (&read, READ), 24_576, [false; 2]),
-        Some(Some(Ok(OTHER)))
+        Some(Some((Slot::B, Ok(OTHER))))
     );
 }
 
@@ -319,7 +360,7 @@ fn a_verified_root_is_returned_ahead_of_an_unread_position_of_the_same_call() {
     );
     assert_eq!(
         elsewhere(crc, &area, (&read, !1), 0, [false; 2]),
-        Some(Some(Ok(OTHER))),
+        Some(Some((Slot::B, Ok(OTHER)))),
         "the 8,192-byte layout's slot B, read whole, verifies in the same call"
     );
 }
@@ -355,7 +396,7 @@ fn a_plausible_position_with_an_unread_piece_stays_unread_until_it_verifies_whol
     );
     assert_eq!(
         elsewhere(crc, &area, (&read, READ), 0, [false; 2]),
-        Some(Some(Ok(OTHER)))
+        Some(Some((Slot::B, Ok(OTHER))))
     );
     let mut unfamiliar = read.clone();
     unfamiliar[12_288 + 8..12_288 + 10].copy_from_slice(&0x9000u16.to_le_bytes());

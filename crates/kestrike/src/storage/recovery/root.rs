@@ -280,13 +280,14 @@ pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item =
 /// out from its read first piece or when verification of the fully read slot returns `Err(Undecodable::Invalid)`; a
 /// slot ending past `read` waits for a later call. The result is `Some(Some(_))` for the first other verified slot,
 /// else `Some(None)` when a plausible slot holds an unread piece.
+/// The `Slot` returned with a result is the slot index that `block::verified` checked the root against.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
     (read, pieces): (&[u8], u64),
     from: usize,
     own_slots: [bool; 2],
-) -> Option<Option<Result<FormatId, Undecodable>>> {
+) -> Option<Option<(Slot, Result<FormatId, Undecodable>)>> {
     let unit = super::layout::UNIT_BYTES as usize;
     let whole =
         |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
@@ -316,7 +317,7 @@ pub(crate) fn elsewhere(
             }
             match block::verified(crc, block, write, slot.block()) {
                 Err(Undecodable::Invalid) => None,
-                found => Some(found),
+                found => Some((slot, found)),
             }
         });
     found.map(Some).or(unread.then_some(None))
@@ -361,14 +362,23 @@ fn valid(probed: &Probed) -> Option<&(FormatId, Root)> {
     probed.as_ref()?.as_ref().ok()
 }
 
-/// [`beside`] treats `whole`, the root at a longer layout's slot B candidate, as slot B for [`validate`]. It pairs `whole` with the first valid sealed probe (`a` before `b`), or with an invalid probe if both are invalid. A root of this version yields `FormatMismatch`. A root of another version yields `Unsupported` at slot B beside a valid probe and the refusal from [`foreign`] beside two invalid probes.
-pub(crate) fn beside(a: &Probed, b: &Probed, whole: Undecodable) -> MetadataOutcome {
+/// `whole` represents a root from another layout at `slot`. If [`validate`] accepts the resulting pair, [`beside`] returns `FormatMismatch`.
+pub(crate) fn beside(
+    a: &Probed,
+    b: &Probed,
+    (slot, whole): (Slot, Undecodable),
+) -> MetadataOutcome {
     let invalid: Probed = Some(Err(Undecodable::Invalid));
     let peer = [a, b]
         .into_iter()
         .find(|probed| valid(probed).is_some())
         .unwrap_or(&invalid);
-    validate(peer, &Some(Err(whole)))
+    let whole: Probed = Some(Err(whole));
+    let (a, b) = match slot {
+        Slot::A => (&whole, peer),
+        Slot::B => (peer, &whole),
+    };
+    validate(a, b)
         .err()
         .unwrap_or(MetadataOutcome::FormatMismatch)
 }

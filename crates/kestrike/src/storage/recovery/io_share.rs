@@ -28,6 +28,9 @@
 //! bucket is empty one interval after its last charge.
 //! A sealed cold bootstrap reads the root area past its two slot probes: the later pieces of a longer root and the
 //! slot B candidates. The share charges each of those reads its 4096 bytes at submission, as it charges a slot read.
+//! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
+//! that scans the root area first probes both slots, then reads every later area block whose starting offset falls
+//! within the root area. The share charges each of those later reads its block length at submission.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only

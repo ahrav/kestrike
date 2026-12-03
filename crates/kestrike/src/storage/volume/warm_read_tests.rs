@@ -2741,6 +2741,8 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         beside(bytes, super::super::super::recovery::FormatId([0x5a; 16]));
     };
     let own_beside = |bytes: &mut Vec<u8>| beside(bytes, own);
+    let previous_a =
+        |bytes: &mut Vec<u8>| bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
     let version = u16::from_le_bytes([clean[8] ^ 0x01, clean[9]]);
     for (case, plant, ended, reads) in [
         (
@@ -2748,6 +2750,15 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             &zeroed as &dyn Fn(&mut Vec<u8>),
             MetadataOutcome::BlankDevice,
             blocks(8),
+        ),
+        (
+            "a matching slot B beside a whole root of another version at byte 0",
+            &previous_a,
+            MetadataOutcome::Unsupported {
+                slot: Slot::A,
+                version: 0x8003,
+            },
+            blocks(2),
         ),
         (
             "a root at another layout's position",

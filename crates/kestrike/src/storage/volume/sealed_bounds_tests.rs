@@ -134,52 +134,119 @@ fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_rec
     );
 }
 
+const DRAIN: u64 = 5;
+
+const TIGHT: HostShare = HostShare {
+    bytes: 2 * PIECE,
+    interval: 2 * DRAIN,
+    owners: 1,
+};
+
+fn paced(store: &Media, label: Labeled, scan: &[u64]) -> Result<(), String> {
+    let paced = polled_under(store, TIGHT, label);
+    if (paced.outcome, &paced.starts()[..]) != (MetadataOutcome::Open, scan) {
+        return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
+    }
+    let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
+    if ticks[1] - ticks[0] >= DRAIN {
+        return Err(format!("slot B's probe waited: {ticks:?}"));
+    }
+    for pair in ticks[2..].windows(2) {
+        if pair[1] - pair[0] < DRAIN {
+            return Err(format!(
+                "a candidate read {} ticks after the read before it: {ticks:?}",
+                pair[1] - pair[0]
+            ));
+        }
+    }
+    if paced.report.io_peak_bytes > 2 * PIECE || paced.report.io_saturated_windows == 0 {
+        return Err(format!("{:?}", paced.report));
+    }
+    Ok(())
+}
+
+fn ignoring(run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    IGNORE.with(|plant| plant.set(true));
+    let ignored = run();
+    IGNORE.with(|plant| plant.set(false));
+    ignored
+}
+
 /// The share holds two pieces per ten ticks, and its bucket holds one piece of bulk room beside the suffix reserve.
 /// The two slot probes reach the device within one drain span of each other. Each candidate read reaches it at least
 /// five ticks, one piece's drain, after the candidate before it, and the RESET then opens the volume. With the share
 /// ignored the spacing fails.
 #[test]
 fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_reads() {
-    const INTERVAL: u64 = 10;
-    const DRAIN: u64 = INTERVAL / 2;
-    let tight = HostShare {
-        bytes: 2 * PIECE,
-        interval: INTERVAL,
-        owners: 1,
-    };
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let run = || -> Result<(), String> {
-        let paced = polled(&valid_pair(BlockWrite::Sealed), tight);
-        let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
-        if (paced.outcome, paced.starts()) != (MetadataOutcome::Open, scan) {
-            return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
-        }
-        let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
-        if ticks[1] - ticks[0] >= DRAIN {
-            return Err(format!("slot B's probe waited: {ticks:?}"));
-        }
-        for pair in ticks[2..].windows(2) {
-            if pair[1] - pair[0] < DRAIN {
-                return Err(format!(
-                    "a candidate read {} ticks after the read before it: {ticks:?}",
-                    pair[1] - pair[0]
-                ));
-            }
-        }
-        if paced.report.io_peak_bytes > 2 * PIECE || paced.report.io_saturated_windows == 0 {
-            return Err(format!("{:?}", paced.report));
-        }
-        Ok(())
-    };
+    let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+    let run = || paced(&valid_pair(BlockWrite::Sealed), Labeled::Shared, &scan);
     assert_eq!(run(), Ok(()));
-    IGNORE.with(|plant| plant.set(true));
-    let ignored = run();
-    IGNORE.with(|plant| plant.set(false));
+    let ignored = ignoring(run);
     assert!(
         ignored
             .as_ref()
             .is_err_and(|error| error.contains("ticks after the read before it")),
         "control: an ignored share issues a candidate read before the bucket drained: {ignored:?}"
+    );
+}
+
+fn root_area_blocks() -> Vec<u64> {
+    (0..ROOT_AREA as u64 / PIECE).map(|n| n * PIECE).collect()
+}
+
+/// With `Labeled::Committed(FORMAT)` or `Labeled::Unlabeled`, an atomic cold bootstrap reads all eight 4096-byte
+/// blocks in the root area. The recovery I/O share exempts the two slot probes and charges 4096 bytes for each
+/// remaining read.
+#[test]
+fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_recovery_io_share()
+ {
+    for (label, store, outcome) in [
+        (
+            Labeled::Committed(FORMAT),
+            valid_pair(BlockWrite::Atomic),
+            MetadataOutcome::Open,
+        ),
+        (
+            Labeled::Unlabeled,
+            media(MEDIA),
+            MetadataOutcome::Unformatted,
+        ),
+    ] {
+        let labeled = polled_under(&store, AMPLE, label);
+        assert_eq!(
+            (labeled.outcome, labeled.starts()),
+            (outcome, root_area_blocks()),
+            "{label:?}"
+        );
+        assert_eq!(
+            labeled.report.io_peak_bytes,
+            6 * PIECE,
+            "{label:?}: the six reads behind the two slot probes"
+        );
+    }
+}
+
+/// The share drains one piece every five ticks. A labeled atomic cold bootstrap's two slot probes reach the device
+/// less than five ticks apart. Each read of the root area's other six blocks reaches it at least five ticks after
+/// the preceding read. Ignoring the share produces a gap shorter than five ticks between consecutive reads.
+#[test]
+fn a_labeled_atomic_cold_bootstrap_above_the_recovery_io_share_defers_its_reads_of_the_root_area() {
+    let scan = root_area_blocks();
+    let run = || {
+        paced(
+            &valid_pair(BlockWrite::Atomic),
+            Labeled::Committed(FORMAT),
+            &scan,
+        )
+    };
+    assert_eq!(run(), Ok(()));
+    let ignored = ignoring(run);
+    assert!(
+        ignored
+            .as_ref()
+            .is_err_and(|error| error.contains("ticks after the read before it")),
+        "control: an ignored share issues a read of the root area before the bucket drained: {ignored:?}"
     );
 }
 
