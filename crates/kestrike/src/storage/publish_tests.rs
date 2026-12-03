@@ -607,7 +607,7 @@ fn a_full_shard_refuses_while_another_accepts() {
 /// A storage of two index shards of four keys each and one link a chain,
 /// with keys below 128 routed to shard 0 and the rest to shard 1, whose
 /// shard 0 sequence is set to `start`.
-fn two_shards_at(start: u64) -> Storage<TestPlatform> {
+pub(super) fn two_shards_at(start: u64) -> Storage<TestPlatform> {
     let limits = [4usize, 4];
     let config = index_config(&limits, (1, 1), 1);
     let mut storage = storage(16, &config);

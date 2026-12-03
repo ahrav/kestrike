@@ -641,8 +641,15 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     )
 }
 
+/// The reservation bounds of the runs' scripted drivers, which `arena` also
+/// sizes its reservation pool for. The attach gate ends a Register left
+/// outstanding for more than the preempt timeout, which it counts in
+/// microseconds of the serving clock, and `drive` reads that clock from the
+/// host's boot time. No two readings differ by more than `u64::MAX`, so the
+/// deadline never ends the Register of a device that does not answer the
+/// gate, however long the host takes over a step of the run.
 fn reservation_limits() -> ReservationLimits {
-    ReservationLimits::new(3, 2, 10, 100).unwrap()
+    ReservationLimits::new(3, 2, 10, u64::MAX).unwrap()
 }
 
 /// Installs on the scripted driver the reservation limits and the attach

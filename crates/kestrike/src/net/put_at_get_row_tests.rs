@@ -21,11 +21,14 @@
 //!   first test's PUT BEGIN on the scene of `net::put_tests`, whose client 0 holds PUT permission, so the
 //!   frame is not refused for its sender's permission.
 //! - `a_put_cancel_of_a_permitted_peer_at_a_live_get_counts_one_wrong_operation_and_the_get_reads_exactly`:
-//!   on the same scene, a PUT CANCEL that names the GET while it is live.
+//!   on the same scene, a PUT CANCEL that names the GET while it is live. The owner alone turns, with no
+//!   disk tick, until it took the GET and the CANCEL; the counter, the PUT report, the owner's sent count and
+//!   the link toward the peer are read there, before the GET reads to its release.
 //!
 //! Premises, which fail a test under the word "premise": the GET completed and left a retained row with no
 //! binding, the owner received each frame and dropped none, and each frame met the row before or after
-//! `expires_us` as its phase says. The two tests built on `run` decide their observations into values, shut
+//! `expires_us` as its phase says. In the live test the premise is that the owner took the GET and the CANCEL,
+//! dropped neither and holds the GET live, its slot with a binding and no retained row. The two tests built on `run` decide their observations into values, shut
 //! the owner down and let every fixture go before they assert; the two tests on the scene of `net::put_tests`
 //! assert inside that scene.
 
@@ -451,9 +454,9 @@ fn read_to_release(
 }
 
 /// A PUT CANCEL from a peer that holds PUT permission, naming that peer's GET while the GET is live: the
-/// owner counts exactly one wrong operation, and the GET completes with the published object's exact bytes.
-/// The CANCEL carries the sequence after the GET's, and the client's own frames go on from the sequence after
-/// that, so the owner drops no frame of the read.
+/// owner counts exactly one wrong operation, leaves the PUT report and sends the peer no frame, and the GET
+/// completes with the published object's exact bytes. The CANCEL carries the sequence after the GET's, and
+/// the client's own frames go on from the sequence after that, so the owner drops no frame of the read.
 #[test]
 fn a_put_cancel_of_a_permitted_peer_at_a_live_get_counts_one_wrong_operation_and_the_get_reads_exactly()
  {
@@ -478,11 +481,56 @@ fn a_put_cancel_of_a_permitted_peer_at_a_live_get_counts_one_wrong_operation_and
         scene.clients[0]
             .sessions_mut()
             .set_send(PeerId(0), get.sequence + 2);
-        let dropped = scene.owner.report().dropped;
+        let report = scene.owner.report();
+        let put_report = scene.owner.put_report();
+        // The owner alone turns, with no disk tick: the GET's read cannot end, so the CANCEL meets it live.
+        scene.polls(4);
+        let after = scene.owner.report();
+        assert_eq!(
+            (
+                after.received - report.received,
+                after.dropped - report.dropped,
+                scene.owner.census().live()
+            ),
+            (2, 0, 1),
+            "premise: the owner received the GET and the CANCEL, dropped neither and holds the GET live"
+        );
+        let row = scene
+            .owner
+            .request_slot(PeerId(0), RequestId::from_wire(get.request).slot());
+        assert!(
+            row.is_some_and(|row| row.active.is_some() && row.cached.is_none()),
+            "premise: the GET's slot holds its binding and no retained row: {row:?}"
+        );
+        assert_eq!(
+            after.wrong_operation - wrong,
+            1,
+            "the CANCEL at the live GET counts one wrong operation"
+        );
+        assert_eq!(
+            scene.owner.put_report(),
+            put_report,
+            "the CANCEL at the live GET leaves the PUT report"
+        );
+        assert_eq!(
+            after.sent, report.sent,
+            "the owner sent no frame: the GET's read waits for the disk and the CANCEL draws none"
+        );
+        let crc = Crc32c::detect();
+        let mut toward_peer = Vec::new();
+        // The scan keeps every frame on the link.
+        scene.nets[0].borrow_mut().retain(0, |bytes| {
+            toward_peer.extend(parse(crc, bytes, false).map(|frame| frame.header().kind));
+            true
+        });
+        assert!(
+            toward_peer.is_empty(),
+            "the CANCEL at the live GET draws no frame: {toward_peer:?}"
+        );
         let (outcome, bytes) = read_to_release(&mut scene, id);
         assert_eq!(
             (
-                scene.owner.report().dropped - dropped,
+                scene.owner.report().dropped - report.dropped,
                 scene.owner.census().live()
             ),
             (0, 0),
@@ -498,7 +546,7 @@ fn a_put_cancel_of_a_permitted_peer_at_a_live_get_counts_one_wrong_operation_and
 /// client 0's GET of key 1 completes with its exact bytes and the owner releases it, which leaves the GET's
 /// retained row on its wire slot. A PUT BEGIN of the same session then names that wire identity, once while
 /// the row's evidence is current and once past its `expires_us`. Each time the owner receives the frame and
-/// drops nothing, `wrong_operation` rises by exactly one, the owner sends the peer no PUT frame, and the
+/// drops nothing, `wrong_operation` rises by exactly one, the owner sends the peer no frame, and the
 /// slot, the request census and the PUT report equal their values before the frame.
 #[test]
 fn a_put_begin_of_a_permitted_peer_at_a_retained_get_row_moves_only_the_wrong_operation_counter() {
@@ -530,7 +578,7 @@ fn a_put_begin_of_a_permitted_peer_at_a_retained_get_row_moves_only_the_wrong_op
                         .is_some_and(|cached| expired == (cached.expires_us <= scene.turn * 100))),
                 "premise, expired {expired}: the released GET left a retained row: {row:?}"
             );
-            let _ = scene.replies(0);
+            let _ = scene.sent(0);
             let (begin, body) = put_frame(
                 Kind::PutBegin,
                 &Header {
@@ -560,9 +608,14 @@ fn a_put_begin_of_a_permitted_peer_at_a_retained_get_row_moves_only_the_wrong_op
                 1,
                 "expired {expired}"
             );
+            assert_eq!(
+                after.sent, report.sent,
+                "expired {expired}: the owner sent no frame"
+            );
+            let drawn = scene.sent(0);
             assert!(
-                scene.replies(0).is_empty(),
-                "expired {expired}: the BEGIN draws no PUT frame"
+                drawn.is_empty(),
+                "expired {expired}: the BEGIN draws no frame: {drawn:?}"
             );
             let kept = (
                 format!("{:?}", scene.owner.request_slot(PeerId(0), slot)),

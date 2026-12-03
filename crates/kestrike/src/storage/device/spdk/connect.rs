@@ -183,7 +183,7 @@ pub fn admit_fresh(
         .prepare_authority(host, metadata)
         .map_err(SpdkAttachError::Authority)?;
     let mapped = authority.mapped();
-    if crate::storage::device::reach_of(mapped.kind, mapped.pci) != reach {
+    if crate::bind::identity_reach(mapped.kind, mapped.pci) != reach {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     if mapped.nsid == 0 {

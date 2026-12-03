@@ -277,13 +277,7 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 2);
-        for name in ["forward_single_reach", "head_form"] {
-            assert_eq!(
-                source.matches(&format!("macro_rules! {name} {{")).count(),
-                1
-            );
-        }
+        assert_eq!(source.matches("macro_rules!").count(), 1);
     }
     let cap = include_str!("cap.rs");
     assert_eq!(cap.matches("binding::").count(), 1);
@@ -296,7 +290,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 32] = [
+const REPLACEMENTS: [(&str, &str, &str); 31] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -583,15 +577,6 @@ const REPLACEMENTS: [(&str, &str, &str); 32] = [
         ),
         "",
     ),
-    (
-        FORWARD,
-        concat!(
-            "    ($($tokens:tt)*) => {\n",
-            "        $($tokens)*\n",
-            "    };\n",
-        ),
-        "    ($($tokens:tt)*) => {};\n",
-    ),
 ];
 
 /// `place` names the line of `text` that holds the byte at `byte`, with the line's text.
@@ -793,10 +778,10 @@ fn a_bind_request_names_the_volume_alone_and_a_request_for_an_eni_is_refused() {
         assert!(requests_a_volume_alone(serial, &manifest), "{serial}");
     }
     assert_eq!(without_eni(&|_| None), Ok(()));
-    let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".to_owned());
+    let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".into());
     let refused = without_eni(&asked).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_ENI: "), "{refused}");
-    let empty = |name: &str| (name == "KESTRIKE_CELL_ENI").then(String::new);
+    let empty = |name: &str| (name == "KESTRIKE_CELL_ENI").then(std::ffi::OsString::new);
     assert!(without_eni(&empty).is_err());
 }
 
@@ -1726,7 +1711,45 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let path = mappings_path(state);
     std::fs::write(&path, &format_3).unwrap();
     assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
+    let module = format!(
+        "vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1",
+        "bb".repeat(32)
+    );
+    let listed = format!("wc.modules={module}\n");
+    let two = format!(
+        "wc.modules={module};{}\n",
+        module.replace("vfio_pci:", "vfio:")
+    );
+    for modules in ["wc.modules=\n", two.as_str()] {
+        std::fs::write(&path, format_3.replace(&listed, modules)).unwrap();
+        assert_eq!(read(), Ok(Some(SERIAL.to_owned())), "{modules}");
+    }
+    let base = super::exercise_tests::base(state);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    super::state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let held = || super::exercise::serial_held(state, &base);
+    std::fs::write(&path, &format_3).unwrap();
+    assert_eq!(held().as_deref(), Ok(SERIAL));
+    for text in [
+        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
+        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
+        format_3.replace(&listed, &format!("wc.modules={module};\n")),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let refused = held();
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("the mappings ")),
+            "{text}: {refused:?}"
+        );
+    }
     let broken = [
+        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
+        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
+        format_3.replace(&listed, &format!("wc.modules={module};\n")),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
         format!("{format_3}nvme.bdf=0000:00:1e.0\n"),
         format!("{format_3}nvme.serial={SERIAL}\n"),
         format_3.replace("nvme.capacity=68719476736\n", ""),
@@ -1955,6 +1978,34 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     std::fs::write(size, "8\n").unwrap();
     assert_eq!(returned(&bound.host, SERIAL, &bound.recorded), None);
     let source = include_str!("measure.rs");
-    let read = "    let controller = returned(host, serial, whole)?;\n    node_read(host, controller.namespace(), |rdev| {";
+    let read = concat!(
+        "    let controller = returned(host, serial, whole)?;\n",
+        "    node_read(host, controller.namespace(), |rdev| {\n",
+        "        same_node(host.sys(), rdev, serial, whole)\n",
+        "    })\n",
+    );
     assert_eq!(source.matches(read).count(), 1);
+    let opened = &source[source.find("\nfn node_read(").unwrap()..];
+    let opened = &opened[..opened.find("\n}\n").unwrap()];
+    let steps = [
+        "    let meta = file.metadata().ok()?;\n",
+        "        || !same(meta.rdev())\n    {\n        return None;\n    }\n",
+        "file.read_at(",
+    ];
+    let at = steps.map(|step| opened.find(step));
+    assert!(
+        at[0].is_some() && at[0] < at[1] && at[1] < at[2],
+        "{opened}"
+    );
+    let rdev = libc::makedev(259, 3);
+    let entry = super::measure::node_entry(bound.host.sys(), rdev);
+    let (nsid, sectors) = (bound.recorded.nsid(), bound.recorded.capacity() / 512);
+    written(entry.join("nsid"), &format!("{nsid}\n"));
+    written(entry.join("size"), &format!("{sectors}\n"));
+    let shows = |serial: &str| {
+        written(entry.join("device/serial"), &format!("{serial:<20}\n"));
+        super::measure::same_node(bound.host.sys(), rdev, SERIAL, &bound.recorded)
+    };
+    assert!(shows(SERIAL), "the opened node shows the released serial");
+    assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
 }

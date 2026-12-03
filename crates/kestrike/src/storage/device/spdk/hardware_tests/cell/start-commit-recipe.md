@@ -24,11 +24,6 @@ driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the for
 single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
 list, since the `Disk` trait of the start commit ends at the reservation methods.
 
-The binding file also holds the macro `head_form!`, which takes the lines of a case that name items the start
-commit lacks. In `cell/binding.rs` it expands its tokens; in `cell/binding_start.rs` it expands to nothing. The
-case `cap_tests::the_wrapper_forwards_the_reservation_methods_to_the_inner_driver` holds its single-reach lines
-(the capped driver's single-reach statement and the simulated device's statement of single reach) under it.
-
 The binding file also holds the functions `seal` and `area`, which `cell/owner.rs` calls for a clean stop's
 checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is the CRC kernel with the
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
