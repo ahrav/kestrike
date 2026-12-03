@@ -894,3 +894,8 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         capacity,
     })
 }
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {};
+}
+pub(crate) use head_form;

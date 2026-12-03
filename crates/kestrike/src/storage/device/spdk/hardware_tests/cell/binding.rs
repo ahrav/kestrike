@@ -954,3 +954,10 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         pci: held.pci,
     })
 }
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {
+        $($tokens)*
+    };
+}
+pub(crate) use head_form;

@@ -277,7 +277,13 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 1);
+        assert_eq!(source.matches("macro_rules!").count(), 2);
+        for name in ["forward_single_reach", "head_form"] {
+            assert_eq!(
+                source.matches(&format!("macro_rules! {name} {{")).count(),
+                1
+            );
+        }
     }
     let cap = include_str!("cap.rs");
     assert_eq!(cap.matches("binding::").count(), 1);
@@ -290,7 +296,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 31] = [
+const REPLACEMENTS: [(&str, &str, &str); 32] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -576,6 +582,15 @@ const REPLACEMENTS: [(&str, &str, &str); 31] = [
             "        pci: held.pci,\n",
         ),
         "",
+    ),
+    (
+        FORWARD,
+        concat!(
+            "    ($($tokens:tt)*) => {\n",
+            "        $($tokens)*\n",
+            "    };\n",
+        ),
+        "    ($($tokens:tt)*) => {};\n",
     ),
 ];
 
