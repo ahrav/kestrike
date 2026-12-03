@@ -8,8 +8,11 @@ Usage:
 The base defaults to the merge base of the head with the remote-tracking ref
 `refs/remotes/origin/main`, the head to `HEAD`, `--max-mutants` to 40 and
 `--artifacts` to `target/mutants` under the invoking checkout's top level.
-Without `--base`, a clone that holds no ref named exactly
-`refs/remotes/origin/main` is rejected input. `--cargo PATH` replaces `cargo`;
+Without `--base`, a clone in which Git reads no ref named exactly
+`refs/remotes/origin/main` is rejected input: one that holds no such ref, or
+holds one that is unreadable, malformed or a symbolic ref to an absent ref.
+Git reads the ref by that name, so on a file system that folds case a loose
+ref whose name differs in case alone answers. `--cargo PATH` replaces `cargo`;
 a path with a `/` is resolved against the invoking directory. Write
 `--tests=ARGS` with `=`, so a value that starts with `-` stays a value.
 Options are matched by their full names only.
@@ -168,9 +171,9 @@ SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
 directory outside a Git checkout; an unknown revision; without `--base`, a
-clone that holds no ref named exactly `refs/remotes/origin/main`, a read of
-that ref that Git ends with a failure, a head with no merge base with the
-ref's commit, and a merge base that Git ends with another failure; a
+clone in which Git reads no ref named exactly `refs/remotes/origin/main`, a
+read of that ref that Git ends with a failure, a head with no merge base with
+the ref's commit, and a merge base that Git ends with another failure; a
 configuration without one pin line or a workflow without one
 `STABLE` pin, or one of them unreadable; an absent tool or a `cargo -vV`
 without a host; a tool version other than the pin; an artifacts directory

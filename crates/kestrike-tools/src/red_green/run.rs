@@ -460,8 +460,9 @@ impl Checks<'_> {
     /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
     /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
     /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
-    /// of a second, quiet read: 1 means Git found no ref of that name, and any other exit rejects the
-    /// run with the first read's standard error.
+    /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
+    /// holds one that is unreadable, malformed or a symbolic ref to an absent ref. Any other exit
+    /// rejects the run with the first read's standard error.
     ///
     /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
     /// in case alone.
@@ -471,7 +472,7 @@ impl Checks<'_> {
         if found.code != 0 {
             let probe = ["show-ref", "--verify", "--quiet", "--", MAIN].map(OsStr::new);
             return Err(Halt::Rejected(if self.git(&probe)?.code == 1 {
-                text!("this clone holds no ref ", MAIN, "; name --base")
+                text!("Git reads no ref ", MAIN, " in this clone; name --base")
             } else {
                 text!("git ", words(&read), ": ", found.error())
             }));

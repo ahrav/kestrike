@@ -10,11 +10,13 @@ use std::path::Path;
 use kestrike_tools::ownership::foreign_toolchain_paths_for;
 use kestrike_tools::red_green::run::resolved_by;
 
-use super::support::{Call, Fixture, MADE, UID, at, chmod, me, private_dir, read, text, words};
+use super::support::{
+    Call, Fixture, MADE, UID, at, chmod, me, private_dir, read, text, words, write,
+};
 use crate::main_ref_support::{LOOKALIKES, MAIN};
 
 const NO_MAIN: &str =
-    "red-green rejected: this clone holds no ref refs/remotes/origin/main; name --base\n";
+    "red-green rejected: Git reads no ref refs/remotes/origin/main in this clone; name --base\n";
 
 const FAILING_READ: &str =
     "case \"$1\" in show-ref) echo \"fatal: refused\" >&2; exit 128;;\nesac\nexec GIT \"$@\"\n";
@@ -402,6 +404,19 @@ fn a_clone_without_the_remote_tracking_ref_is_rejected_before_any_worktree_or_bu
     assert_eq!(done.code, 0, "{}", done.shown());
     assert_eq!(text(at(&fx.receipt(&done).1, "base")), fx.base);
     assert_eq!(fx.build_legs(), ["base", "head"]);
+}
+
+/// Git reads no ref from a loose ref file that holds `text` in place of an object ID, so the tool
+/// reports that Git reads no such ref and names `--base` before any worktree or build.
+#[test]
+fn a_remote_tracking_ref_file_that_holds_no_id_is_rejected_before_any_worktree_or_build() {
+    let fx = Fixture::new();
+    write(&fx.repo.join(".git").join(MAIN), "text\n");
+    let call = Call {
+        base: Some(String::new()),
+        ..Call::default()
+    };
+    rejects(&fx, "malformed", &call, &[NO_MAIN]);
 }
 
 /// The fixture holds the remote-tracking ref, and the stand-in Git exits 128 for `show-ref`: the

@@ -11,7 +11,7 @@ use super::{counts, get, one_mutant, only, run_files, string};
 use crate::main_ref_support::{CARRIERS, LOOKALIKES, MAIN};
 
 const REFUSED: &str =
-    "mutants rejected: this clone holds no ref refs/remotes/origin/main; name --base\n";
+    "mutants rejected: Git reads no ref refs/remotes/origin/main in this clone; name --base\n";
 
 /// `start` uses the fixture's head, artifacts directory and `cargo` to exercise default base
 /// selection.
@@ -117,6 +117,19 @@ fn a_clone_without_the_remote_tracking_ref_is_refused_before_any_build() {
         fx.state.join("started").exists(),
         "the stand-in marks its start"
     );
+}
+
+/// Git reads no ref from a loose ref file that holds `text` in place of an object ID, so the tool
+/// reports that Git reads no such ref and names `--base` before starting `cargo`.
+#[test]
+fn a_remote_tracking_ref_file_that_holds_no_id_is_refused_before_any_build() {
+    let fx = planned("malformed-ref");
+    let file = fx.repo.join(".git").join(MAIN);
+    fs::create_dir_all(file.parent().expect("a ref file has a directory"))
+        .expect("the directory is made");
+    fs::write(&file, "text\n").expect("the ref file is written");
+    let out = start(&fx).run();
+    assert_refused(&fx, &out, REFUSED, "malformed");
 }
 
 /// The fixture holds the remote-tracking ref, and the stand-in Git exits 128 for `show-ref`: the
