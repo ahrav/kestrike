@@ -288,6 +288,74 @@ fn every_row_gives_the_script_s_outcome() {
     }
 }
 
+const BOUNDARY: &str = include_str!("inputs_boundary_recorded.json");
+
+/// `inputs_boundary_recorded.json` holds rows recorded over the passing arrangement of
+/// `inputs_recorded.json`: its head names that file with the SHA-256 of its bytes and holds that
+/// file's commit, script, self-test, context and interpreter. Each row stands once across both
+/// files, its control is a row of either file with another outcome, and the library gives each
+/// row's recorded outcome.
+#[test]
+fn every_boundary_row_gives_the_script_s_outcome() {
+    use crate::readiness::inputs_support::{ROWS, admitted};
+    use crate::readiness::record_support::CONTEXT;
+    let document = admitted(BOUNDARY, CONTEXT).unwrap_or_else(|why| panic!("{why}"));
+    let recorded = members(document.get("recorded").expect("the boundary rows' head"));
+    assert_eq!(
+        recorded.get("passing"),
+        Some(&Value::String(Text::from("inputs_recorded.json")))
+    );
+    assert_eq!(
+        recorded.get("passing_sha256"),
+        Some(&Value::String(Text::from(python::hexdigest(
+            ROWS.as_bytes()
+        ))))
+    );
+    for key in [
+        "commit",
+        "script",
+        "test",
+        "context_sha256",
+        "context_commit",
+        "python",
+    ] {
+        assert_eq!(recorded.get(key), head().get(key), "{key}");
+    }
+    let boundary = items(document.get("rows").expect("the boundary rows"));
+    let counts = [("check_inputs", 121), ("acceptance_cell", 25)];
+    for (function, count) in counts {
+        let found = boundary
+            .iter()
+            .filter(|row| string(field(row, "function")) == &Text::from(function))
+            .count();
+        assert_eq!(found, count, "{function}");
+    }
+    assert_eq!(
+        counts.iter().map(|(_, count)| count).sum::<usize>(),
+        boundary.len()
+    );
+    let mut names = BTreeSet::new();
+    for each in boundary.iter().chain(rows()) {
+        assert!(names.insert(name(each)), "{} stands once", name(each));
+    }
+    for each in boundary {
+        let named = string(field(each, "control"));
+        let control = boundary
+            .iter()
+            .chain(rows())
+            .find(|row| string(field(row, "name")) == named)
+            .unwrap_or_else(|| panic!("{}: the rows hold the control {named}", name(each)));
+        assert_ne!(
+            json::line(field(each, "expected")),
+            json::line(field(control, "expected")),
+            "{} and its control {}",
+            name(each),
+            name(control)
+        );
+        assert_row(each);
+    }
+}
+
 /// Each row with a control records another outcome than its control, and every row has a control
 /// or is one.
 #[test]
