@@ -483,13 +483,12 @@ fn walked(
 /// A word character at either boundary is one of [`is_word`], the word class of Python 3.9 over the
 /// code points that Unicode 13.0 had assigned, and white space is [`is_space`].
 fn constant_names(content: &str) -> BTreeSet<&str> {
-    let word = |c: char| is_word(c);
     let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
     let mut found = BTreeSet::new();
     found.extend(
         content
             .match_indices("const")
-            .filter(|(at, _)| !content[..*at].chars().next_back().is_some_and(word))
+            .filter(|(at, _)| !content[..*at].chars().next_back().is_some_and(is_word))
             .filter_map(|(at, keyword)| {
                 let behind = &content[at + keyword.len()..];
                 let name = behind.trim_start_matches(|c: char| is_space(u32::from(c)));
@@ -499,7 +498,7 @@ fn constant_names(content: &str) -> BTreeSet<&str> {
                 }
                 let end = name.find(|c: char| !named(c)).unwrap_or(name.len());
                 let (name, rest) = name.split_at(end);
-                (!rest.starts_with(word)).then_some(name)
+                (!rest.starts_with(is_word)).then_some(name)
             }),
     );
     found
