@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use kestrike_tools::classes::{compiled, is_word};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::readiness as rd;
-use kestrike_tools::text::{self, strip_str, words};
+use kestrike_tools::text::{self, Text, strip_str, words};
 use regex::Regex;
 
 pub(crate) static HEADER_ROW: LazyLock<Regex> = LazyLock::new(|| {
@@ -543,8 +543,8 @@ pub(crate) fn committed(path: &str) -> String {
     text::newlines(text)
 }
 
-/// `markdown_files` returns, sorted, the path of each entry of `directory` whose name ends in the
-/// bytes `.md`.
+/// `markdown_files` returns the path of each entry of `directory` whose name ends in the bytes
+/// `.md`, in the code point order of the names that `Text::from_os` decodes.
 pub(crate) fn markdown_files(directory: &Path) -> Vec<PathBuf> {
     let listed =
         fs::read_dir(directory).unwrap_or_else(|error| panic!("{directory:?} lists: {error}"));
@@ -557,7 +557,7 @@ pub(crate) fn markdown_files(directory: &Path) -> Vec<PathBuf> {
         .filter(|name| name.as_bytes().ends_with(b".md"))
         .map(|name| directory.join(name))
         .collect();
-    names.sort_unstable();
+    names.sort_by_cached_key(|path| Text::from_os(path.as_os_str()));
     names
 }
 

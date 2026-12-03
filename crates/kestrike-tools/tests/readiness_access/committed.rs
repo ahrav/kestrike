@@ -88,6 +88,8 @@ fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
         b"notes.mdx",
         b"\xff.txt",
         b"\xff.md",
+        b"\x80.md",
+        "\u{e9}.md".as_bytes(),
     ] {
         let path = scratch.0.join(OsStr::from_bytes(name));
         OpenOptions::new()
@@ -111,6 +113,8 @@ fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
         [
             expected(b".hidden.md"),
             expected(b"README.md"),
+            expected("\u{e9}.md".as_bytes()),
+            expected(b"\x80.md"),
             expected(b"\xff.md"),
         ]
     );
