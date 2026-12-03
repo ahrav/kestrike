@@ -197,3 +197,12 @@ every figure of spend.
   what is provisioned and its running cost, and the rules on asks,
   allowances, horizons and the watch were this change's own invention, in
   which each review round found the next hole.
+- 2026-12-03 15:55. An escape row written for a defect that no finding of
+  the register's first population reported takes a descriptive id, `escape-`
+  and the defect in words, and names the pull request that fixed it in
+  `fix.pull_request` alone. A bind escape recorded so joins the exclusion
+  `bind-and-failover` while that exclusion awaits its approval. Reason: the
+  47 escape rows of the register's first population keep the ids they came
+  with, a prefix and a number, and a defect a pull request found and fixed
+  in its own work comes with none; the row's gap is the one that exclusion
+  states.
