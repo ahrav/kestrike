@@ -40,24 +40,19 @@
 //! rule or label passes only once [`FIXED`] holds its new digest. [`check_frame`],
 //! [`check_statistics`] and [`check_policy`] also check these rules: the classes, envelope and
 //! header keys, the family, the stages, the quantiles and the 4,000-request floor example, the
-//! floors, the controls, the retired axes, the run identity, the ceilings of [`R6`], the samples
-//! readers and the bound and
+//! floors, the controls, the retired axes, the run identity, R6's ceilings (p90 below 1 ms, p99
+//! below 3 ms, a large-object p99 below 5 ms), the samples readers and the bound and
 //! edge-interval rules [`level()`] and [`wilson`] implement and the censoring rule [`per_request`]
 //! applies.
 //!
 //! # `check`
 //!
 //! `check` validates the four records against the manifest's qualification and prints the open
-//! items: one for each null input, a count of the budget rows that hold no budget, and one for
-//! each provisional alpha or power. `report` writes them to the receipt's `open`, and a
-//! provisional alpha or power withholds `PASS`. `check` validates the form of a ticket or a
-//! hand-off source. For a field backed only by such sources, the field's owner tracks the
-//! producer. `check`
-//! exits 2 when a record's version or the SHA-256 digest of its bytes differs from the
-//! corresponding value in the latest revision log entry for its kind. A value change, such as an
-//! `accepted` status for a provisional alpha or power, changes the record's digest, so the log's
-//! last entry must hold the new digest; with `--base REV` that entry must be a new version behind
-//! the entries REV holds. With `--base REV`, the log
+//! items. Each null input and each provisional choice blocks a passing quantitative verdict. The
+//! owner of a field sourced by a ticket or a hand-off alone tracks its producer. `check` exits 2
+//! when a record's version or the SHA-256 digest of its bytes differs from the corresponding value
+//! in the latest revision log entry for its kind. Any value change, including setting provisional
+//! alpha or power to `accepted`, requires a new logged version. With `--base REV`, the log
 //! committed at REV must be a prefix of the current log; `check` exits 2 where REV names no commit
 //! or its log is unreadable or lacks a kind, and skips the prefix check where REV holds no
 //! revision log.
@@ -73,38 +68,32 @@
 //! syntax tree that the Python command of [`Sources`] parses in a child. `check` accepts Rust and
 //! Python sources only.
 //!
-//! A producer's Rust file must also be a module of a build without `test`: a chain of ungated
-//! `mod name;` lines leads from a crate root down to the file. `check` recognizes these crate
-//! roots: `src/lib.rs` or `src/main.rs` under the directory that holds `Cargo.toml`, a file in
-//! `src/bin` or the `main.rs` of a directory there, and a file whose module directory holds
-//! `Cargo.toml` where no tracked `mod.rs`, `lib.rs`, `main.rs` or file named for the directory
-//! stands above it. A file's module directory is its own directory, or for a `mod.rs` the
-//! directory above it. `check` refuses a file that a tracked file above it leaves undeclared, and
-//! a file with no file above it and no `Cargo.toml` in its module directory, including targets
-//! with custom paths in `Cargo.toml`.
+//! A producer's Rust file must also be a module of a build without `test`: each `mod name;` line
+//! from its crate root down to the file is ungated. `check` recognizes these crate roots:
+//! `src/lib.rs` or `src/main.rs` under the directory that holds `Cargo.toml`, a file in `src/bin`
+//! or the `main.rs` of a directory there, and a file whose module directory holds `Cargo.toml` and
+//! that no file above it declares. `check` refuses every other file that no file above it
+//! declares, including targets with custom paths in `Cargo.toml`.
 //!
 //! `check` reads three members of `Cargo.toml`. A `lib` table whose `path` names another file makes
 //! `src/lib.rs` an ordinary module file. With `autobins = false` in `package`, `src/main.rs` and
 //! each file of `src/bin` is a root where a `[[bin]]` entry names it by its `path`, or gives a name
 //! without a `path` that Cargo matches to that tracked file alone. An entry of `src/bin` whose name
-//! starts with a dot is a root by such a `path` alone. Root discovery requires a manifest that
-//! parses as TOML. A `lib` of a type Cargo refuses makes `src/lib.rs` an ordinary module file, and
-//! a `bin` of such a type empties the roots the `bin` entries give. The check assumes a
+//! starts with a dot is a root by such a `path` alone. A manifest of invalid TOML, or whose `lib`
+//! or `bin` has a type Cargo refuses, makes the file an ordinary module file. The check assumes a
 //! manifest Cargo accepts, which the workspace build checks for each member on every head.
-//! Three manifests build outside that workspace: `verification/reach/tool/`,
-//! `verification/genmc/packages/kernels/` and its package `ops/`. The
+//! Three workspaces build separately: `verification/reach/tool/`,
+//! `verification/genmc/packages/kernels/` and `verification/genmc/packages/kernels/ops/`. The
 //! reader is the TOML 1.1 parser `DeTable::parse` of the `toml` crate; a text that starts with
 //! U+FEFF, or that holds an integer without a digit or with a digit outside its radix, reads as
 //! invalid TOML. Cargo's discovery also takes workspace inheritance, `autolib`, a `[[bin]]` that
 //! assigns the package name to another path, and which file beside the manifest Cargo builds, so
 //! the check takes as a root each file whose module directory holds a tracked `Cargo.toml` and
-//! holds no tracked file above the target, a wider set than Cargo builds.
+//! that no file above it declares, a wider set than Cargo builds.
 //!
 //! A `#[path = "name"]` attribute on a `mod` line of a file in the target's own directory places
 //! the target when the `mod` line carries the attribute directly or through a `cfg_attr` whose
-//! predicate has the same value in every build without `test`, and every other `#[path]` on that
-//! line applies to all or none of those builds and has a string literal value whenever it
-//! applies. The walk takes a file above or
+//! predicate has the same value in every build without `test`. The walk takes a file above or
 //! beside the target, and a manifest, only where Git's index lists it, so only staged and
 //! committed files place modules; outside a Git checkout `check` refuses with `the tracked files
 //! cannot be listed`. The walk opens a file above or beside the target only where `lstat` reads a
@@ -156,11 +145,9 @@
 //!   their pinned digests and its frame or statistics pin differs from the one the policy record at
 //!   that commit names.
 //! - `revision`, `{commit, patch_sha256}`: the 40-hex commit and the SHA-256 of the out-of-tree
-//!   patch, which for an unpatched build is the SHA-256 of no bytes. A commit that lacks one of
-//!   the three records the campaign names at `verification/measurement/`, or holds it under
-//!   another digest, gives a reason of the receipt and binds no gate samples; the commit is the
-//!   hit gate's candidate, whose hash seeds every run's schedule and workload, so the records
-//!   precede the runs.
+//!   patch, which for an unpatched build is the SHA-256 of no bytes. The commit must hold the three
+//!   records the campaign names at `verification/measurement/`; it is the hit gate's candidate,
+//!   whose hash seeds every run's schedule and workload, so the records precede the runs.
 //! - `campaign`: `measure-` and the first 16 hex digits of SHA-256 over the digests of the frame,
 //!   statistics and policy the campaign names, the commit and the patch digest, and a revision
 //!   contrast's baseline commit and patch digest, joined by `/`.
@@ -183,12 +170,11 @@
 //!   ignores their campaign entries. A computed outcome that matches its declared one still
 //!   withholds ranking and PASS, since those values are the driver's declarations.
 //! - `hit_gate`, optional `{path, sha256}`: the hit gate's campaign file, which
-//!   [`crate::hit_gate::judge`] judges under the manifest. The receipt's `hit_gate` reads
-//!   inconclusive, or `handoff` when the gate hands off preservation, because every control
-//!   leaves a reason. The binding adds a reason for another candidate, for an instance of a role
-//!   other than `toolchain` and `dependencies` that names no admitted host and for an untrusted
-//!   client clock; the report adds one for the campaign id, the registration, the header, the
-//!   controls and a patch. A revision
+//!   [`crate::hit_gate::judge`] judges under the manifest. Its verdict decides only where its
+//!   candidate is the campaign's commit, the campaign is unpatched, every instance that a role of
+//!   its cells other than `toolchain` and `dependencies` ran on is an admitted host's, the client's
+//!   with a trusted clock, and the campaign id, registration, header and controls stand; otherwise
+//!   it reads inconclusive, or `handoff` when the gate hands off preservation. A revision
 //!   contrast's bound verdict reads for H the gate's verdict as the binding demotes it (another
 //!   candidate, a role off the admitted hosts, an untrusted client clock, samples two runs carry),
 //!   ahead of the report's demotions (the campaign id, registration, header, controls and patch),
@@ -204,16 +190,14 @@
 //!   unsupported or outside the manifest names that reason. A cell whose evidence kind its field
 //!   leaves out reads inconclusive with that reason. H and the request tail alone have a reader,
 //!   the hit gate's samples; every other cell reads inconclusive. A samples cell reads samples the
-//!   hit gate admitted for a non-null candidate-arm run of a decided gate cell where the run's
-//!   phase is the cell's stratum and the run's client instance is the cell host's. A platform
-//!   row's reason stands in the cell's reasons beside the summary. Each such cell reads its
-//!   samples file
+//!   hit gate admitted for a non-null candidate-arm run of a decided gate cell, whose phase is the
+//!   cell's stratum and whose client instance is the cell host's, whatever the platform row, whose
+//!   reason keeps the cell inconclusive beside its summary. Each such cell reads its samples file
 //!   and checks it against its digest; the samples reader runs once for each digest, on the first
 //!   file that passes, and its result, a refusal included, serves every later cell of that digest.
-//!   Its summaries follow the floor rule: H over the routed owner's hits, whole and by record
-//!   size, with the routed and the residual-owner counts by outcome, and the request tail over
-//!   every request, one tail per outcome with routed and residual counts. A hit-gate run binds a
-//!   cell to
+//!   Its summaries follow the floor rule: H over the routed owner's samples by size stratum with
+//!   its outcome counts and residual-owner counts, and the request tail over every original
+//!   request, one tail per outcome with routed and residual counts. A hit-gate run binds a cell to
 //!   its phase and client alone, so every samples cell also reads inconclusive, its recovery class,
 //!   platform row and CPU identity unbound; its summaries describe the admitted samples for
 //!   reporting only.
