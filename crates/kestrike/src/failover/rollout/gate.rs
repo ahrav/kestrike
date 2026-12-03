@@ -288,7 +288,8 @@ pub enum Reason {
     Takeover,
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
-    /// A renewed tenure's warm load reports slot damage, a suffix whose first hole is damage, or omitted entries.
+    /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
+    /// omitted entries.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
     StoreRegression,
@@ -669,6 +670,11 @@ enum Progress {
     Abandoned,
     /// Released because its retry replaced it; the retry takes its place, the canary's included.
     Replaced,
+    /// A verified restart whose evidence ended at a `Start` or `Rollback` of another release id, kept while its
+    /// spacing stands ([`Gate::forget`]). It is evidence of no release, and the canary rule and the candidates' host
+    /// order read it as an action of none. The spacing reads its admission time, and its row keeps its release id
+    /// bound to its digest.
+    Superseded,
 }
 
 impl Progress {
@@ -685,6 +691,19 @@ struct Admitted {
     /// A transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner took the
     /// request before any successor record; a transfer verifies only once this holds.
     handled: bool,
+    /// An abandoned restart of an install that a `Start` or `Rollback` of another release id has followed
+    /// ([`Gate::forget`]). The row is an action of no release. It keeps its progress as the receipt a replayed
+    /// `Abandon` answers from, and its identity is admitted no second time.
+    past: bool,
+}
+
+impl Admitted {
+    /// Whether the row is an action of `release`: a restart of it that is neither superseded nor an abandoned
+    /// restart of an earlier install.
+    fn of(&self, release: u64) -> bool {
+        let ended = self.past || self.progress == Progress::Superseded;
+        !ended && self.action.release() == Some(release)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -891,6 +910,7 @@ impl Gate {
                 progress: Progress::Unverified,
                 resumed_us: None,
                 handled: false,
+                past: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -1015,7 +1035,7 @@ impl Gate {
             let settled = match admitted.progress {
                 Progress::Unverified => false,
                 Progress::Verified { full } => full || !restart,
-                Progress::Abandoned | Progress::Replaced => true,
+                Progress::Abandoned | Progress::Replaced | Progress::Superseded => true,
             };
             if settled {
                 continue;
@@ -1357,11 +1377,20 @@ impl Gate {
             .filter(|started| started.release.id == release.id)
             .map(|started| started.done.clone())
             .unwrap_or_default();
+        // An install that changes the release id on a gate that holds a wave ends every verified restart's evidence
+        // ([`Gate::forget`]), so an earlier color reads done only where its hosts own no shard.
+        let ended = (self.wave.as_ref()).is_some_and(|started| started.release.id != release.id);
+        let idle = |color: Color| {
+            (observation.hosts.iter())
+                .filter(|fact| fact.placement.color == color)
+                .all(|fact| observation.owned(fact.host).next().is_none())
+        };
         for &color in &release.colors[..order] {
             if done.contains(&color) {
                 continue;
             }
-            let settled = self.color_done(observation, &release, color)
+            let settled = (!ended || idle(color))
+                && self.color_done(observation, &release, color)
                 && (self.unreleased()).all(|action| action.release() != Some(release.id));
             if !settled {
                 return Decision::Refused(Reason::Order);
@@ -1391,17 +1420,37 @@ impl Gate {
             .count()
     }
 
-    /// Drops the verified restarts of releases other than `release` whose spacing has passed, so the accounting holds
-    /// the unreleased and ended actions, every handoff as the receipt a replayed command answers from, the current
-    /// release's history and the admissions the spacing still reads. The handoff receipts stay for the gate's life,
-    /// at most [`MAX_HOSTS`] of them ([`Reason::Receipts`]).
+    /// Ends the evidence of each verified restart that the install of `release` follows under another release id,
+    /// since the release between the two may have restarted the shard again, and ends each abandoned restart of
+    /// such an install as an action of its release. [`Gate::start`] calls it, before it replaces the wave, for an
+    /// install that changes the installed release id, and reads its earlier colors by the evidence this leaves. On a
+    /// gate that holds a wave it ends every verified and every abandoned restart, those of `release` included. On a
+    /// gate that holds none, whose restarts are rows a rebuild restored, the restarts of `release` stay its evidence
+    /// and its actions. A row whose evidence ended is dropped once its spacing has passed and stays `Superseded`
+    /// until then. An abandoned row stays for the gate's life, marked as an action of no release ([`Admitted::of`]):
+    /// it is no canary of its release installed again, and a replaced row whose retry it is stands for nothing
+    /// ([`Gate::canary`]). So the accounting holds the unreleased and ended actions, every handoff as the receipt a
+    /// replayed command answers from, the evidence of the installed release and the admissions the spacing still
+    /// reads. The handoff receipts stay for the gate's life, at most [`MAX_HOSTS`] of them ([`Reason::Receipts`]).
     fn forget(&mut self, release: u64, now_us: u64) {
         let spacing_us = self.bounds.spacing_us;
-        self.actions.retain(|admitted| {
+        let own = self.wave.is_none().then_some(release);
+        self.actions.retain_mut(|admitted| {
             let action = &admitted.action;
-            let spaced = now_us >= action.admitted_us.saturating_add(spacing_us);
-            let restart = action.release().is_some_and(|id| id != release);
-            !(matches!(admitted.progress, Progress::Verified { .. }) && restart && spaced)
+            if action.release().is_none_or(|id| Some(id) == own) {
+                return true;
+            }
+            match admitted.progress {
+                Progress::Verified { .. } | Progress::Superseded => {
+                    admitted.progress = Progress::Superseded;
+                    now_us < action.admitted_us.saturating_add(spacing_us)
+                }
+                Progress::Abandoned => {
+                    admitted.past = true;
+                    true
+                }
+                Progress::Unverified | Progress::Replaced => true,
+            }
         });
     }
 
@@ -1603,7 +1652,9 @@ impl Gate {
 
     /// Admits the one retry of the resumed action at `at` once its backoff has passed, through the admission checks
     /// and, for a wave action, a current authorization of its release, whatever color that authorization names, as
-    /// [`Gate::deliverable`] reads it. A refused retry keeps the original action unreleased.
+    /// [`Gate::deliverable`] reads it. The retry of its release's canary is checked as the canary
+    /// ([`Gate::canary`]), and the retry of any other row waits on the canary as a new candidate does. A refused
+    /// retry keeps the original action unreleased.
     fn retry(
         &mut self,
         at: usize,
@@ -1677,13 +1728,15 @@ impl Gate {
             progress: Progress::Unverified,
             resumed_us: None,
             handled: false,
+            past: false,
         });
         out.push(action);
     }
 
     /// One candidate per host of the wave's color that owns a shard for which no evidence of the release counts
     /// ([`Gate::verified`]): its lowest such shard with no action of the release at the record's tenure. Hosts that
-    /// already hold an action of the release come first.
+    /// already hold an action of the release come first. A replaced row marks no host: its retry, on the same host,
+    /// marks it while the retry is an action of the release.
     fn candidates(&self, observation: &Observation<'_>) -> Vec<Action> {
         let Some(started) = &self.wave else {
             return Vec::new();
@@ -1714,7 +1767,7 @@ impl Gate {
             out.extend(next);
         }
         let begun: BTreeSet<Host> = (self.actions.iter())
-            .filter(|admitted| admitted.action.release() == Some(release.id))
+            .filter(|admitted| admitted.of(release.id) && admitted.progress != Progress::Replaced)
             .map(|admitted| admitted.action.host)
             .collect();
         out.sort_by_key(|action| !begun.contains(&action.host));
@@ -1889,6 +1942,29 @@ impl Gate {
         begun && owned.any(|record| self.owes(id, host, record))
     }
 
+    /// The row that stands as `release`'s canary for the check of the action `id`: the release's first row, or the
+    /// retry that replaced it, wherever the accounting holds that retry. A replaced row whose retry the accounting
+    /// does not hold as an action of the release, a retry it forgot, superseded or holds as abandoned under an
+    /// earlier install, stands for nothing, and the release's next row is read. `None` when the release has no such
+    /// row, and when `id` is the retry of the replaced row and not yet in the accounting: that retry stands in the
+    /// canary's place itself.
+    fn canary(&self, release: u64, id: ExitOperation) -> Option<&Admitted> {
+        for admitted in (self.actions.iter()).filter(|admitted| admitted.of(release)) {
+            if admitted.progress != Progress::Replaced {
+                return Some(admitted);
+            }
+            let retry = retry_identity(admitted.action.id, 1);
+            let row = self.find(retry).map(|at| &self.actions[at]);
+            if let Some(row) = row.filter(|row| row.of(release)) {
+                return Some(row);
+            }
+            if retry == id {
+                return None;
+            }
+        }
+        None
+    }
+
     /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, the
     /// host's unverified action or reported exit, the spacing, the caps and the owner and standby exclusion, the
     /// exclusion of unreleased transfers' targets, the host's own report and the owner entry at the record's tenure,
@@ -1902,10 +1978,7 @@ impl Gate {
     ) -> Result<(), Reason> {
         let host = action.host;
         if let Some(release) = action.release() {
-            let canary = (self.actions.iter()).find(|admitted| {
-                admitted.action.release() == Some(release)
-                    && admitted.progress != Progress::Replaced
-            });
+            let canary = self.canary(release, action.id);
             let pending = |canary: &Admitted| {
                 canary.action.id != action.id
                     && canary.progress != Progress::Verified { full: true }
