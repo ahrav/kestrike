@@ -720,9 +720,8 @@ fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
     assert_eq!(peer.join().unwrap().len(), 2);
 }
 
-/// When the reply for id 0 arrives after the deadline, `step` reports `Outcome::Error` and `Remote` locally rejects the next call that uses id 0.
 #[test]
-fn a_step_past_its_limit_ends_the_remote_for_a_later_call_of_the_same_id() {
+fn a_step_past_its_limit_ends_the_remote_for_a_later_call() {
     let scratch = Scratch::new();
     let (clock, shift) = shifted();
     let past = 2 * u64::try_from(LIMIT.as_micros()).unwrap();
@@ -1389,40 +1388,92 @@ fn a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial() {
 }
 
 #[test]
-fn a_fill_whose_owner_repeats_an_acknowledgment_ends_with_the_ledger_at_its_one_row() {
+fn a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_the_first_request() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
-    let peer = std::thread::spawn(move || {
-        let (stream, mut reader) = probed_under(&listener, ACTIVATED);
-        let acked = format!("{}\n", told(0, ACTIVATED, "acked"));
-        let mut heard = Vec::new();
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            heard.push(std::mem::take(&mut line));
-            let _ = (&stream).write_all(acked.as_bytes());
+    for ops_first in [false, true] {
+        let scratch = Scratch::new();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let peer = std::thread::spawn(move || {
+            let (stream, mut reader) = probed_under(&listener, ACTIVATED);
+            let acked = format!("{}\n", told(0, ACTIVATED, "acked"));
+            let mut heard = Vec::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                heard.push(std::mem::take(&mut line));
+                let _ = (&stream).write_all(acked.as_bytes());
+            }
+            heard.len()
+        });
+        let ids = ("run", 4, ACTIVATED);
+        let mut remote = Remote::connect(scratch.path(), ids, 8, (clock_us, LIMIT)).unwrap();
+        if ops_first {
+            assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+            let mut ended = Vec::new();
+            remote.step(&mut ended);
+            assert_eq!(ended, [(0, Outcome::Acked)]);
         }
-        heard.len()
-    });
-    let ids = ("run", 4, ACTIVATED);
-    let mut remote = Remote::connect(scratch.path(), ids, 8, (clock_us, LIMIT)).unwrap();
-    let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
-    let held = (&header, ACTIVATED);
-    let refused = super::exercise::fill(&mut remote, scratch.path(), held, &pattern());
-    assert!(
-        refused.as_ref().is_err_and(|error| error.contains("id 0")),
-        "{refused:?}"
-    );
-    drop(remote);
-    assert_eq!(peer.join().unwrap(), 2, "the peer heard two requests");
-    let (ledger, _) = super::ledger::Book::open(scratch.path(), &header)
-        .unwrap()
-        .unwrap();
-    let first = pattern().acts()[0];
-    let rows: Vec<_> = (ledger.lines.iter())
-        .map(|line| (line.op, line.key, line.version, line.session))
-        .collect();
-    assert_eq!(rows, [(first.op, first.key, first.version, ACTIVATED)]);
+        let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
+        let held = (&header, ACTIVATED);
+        let refused = super::exercise::fill(&mut remote, scratch.path(), held, &pattern());
+        assert!(
+            refused.as_ref().is_err_and(|error| error.contains("id 0")),
+            "{refused:?}"
+        );
+        drop(remote);
+        assert_eq!(peer.join().unwrap(), 2, "the peer heard two requests");
+        let (ledger, _) = super::ledger::Book::open(scratch.path(), &header)
+            .unwrap()
+            .unwrap();
+        let first = pattern().acts()[0];
+        let rows: Vec<_> = (ledger.lines.iter())
+            .map(|line| (line.op, line.key, line.version, line.session))
+            .collect();
+        let acknowledged = [(first.op, first.key, first.version, ACTIVATED)];
+        let kept = &acknowledged[usize::from(ops_first)..];
+        assert_eq!(rows, kept, "an Ops request ahead of the fill: {ops_first}");
+    }
+}
+
+#[test]
+fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error() {
+    for unread in [false, true] {
+        let scratch = Scratch::new();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let (tell, left) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            let (stream, mut reader) = probed(&listener);
+            if !unread {
+                reader.read_line(&mut String::new()).unwrap();
+            }
+            gone.recv().unwrap();
+            let acked = format!("{}\n", told(0, 9, "acked"));
+            (&stream).write_all(acked.as_bytes()).unwrap();
+            gone.recv().unwrap();
+            drop((stream, reader));
+            tell.send(()).unwrap();
+        });
+        let mut remote = remote(scratch.path());
+        assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+        go.send(()).unwrap();
+        let mut ended = Vec::new();
+        remote.step(&mut ended);
+        assert_eq!(ended, [(0, Outcome::Acked)], "unread: {unread}");
+        go.send(()).unwrap();
+        left.recv_timeout(Duration::from_secs(30)).unwrap();
+        let sent = remote.call(asked(Op::Fill, 2, 1));
+        let ended = match unread {
+            false => "the channel ended",
+            true => "the channel: ConnectionReset",
+        };
+        assert_eq!(sent, Err(ended.to_owned()), "unread: {unread}");
+        let later = remote.call(asked(Op::Fill, 3, 1));
+        assert!(
+            later.as_ref().is_err_and(|error| error.contains("earlier")),
+            "{later:?}"
+        );
+        peer.join().unwrap();
+    }
 }
 
 #[test]
