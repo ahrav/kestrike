@@ -1876,18 +1876,18 @@ fn one_seen_holds_a_source_across_actions_and_sections() {
 /// have returned to the thread. It returns that count with the length of the text it read, which
 /// the kernel adds to the count once this read returns.
 fn returned() -> (u64, u64) {
-    const ACCOUNT: &str = "/proc/thread-self/io";
-    let account = fs::read_to_string(ACCOUNT).unwrap_or_else(|error| {
-        panic!("{ACCOUNT} reads on a Linux kernel with CONFIG_TASK_XACCT: {error}")
+    const COUNTERS: &str = "/proc/thread-self/io";
+    let counters = fs::read_to_string(COUNTERS).unwrap_or_else(|error| {
+        panic!("{COUNTERS} reads on a Linux kernel with CONFIG_TASK_XACCT: {error}")
     });
-    let count = account
+    let count = counters
         .lines()
         .find_map(|line| line.strip_prefix("rchar: "))
         .and_then(|count| count.parse().ok())
         .unwrap_or_else(|| {
-            panic!("{ACCOUNT} holds rchar on a kernel with CONFIG_TASK_XACCT: {account:?}")
+            panic!("{COUNTERS} holds rchar on a kernel with CONFIG_TASK_XACCT: {counters:?}")
         });
-    let length = u64::try_from(account.len()).expect("a length fits a u64");
+    let length = u64::try_from(counters.len()).expect("a length fits a u64");
     (count, length)
 }
 
@@ -1918,8 +1918,8 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     let observed = |opened: fs::File, at: &Path, what: &Text, limit| {
         let got = read_limited(opened, at, what, limit);
         let (count, _) = returned();
-        let (start, account) = walk_start.get().expect("the walk starts ahead of the read");
-        read.set(Some(count - start - account));
+        let (start, length) = walk_start.get().expect("the walk starts ahead of the read");
+        read.set(Some(count - start - length));
         got
     };
     let once = |limit, locate: super::Locate<'_>| {
