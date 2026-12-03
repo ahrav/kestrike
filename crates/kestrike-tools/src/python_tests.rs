@@ -749,22 +749,14 @@ fn the_digit_and_word_classes_hold_each_digit_of_the_recorded_runs_and_no_other(
     assert_eq!((held, later), (650, 110));
 }
 
-/// The members of [`python::WORD`] are the members of `\w` in a `str` pattern of Python 3.9.25, whose
-/// tables are Unicode 13.0's: 133,023 code points in 707 ranges, and the SHA-256 of the ranges, one
-/// line `low-high` of lowercase hexadecimal each, is the digest that interpreter gives for its own.
-/// [`python::is_word`] holds for the same code points.
-#[test]
-fn the_word_class_holds_the_word_characters_of_python_3_9() {
-    let word = crate::classes::compiled(&format!("^{}$", *python::WORD));
+/// `census` returns the count of the code points `member` holds for, the count of their ranges of
+/// adjacent code points, and the SHA-256 of the ranges, one line `low-high` of lowercase hexadecimal
+/// each. `census` calls `member` once per Unicode scalar value in ascending order.
+fn census(mut member: impl FnMut(char) -> bool) -> (usize, usize, String) {
     let mut ranges: Vec<(u32, u32)> = Vec::new();
     let mut members = 0;
     for code in 0..=0x10_ffff_u32 {
-        let Some(c) = char::from_u32(code) else {
-            continue;
-        };
-        let member = word.is_match(&c.to_string());
-        assert_eq!(python::is_word(c), member, "U+{code:X}");
-        if !member {
+        if !char::from_u32(code).is_some_and(&mut member) {
             continue;
         }
         members += 1;
@@ -777,11 +769,57 @@ fn the_word_class_holds_the_word_characters_of_python_3_9() {
         .iter()
         .map(|(low, high)| format!("{low:x}-{high:x}\n"))
         .collect();
-    assert_eq!((members, ranges.len()), (133_023, 707));
+    (members, ranges.len(), python::hexdigest(lines.as_bytes()))
+}
+
+/// The members of [`python::WORD`] are the members of `\w` in a `str` pattern of Python 3.9.25, whose
+/// tables are Unicode 13.0's: 133,023 code points in 707 ranges, and the SHA-256 of the ranges, one
+/// line `low-high` of lowercase hexadecimal each, is the digest that interpreter gives for its own.
+/// [`python::is_word`] holds for the same code points.
+#[test]
+fn the_word_class_holds_the_word_characters_of_python_3_9() {
+    let word = crate::classes::compiled(&format!("^{}$", *python::WORD));
+    let (members, ranges, digest) = census(|c| {
+        let member = word.is_match(&c.to_string());
+        assert_eq!(python::is_word(c), member, "U+{:X}", u32::from(c));
+        member
+    });
+    assert_eq!((members, ranges), (133_023, 707));
     assert_eq!(
-        python::hexdigest(lines.as_bytes()),
+        digest,
         "98b007349f8e8383a4835b0f0baa09b85c9800eba1d6aed83a0ba6662119304f"
     );
+}
+
+/// [`python::starts_identifier`] returns `true` exactly when Python 3.9.25 evaluates
+/// `chr(c).isidentifier()` to `True`: 131,460 code points in 630 ranges, and the SHA-256 of the
+/// ranges (one lowercase hexadecimal `low-high` pair per line) matches Python 3.9.25's digest of
+/// the same ranges. `_` and U+00E9 are members. U+00B7, U+0301, U+0663 and U+203F, which continue
+/// an identifier, and U+0870, assigned after Unicode 13.0, are outside the class.
+#[test]
+fn the_identifier_start_class_holds_the_first_characters_of_python_3_9() {
+    let (members, ranges, digest) = census(python::starts_identifier);
+    assert_eq!((members, ranges), (131_460, 630));
+    assert_eq!(
+        digest,
+        "fedee5563b8f32c3cd2ebd6c8b7703932b876ea3bd535e2e06a3978b9d73f5b8"
+    );
+    for member in ['a', 'Z', '_', '\u{e9}'] {
+        assert!(
+            python::starts_identifier(member),
+            "U+{:X}",
+            u32::from(member)
+        );
+    }
+    for outside in [
+        '7', '-', '\u{b7}', '\u{301}', '\u{663}', '\u{203f}', '\u{870}',
+    ] {
+        assert!(
+            !python::starts_identifier(outside),
+            "U+{:X}",
+            u32::from(outside)
+        );
+    }
 }
 
 /// [`python::continues_identifier`] returns `true` exactly when Python 3.9.25 evaluates
@@ -791,28 +829,10 @@ fn the_word_class_holds_the_word_characters_of_python_3_9() {
 /// U+FF65, assigned by Unicode 13.0, and U+0870, assigned after it, are outside the class.
 #[test]
 fn the_identifier_class_holds_the_continuing_characters_of_python_3_9() {
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
-    let mut members = 0;
-    for code in 0..=0x10_ffff_u32 {
-        let Some(c) = char::from_u32(code) else {
-            continue;
-        };
-        if !python::continues_identifier(c) {
-            continue;
-        }
-        members += 1;
-        match ranges.last_mut() {
-            Some((_, high)) if *high + 1 == code => *high = code,
-            _ => ranges.push((code, code)),
-        }
-    }
-    let lines: String = ranges
-        .iter()
-        .map(|(low, high)| format!("{low:x}-{high:x}\n"))
-        .collect();
-    assert_eq!((members, ranges.len()), (134_415, 737));
+    let (members, ranges, digest) = census(python::continues_identifier);
+    assert_eq!((members, ranges), (134_415, 737));
     assert_eq!(
-        python::hexdigest(lines.as_bytes()),
+        digest,
         "2fc0a8a380004c5bf76d50e3069304638a347ba2d0b68df6fffdb0685cb6e609"
     );
     for member in ['a', '7', '_', '\u{b7}', '\u{301}', '\u{203f}', '\u{663}'] {
