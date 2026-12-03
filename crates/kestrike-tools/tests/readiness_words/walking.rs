@@ -149,7 +149,7 @@ const APPROVALS: &str =
     "a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals";
 
 /// `marks` are the marks a row asks its region to hold: those of `in`, `order`, `count`, `starts`,
-/// `ends`, the texts of `equals`, and an entries row's `in`.
+/// `ends`, the texts of `equals`, and the `in` of an entries row whose `ids` names an element.
 pub(super) fn marks(row: &Row) -> Vec<&str> {
     let mut marks = Vec::new();
     match &row.form {
@@ -178,8 +178,10 @@ pub(super) fn marks(row: &Row) -> Vec<&str> {
                 _ => {}
             }
         }
-        Form::Entries { marks: within, .. } => marks.extend(within.iter().map(String::as_str)),
-        Form::Hand { .. } => {}
+        Form::Entries {
+            marks: within, ids, ..
+        } if !ids.is_empty() => marks.extend(within.iter().map(String::as_str)),
+        Form::Entries { .. } | Form::Hand { .. } => {}
     }
     marks
 }

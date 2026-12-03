@@ -1,7 +1,8 @@
 //! Control cases of the cuts, the keys and the walk over tables and documents that each case writes.
 
+use std::collections::BTreeSet;
 use std::fs::{DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
@@ -51,8 +52,10 @@ impl Tree {
         at
     }
 
+    /// `walk` reads the tables of the case's `tables` directory against the documents of its
+    /// `documents` directory.
     fn walk(&self, kind: Kind) -> Vec<String> {
-        walk(&self.0.join("tables"), &self.0, kind)
+        walk(&self.0.join("tables"), &self.0.join("documents"), kind)
     }
 
     fn row(&self, row: &str) -> Vec<String> {
@@ -69,6 +72,11 @@ impl Drop for Tree {
             removed.expect("the case's directory is removed");
         }
     }
+}
+
+/// `os` is the text the standard library writes for the system error `code`.
+fn os(code: i32) -> String {
+    io::Error::from_raw_os_error(code).to_string()
 }
 
 fn words(region: &str, keys: &str) -> String {
@@ -972,11 +980,27 @@ fn an_entries_row_holds_the_ids_of_the_elements_that_hold_every_mark_in_the_list
             && surrogate[0].ends_with("holds a lone surrogate"),
         "{surrogate:?}"
     );
+    let named = Tree::new();
+    named.write(
+        "doc.md",
+        br#"{"entries": [
+            {"id": "R", "t": "{\"holds a lone surrogate\": 1, \"holds a lone surrogate\": 2}"},
+            {"id": "G", "t": "{\"x\": \"x\"}"}]}"#,
+    );
+    assert_eq!(
+        named.row(&entries_row(
+            r#"["entries"]"#,
+            r#"[{"member": ["t"]}, {"member": ["x"]}]"#,
+            r#"["G"]"#
+        )),
+        [] as [String; 0]
+    );
     assert_eq!(
         tree.row(&entries_row(r#"["entries"]"#, whole, "[]").replace("doc.md", "absent.md")),
-        [
-            "tables/t.json row 0 case c: document absent.md: no regular file: No such file or directory (os error 2)"
-        ]
+        [format!(
+            "tables/t.json row 0 case c: document absent.md: no regular file: {}",
+            os(libc::ENOENT)
+        )]
     );
 }
 
@@ -1071,27 +1095,35 @@ fn hand_gives_the_words_of_the_one_hand_row_of_a_case_and_a_label() {
 fn the_tbd_case_reads_the_marks_a_row_asks_its_region_to_hold() {
     let approvals =
         "a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals";
-    let with = |keys: &str| {
+    let with = |members: &str| {
         let tbd = readiness::TBD;
-        let keys = keys.replace("TBD", tbd);
+        let members = members.replace("TBD", tbd);
         let rows = format!(
             r#"{{"rows": [{{"case": "{approvals}", "hand": "tbd", "words": "{tbd}"}},
-                {{"case": "{approvals}", "document": "doc.md", "region": [], {keys}}}]}}"#
+                {{"case": "{approvals}", "document": "doc.md", {members}}}]}}"#
         );
         tbd_holds(
             &read_text("tables/t.json", &rows)
                 .unwrap_or_else(|refused| panic!("{}", refused.join("\n"))),
         )
     };
-    assert_eq!(with(r#""in": ["step 3: TBD"]"#), Ok(()));
-    assert_eq!(with(r#""equals": ["other", "step 3: TBD"]"#), Ok(()));
+    let absent = Err(format!(
+        "no mark of the case {approvals} ends in \": {}\"",
+        readiness::TBD
+    ));
+    assert_eq!(with(r#""region": [], "in": ["step 3: TBD"]"#), Ok(()));
     assert_eq!(
-        with(r#""out": ["step 3: TBD"]"#),
-        Err(format!(
-            "no mark of the case {approvals} ends in \": {}\"",
-            readiness::TBD
-        ))
+        with(r#""region": [], "equals": ["other", "step 3: TBD"]"#),
+        Ok(())
     );
+    assert_eq!(with(r#""region": [], "out": ["step 3: TBD"]"#), absent);
+    let entries = |ids: &str| {
+        with(&format!(
+            r#""each": ["entries"], "region": [{{"member": ["t"]}}], "in": ["step 3: TBD"], "ids": {ids}"#
+        ))
+    };
+    assert_eq!(entries(r#"["A"]"#), Ok(()));
+    assert_eq!(entries("[]"), absent);
 }
 
 #[test]
@@ -1101,9 +1133,10 @@ fn a_failure_line_quotes_a_case_or_a_document_that_breaks_a_line() {
         tree.row(r#"{"case": "c\nd", "document": "x\u2028y.md", "region": [], "in": ["x"]}"#);
     assert_eq!(
         lines,
-        [
-            "tables/t.json row 0 case \"c\\nd\": document \"x\\u2028y.md\": no regular file: No such file or directory (os error 2)"
-        ]
+        [format!(
+            "tables/t.json row 0 case \"c\\nd\": document \"x\\u2028y.md\": no regular file: {}",
+            os(libc::ENOENT)
+        )]
     );
     assert_eq!(
         refusal(r#"{"case": "c\nd", "hand": "h"}"#),
@@ -1123,25 +1156,44 @@ fn below(path: &str) -> bool {
         .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// `copied` holds the committed table and the raw bytes of each document its rows name.
+/// `placed` is `path` with its `.` components dropped and its names joined by `/`, the one place of a
+/// document that rows spell in several ways. A path from the root or through `..` has no place.
+fn placed(path: &str) -> Option<String> {
+    let mut names = Vec::new();
+    for part in Path::new(path).components() {
+        match part {
+            Component::Normal(name) => names.push(name.to_str()?),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(names.join("/"))
+}
+
+/// `copied` holds the committed table under `tables` and, under `documents`, the raw bytes of each
+/// document its rows name, each at its place.
 fn copied() -> Tree {
     let tree = Tree::new();
     let read =
         |path: &Path| read_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let mut documents: Vec<String> = committed()
+    let documents: BTreeSet<String> = committed()
         .rows()
         .iter()
         .filter_map(|row| match &row.form {
-            Form::Words { document, .. } | Form::Entries { document, .. } => Some(document.clone()),
+            Form::Words { document, .. } | Form::Entries { document, .. } => Some(document),
             Form::Hand { .. } => None,
         })
+        .map(|document| {
+            placed(document)
+                .unwrap_or_else(|| panic!("{document:?} names no path below the tree's top"))
+        })
         .collect();
-    documents.sort_unstable();
-    documents.dedup();
-    assert!(documents.iter().any(|path| path == RECORD_PATH));
+    assert!(documents.contains(RECORD_PATH));
     for path in &documents {
-        assert!(below(path), "{path:?} names no path below the tree's top");
-        tree.write(path, read(&top().join(path)).as_bytes());
+        tree.write(
+            &format!("documents/{path}"),
+            read(&top().join(path)).as_bytes(),
+        );
     }
     let table = read(&super::tables().join("gamedays.json"));
     tree.write("tables/gamedays.json", table.as_bytes());
@@ -1175,13 +1227,16 @@ fn edited(edit: Option<(&str, &str)>) -> Tree {
         }
         None => WALKED_RECORD.to_owned(),
     };
-    tree.write("record.json", record.as_bytes());
+    tree.write("documents/record.json", record.as_bytes());
     tree.write("tables/t.json", WALKED_TABLE.as_bytes());
     tree
 }
 
 #[test]
 fn the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word() {
+    assert_eq!(placed("./docs/./a.md").as_deref(), Some("docs/a.md"));
+    assert_eq!(placed("/docs/a.md"), None);
+    assert_eq!(placed("docs/../a.md"), None);
     let same = copied();
     assert_eq!(same.walk(Kind::Words), [] as [String; 0]);
     assert_eq!(same.walk(Kind::Entries), [] as [String; 0]);
@@ -1256,7 +1311,7 @@ fn the_walk_fails_and_names_the_path_for_each_state_of_the_tables_directory() {
     alone(
         &tree,
         Kind::Forms,
-        "tables: the directory does not list: No such file or directory (os error 2)",
+        &format!("tables: the directory does not list: {}", os(libc::ENOENT)),
     );
     DirBuilder::new()
         .mode(0o700)
@@ -1500,21 +1555,15 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         ))
     };
     assert_eq!(at("doc.md"), [] as [String; 0]);
-    let shown = written.display().to_string();
-    let quoted = format!("{shown}\"q.md");
+    let absent = format!("no regular file: {}", os(libc::ENOENT));
+    let linked = format!("no regular file: {}", os(libc::ELOOP));
     for (document, reason) in [
-        (shown.as_str(), "the path is absolute"),
-        (quoted.as_str(), "the path is absolute"),
+        ("/absolute/doc.md", "the path is absolute"),
+        ("/absolute/doc\"q.md", "the path is absolute"),
         ("folder/../doc.md", "the path holds .."),
-        (
-            "absent.md",
-            "no regular file: No such file or directory (os error 2)",
-        ),
+        ("absent.md", absent.as_str()),
         ("folder", "no regular file"),
-        (
-            "linked.md",
-            "no regular file: Too many levels of symbolic links (os error 40)",
-        ),
+        ("linked.md", linked.as_str()),
         ("bytes.md", "no UTF-8"),
     ] {
         assert_eq!(
