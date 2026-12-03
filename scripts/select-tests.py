@@ -3,7 +3,7 @@
 
 Usage:
   select-tests.py listing --cfg loom --module NAME --list FILE --ignored FILE
-  select-tests.py listing --cfg ordinary [--crate NAME]... [--target NAME]...
+  select-tests.py listing --cfg ordinary [--arch ARCH] [--crate NAME]... [--target NAME]...
       --list FILE --ignored FILE
   select-tests.py listing --cfg miri|miri-sweep --list FILE --ignored FILE
   select-tests.py listing --cfg qualified --module LANE --list FILE --ignored FILE
@@ -43,7 +43,13 @@ enforces. The target's `witnesses` report names the
 controls and counts each module's runnable tests under `runnable_modules`
 and, once a run is judged, its executed tests under `executed_modules`.
 Witnesses bind the targets a command selects; `--target` names the targets
-to judge and the lanes pass none.
+to judge and the lanes pass none. A target's witnesses may name under
+`unbuilt`, per architecture of `ISA_ARCHES`, the modules whose tests a build
+for that architecture does not compile. `--arch ARCH` judges a listing built
+for ARCH: it refuses a listed test of those modules, requires no control
+under them and no runnable test of a required module at or below them.
+Without `--arch` every witness is required, which is how the lanes and the
+receipts judge.
 
 Every ignored test in the listing needs one row in the committed
 `test-registry.json` beside this script for its cfg, target and ID, with one
@@ -355,11 +361,13 @@ def check_required(scope, declared, anchors=True):
         if (
             target not in declared["targets"]
             or not isinstance(witnesses, dict)
-            or not {"modules", "tests"} <= set(witnesses) <= {"modules", "tests", "catalog"}
+            or not {"modules", "tests"} <= set(witnesses) <= {"modules", "tests", "catalog", "unbuilt"}
             or not names_list(witnesses["modules"])
             or not witnesses["modules"]
             or not names_list(witnesses["tests"])
             or not isinstance(witnesses.get("catalog", ""), str)
+            or not isinstance(witnesses.get("unbuilt", {}), dict)
+            or not all(arch in ISA_ARCHES and names_list(names) and names for arch, names in witnesses.get("unbuilt", {}).items())
         ):
             return f"{scope} needs nonempty unique required modules and tests lists for a declared target, not {target}"
         if anchors and not (witnesses["tests"] or witnesses.get("catalog")):
@@ -743,7 +751,22 @@ def check_witnesses(target, runnable, required, report):
     report[target]["witnesses"] = {"runnable_modules": modules, "controls": sorted(required["tests"])}
 
 
-def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None):
+def built(target, names, required, arch, report):
+    """The witnesses of `target` that a build for `arch` compiles: `required` without the modules at or below the
+    modules it declares `unbuilt` for `arch` and without the controls under them, after refusing a listing that
+    names a test of those modules."""
+    modules = tuple(module + "::" for module in required.get("unbuilt", {}).get(arch, []))
+    listed = sorted(name for name in names if name.startswith(modules))
+    if listed:
+        raise Refusal(INVENTORY_MISMATCH, f"{target} lists tests of modules unbuilt for {arch} {listed}", report)
+    return dict(
+        required,
+        modules=[module for module in required["modules"] if not (module + "::").startswith(modules)],
+        tests=[name for name in required["tests"] if not name.startswith(modules)],
+    )
+
+
+def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None, arch=None):
     """Judge the listings of `crates`' targets, or of `targets` among them, against the crates' required
     witnesses and ignores, or against the `required` witnesses and `ignored` tests of `entry` when given."""
     declared_targets, declared_ignored, required = set(), {}, {}
@@ -782,7 +805,7 @@ def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None):
     if sum(counts["runnable"] for counts in report.values()) == 0:
         raise Refusal(ZERO_SELECTION, "the --list listing holds no runnable tests", report)
     for target in sorted(set(report) & set(required)):
-        check_witnesses(target, identities[target][0], required[target], report)
+        check_witnesses(target, identities[target][0], built(target, listing[target], required[target], arch, report), report)
     return report, identities
 
 
@@ -1446,7 +1469,7 @@ def judge(args):
         report, identities = judge_miri(inventory, listing, ignored, inventory[selection]["tests"])
     else:
         crates = args.crate or sorted(inventory["ordinary"])
-        report, identities = judge_ordinary(inventory, crates, args.target, listing, ignored)
+        report, identities = judge_ordinary(inventory, crates, args.target, listing, ignored, arch=args.arch)
     if args.command == "run" and args.cfg == "miri-sweep":
         return judge_sweep(read(args.output), inventory["miri_sweep"]["seeds"], report, identities, args.exit)
     if args.command == "run":
@@ -1495,6 +1518,7 @@ def verdict(argv=None):
     parser.add_argument("--module")
     parser.add_argument("--crate", action="append")
     parser.add_argument("--target", action="append")
+    parser.add_argument("--arch", choices=ISA_ARCHES)
     parser.add_argument("--list", required=True)
     parser.add_argument("--ignored", required=True)
     parser.add_argument("--output")

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-hold-of-a-raced-name",
+  "kind": "contract-change",
+  "changed": "The invariants of b-fresh-crash-table-no-retention and b-restart-crash-table in verification/obligations.json. The fresh record said that no step of the single-reach fresh sequence writes a retention marker and that each stop ends with an exit that reruns. That stays for the reservation marker, and the record now also states the hold: the fresh sequence writes a host-local file authority-unconfirmed-<hex> behind its host-local record and ahead of its enrollment and bump, a sequence removes it behind the acknowledgment of its own exact-version write of a record that names no checkpoint and no ancestry, and while it stands a restart whose record names a checkpoint refuses Unconfirmed before its connect and parks. The restart record now states the rows of its crash table under a standing hold, the release behind the restart's bump, the Release refusal and the Unconfirmed refusal. Both records state the hold's cut-off as the store's commit of the sequence's own exact-version write of a record that names neither a checkpoint nor journal ancestry, for which the sequence must receive success before it removes the hold, and the write-back behind a failed removal, which replaces no hold that still stands and leaves two states as limits: a process that stops between the unlink and the write-back, and a write-back that itself fails or is not durable. The record ids stay, though the fresh record's id predates the hold. The change follows the maintainers' ruling that a ticket of an addition cycle designs and builds the hold across a process's end; for the hold alone it replaces requirement R20 of #687 and the statement of catalog entry B3 of #686, which say that the single-reach sequences write and read no retention marker.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-fresh-crash-table-no-retention"
+  }
+}

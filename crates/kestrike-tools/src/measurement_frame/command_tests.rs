@@ -37,7 +37,7 @@ use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, items, members};
+use crate::measurement_frame::test_support::{Opens, items, members, shell_word};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
@@ -357,19 +357,12 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         .expect("git stands on the PATH");
     let wrapper = |name: &str, target: &Path| {
         let at = bin.join(name);
-        for quoted in [log.as_path(), at.as_path(), target] {
-            assert!(
-                !quoted.to_string_lossy().contains('\''),
-                "{} needs no quote",
-                quoted.display()
-            );
-        }
         script(
             &at,
             &format!(
-                "#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                target.display()
+                "#!/bin/sh\necho {name} >> {}\nexec {} \"$@\"\n",
+                shell_word(&log),
+                shell_word(target)
             ),
         );
         at
@@ -477,25 +470,14 @@ fn a_count_is_read_as_python_3_9_reads_an_integer_text() {
         assert_eq!(found, replayed(plain, &mut sources, ""), "{name}");
     }
     idle(&["a count of 4301 digits"], "a count of 4300 digits");
-    let minus = row("a negative count of an Arabic-Indic digit");
-    let script = expected(minus, "", "");
+    let minus = replayed(
+        "a negative count of an Arabic-Indic digit",
+        &mut sources,
+        "",
+    );
     assert_eq!(
-        (script.exit, script.err.as_str()),
+        (minus.exit, minus.err.as_str()),
         (2, "measurement-frame: refused: --requests is negative\n")
-    );
-    let inputs = Inputs::of(minus);
-    let found = ran(&recorded_args(minus, &inputs.path(), ""), &mut sources);
-    let own = format!(
-        "{}\nmeasurement-frame floors: error: argument --requests: expected one argument\n",
-        usage(FLOORS_HELP)
-    );
-    assert_eq!(
-        found,
-        Ran {
-            exit: 2,
-            out: String::new(),
-            err: own,
-        }
     );
 }
 
@@ -1700,7 +1682,7 @@ fn every_row_the_entry_takes_as_the_script_gives_it_is_replayed_byte_for_byte() 
         }
         count
     });
-    assert_eq!(count, 81);
+    assert_eq!(count, 82);
     assert_eq!(names(&scratch.0), Vec::<String>::new());
 }
 

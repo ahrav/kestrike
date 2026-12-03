@@ -542,6 +542,8 @@ impl Restart<'_> {
         local: &impl LocalSource,
         device: &mut D,
     ) -> Result<Restarted, Refused> {
+        #[cfg(test)]
+        let early = tests::planted(tests::Plant::StartBeforeRecords).then(|| device.start());
         let (shard, mut volume) = self.records(client).map_err(|check| Refused {
             check,
             flip: None,
@@ -557,9 +559,12 @@ impl Restart<'_> {
         let own = own.map_err(|local| refuse(Check::Local(local)))?;
         // The attach entry step 1's record enrolls the own pair for, which every later volume read judges.
         let pin = (own, volume.pinned_attach(self.holder.host, own));
-        device
-            .start()
-            .map_err(|driver| refuse(Check::Driver(driver)))?;
+        #[cfg(not(test))]
+        let started = device.start();
+        // Under `Plant::StartBeforeRecords` the start ran before step 1's reads.
+        #[cfg(test)]
+        let started = early.unwrap_or_else(|| device.start());
+        started.map_err(|driver| refuse(Check::Driver(driver)))?;
         device
             .ready()
             .map_err(|failed| refuse(Check::Ready(failed)))?;
@@ -1161,11 +1166,22 @@ pub(crate) fn bound(
     source: &impl LocalSource,
     volume: &VolumeRecord,
 ) -> Result<Pair, Local> {
+    bound_record(holder, source, volume).map(|(_, own)| own)
+}
+
+/// Both checks use the same `source` read: `holder` must bind the record, and its pair must already be enrolled in
+/// `volume`.
+pub(crate) fn bound_record(
+    holder: &Holder,
+    source: &impl LocalSource,
+    volume: &VolumeRecord,
+) -> Result<(LocalRecord, Pair), Local> {
     let record = source.local()?;
     if !holder.binds(record.binding()) {
         return Err(Local::Binding);
     }
-    enrolled(holder, volume, record.pair())
+    let own = enrolled(holder, volume, record.pair())?;
+    Ok((record, own))
 }
 
 /// The pair `volume` enrolls for the holder's live attach when it is `pair`. INSTANCE-BOUND: an entry for that attach
