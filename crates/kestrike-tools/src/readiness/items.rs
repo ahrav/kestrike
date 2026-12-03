@@ -990,12 +990,23 @@ pub fn check_items(
     check_floors(record, ctx, &by_floor)?;
     let mut waived = Object::new();
     let mut gaps = Object::new();
+    let mut unapproved = Vec::new();
     for item in &items {
         let Value::String(id) = field(item, "id") else {
             panic!("a checked item id is a text");
         };
         match field(item, "applicability") {
-            waiver @ Value::Object(_) => waived.insert(id.clone(), waiver.clone()),
+            waiver @ Value::Object(reason) => {
+                if matches!(field(reason, "approver"), Value::Null) {
+                    unapproved.push(Value::String(text!(
+                        "item ",
+                        id,
+                        " reads not applicable with no approver: ",
+                        python::str_of(field(reason, "not_applicable"))
+                    )));
+                }
+                waived.insert(id.clone(), waiver.clone());
+            }
             _ if matches!(field(item, "source"), Value::Null) => {
                 gaps.insert(id.clone(), field(item, "gap_owner").clone());
             }
@@ -1015,22 +1026,6 @@ pub fn check_items(
                 python::str_of(field(item, "id")),
                 " has a null max_age_days"
             ))
-        })
-        .collect();
-    let unapproved = waived
-        .iter()
-        .filter_map(|(id, waiver)| {
-            let Value::Object(waiver) = waiver else {
-                panic!("a checked waiver is an object");
-            };
-            matches!(field(waiver, "approver"), Value::Null).then(|| {
-                Value::String(text!(
-                    "item ",
-                    id,
-                    " reads not applicable with no approver: ",
-                    python::str_of(field(waiver, "not_applicable"))
-                ))
-            })
         })
         .collect();
     let mut report = Object::new();
