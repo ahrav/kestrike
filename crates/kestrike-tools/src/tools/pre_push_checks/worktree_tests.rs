@@ -107,11 +107,23 @@ pub(crate) struct Counted {
     pub(crate) held: std::cell::Cell<usize>,
     pub(crate) opened: std::cell::Cell<usize>,
     pub(crate) statuses: std::cell::Cell<usize>,
+    /// The opens by name that confirm a recorded mount.
+    pub(crate) named: std::cell::Cell<usize>,
     fail_status: Option<Status>,
     fail_open: Option<(Status, &'static str, i32)>,
     fail_mount: Option<Status>,
     fail_target: Option<Status>,
     fixed_mount: Option<u64>,
+    /// Entries that report a mount id of their own, each with that id.
+    own_mounts: Vec<(Status, u64)>,
+}
+
+impl Counted {
+    fn scripted_mount(&self, found: std::io::Result<Status>) -> Option<u64> {
+        let found = found.ok()?;
+        let own = self.own_mounts.iter().find(|(entry, _)| *entry == found);
+        own.map(|(_, id)| *id).or(self.fixed_mount)
+    }
 }
 
 pub(crate) struct Count<'a>(Held, &'a std::cell::Cell<usize>);
@@ -159,7 +171,7 @@ impl<'a> Entries for &'a Counted {
             return Err(std::io::Error::from_raw_os_error(libc::EPERM));
         }
         if self.fixed_mount.is_some() {
-            return Ok(self.fixed_mount);
+            return Ok(self.scripted_mount(Kernel.status(&held.0)));
         }
         Kernel.mount(&held.0)
     }
@@ -178,10 +190,12 @@ impl<'a> Entries for &'a Counted {
         Kernel.target(&link.0)
     }
 
-    /// The open by name is no entry of the walk, so neither count takes it.
+    /// The open by name is no entry of the walk, so `named` alone counts it.
     fn mount_at(&self, path: &std::path::Path) -> std::io::Result<Option<u64>> {
+        self.named.set(self.named.get() + 1);
         if self.fixed_mount.is_some() {
-            return Ok(self.fixed_mount);
+            let found = std::fs::symlink_metadata(path).map(|found| Status::of(&found));
+            return Ok(self.scripted_mount(found));
         }
         Kernel.mount_at(path)
     }
@@ -4504,8 +4518,9 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
     println!("\n{}", HELD_ARMS[1].done);
 }
 
-/// At the read of the listing the walk holds each entry it opened, and it opens none after the
-/// read. After the walk returns it holds none.
+/// At the read of the listing the walk holds each entry it opened, and after the read it opens only
+/// the path of each mount it recorded, by name. A walk that ends as a fault opens none of them. After
+/// the walk returns it holds no entry.
 #[test]
 fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
     use std::os::unix::fs::PermissionsExt;
@@ -4519,6 +4534,10 @@ fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
     let entries = scratch.0.components().count() + 2;
+    let mut above: Vec<u64> = private.ancestors().filter_map(mount_of).collect();
+    above.sort_unstable();
+    above.dedup();
+    let mounts_above = above.len();
     for fail_status in [None, Some(status_of(&private))] {
         let counted = Counted {
             fail_status,
@@ -4546,6 +4565,12 @@ fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
         assert_eq!(walk, expected);
         assert_eq!(read.get(), Some((entries, entries)));
         assert_eq!((counted.held.get(), counted.opened.get()), (0, entries));
+        let recorded = if fail_status.is_some() {
+            0
+        } else {
+            mounts_above
+        };
+        assert_eq!(counted.named.get(), recorded, "the opens by name");
     }
 }
 
@@ -4769,7 +4794,8 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
 /// The path steps into `/proc` and back out by `..`, so the walk through the kernel holds entries on
 /// two mounts: the `..` it opens in `/proc` stands on the mount of `/`, which differs from the mount
 /// of the directory the step leaves. The step is taken, since the mount of `..` is compared with the
-/// mount of the entry the walk holds for `/`.
+/// mount of the entry the walk holds for `/`. Every entry reads as the pusher's own, so the owners of
+/// the runner's directories and of `/proc` decide nothing.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_parent_step_across_a_mount_is_tied_to_the_held_directory_above_by_its_own_mount() {
@@ -4800,7 +4826,7 @@ fn a_parent_step_across_a_mount_is_tied_to_the_held_directory_above_by_its_own_m
     let stepped = Stubbed {
         mount: &|_| None,
         probe: &|_| None,
-        owner: &|found| found.owner,
+        owner: &|_| me,
     };
     let opened = Asked {
         entries: &stepped,
@@ -5148,17 +5174,10 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
             .err()
             .and_then(|error| error.raw_os_error())
     };
-    let answered = probe(libc::AT_FDCWD);
-    assert!(
-        matches!(answered, Some(libc::EFAULT | libc::ENOSYS)),
-        "the kernel answers the null-path probe with EFAULT, or with ENOSYS where it has no \
-         statx: {answered:?}"
-    );
-    assert_eq!(probe(entry), answered, "the probe's answer on the entry");
     let read = super::statx(entry, Some(c""), flags, libc::STATX_MNT_ID);
     let through = super::mount_id(std::os::fd::AsFd::as_fd(&root)).map_err(|error| error.kind());
-    match (answered, read) {
-        (Some(libc::EFAULT), Ok(found)) => {
+    match read {
+        Ok(found) => {
             let id = (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id);
             assert_eq!(
                 through,
@@ -5166,11 +5185,21 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
                 "the wrapper returns the id of the kernel's answer"
             );
         }
-        (Some(libc::ENOSYS), Err(error)) => {
-            assert_eq!(error.raw_os_error(), Some(libc::ENOSYS));
-            assert_eq!(through, Ok(None));
+        Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => {
+            let expected = match probe(libc::AT_FDCWD) {
+                Some(libc::ENOSYS) => Ok(None),
+                _ => Err(error.kind()),
+            };
+            assert_eq!(
+                through, expected,
+                "the kernel's answer at the working directory decides"
+            );
         }
-        (answered, read) => panic!("the probe answers {answered:?} beside {:?}", read.err()),
+        Err(error) => assert_eq!(
+            through,
+            Err(error.kind()),
+            "the wrapper returns the kernel's refusal"
+        ),
     }
 }
 
@@ -5585,8 +5614,9 @@ fn the_walk_uses_the_link_s_owner_in_a_sticky_holder_and_the_target_s_owner_afte
 #[test]
 fn the_link_reader_keeps_full_targets_up_to_its_own_byte_bound() {
     let limit = super::LINK_TEXT_LIMIT;
+    assert_eq!(limit, 65_536);
     let read = |length: usize| {
-        super::link_bytes(limit + 1, |scratch| {
+        super::walked_link(|scratch| {
             assert_eq!(scratch.len(), limit + 1);
             scratch[..length].fill(0xff);
             Ok(length)
@@ -5620,6 +5650,87 @@ fn the_link_reader_keeps_full_targets_up_to_its_own_byte_bound() {
         through.as_os_str().as_encoded_bytes(),
         "t".repeat(length).as_bytes(),
         "{length}"
+    );
+}
+
+#[test]
+fn the_scratch_directory_is_tmpdir_where_it_is_set_and_not_empty_and_tmp_otherwise() {
+    use std::ffi::OsString;
+    assert_eq!(super::chosen(None), OsString::from("/tmp"));
+    assert_eq!(super::chosen(Some(OsString::new())), OsString::from("/tmp"));
+    let set = OsString::from("/var/scratch");
+    assert_eq!(super::chosen(Some(set.clone())), set);
+}
+
+/// The directory `a` stands on the mount 7, and `b` below it with its `leaf` on the mount 8. The walk
+/// reads the listing once at each crossing, in the order of the path. A listing at the second crossing
+/// that marks the mount 8 or lacks it ends the walk at `b`, with `b` opened, its status unread and
+/// `leaf` unopened. The control passes both mounts at both crossings and reaches `leaf`.
+#[test]
+fn each_mount_the_walk_crosses_to_is_judged_at_its_own_crossing() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = crate::paths::tests::Scratch::new("held-two-crossings");
+    let b = scratch.0.join("a").join("b");
+    let leaf = b.join("leaf");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&leaf)
+        .expect("the directories are made");
+    let me = crate::ownership::real_uid();
+    let both = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
+    let through_a = scratch.0.components().count() + 1;
+    let run = |at_second: &str| {
+        let counted = Counted {
+            fixed_mount: Some(7),
+            own_mounts: vec![(status_of(&b), 8), (status_of(&leaf), 8)],
+            ..Counted::default()
+        };
+        let crossings = std::cell::RefCell::new(Vec::new());
+        let answer = super::finish_walk(
+            Some(&scratch.0),
+            &leaf,
+            me,
+            Mapping::Whole,
+            &&counted,
+            (
+                || {
+                    crossings.borrow_mut().push(counted.opened.get());
+                    let first = crossings.borrow().len() == 1;
+                    let listed = if first { both.as_str() } else { at_second };
+                    Some(listed.as_bytes().to_vec())
+                },
+                || Some(both.clone().into_bytes()),
+                |result, _| result,
+            ),
+        );
+        (
+            answer,
+            crossings.into_inner(),
+            (counted.opened.get(), counted.statuses.get()),
+        )
+    };
+    let two = vec![through_a, through_a + 1];
+    for (second, exposure) in [
+        (
+            [mount_line(7, "rw"), mount_line(8, "rw,idmapped")].concat(),
+            Exposure::Mapped,
+        ),
+        (mount_line(7, "rw"), Exposure::Unlisted),
+    ] {
+        assert_eq!(
+            run(&second),
+            (
+                Ok(Walk::Foreign(b.clone(), exposure)),
+                two.clone(),
+                (through_a + 1, through_a)
+            ),
+            "{second:?}"
+        );
+    }
+    assert_eq!(
+        run(&both),
+        (Ok(reached(&leaf)), two, (through_a + 2, through_a + 2))
     );
 }
 

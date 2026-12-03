@@ -1272,13 +1272,26 @@ fn open_at(dir: &File, name: &str, open: Open) -> Option<File> {
 /// truncated text produce the same count.
 #[cfg(target_os = "linux")]
 fn link_text(dir: BorrowedFd<'_>, name: &CStr, limit: usize) -> io::Result<Vec<u8>> {
-    link_bytes(limit, |text| {
+    link_bytes(limit, link_read(dir, name))
+}
+
+/// `link_read` is the read of the link `name` of `dir` into a buffer, as a count of bytes.
+#[cfg(target_os = "linux")]
+fn link_read(dir: BorrowedFd<'_>, name: &CStr) -> impl FnOnce(&mut [u8]) -> io::Result<usize> {
+    move |text| {
         let (to, size) = (text.as_mut_ptr().cast(), text.len());
         // SAFETY: `name` is NUL-terminated and outlives the call, `dir` is open for its borrow, and
         // `to` is writable for `size` bytes.
         let read = unsafe { libc::readlinkat(dir.as_raw_fd(), name.as_ptr(), to, size) };
         usize::try_from(read).map_err(|_| io::Error::last_os_error())
-    })
+    }
+}
+
+/// `walked_link` is the text that `read` gives for a link of the walk: [`LINK_TEXT_LIMIT`] bytes at
+/// most.
+#[cfg(target_os = "linux")]
+fn walked_link(read: impl FnOnce(&mut [u8]) -> io::Result<usize>) -> io::Result<Vec<u8>> {
+    link_bytes(LINK_TEXT_LIMIT + 1, read)
 }
 
 #[cfg(target_os = "linux")]
@@ -1667,7 +1680,7 @@ impl Entries for Kernel {
     }
 
     fn target(&self, link: &File) -> io::Result<PathBuf> {
-        let text = link_text(link.as_fd(), c"", LINK_TEXT_LIMIT + 1)?;
+        let text = walked_link(link_read(link.as_fd(), c""))?;
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
@@ -2504,12 +2517,17 @@ impl Unusable {
     }
 }
 
-/// `parent` is `TMPDIR` when it is set and not empty, else `/tmp`, as [`checked`] returns it.
+/// `parent` is the directory that [`chosen`] names for the value of `TMPDIR`, as [`checked`] returns
+/// it.
 fn parent() -> Result<PathBuf, Unusable> {
-    let chosen = std::env::var_os("TMPDIR")
+    checked(&chosen(std::env::var_os("TMPDIR")))
+}
+
+/// `chosen` is `tmpdir` when it is set and not empty, else `/tmp`.
+fn chosen(tmpdir: Option<OsString>) -> OsString {
+    tmpdir
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| OsString::from("/tmp"));
-    checked(&chosen)
+        .unwrap_or_else(|| OsString::from("/tmp"))
 }
 
 /// `checked` reads the mapping from procfs and judges every directory on the path, `/` included.

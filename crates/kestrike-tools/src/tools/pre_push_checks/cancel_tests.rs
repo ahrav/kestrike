@@ -1140,6 +1140,7 @@ fn a_walk_reads_the_mount_listing_at_a_crossing_and_after_its_last_open_of_a_val
 /// where the walk crosses to the mount of `mnt`: behind the open of `mnt` and ahead of the open of
 /// `leaf`. A first listing that marks that mount ID-mapped, or lacks it, ends the walk at `mnt`,
 /// ahead of the open of `leaf`, and the ordinary second listing leaves that refusal in force. A
+/// first listing that cannot be read ends the walk at `mnt` as one that lacks the mount does. A
 /// second listing that marks the mount refuses after the walk opened `leaf`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1174,7 +1175,7 @@ fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_i
             .filter(|target| target == path)
             .count()
     };
-    let check = |first: &str, second: &str| {
+    let check_read = |first: Option<&str>, second: &str| {
         let reads = std::cell::Cell::new(0);
         let held = std::cell::Cell::new(None);
         let file = |name: &str, limit| match (name, limit) {
@@ -1183,7 +1184,7 @@ fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_i
                 reads.set(reads.get() + 1);
                 let text = if reads.get() == 1 {
                     assert_eq!((named(&mnt), named(&leaf)), (1, 0));
-                    first
+                    first?
                 } else {
                     held.set(Some((named(&mnt), named(&leaf))));
                     second
@@ -1196,6 +1197,7 @@ fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_i
         assert_eq!((reads.get(), named(&mnt), named(&leaf)), (2, 0, 0));
         (judged, held.get())
     };
+    let check = |first: &str, second: &str| check_read(Some(first), second);
     let refused = || {
         Err(Unusable::Exposed {
             parent: leaf.clone(),
@@ -1211,16 +1213,18 @@ fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_i
     assert_eq!(check(&ordinary, &mapped), (refused(), Some((1, 1))));
     let lacking = ordinary.replace(&mount_line(id, "rw,relatime"), "");
     assert_ne!(lacking, ordinary);
+    let unlisted = || {
+        Err(Unusable::Exposed {
+            parent: leaf.clone(),
+            at: mnt.clone(),
+            exposure: Exposure::Unlisted,
+        })
+    };
+    assert_eq!(check(&lacking, &ordinary), (unlisted(), Some((1, 0))));
     assert_eq!(
-        check(&lacking, &ordinary),
-        (
-            Err(Unusable::Exposed {
-                parent: leaf.clone(),
-                at: mnt.clone(),
-                exposure: Exposure::Unlisted,
-            }),
-            Some((1, 0))
-        )
+        check_read(None, &ordinary),
+        (unlisted(), Some((1, 0))),
+        "a listing that cannot be read at the crossing refuses the mount there"
     );
 }
 

@@ -69,6 +69,18 @@ impl Repo {
         command
     }
 
+    /// `authored` is a `git` in the repository that carries the identity a commit needs.
+    fn authored(&self) -> Command {
+        let mut command = self.command("git");
+        command.envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@example.com"),
+        ]);
+        command
+    }
+
     fn git(&self, args: &[&str]) {
         let done = run(self.command("git").args(args));
         assert_eq!(done.code, Some(0), "git {args:?}: {done}");
@@ -260,31 +272,32 @@ fn pre_commit_runs_repository_check() {
 
 /// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.
 /// A detached `HEAD` and the switch to `other` then each change the snapshot's part `status` alone,
-/// whose branch headers name the branch of `HEAD`. The control is a snapshot taken twice with no step
-/// between, which changes no part.
+/// whose branch header names `first`, a detached `HEAD` and `other` in turn. The control is a snapshot
+/// taken twice with no step between, which changes no part.
 #[test]
 fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone() {
     let repo = Repo::new("branch-snapshot");
-    let git = || {
-        let mut command = repo.command("git");
-        command.envs([
-            ("GIT_AUTHOR_NAME", "t"),
-            ("GIT_AUTHOR_EMAIL", "t@example.com"),
-            ("GIT_COMMITTER_NAME", "t"),
-            ("GIT_COMMITTER_EMAIL", "t@example.com"),
-        ]);
-        command
-    };
+    let git = || repo.authored();
     let passes = |args: &[&str]| {
         let done = run(git().args(args));
         assert_eq!(done.code, Some(0), "git {args:?}: {done}");
     };
+    passes(&["symbolic-ref", "HEAD", "refs/heads/first"]);
     fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
     passes(&["add", "--", "tracked.txt"]);
     passes(&["commit", "-q", "-m", "base"]);
     passes(&["branch", "other"]);
     let snapshot = || index_and_worktree(&repo.path, &git);
+    let head_of = |state: &State| {
+        let heads: Vec<String> = state["status"]
+            .split(|byte| *byte == 0 || *byte == b'\n')
+            .filter_map(|entry| entry.strip_prefix(b"# branch.head "))
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect();
+        heads
+    };
     let on_first = snapshot();
+    assert_eq!(head_of(&on_first), ["first"]);
     assert_eq!(
         changed(&on_first, &snapshot()),
         Vec::<String>::new(),
@@ -292,6 +305,7 @@ fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone(
     );
     passes(&["checkout", "-q", "--detach"]);
     let detached = snapshot();
+    assert_eq!(head_of(&detached), ["(detached)"]);
     assert_eq!(
         changed(&on_first, &detached),
         ["status"],
@@ -300,6 +314,7 @@ fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone(
     );
     passes(&["checkout", "-q", "-B", "other"]);
     let on_other = snapshot();
+    assert_eq!(head_of(&on_other), ["other"]);
     assert_eq!(
         changed(&detached, &on_other),
         ["status"],
@@ -356,16 +371,7 @@ fn unchanged(before: &State, after: &State, row: &str) {
 #[test]
 fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     let repo = Repo::new("refused-commit");
-    let git = || {
-        let mut command = repo.command("git");
-        command.envs([
-            ("GIT_AUTHOR_NAME", "t"),
-            ("GIT_AUTHOR_EMAIL", "t@example.com"),
-            ("GIT_COMMITTER_NAME", "t"),
-            ("GIT_COMMITTER_EMAIL", "t@example.com"),
-        ]);
-        command
-    };
+    let git = || repo.authored();
     let passes = |args: &[&str]| {
         let done = run(git().args(args));
         assert_eq!(done.code, Some(0), "git {args:?}: {done}");

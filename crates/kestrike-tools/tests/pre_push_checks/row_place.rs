@@ -162,24 +162,14 @@ fn overflow_group(top: &Path) -> Option<String> {
 }
 
 /// `indistinct` is why the row passes no group write bit for the group id `group` beside the bytes
-/// `read` of the overflow group file, or `None` where it passes one. The id is read as the tool reads
-/// it: at most 16 bytes, decimal digits with no leading zero before one line feed, below `u32::MAX`.
+/// `read` of the overflow group file, or `None` where it passes one.
 fn indistinct(read: Result<Vec<u8>, String>, group: u32) -> Option<String> {
     let file = "/proc/sys/kernel/overflowgid";
     let bytes = match read {
         Ok(bytes) => bytes,
         Err(error) => return Some(format!("{file} cannot be read: {error}")),
     };
-    let digits = std::str::from_utf8(&bytes)
-        .ok()
-        .filter(|_| bytes.len() <= 16)
-        .and_then(|text| text.strip_suffix('\n'))
-        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .filter(|digits| *digits == "0" || !digits.starts_with('0'));
-    match digits
-        .and_then(|digits| digits.parse::<u32>().ok())
-        .filter(|id| *id != u32::MAX)
-    {
+    match super::push::overflow_id(&bytes) {
         None => Some(format!(
             "{file} holds no group id: {:?}",
             String::from_utf8_lossy(&bytes)

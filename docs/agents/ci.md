@@ -1710,7 +1710,11 @@ The walk's directory-first open of an automount point waits on the
 automount daemon with no bound of the tool's own (Refs #557). The walk
 reads an entry's mount id, and the listing where the mount is new to it,
 ahead of the entry's status, and the open itself reads no status, so a
-mount that the listing refuses is asked for no status. A
+mount that the listing refuses is asked for no status. The walk's other
+calls on a mount it passed, the reads of an entry's status, mount id and
+link text, the open by name that confirms a recorded mount and the `mkdir`
+of the worktree, wait on that mount's file system with no bound of the
+tool's own either. A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the
@@ -2288,10 +2292,13 @@ require:
   lock's descriptor without an unlock, so the lock stays held while that
   `cargo` or a process it started holds the descriptor, and exits
   `128 + n`. The tool ends the same way, with the error's text in the first
-  line, where the SIGKILL or a poll behind it fails. Where the reap of a
+  line, where the SIGKILL or a poll behind it fails, and it keeps the
+  worktree in the same way where the stop of `git worktree add` fails, with
+  `git` in the first line's place of `cargo`. Where one of the two lines
+  cannot be written, the tool still writes the other and exits 120. Where the reap of a
   `cargo` fails at the probe, that `cargo` may no longer be the tool's
   child: the tool sends its group no probe, closes the lock's descriptor
-  without an unlock, prints
+  without an unlock, then prints
   `pre-push-checks: the reap of the row's process PID failed: ERROR`
   and exits 1, or `128 + n` on a record. The group's
   number names no other group before the

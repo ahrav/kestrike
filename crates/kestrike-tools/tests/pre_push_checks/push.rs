@@ -962,6 +962,20 @@ pub fn group_alive(group: libc::pid_t) -> bool {
     }
 }
 
+/// `overflow_id` is the id that `bytes`, the content of one of the kernel's overflow id files, hold,
+/// read as the tool reads it: at most 16 bytes, decimal digits with no leading zero before one line
+/// feed, below `u32::MAX`.
+pub fn overflow_id(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| bytes.len() <= 16)
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter(|digits| *digits == "0" || !digits.starts_with('0'))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|id| *id != u32::MAX)
+}
+
 /// `signal` sends `signal` to `pid`.
 pub fn signal(pid: u32, signal: i32) {
     let pid = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
