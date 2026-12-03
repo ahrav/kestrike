@@ -143,6 +143,9 @@ impl Case {
     }
 
     /// Waits for the case's end within `bound` (none for no bound), the record read first.
+    ///
+    /// A bounded wait holds the clock at its deadline while the hook runs, so a hook that moves the
+    /// clock to the deadline and then ends the case makes the wait return `Ok(Some(code))`.
     fn wait_for(
         &self,
         record: &mut Record<'_>,
