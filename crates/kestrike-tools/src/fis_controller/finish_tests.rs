@@ -1,11 +1,15 @@
 use std::cell::Cell;
-use std::ffi::OsString;
-use std::fs::{self, File};
+use std::ffi::{CString, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Cursor};
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
-use super::{abandon, last_receipt, read_receipt, receipt_line, string};
+use super::{abandon, last_receipt, read_receipt, receipt_line, regular_closed, string};
 use crate::fis_controller::{
     Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, check_manifest,
     check_operator,
@@ -437,6 +441,144 @@ fn a_failed_close_of_the_log_or_of_the_receipt_ends_the_case_as_an_unreadable_fi
 }
 
 struct Untouched;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named {
+    Regular,
+    Fifo,
+    Directory,
+    Device,
+}
+
+/// `named` returns the receipt path for `kind`: a regular file containing `receipt`, a FIFO
+/// with no writer, a directory, or the character device `/dev/null`.
+fn named(directory: &Path, kind: Named, receipt: &[u8]) -> PathBuf {
+    let path = directory.join(format!("receipt-{kind:?}"));
+    match kind {
+        Named::Regular => fs::write(&path, receipt).expect("the receipt is written"),
+        Named::Fifo => {
+            let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+            // SAFETY: `name` is a NUL-terminated path that lives across the call.
+            let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+        }
+        Named::Directory => fs::create_dir(&path).expect("the directory is made"),
+        Named::Device => return PathBuf::from("/dev/null"),
+    }
+    path
+}
+
+/// `release` attempts a nonblocking writer open on `path` to let a reader blocked in its own
+/// open return.
+fn release(path: &Path) {
+    let _ = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path);
+}
+
+#[test]
+fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
+    let scratch = Scratch::new("fis-receipt-kind");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    for kind in [
+        Named::Regular,
+        Named::Fifo,
+        Named::Directory,
+        Named::Device,
+    ] {
+        let path = named(&scratch.0, kind, receipt);
+        let (sent, done) = mpsc::channel();
+        let reader = {
+            let path = path.clone();
+            thread::spawn(move || {
+                let closed = Cell::new(0);
+                let read = regular_closed(&path, closing(&closed, 0));
+                let name = Text::from_os(path.as_os_str());
+                let reading = read_receipt(Some(&name), close).map(|reading| reading.data);
+                let _ = sent.send((read.map_err(|error| error.kind()), closed.get(), reading));
+            })
+        };
+        let found = done.recv_timeout(Duration::from_secs(20));
+        if found.is_err() {
+            release(&path);
+        }
+        reader.join().expect("the reader returns");
+        let (read, closed, reading) =
+            found.unwrap_or_else(|_| panic!("{kind:?}: the read returns within its deadline"));
+        assert_eq!(closed, 1, "{kind:?}: the descriptor is closed once");
+        if kind == Named::Regular {
+            assert_eq!(read, Ok(receipt.to_vec()), "{kind:?}");
+            assert_eq!(reading, Some(receipt.to_vec()), "{kind:?}");
+        } else {
+            assert_eq!(read, Err(io::ErrorKind::InvalidInput), "{kind:?}");
+            assert_eq!(reading, None, "{kind:?}");
+        }
+    }
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+}
+
+/// The test waits up to 20 seconds for the worker's result, so an open that waits for a writer
+/// fails the row.
+#[test]
+fn a_fifo_a_directory_or_a_device_named_as_the_receipt_ends_the_case_with_no_readable_receipt() {
+    for kind in [
+        Named::Regular,
+        Named::Fifo,
+        Named::Directory,
+        Named::Device,
+    ] {
+        let (sent, done) = mpsc::channel();
+        let (told, path) = mpsc::channel();
+        let ender = thread::spawn(move || {
+            with_episode(|episode| {
+                let scratch = Path::new(episode.invocation.custody).with_file_name("named");
+                fs::create_dir(&scratch).expect("the row's directory is made");
+                let receipt = br#"{"hardware": {"credited": true, "manifest_sha256": "ab"}}"#;
+                let path = named(&scratch, kind, receipt);
+                let _ = told.send(path.clone());
+                let log = scratch.join("case.log");
+                fs::write(&log, format!("receipt: {}\n", path.display()))
+                    .expect("the log is written");
+                (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+                let (store, mut seam) = (Delivered::new(), Idle(0));
+                let mut record = Record::new(&store);
+                let ended = episode.finish(&mut seam, &Disk, &mut record, false);
+                let member = |key| episode.section.get(key).cloned();
+                let found = (
+                    ended,
+                    member("lane_receipt"),
+                    member("first_failure"),
+                    member("lane_receipt_sha256"),
+                    seam.0,
+                );
+                let _ = sent.send((found, path, hexdigest(receipt)));
+            });
+        });
+        let found = done.recv_timeout(Duration::from_secs(20));
+        if found.is_err()
+            && let Ok(path) = path.try_recv()
+        {
+            release(&path);
+        }
+        ender.join().expect("the case's end returns");
+        let ((ended, lane_receipt, first_failure, digest, judged), path, sha256) =
+            found.unwrap_or_else(|_| panic!("{kind:?}: the case ends within its deadline"));
+        assert_eq!(ended, Ok(()), "{kind:?}");
+        let name = string(&path.display().to_string());
+        assert_eq!(lane_receipt, Some(name), "{kind:?}");
+        if kind == Named::Regular {
+            assert_eq!(first_failure, Some(Value::Null), "{kind:?}");
+            assert_eq!(digest, Some(string(&sha256)), "{kind:?}");
+            assert_eq!(judged, 1, "{kind:?}: the judge reads the receipt");
+        } else {
+            let unreadable = string("the case wrote no readable lane receipt");
+            assert_eq!(first_failure, Some(unreadable), "{kind:?}");
+            assert_eq!(digest, None, "{kind:?}");
+            assert_eq!(judged, 0, "{kind:?}: no judge is asked");
+        }
+    }
+}
 
 impl Case for Untouched {
     fn ended(&mut self) -> io::Result<Option<i32>> {

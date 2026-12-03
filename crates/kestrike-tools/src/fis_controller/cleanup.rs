@@ -59,9 +59,9 @@ impl<C: Case> Episode<'_, C> {
         }
         self.deadlines.set_run(None);
         if self.case.is_some() && !self.section.contains("case_exit") {
-            self.finish(seam, files, record, true)?;
+            self.finish_unguarded(seam, files, record, true)?;
         }
-        self.delete_template(seam, record)
+        self.delete_template_unguarded(seam, record)
     }
 
     fn reconcile<S: Seam>(
@@ -78,11 +78,11 @@ impl<C: Case> Episode<'_, C> {
             }
             self.insert("fault_end_unconfirmed", Value::Bool(true));
         } else if experiment && !self.terminal && unstopped {
-            self.stop(seam, record)?;
+            self.stop_unguarded(seam, record)?;
         } else if experiment && !self.terminal {
-            self.await_end(seam, record)?;
+            self.await_end_unguarded(seam, record)?;
         } else if experiment && self.restoration.is_none() {
-            self.restored(seam, record)?;
+            self.restored_unguarded(seam, record)?;
             // The poll reads the contract's volumes alone, and an unbound experiment may have faulted
             // other targets, so its end stays unconfirmed whatever the poll found.
             if self.section.contains("unbound_targets") {
@@ -121,7 +121,8 @@ impl<C: Case> Episode<'_, C> {
         let token = self.section.get("start_token").cloned();
         let mut answered: Option<Vec<Value>> = None;
         let merged = loop {
-            let listing = self.template_experiments(seam, record, template, deadline)?;
+            let listing =
+                self.template_experiments_unguarded(seam, record, template, deadline)?;
             if self.section.get("experiment_pages").is_some_and(truthy) {
                 let merged = merge(answered.take().unwrap_or_default(), listing.found());
                 if listing
@@ -289,7 +290,7 @@ impl<C: Case> Episode<'_, C> {
             return Ok(());
         }
         self.terminal = true;
-        self.restored(seam, record)?;
+        self.restored_unguarded(seam, record)?;
         if unbound {
             self.insert("fault_end_unconfirmed", Value::Bool(true));
         }
