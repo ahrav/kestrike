@@ -1,12 +1,14 @@
 //! The seven cases of the hook's self-test that call its functions alone and start no hook.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use kestrike_tools::hook::{
     Check, Held, Members, account_number, checks_for, destination_refs, ignored_tests,
     record_values,
 };
+use kestrike_tools::readiness::OWNING;
 use kestrike_tools::text::Text;
 
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -103,21 +105,6 @@ fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds
     }
 }
 
-/// `literal_strings` returns the double-quoted string literals of the one top-level assignment of `name`
-/// in the Python file `path` at the checkout's top, and fails unless the file assigns `name` exactly once.
-/// The literal runs from the `=` to the line where its brackets close, and holds brackets, double-quoted
-/// strings without escapes, commas, colons and white space alone; anything else in it, and anything but
-/// white space or a comment after it on its closing line, a second statement included, fails the read, so
-/// no member of the table is skipped.
-fn literal_strings(path: &str, name: &str) -> Vec<String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    literals(
-        path,
-        &fs::read_to_string(top.join(path)).expect("the Python file reads"),
-        name,
-    )
-}
-
 const MUTATORS: [&str; 13] = [
     "append",
     "extend",
@@ -134,7 +121,12 @@ const MUTATORS: [&str; 13] = [
     "discard",
 ];
 
-/// `literals` is [`literal_strings`] over `text`, the file `path` holds.
+/// `literals` returns the double-quoted string literals of the one top-level assignment of `name` in
+/// `text`, the Python file `path` holds, and fails unless `text` assigns `name` exactly once. The
+/// literal runs from the `=` to the line where its brackets close, and holds brackets, double-quoted
+/// strings without escapes, commas, colons and white space alone; anything else in it, and anything but
+/// white space or a comment after it on its closing line, fails the read, so a read that passes returns
+/// every member of the table.
 fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let assigns = |rest: &str| {
@@ -361,15 +353,29 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
             assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
-    let owning = literal_strings("scripts/readiness.py", "OWNING");
-    assert!(owning.len() >= 9, "{owning:?}");
-    for name in
-        owning
-            .iter()
-            .map(String::as_str)
-            .chain(["readiness.py", "test-readiness.py", "tool.sh"])
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut owning: Vec<String> = OWNING
+        .scripts
+        .iter()
+        .map(|name| format!("scripts/{name}"))
+        .collect();
+    for (key, _) in OWNING.judges {
+        let path = format!("scripts/{key}.py");
+        let held = match fs::metadata(top.join(&path)) {
+            Ok(status) if status.is_file() => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            other => panic!("{path} is a file or absent, not {other:?}"),
+        };
+        if held && !owning.contains(&path) {
+            owning.push(path);
+        }
+    }
+    assert_eq!(owning.len(), 9, "{owning:?}");
+    let names = ["readiness.py", "test-readiness.py", "tool.sh"];
+    for path in owning
+        .into_iter()
+        .chain(names.map(|name| format!("scripts/{name}")))
     {
-        let path = format!("scripts/{name}");
         assert!(
             !selected(&path, Held::default()).contains(&Check::Gameday),
             "{path}"

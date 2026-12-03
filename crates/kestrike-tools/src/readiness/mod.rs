@@ -40,7 +40,7 @@ mod verdict;
 #[cfg(test)]
 pub(crate) mod verdict_support;
 
-pub use adapters::{FIS_ENVELOPE, OwningJudges, Registry};
+pub use adapters::{FIS_ENVELOPE, Hardware, OwningJudges, Registry, fis_episode};
 pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
