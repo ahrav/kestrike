@@ -181,7 +181,8 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
 /// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
 /// name at each step. `pin` resolves the record's links by recursion, one level a link up to
-/// [`paths::DEPTH`], on the calling thread's stack. While the call runs, the call is each child's only
+/// [`paths::DEPTH`], on the calling thread's stack, and `judge` resolves `--output`, the paths its
+/// guard names and each evidence path the inputs name the same way. While the call runs, the call is each child's only
 /// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
 /// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
 ///
@@ -384,23 +385,18 @@ fn judged(
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
     let owning = owning_map(root)?;
-    let subject = Text::from(SUBJECT);
-    let data = hit_gate::read_file(record, Form::Text, &subject, Some(RECORD_LIMIT))?;
-    let parsed = recovery_packages::parse(&data, &subject)?;
-    let record_sha256 = Text::from(hexdigest(&data));
-    drop(data);
+    let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
     let committed = committed(root, sources)?;
     let inputs_path = PathBuf::from(
         values
             .get("--inputs")
             .expect("the reader requires the inputs of `judge`"),
     );
-    let what = Text::from("inputs file");
-    let raw = hit_gate::read_file(&inputs_path, Form::Text, &what, None)?;
-    let inputs = recovery_packages::parse(&raw, &what)?;
-    let inputs_sha256 = Text::from(hexdigest(&raw));
-    drop(raw);
+    let (inputs, inputs_sha256) = document(&inputs_path, "inputs file", None)?;
     let environ = sources.environ().clone();
+    // `Caller` and `ExistingJudges` each hold a `&mut Sources` for the whole judgment, so the
+    // acceptance judges get a second one; it carries every setting of `sources` and lists the
+    // tracked files again on its first use.
     let mut frame = Sources::new(
         root.to_path_buf(),
         sources.build().to_path_buf(),
@@ -477,29 +473,39 @@ fn judged(
     };
     let mut named = vec![record.to_path_buf(), inputs_path];
     named.extend(OWNING.scripts.map(|key| script(root, key)));
-    let given = Text::from_os(output);
-    guard_output(&given, judges.adapters(), &named)?;
-    let folded = paths::pure_os(output.as_bytes());
-    match fs::symlink_metadata(OsStr::from_bytes(&folded)) {
-        Ok(_) => {
-            return Err(Refusal::refused(text!(
-                "--output ",
-                given.repr(),
-                " names an existing entry: the judge creates its receipt and replaces no file"
-            )));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(Refusal::fault(text!(
-                "--output ",
-                given.repr(),
-                " is not written: the entry's status: ",
-                strerror(&error)
-            )));
-        }
-    }
-    hit_gate::write_receipt(Path::new(output), &text)?;
+    published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
+}
+
+/// The value and its digest come from one read of the file.
+fn document(path: &Path, what: &str, limit: Option<u64>) -> Result<(Value, Text), Refusal> {
+    let what = Text::from(what);
+    let data = hit_gate::read_file(path, Form::Text, &what, limit)?;
+    let parsed = recovery_packages::parse(&data, &what)?;
+    Ok((parsed, Text::from(hexdigest(&data))))
+}
+
+/// `published` writes `text` at `output` behind [`guard_output`] over `named` and the test for an
+/// existing entry at the path's pure POSIX form, the path [`hit_gate::write_receipt`] writes.
+fn published(
+    output: &OsStr,
+    adapters: &Adapters<'_>,
+    named: &[PathBuf],
+    text: &str,
+) -> Result<(), Refusal> {
+    let given = Text::from_os(output);
+    guard_output(&given, adapters, named)?;
+    // `guard_output` reads the path as given, so a path ending in `/` or `/.` passes it over a
+    // regular file or a dangling link that the writer's folded path names.
+    let folded = paths::pure_os(output.as_bytes());
+    if fs::symlink_metadata(OsStr::from_bytes(&folded)).is_ok() {
+        return Err(Refusal::refused(text!(
+            "--output ",
+            given.repr(),
+            " names an existing entry: the judge creates its receipt and replaces no file"
+        )));
+    }
+    hit_gate::write_receipt(Path::new(output), text)
 }
 
 /// `revised` holds the checkout at `root` to the inputs' `revision` where that member is a text
@@ -582,7 +588,7 @@ fn lane(
     )
 }
 
-const LANE_FILE: &str = "scripts/hardware-lane.py";
+const LANE_FILE: &str = "hardware-lane.py";
 
 /// The child's program, run as `<python> -I -B -c REGISTRY <lane file>` with the manifest's
 /// `profiles` as JSON on standard input. It prints one line and exits 0: `{}` where `registry_rows`
@@ -606,9 +612,10 @@ else:
 print(json.dumps(reply))
 "#;
 
-/// `registry_rows` checks the hardware lane's registry rows against `profiles` in one child of
-/// `python` in `root`, under `environ` and `limit`, that runs [`REGISTRY`] on [`LANE_FILE`] under
-/// `root`. The limit counts from the spawn's return over the write of the input, the end of both
+/// `registry_rows` checks the hardware lane's registry rows against `profiles`: `python` runs
+/// [`REGISTRY`] in `root` with `environ` and `limit`, passing the lane file's path
+/// `<root>/scripts/hardware-lane.py`. Each call starts its own child; the caller keeps a check that
+/// passed. The limit counts from the spawn's return over the write of the input, the end of both
 /// output streams and the child's exit; at the limit the child alone takes SIGKILL and the wait for it
 /// has no bound.
 ///
@@ -616,8 +623,9 @@ print(json.dumps(reply))
 ///
 /// [`hardware_lane::Error::Refused`] with the text of a `refused` reply, and
 /// [`hardware_lane::Error::System`] with `the registry's check raised <class>: <text>` for a `fault`
-/// reply, or with a sentence naming the child for a child that does not start, passes the limit, exits
-/// other than 0 or replies with a line of another form.
+/// reply, naming the child where it fails to start, exceeds `limit`, exits with a nonzero status or
+/// returns a malformed reply, and with the error message of [`output_within`], which names the
+/// program.
 fn registry_rows(
     python: &OsStr,
     environ: &Environ,
@@ -627,7 +635,7 @@ fn registry_rows(
 ) -> Result<(), hardware_lane::Error> {
     let system =
         |sentence: Text| hardware_lane::Error::System(io::Error::other(sentence.to_string()));
-    let lane_file = root.join(LANE_FILE);
+    let lane_file = script(root, LANE_FILE);
     let args = [
         OsStr::new("-I"),
         OsStr::new("-B"),
@@ -649,7 +657,7 @@ fn registry_rows(
         Ended::Passed(_) => {
             return Err(system(text!(
                 "the registry's child passed its limit of ",
-                limit.as_secs().to_string(),
+                limit.as_secs_f64().to_string(),
                 " seconds"
             )));
         }

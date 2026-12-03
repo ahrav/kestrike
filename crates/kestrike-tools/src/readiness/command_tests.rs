@@ -28,7 +28,7 @@ use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{Tree, written};
-use crate::measurement_frame::tracked_tree::git;
+use crate::measurement_frame::tracked_tree::{commit, starts};
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -1622,12 +1622,18 @@ struct Judging {
     _scratch: Scratch,
 }
 
+/// `real_git` is the first `git` on the test run's `PATH` that is an executable file, made absolute
+/// against the test run's working directory.
 fn real_git() -> PathBuf {
     let path = std::env::var_os("PATH").expect("the test run has a PATH");
-    std::env::split_paths(&path)
+    let executable = |git: &PathBuf| {
+        fs::metadata(git).is_ok_and(|status| status.is_file() && status.mode() & 0o111 != 0)
+    };
+    let git = std::env::split_paths(&path)
         .map(|directory| directory.join("git"))
-        .find(|git| git.is_file())
-        .expect("git stands on the PATH")
+        .find(executable)
+        .expect("git stands on the PATH");
+    std::path::absolute(git).expect("the path is made absolute")
 }
 
 fn judging(lane: &str, registry: &str) -> Judging {
@@ -1643,14 +1649,7 @@ fn judging(lane: &str, registry: &str) -> Judging {
     }
     written(&root.join(TOUCHED), b"# writing\n");
     written(&root.join("scripts/judge-kani.py"), b"# judge-kani\n");
-    git(&root, &["add", "--all"]);
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    git(
-        &root,
-        &[&identity[..], &["commit", "--quiet", "-m", "twin"]].concat(),
-    );
-    let head = String::from_utf8(git(&root, &["rev-parse", "HEAD"]).stdout).expect("UTF-8");
-    let head = head.trim_end().to_owned();
+    let head = commit(&root, "twin");
     let scratch = Scratch::new("readiness-judging");
     let bin = scratch.0.join("bin");
     made(&bin, 0o700);
@@ -1700,11 +1699,7 @@ impl Judging {
 
     /// `logged` returns the lines of the stand-ins' log `name`, and none for a missing log.
     fn logged(&self, name: &str) -> Vec<String> {
-        match fs::read_to_string(self.bin.join(name)) {
-            Ok(text) => text.lines().map(str::to_owned).collect(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => panic!("{name}: {error}"),
-        }
+        starts(&self.bin.join(name))
     }
 
     fn judge(&mut self, args: &[&str]) -> Ran {
@@ -1836,10 +1831,14 @@ fn twin_row(judging: &mut Judging, row: &Object) {
         .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let edited = EDITED.contains(&name);
-    judging.touched(edited);
+    if edited {
+        judging.touched(true);
+    }
     let before = listing(&laid.base);
     let (code, out, err) = within(&laid.base, || judging.judge(&args));
-    judging.touched(false);
+    if edited {
+        judging.touched(false);
+    }
     let after = listing(&laid.base);
     let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
     let script = (
@@ -1860,6 +1859,9 @@ fn twin_row(judging: &mut Judging, row: &Object) {
     };
     let shown = judging.shown(&err, &laid.base);
     assert_eq!((code, verdict.to_owned(), shown), expected, "{name}");
+    if expected.1.is_empty() {
+        assert_eq!(out, "", "{name}");
+    }
     let kinds = |changed: &Value| {
         object_of(changed)
             .iter()
@@ -1989,18 +1991,21 @@ fn fis_evidence(lane: &str, registry: &str) -> (Value, Vec<String>) {
 }
 
 /// `refused_by` checks that `evidence` records a refusal of the registry's check of `kind` with the
-/// library's sentence ahead of `sentence`, beside the two files the call read.
-fn refused_by(evidence: &Value, kind: &str, sentence: &str) {
+/// library's sentence and `sentence`, whole where `exact` is true and as its start otherwise,
+/// beside the two files the call read.
+fn refused_by(evidence: &Value, kind: &str, sentence: &str, exact: bool) {
     let evidence = object_of(evidence);
     let refused = word(member(evidence, "refused"));
     let lead = match kind {
         "Refusal" => "refused: Refusal: the hardware lane refuses its manifest: ".to_owned(),
         _ => "refused: Fault: the hardware lane's check of its registry failed: ".to_owned(),
     };
-    assert!(
-        refused.starts_with(&format!("{lead}{sentence}")),
-        "{refused}"
-    );
+    let whole = format!("{lead}{sentence}");
+    if exact {
+        assert_eq!(refused, whole);
+    } else {
+        assert!(refused.starts_with(&whole), "{refused}");
+    }
     assert_eq!(object_of(member(evidence, "read")).len(), 2, "{refused}");
 }
 
@@ -2032,7 +2037,8 @@ fn each_reply_and_end_of_the_registry_s_child_reaches_the_receipt() {
             "the registry's check raised KeyError: k",
         ),
         (
-            "cat > /dev/null\n  echo boom >&2\n  exit 4".to_owned(),
+            "cat > /dev/null\n  printf '{}\\n'\n  echo first >&2\n  echo boom >&2\n  exit 4"
+                .to_owned(),
             "Fault",
             "the registry's child exited 4: boom",
         ),
@@ -2049,13 +2055,13 @@ fn each_reply_and_end_of_the_registry_s_child_reaches_the_receipt() {
         (
             replied(r#"{"refused": "a", "fault": "b"}"#),
             "Fault",
-            "the registry's child replied",
+            r#"the registry's child replied '{"refused": "a", "fault": "b"}\n'"#,
         ),
     ];
     for (body, kind, sentence) in ends {
         let (evidence, log) = fis_evidence(IDLE_LANE, &body);
         assert_eq!(log.len(), 1, "{sentence}");
-        refused_by(&evidence, kind, sentence);
+        refused_by(&evidence, kind, sentence, true);
     }
 }
 
@@ -2063,10 +2069,16 @@ const INTERPRETER: &str = "exec /usr/bin/python3 \"$@\"";
 
 #[test]
 fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
+    assert!(
+        Path::new("/usr/bin/python3").is_file(),
+        "the named cases run /usr/bin/python3, which this host lacks"
+    );
     let lane = |body: &str| {
         format!("class Stop(Exception):\n    pass\n\n\ndef registry_rows(profiles):\n    {body}\n")
     };
-    let (admitted, log) = fis_evidence(&lane("return {}"), INTERPRETER);
+    let admits =
+        "if 'fis-read' not in profiles:\n        raise Stop('no profile fis-read')\n    return {}";
+    let (admitted, log) = fis_evidence(&lane(admits), INTERPRETER);
     assert_eq!(log.len(), 1);
     let keys: Vec<String> = object_of(&admitted)
         .iter()
@@ -2093,7 +2105,7 @@ fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
     for (lane, kind, sentence) in named {
         let (evidence, log) = fis_evidence(&lane, INTERPRETER);
         assert_eq!(log.len(), 1, "{sentence}");
-        refused_by(&evidence, kind, sentence);
+        refused_by(&evidence, kind, sentence, kind == "Refusal");
     }
 }
 
@@ -2150,19 +2162,23 @@ fn a_registry_child_past_its_limit_or_without_an_interpreter_is_a_system_error()
     script(&admits, "#!/bin/sh\ncat > /dev/null\nprintf '{}\\n'\n");
     let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
     let profiles = Value::Object(Object::new());
-    let limit = std::time::Duration::from_secs(1);
-    let check =
-        |python: &Path| registry_rows(python.as_os_str(), &environ, limit, &scratch.0, &profiles);
-    assert!(check(&admits).is_ok());
+    let (long, short) = (
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_millis(300),
+    );
+    let check = |python: &Path, limit| {
+        registry_rows(python.as_os_str(), &environ, limit, &scratch.0, &profiles)
+    };
+    assert!(check(&admits, long).is_ok());
     let system = |result: Result<(), hardware_lane::Error>| match result {
         Err(hardware_lane::Error::System(error)) => error.to_string(),
         other => panic!("a system error, not {other:?}"),
     };
     assert_eq!(
-        system(check(&sleeper)),
-        "the registry's child passed its limit of 1 seconds"
+        system(check(&sleeper, short)),
+        "the registry's child passed its limit of 0.3 seconds"
     );
-    let absent = system(check(&scratch.0.join("absent")));
+    let absent = system(check(&scratch.0.join("absent"), long));
     assert!(
         absent.starts_with("the registry's child does not start: "),
         "{absent}"
@@ -2176,36 +2192,36 @@ fn a_registry_reply_of_another_form_is_a_system_error() {
     let profiles = Value::Object(Object::new());
     let limit = std::time::Duration::from_secs(60);
     let replies = [
-        (r"{}\n", None),
-        (r#"{"refused": "x"}\n"#, Some("x")),
-        (r#"{"refused": "x", "refused": "x"}\n"#, None),
-        (r#"{"refused": 1}\n"#, None),
-        (r#"{"fault": null}\n"#, None),
-        (r#"{"other": "x"}\n"#, None),
-        (r"[]\n", None),
-        (r"{}\n{}\n", None),
-        (r"{}", None),
+        (r"{}\n", Ok(())),
+        (r#"{"refused": "x"}\n"#, Err("x")),
+        (r#"{"refused": "x", "refused": "x"}\n"#, Err("")),
+        (r#"{"refused": 1}\n"#, Err("")),
+        (r#"{"fault": null}\n"#, Err("")),
+        (r#"{"other": "x"}\n"#, Err("")),
+        (r"[]\n", Err("")),
+        (r"{}\n{}\n", Err("")),
+        (r"{}", Err("")),
     ];
-    for (at, (reply, refused)) in replies.into_iter().enumerate() {
+    for (at, (reply, expected)) in replies.into_iter().enumerate() {
         let replier = scratch.0.join(format!("reply-{at}"));
         script(
             &replier,
             &format!("#!/bin/sh\ncat > /dev/null\nprintf '%b' '{reply}'\n"),
         );
         let ended = registry_rows(replier.as_os_str(), &environ, limit, &scratch.0, &profiles);
-        match (ended, refused, at) {
-            (Ok(()), None, 0) => {}
-            (Err(hardware_lane::Error::Refused(said)), Some(refused), _) => {
+        match (ended, expected) {
+            (Ok(()), Ok(())) => {}
+            (Err(hardware_lane::Error::Refused(said)), Err(refused)) if !refused.is_empty() => {
                 assert_eq!(said, refused, "{reply}");
             }
-            (Err(hardware_lane::Error::System(error)), None, _) => {
+            (Err(hardware_lane::Error::System(error)), Err("")) => {
                 let said = error.to_string();
                 assert!(
                     said.starts_with("the registry's child replied "),
                     "{reply}: {said}"
                 );
             }
-            (other, ..) => panic!("{reply}: {other:?}"),
+            (other, _) => panic!("{reply}: {other:?}"),
         }
     }
 }
@@ -2228,20 +2244,62 @@ fn the_registry_s_child_takes_the_manifest_s_profiles_on_its_standard_input() {
 #[test]
 fn the_registry_s_child_past_the_sources_limit_reaches_the_receipt() {
     let mut judging = judging(IDLE_LANE, "exec /usr/bin/sleep 120");
-    let limit = std::time::Duration::from_secs(20);
+    let limit = std::time::Duration::from_secs(10);
     let unset = Sources::new(PathBuf::new(), PathBuf::new(), Vec::new());
     judging.sources = std::mem::replace(&mut judging.sources, unset).with_limit(limit);
     let case = Case::new();
     let inputs = case.inputs(&judging.head.clone(), true);
     let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs]);
     assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(judging.logged("registry.log").len(), 1);
     let receipt = receipt(&out);
     let fis = object_of(member(object_of(member(&receipt, "evidence")), "fis"));
     refused_by(
         member(fis, PROFILE),
         "Fault",
-        "the registry's child passed its limit of 20 seconds",
+        "the registry's child passed its limit of 10 seconds",
+        true,
     );
+}
+
+/// The `git` stand-in moves the Python command away at the checkout's `status`, after the context
+/// and ahead of the judgment, so the registry's child does not start; the control keeps it.
+#[test]
+fn a_registry_child_that_does_not_start_reaches_the_receipt() {
+    for moved in [false, true] {
+        let mut judging = judging(IDLE_LANE, ADMITS);
+        if moved {
+            let git_log = judging.bin.join("git.log");
+            let python = judging.bin.join("python3");
+            let shown = |path: &Path| path.to_str().expect("UTF-8").to_owned();
+            script(
+                &judging.bin.join("git"),
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \" $* \" in *' status '*) \
+                     mv '{}' '{}.gone' ;; esac\nexec '{}' \"$@\"\n",
+                    shown(&git_log),
+                    shown(&python),
+                    shown(&python),
+                    shown(&real_git())
+                ),
+            );
+        }
+        let case = Case::new();
+        let inputs = case.inputs(&judging.head.clone(), true);
+        let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs]);
+        assert_eq!((code, err.as_str()), (1, ""), "{moved}");
+        let receipt = receipt(&out);
+        let fis = object_of(member(object_of(member(&receipt, "evidence")), "fis"));
+        let evidence = member(fis, PROFILE);
+        if moved {
+            let sentence = "the registry's child does not start: ";
+            refused_by(evidence, "Fault", sentence, false);
+            assert!(judging.logged("registry.log").is_empty());
+        } else {
+            assert!(object_of(evidence).get("refused").is_none(), "{evidence:?}");
+            assert_eq!(judging.logged("registry.log").len(), 1);
+        }
+    }
 }
 
 /// `edited_twin` runs `judge` with fault-injection inputs of `revision` on a judge twin whose
@@ -2312,7 +2370,12 @@ fn judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision() {
     let scripts = judging.root().join("scripts");
     let commit = format!("-C {} rev-parse HEAD", scripts.to_str().expect("UTF-8"));
     let read = |log: &[String]| log.contains(&commit);
+    let state = |log: &[String]| {
+        log.iter()
+            .any(|line| line.contains(" status ") || line.contains(" ls-files -v -z"))
+    };
     assert!(read(&judging.logged("git.log")));
+    assert!(!state(&judging.logged("git.log")));
     fs::remove_file(judging.bin.join("git.log")).expect("the log goes");
     judging.fresh();
     let (code, _, err) = judging.judge(&["check"]);
@@ -2322,6 +2385,7 @@ fn judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision() {
     let ((code, ..), _, judging, _case) = edited_twin(None, false);
     assert_eq!(code, 1);
     assert_eq!(judging.logged("registry.log").len(), 1);
+    assert!(state(&judging.logged("git.log")));
 }
 
 #[test]
@@ -2373,9 +2437,31 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
         "off.json",
         &json::parse(r#"{"revision": "x"}"#).expect("JSON"),
     );
+    let _ = fs::remove_file(judging.bin.join("git.log"));
     let (code, _, err) = judging.judge(&["judge", "--inputs", &off]);
     assert_eq!(code, 2);
     assert!(err.contains("malformed inputs file"), "{err}");
+    let scripts = judging.root().join("scripts");
+    let commit = format!("-C {} rev-parse HEAD", scripts.to_str().expect("UTF-8"));
+    let logged = judging.logged("git.log");
+    assert!(!logged.contains(&commit), "{logged:?}");
+    assert!(
+        !logged.iter().any(|line| line.contains(" status ")),
+        "{logged:?}"
+    );
+    let plain = case.path("plain");
+    written(Path::new(&plain), b"kept\n");
+    let stepped = format!("{plain}/../new.json");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &stepped]);
+    let sentence = format!("--output '{stepped}' holds a `..` step; name the path without one");
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    let below = format!("{plain}/new.json");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &below]);
+    let sentence =
+        format!("--output '{below}' is not written: the entry's status: Not a directory");
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    assert_eq!(fs::read(&plain).expect("the file reads"), b"kept\n");
+    assert!(!Path::new(&case.path("new.json")).exists());
 }
 
 /// The exit is the receipt's `ready` by Python's truth, and a receipt without `ready` is a fault.
@@ -2577,9 +2663,21 @@ fn a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_r
             "refused: Refusal: lane evidence '{looped}' does not resolve: symlink loop from {looped}"
         );
         assert_eq!(word(member(&receipt, "recommended_verdict")), "NOT READY");
+        let items = object_of(member(&receipt, "items"));
+        let grade = member(object_of(member(items, "host-loss-safety")), "grade");
+        assert_eq!(word(grade), "UNVERIFIED");
         if at == 2 {
             let held = refused.get("refused").map(word);
             assert_ne!(held, Some(looping.as_str()), "{refused:?}");
+            let shown = object_of(member(refused, "evidence"));
+            let lanes = object_of(member(shown, "lanes"));
+            let directory = Path::new(&given).with_file_name("lane");
+            let directory = directory.to_str().expect("UTF-8");
+            let unread = format!(
+                "refused: Refusal: lane receipt of '{directory}' \
+                 PosixPath('{directory}/receipt.json') is unreadable: No such file or directory"
+            );
+            assert_eq!(word(member(lanes, r#"["workspace", null]"#)), unread);
             continue;
         }
         let sentence = word(member(refused, "refused"));
@@ -2611,6 +2709,10 @@ fn the_real_acceptance_and_hit_gate_judges_grade_a_bare_input() {
         ]
     });
     let evidence = object_of(member(&receipt, "evidence"));
+    let items = object_of(member(&receipt, "items"));
+    let grade = |item: &str| word(member(object_of(member(items, item)), "grade")).to_owned();
+    assert_eq!(grade("host-loss-safety"), "MISSING");
+    assert_eq!(grade("hit-latency"), "UNVERIFIED");
     let digest = |path: &str| hexdigest(&fs::read(path).expect("the file reads"));
     let hex = |text: &str| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
     let accepted = object_of(member(evidence, "acceptance"));
