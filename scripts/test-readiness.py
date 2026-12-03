@@ -8086,6 +8086,43 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("the guard the step states"):
             self.assertEqual(row["guard"], [{"field": "zones.flags.store", "in": [False]}])
 
+    def test_the_committed_device_guide_routes_a_lost_single_reach_volume_by_its_record(self):
+        # `decide` retains a single-reach shard's lost active volume, so `zones.volumes.lost` still counts it when
+        # the row reads `StandbyUnknown` or, at `E = 0`, `Initial`. Shared-reach shards can also read
+        # `StandbyUnknown`. For either state, the shard record gives the reach and the active volume to compare
+        # with the lost volume.
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        cells = decision_cells(text, "volume-lost")
+        assert cells is not None
+        for state in ("`StandbyUnknown`", "`Initial`"):
+            with self.subTest("Read first", state=state):
+                self.assertIn(state, cells[3])
+        single = cells[4].partition("A row that reads `RetirementRequested`:")[0]
+        with self.subTest("Procedure, no reach read from the row's state"):
+            self.assertNotIn("A row that reads `StandbyUnknown` beside a lost volume is a shard whose record states "
+                             "single reach", single)
+        for mark in ("`assess` in `failover/zone_loop/plan.rs`", "reads `StandbyUnknown`, or `Initial` at `E = 0`",
+                     "the row's state does not show the reach",
+                     "a shard of shared reach whose named standby the loop reads neither live nor lost reads "
+                     "`StandbyUnknown` too", "the row prints no reach and no volume",
+                     "read the reach and the active volume from the shard record of each row in either state",
+                     "record the match as unread"):
+            with self.subTest("Procedure", mark=mark):
+                self.assertIn(mark, single)
+        with self.subTest("Procedure, the single-reach stop and the escalation"):
+            self.assertEqual([GUIDE_LINK.findall(part) for part in sentences(single) if "{escalation_provider}" in part],
+                             [[("RB-blocker.md", "a-single-reach-device-that-is-not-the-recorded-one")]])
+        ended = step_field(text, "G1", "Deviation")
+        kept = ("a status does not show the end either where a row reads `StandbyUnknown`, or `Initial` at "
+                "`E = 0`")
+        for mark in (kept, "`assess` in `failover/zone_loop/plan.rs`", "record the match as unread"):
+            with self.subTest("step G1", mark=mark):
+                self.assertIn(mark, ended)
+        with self.subTest("step G1, the single-reach rows ahead of the end"):
+            self.assertLess(-1, ended.find(kept))
+            self.assertLess(ended.find(kept), ended.find("On a status that reads none of these, record the condition "
+                                                         "as ended."))
+
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
         # poll that deposes the holder first, a successor observation and a planned exit each leave the label beside

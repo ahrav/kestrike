@@ -2278,6 +2278,17 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
             [landed; 4096],
             "reset {reset}: the earlier owner's write lands only where the attach left its queue"
         );
+        // When `reset` is true, reattaching drops the held write. `QuiesceStatus::Stopped` tells the earlier owner
+        // that the write can no longer land.
+        let stopped = match reset {
+            true => QuiesceStatus::Stopped,
+            false => QuiesceStatus::Pending,
+        };
+        assert_eq!(
+            disk.quiesce(),
+            stopped,
+            "reset {reset}: the earlier device reports a stop only behind the reattach that dropped its queue"
+        );
         stop(&mut next, &next_control);
         drop(buffer);
         drop((disk, control, next, next_control));
