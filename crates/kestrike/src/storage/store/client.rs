@@ -6,7 +6,8 @@
 //!   submit
 //!   [`Write::Exact`] expecting the version
 //!   their [`Read`] holds, with the whole next value; the flip, the bump, [`Client::bump_bound`], the takeover, the
-//!   transfer, the designation, the supersession and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
+//!   transfer, the designation, the supersession and the retirement compute it from the read value. [`Client::replace`]
+//!   returns [`StoreError::Successor`] for a successor that breaks [`Record::succeeds`], before the client
 //!   issues a request. [`Client::supersede`] writes the record [`superseded`] computes from `read.value`, `volume`
 //!   and `host`. If [`superseded`] returns an error, the client returns [`StoreError::Flip`] before issuing a
 //!   request.
