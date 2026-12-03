@@ -67,7 +67,7 @@
 //!   - `gameday:<GD-n>`, of its package's [`MODE_KINDS`] kind;
 //!   - `hit-gate` or `fis:<profile>`, of the kind `hardware`.
 //!
-//!   A review item cites a reviewer or its gate.
+//!   A review item's source is null, `review` or a `gate:` citation.
 //! - `floors`: [`FLOORS`] id -> meaning: the floor classes of item that every exception leaves
 //!   uncovered. A retention floor item may read not applicable where its scenario recovers no
 //!   shard, with a reason the owner's approver accepts; such an item holds an empty retained set,
@@ -139,10 +139,10 @@
 //! `docs/runbooks/failover/README.md` it cites, in the README's order ([`cited_anchors`],
 //! [`cited_sections`]); and where those sections cite sources, the SHA-256 of that digest followed
 //! by each cited source's path and its anchor and symbol pairs, with a NUL behind each field, then
-//! its digest's bytes. A link whose destination is `README.md#anchor` cites that section, an
-//! explicit anchor directly above a heading names that heading's section, and a link to the README
-//! in any other spelling, like any other place the runbook holds the name README.md, as written or
-//! [`decoded`], cites the whole README.
+//! its digest's bytes. A link such as `README.md#anchor` with an anchor that [`cited_anchors`]
+//! recognizes cites that section, and an explicit anchor directly above a heading names that
+//! heading's section. A mention or link of the README with no recognized anchor, or one whose
+//! anchor [`decoded`] changes, cites the whole README.
 //!
 //! While the README holds a block, a tag or a heading that the scan reads otherwise than the
 //! rendered page ([`sectioned`]), no link to one of its anchors resolves. Such a form is a comment
@@ -155,7 +155,8 @@
 //! A byte change of the file, of a README section it links, of a source such a section cites (the
 //! digest's input holds each such source's SHA-256 at the rehearsal) or of an action's source
 //! after its digest was recorded reads STALE, as does a linked README anchor that the README no
-//! longer holds; an edit confined to a README section outside every rehearsed runbook's citations
+//! longer holds. Where the README stays one that [`sectioned`] reads and every cited anchor still
+//! resolves, an edit confined to a README section outside every rehearsed runbook's citations
 //! leaves every entry's status as it is.
 //!
 //! The alarm catalog holds `rows`, each row carrying `id`, `severity` (page or ticket), `runbook`
@@ -203,8 +204,9 @@
 //! A run record reads VERIFIED only through its package's function in [`CONFIRMS`], so a package
 //! with a null `judge` grades its run record at most UNVERIFIED, marked `unjudged`. A clause with a
 //! bound grades only items off the floors, so a missed budget is a gap an exception may cover, and
-//! each class with a staging safety floor item keeps its simulation safety item on the floor beside
-//! it. [`GAMEDAY_SAFETY`] fixes the items of each package that stay on the safety floor, so a
+//! each class row graded here whose applicable kinds include simulation and at least one other kind
+//! holds its simulation safety item on the safety floor. [`GAMEDAY_SAFETY`] fixes the items of each
+//! package that stay on the safety floor, so a
 //! staged safety failure stays outside every exception. Each item of a package carries the
 //! `guardrail` invalidator and, where the package names a profile, the `manifest` one. Each item of
 //! a tabletop carries the `runbook` invalidator, since the tabletop walks a runbook; so does each
@@ -257,7 +259,8 @@
 //! - The record fits within [`RECORD_LIMIT`] bytes and holds exactly the keys [`KEYS`]; its kind is
 //!   `"failover-readiness"` and its version an integer from 1 to 2^64 - 1.
 //! - `parent` holds exactly [`PARENT_KEYS`] and each issue entry exactly [`PLAN_KEYS`]; it holds
-//!   the acceptance record's digest description, its contract pin and the plan at a SHA-256.
+//!   the acceptance record's digest description, its contract pin, and the plan, whose `issue` is
+//!   the text `#255` and whose `body_sha256` has the form of a SHA-256.
 //! - The pin keys are exactly [`PINS`]; each pin that is not null names a present file and equals
 //!   the SHA-256 of its bytes, and each always-pinned file has a pin that is not null. The kinds
 //!   are [`KINDS`].
@@ -265,13 +268,15 @@
 //!   and a `lifts_when` that each hold a non-whitespace character, and a boolean `lifted`; the
 //!   repository's evidence is consistent with each gate marked `lifted` ([`contradictions`]).
 //! - Each source holds exactly `kind`, `owner` and `evidence`, with a kind of [`KINDS`] and a name
-//!   outside `acceptance` and the acceptance record's source names, and at least one row cites it.
+//!   outside `acceptance`, `gameday` and the acceptance record's source names, and at least one row
+//!   cites it.
 //! - Each class row holds exactly [`CLASS_KEYS`] and a meaning, with a failure class and a null
 //!   requirement or a null failure class and a requirement. Each citation list holds one or more
 //!   distinct entries.
-//! - Each citation has the form `source:item`; a delegated row's citations name `acceptance`, and
-//!   every other citation names a source of the `sources` table whose declared kind matches the
-//!   kind the citation stands under.
+//! - Each citation has the form `source:item`; a delegated row's citations name `acceptance`, a
+//!   citation `gameday:<GD-n>` names a package of the game-day catalog whose mode's kind in
+//!   [`MODE_KINDS`] is the kind the citation stands under, and every other citation names a source
+//!   of the `sources` table whose declared kind matches the kind the citation stands under.
 //! - A citation names an item outside the catalog records and package ids the acceptance record
 //!   cites, since one receipt has one home.
 //! - Only an acceptance class delegates to `acceptance`, and every acceptance class does.
@@ -285,10 +290,11 @@
 //!   catalog record outside those the acceptance record cites. Every domain holds an item.
 //! - The floors are exactly [`FLOORS`], each with an item. The activation floor holds exactly the
 //!   items of [`ACTIVATION`]'s gates, and the wave-halt and safety-alarms floors hold each item
-//!   [`FLOOR_ITEMS`] names, at its kind. Retention floor items belong to warm classes, and a warm
-//!   acceptance class's retention floor item reads applicable. Each class row, apart from one
-//!   delegated to named owners or excluding every kind, holds a safety item and, when warm, a
-//!   retention item, at most one of each per kind.
+//!   [`FLOOR_ITEMS`] names, at its kind. Of the acceptance classes, the warm ones alone hold
+//!   retention floor items, and a warm acceptance class's retention floor item reads applicable.
+//!   Each class row, apart from one delegated to named owners or excluding every kind, holds a
+//!   safety item and, when warm, a retention item, at most one of each per kind; the rule counts
+//!   the items that name the row's class.
 //! - `waves` holds the unit, order and authorization fields, and each role of `authority` is null
 //!   or a text.
 //! - Every object in the runbook index, the alarm catalog and the fault-injection profile table has
@@ -296,13 +302,14 @@
 //!   [`INPUT_LIMIT`] bytes. Each runbook id of an alarm row or an index entry is a `SLUG`.
 //! - Each index entry's file is a UTF-8 file under `docs/runbooks/failover/` named in its own
 //!   spelling. An action's path is its source's repository-relative spelling, and a DRAFT entry's
-//!   actions hold null digests. An action anchor that does not resolve, or an action source that
-//!   does not decode, reads STALE and names the anchor.
+//!   actions hold null digests. `check` refuses an action anchor that does not resolve, or an
+//!   action source that does not decode, with a sentence that names the runbook STALE and the
+//!   anchor.
 //! - Each rehearsal path names an anchor of the file. An entry's alarms are the present catalog's
 //!   rows that link it, and each paging row's runbook names an index entry. An entry other than
 //!   DRAFT holds the rehearsal, rungs, paths, digests and revision its status needs, and its
 //!   rehearsal's executor differs from its author, compared with case and surrounding space set
-//!   aside. Entries of one file are equal.
+//!   aside. Entries of one file hold equal [`SHARED`] fields.
 //! - Each class row holds a staging citation or a written staging exclusion. A row cites a package
 //!   only where the package grades one of the row's items, and cites a package id only under the
 //!   source `gameday`, a name reserved for the game-day catalog. The fault-injection manifest holds
@@ -402,8 +409,10 @@
 //!
 //! # `judge`
 //!
-//! `judge` runs `check`, so it needs the Rust toolchain, Python and Git too, then reads an inputs
-//! file of the keys [`INPUT_KEYS`]:
+//! `judge` reads the record and builds the committed context as `check` does, reads and parses an
+//! inputs file of the keys [`INPUT_KEYS`] and holds the checkout to its `revision`, then runs the
+//! rules of `check` before checking the inputs' fields. `judge` needs the Rust toolchain, Python and
+//! Git too:
 //!
 //! - `revision`, the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and
 //!   game-day evidence must name, and `date`, the judging day (YYYY-MM-DD), which aging and
@@ -421,14 +430,15 @@
 //!   the one input that supplies them, recovery package campaigns included. A lane evidence path
 //!   and a package, comparison or sizing file it names resolve as a `lanes` path does, and `judge`
 //!   refuses the `acceptance` inputs file where any such path fails to resolve.
-//! - `lanes`, `[{job, module, evidence}]`. `judge` credits each entry with one run of
+//! - `lanes`, `[{job, module, evidence}]`. `judge` credits an entry whose receipt names the judged
+//!   revision with one run of
 //!   `scripts/verify-receipts.py credit` with `--receipt` and `--read-only` through
 //!   [`crate::acceptance::LaneAdapter::lane`] under [`crate::acceptance::LANE_TIMEOUT`]. A path
 //!   that does not resolve (a symbolic link loop) and a tree that [`crate::hit_gate::plain_tree`]
 //!   refuses (a link, a special file, a file over [`crate::hit_gate::READ_LIMIT`] bytes, or more
 //!   entries or depth than [`crate::hit_gate::TREE_ENTRIES`] and [`crate::hit_gate::TREE_DEPTH`])
 //!   each trigger a refusal before `judge` runs `credit`; a lane receipt naming another revision
-//!   reads STALE.
+//!   reads STALE at the revision check, ahead of `credit`.
 //! - `hit_gate`, a hit-gate campaign that [`crate::hit_gate::judge`] grades; its candidate is the
 //!   revision.
 //! - `fis`, `{profile: {episode, lane}}`: a fault-injection episode receipt in the controller's
@@ -496,8 +506,10 @@
 //!
 //! ## Grades
 //!
-//! `judge` requires distinct object keys in every file it decodes; the owning judges decode the
-//! files the acceptance inputs file or a hit-gate campaign names. Each item reads one of
+//! `judge` requires distinct object keys in the record, the inputs file and each file it decodes by
+//! [`crate::recovery_packages::parse`]; the committed acceptance context and the files the
+//! acceptance inputs file or a hit-gate campaign names follow their owning judges' readers. Each
+//! item reads one of
 //! [`GRADES`]. An item that is not applicable reads NOT APPLICABLE once its approver is set,
 //! MISSING before. Otherwise its source decides. A game-day run record, a fault-injection episode
 //! and a lane receipt pass binding checks before `judge` reads their verdicts, and `judge` checks a
@@ -528,7 +540,8 @@
 //! it `unjudged`, and forms the reason by appending `unjudged` to the producer's verdict; every
 //! other grade stands.
 //!
-//! A fault-injection episode also verifies when the controller's own abort stopped it. A HELD
+//! A fault-injection episode that the controller's own abort stopped passes the status rule, which
+//! asks of every other episode the status COMPLETED. A HELD
 //! episode verifies only with its release proof, the manifest its lane receipt ran under, each
 //! member [`FIS_DOUBTS`] names falsy under [`crate::python::truthy`], and three digests the episode
 //! names: as `lane_receipt_sha256` the SHA-256 of the lane receipt judged here, as
@@ -576,7 +589,9 @@
 //! - the SHA-256 of the record and of the inputs file; as `judge_sha256` the digest
 //!   [`crate::judges::digest`] gives the sources of this module at build time; and the owning
 //!   judges' digests;
-//! - the pins, and each piece of evidence's identity: for refused evidence the reason and the
+//! - the pins, and the identity of each piece of evidence under `acceptance`, `lanes`, `hit_gate`,
+//!   `fis` and `gamedays`, where a supplied rehearsal or review stands through the grade, reason and
+//!   identity of an item that reads it: for refused evidence the reason and the
 //!   SHA-256 of each file read before the refusal, for the acceptance receipt its own evidence
 //!   identities, and for a GD-2 run record the rerun's seal digest, `run_status` and `verdict` or
 //!   the reason no rerun confirms it;
@@ -612,8 +627,11 @@
 //! the inputs file, a pinned file, a file of [`OWNING`] under `scripts/`, a file `judge` read for
 //! an inputs entry or a package, comparison or sizing file the acceptance inputs file names, or
 //! that lies inside a lane tree either file names. `judge` also refuses any other `--output` at
-//! which an entry exists when the write is due: it creates its receipt and replaces no file, so a
-//! rerun names a new path. That rule covers a file a campaign names in turn (a samples file, a
+//! which an entry exists when its check runs ahead of the write. The rename of
+//! [`crate::hit_gate::write_receipt`] replaces an entry another writer makes there after that
+//! check, so the operator keeps other writers off the `--output` path for the run, and a rerun
+//! names a new path. The pre-write existence check covers a file a campaign names in turn (a
+//! samples file, a
 //! receipt or a raw artifact), which its owning judge alone opens; the operator keeps `--output`
 //! apart from a path such a campaign names where no file exists.
 //!

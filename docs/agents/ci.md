@@ -980,7 +980,7 @@ on a line after its fence state has left the page's: after a fenced block
 inside a list item, or a fence run inside a raw HTML block such as `<details>`,
 it can read the later fenced blocks as text and the text between them as
 fenced. The doc comments of `crates/kestrike-tools/src/readiness/scan.rs` state what the scan
-reads and where it differs from the page.
+reads; this paragraph states where it differs from the page, as far as it is known.
 
 `verification/readiness/gamedays.json` defines the game-day packages GD-1 to
 GD-14: each names its mode (causal and rehearsal packages run in staging, a
@@ -1020,10 +1020,12 @@ outside the repository.
 then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
-campaigns go in that file, since the acceptance record owns them), lanes
-through `scripts/verify-receipts.py credit --receipt --read-only`, a hit-gate
+campaigns go in that file, since the acceptance record owns them), a lane
+whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
+(a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
-receipt through `scripts/hardware-lane.py`. A HELD episode verifies only when
+receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`; `scripts/hardware-lane.py`
+is loaded only by the one child of the Python command that checks the manifest's registry rows. A HELD episode verifies only when
 it names the SHA-256 of that lane receipt, the digest of its pinned profile
 row and the SHA-256 of the pinned `scripts/fis-profiles.json` bytes, which
 `crates/kestrike-tools/src/fis_controller/` records in a credited episode, and when
@@ -1035,13 +1037,13 @@ checks a game-day run record against its committed package's digest. For
 GD-2, the package the tool `gameday-judge` judges, the inputs entry also
 pins `seal_sha256`, the SHA-256 of the evidence directory's seal as the stop
 controller printed it, and names that directory under `evidence`. `judge`
-refuses a record whose seal differs from the pin, reruns the judgment by
+reruns the judgment while it gathers the entry's evidence, whatever the record's seal reads, by
 starting `bash scripts/tool.sh --fresh-build DIR gameday-judge` over the
 directory with the catalog and the profiles it read, which it writes beside
 the tool's record into a directory of mode 0700 that it makes under the
-checkout's `target` and removes, refuses evidence whose
-seal differs from the pin, and refuses a record that differs from the rerun's,
-naming both verdicts. The launcher builds the tool for that rerun alone, from
+checkout's `target` and removes; behind the record's bindings, its grade refuses a record whose
+seal differs from the pin, evidence whose seal differs from the pin, and a record that differs
+from the rerun's, naming both verdicts. The launcher builds the tool for that rerun alone, from
 the checkout's sources, in the directory DIR inside the rerun's own, as
 [a fresh build](tools.md#a-fresh-build) states, so the rerun runs the judge of
 the checked checkout and no binary an earlier build left; a cold build counts
@@ -1076,7 +1078,8 @@ the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where 
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
-holds the SHA-256 of each script of `OWNING` and, under `gameday-judge`, the
+holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
+of each of the four files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1094,7 +1097,9 @@ from a run record is marked `run_record_graded`. A reviewer entry names the rele
 revision it graded and reads STALE under another. The inputs name each
 runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
 its bytes with the digest the index entry records. `--output` names a new
-path: `judge` creates its receipt and replaces no file. It grades every item
+path: `judge` refuses an existing entry there when its check runs ahead of the write, and the
+write's rename replaces an entry another writer makes there after that check, so the operator
+keeps other writers off that path for the run. It grades every item
 VERIFIED, FAILED, STALE, MISSING, UNVERIFIED or NOT APPLICABLE and writes a
 receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,
@@ -1104,7 +1109,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and every script a judge loads from the tree it runs in, so it runs in
+evidence and the four files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -1383,8 +1388,10 @@ stop. A roles read that names a version within the clock error of it is ordered 
 commit order (the rules' common part below). The judge opens DIR and its two directories once,
 following no link, lists each directory and reads each file relative to the directory it listed, and reads
 `package.json` first: every other listed path, and every required path missing from the listing, is checked against
-the layout it names before any of them is read. The catalog and `scripts/fis-profiles.json` are parsed as
-the library `readiness` of `crates/kestrike-tools/src/readiness/` parses them.
+the layout it names before any of them is read. The catalog and `scripts/fis-profiles.json` are parsed by
+`parse_input` of `crates/kestrike-tools/src/gameday/judge.rs` as UTF-8 JSON with distinct keys, as the
+library `readiness` reads them, except that the library skips a leading UTF-8 byte order mark and the
+judge does not.
 
 What the record vouches for. The judge derives each rule's result from the row files under the committed GD-2 texts. It
 refuses a file, host, shard or key outside the package's lists, a package off the digest `roles.json` carries and a

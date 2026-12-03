@@ -582,8 +582,9 @@ U+2029 stands written as JSON writes a text, so each failure stays one line.
 
 The case directory is compiled on Linux alone.
 `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access` runs,
-by its three filters together, the walking cases and every case module that reads a row of a word table: the
-modules whose names begin with `readiness_words`, `readiness_routing` and `readiness_access`. A
+by its three filters together, the walking cases, every case module that reads a row of a word table (the
+modules whose names begin with `readiness_words`, and `readiness_routing`) and the cases of
+`readiness_access`, whose names stand as the `case` of word rows that the walking cases check. A
 module that reads hand rows holds, in one case, the list of the `(case, label)` pairs it reads equal
 to `hand_rows` of its tables.
 
