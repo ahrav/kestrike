@@ -1047,6 +1047,22 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                     let (_, config, _) = shape.plan(warm).unwrap();
                     assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
                 }
+                let unset = Shape {
+                    cpus: None,
+                    ..read.plan.shape.clone()
+                };
+                let two = cpus_of(Ok(CpuSet::from_cpus(&[2, 3]).unwrap()), Ok(3)).unwrap();
+                let of_two = Shape {
+                    cpus: Some(two),
+                    ..unset.clone()
+                };
+                for (shape, held) in [(&unset, [owner]), (&of_two, [2])] {
+                    let held = CpuSet::from_cpus(&held).unwrap();
+                    for warm in [false, true] {
+                        let (_, config, _) = shape.plan(warm).unwrap();
+                        assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
+                    }
+                }
                 let refused = check().err().unwrap();
                 let alone =
                     format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
@@ -1081,6 +1097,41 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
 }
 
 #[test]
+fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let permitted = CpuSet::current().unwrap();
+                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+                let mask = CpuSet::from_cpus(&lowest).unwrap();
+                assert!(mask.len() >= 2, "the thread may use {mask:?} alone");
+                // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
+                let running = || usize::try_from(unsafe { libc::sched_getcpu() }).ok();
+                for &target in &lowest {
+                    let read = (0..64).find_map(|_| {
+                        CpuSet::from_cpus(&[target])
+                            .unwrap()
+                            .apply_current()
+                            .unwrap();
+                        mask.apply_current().unwrap();
+                        let (before, read, after) = (running(), super::owner::cpus(), running());
+                        (before == Some(target) && after == Some(target)).then_some(read)
+                    });
+                    let pair = read
+                        .unwrap_or_else(|| panic!("the thread left CPU {target} in every read"))
+                        .unwrap_or_else(|why| panic!("{why}"));
+                    let mut recovery = mask;
+                    recovery.remove(target);
+                    let read = (usize::try_from(pair.owner()).unwrap(), pair.recovery());
+                    assert_eq!(read, (target, recovery), "{mask:?}");
+                }
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+#[test]
 fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_read_is_refused() {
     let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
     let failed = || std::io::Error::from_raw_os_error(libc::EINVAL);
@@ -1089,6 +1140,9 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
     assert_eq!(pair(Ok(set(&[0, 4, 9])), Ok(4)), Ok((4, set(&[0, 9]))));
     assert_eq!(pair(Ok(set(&[0, 1])), Ok(7)), Ok((7, set(&[0, 1]))));
     assert_eq!(pair(Ok(set(&[5])), Ok(1024)), Ok((1024, set(&[5]))));
+    let ends = set(&[0, 1023]);
+    assert_eq!(pair(Ok(ends), Ok(1024)), Ok((1024, ends)));
+    assert_eq!(pair(Ok(ends), Ok(u32::MAX)), Ok((u32::MAX, ends)));
     let alone = cpus_of(Ok(set(&[6])), Ok(6)).unwrap_err();
     assert_eq!(
         alone,
@@ -1104,6 +1158,44 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
         unread.starts_with("recovery-cpus: the read of the thread's CPU: "),
         "{unread}"
     );
+    let source = include_str!("owner.rs");
+    let from = source.find("pub(crate) fn cpus() -> Result<Cpus, String> {\n");
+    let body = &source[from.unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let code = (body.lines().skip(1)).filter(|line| !line.trim_start().starts_with("//"));
+    let read = [
+        "    let set = CpuSet::current();",
+        "    let cpu = unsafe { libc::sched_getcpu() };",
+        "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
+        "    cpus_of(set, cpu)",
+    ];
+    assert_eq!(code.collect::<Vec<_>>(), read);
+}
+
+#[test]
+fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s_key() {
+    let alone = cpus_of(Ok(CpuSet::from_cpus(&[6]).unwrap()), Ok(6)).unwrap_err();
+    let word = alone.split(':').next().unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unbound = Err("bind: Posture".to_owned());
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
+    let pair = serde_json::json!({"owner": 5, "recovery": 3});
+    let record = end.record.as_object().unwrap();
+    let keys: Vec<&String> = (record.iter())
+        .filter(|(_, value)| **value == pair)
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, ["cpus"]);
+    let sentence = format!(
+        "\nThe recovery helpers and the warm load's scoped workers are placed on the CPUs the invoking thread may use, less
+the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
+placement is best effort. A thread that may use that CPU alone is refused with {word} at the input check,
+ahead of the state directory's creation, and RECORD states that CPU and the count of the others under {}.\n",
+        keys[0]
+    );
+    assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
 }
 
 /// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.

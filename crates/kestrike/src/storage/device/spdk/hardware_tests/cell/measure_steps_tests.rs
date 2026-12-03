@@ -2422,14 +2422,8 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         "        started(cpus),",
         "    )",
     ];
-    assert!(
-        bound
-            .lines()
-            .rev()
-            .take(forward.len())
-            .eq(forward.iter().rev().copied()),
-        "{bound}"
-    );
+    let body = bound.split_once(" {\n").map(|(_, body)| body);
+    assert_eq!(body, Some(forward.join("\n").as_str()), "{bound}");
     assert_eq!(bound.matches(';').count(), 0);
     assert!(!device.contains("sched_getcpu"));
     let from = device.find("pub(crate) fn started(").unwrap();
