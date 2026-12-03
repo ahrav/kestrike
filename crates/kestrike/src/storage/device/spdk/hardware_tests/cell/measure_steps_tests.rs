@@ -2138,13 +2138,28 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
-    let first =
-        "{\n    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {";
+    let head = "{
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
+        return usage(&reason);
+    }
+    let Checked {
+        inputs,
+        workload,
+        plan,
+        executable_sha256,
+        tools,
+        cpus,
+        bytes,
+        limit_us,
+    } = match checked(var) {
+        Ok(checked) => checked,
+        Err(reason) => return usage(&reason),
+    };
+    let host = Host::system();
+";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
-    assert!(opened.starts_with(first), "{}", &opened[..first.len()]);
+    assert_eq!(opened.get(..head.len()), Some(head));
     let order = [
-        "if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {",
-        "} = match checked(var) {\n        Ok(checked) => checked,\n        Err(reason) => return usage(&reason),\n    };\n    let host = Host::system();",
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {",
         "        cpus,\n    };\n",
@@ -2161,7 +2176,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
     ];
-    let mut rest = command;
+    let mut rest = &opened[head.len()..];
     for step in order {
         let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
         rest = &rest[at + step.len()..];
