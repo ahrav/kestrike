@@ -1,3 +1,6 @@
+//! Repository-read tests use scratch Git repositories whose Git children run in an environment built
+//! by [`isolated`], and stand-ins for Cargo and the lister that log each start.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
