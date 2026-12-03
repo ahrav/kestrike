@@ -243,8 +243,13 @@ impl ExactChild {
         let quiet = spawn_quiet();
         let mut child = command.spawn()?;
         drop(quiet);
-        let descriptor = open_descriptor(&child)?;
-        let settled = child.try_wait()?.is_some();
+        let pid = child.id();
+        let descriptor = open_descriptor(&child)
+            .map_err(|error| setup_error("open a process descriptor for", pid, &error))?;
+        let settled = child
+            .try_wait()
+            .map_err(|error| setup_error("make the first wait for", pid, &error))?
+            .is_some();
         let mut supervised = Self {
             child,
             descriptor,
@@ -400,12 +405,17 @@ impl Drop for ExactChild {
     }
 }
 
-/// Opens a process descriptor for `child`. `pidfd_open` needs Linux 5.3 or
-/// later.
+fn setup_error(step: &str, pid: u32, error: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{step} child {pid}: {error}"))
+}
+
+/// Opens a process descriptor for the process that holds `child`'s process
+/// ID at the call. `pidfd_open` needs Linux 5.3 or later.
 ///
 /// # Errors
 ///
-/// The `pidfd_open` error, `ESRCH` for a process ID the kernel has released.
+/// `open_descriptor` returns the `pidfd_open` error, including `ESRCH` when
+/// no process holds `child`'s process ID.
 fn open_descriptor(child: &Child) -> std::io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches

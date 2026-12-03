@@ -105,7 +105,9 @@ fn control(scenario: &str) -> ExactChild {
 /// A process keeps its `/proc` entry, as a zombie, until its parent collects
 /// its exit status.
 fn reaped(pid: u32) -> bool {
-    !Path::new(&format!("/proc/{pid}")).exists()
+    !Path::new(&format!("/proc/{pid}"))
+        .try_exists()
+        .unwrap_or_else(|error| panic!("look up /proc/{pid}: {error}"))
 }
 
 fn within(until: Instant, done: impl Fn() -> bool) -> bool {
