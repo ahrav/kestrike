@@ -19,6 +19,10 @@ pub(crate) fn held() -> PathBuf {
     tree().join("scripts/gameday-fixtures/held")
 }
 
+/// The line a `seal` that SIGTERM ends prints on standard error, the seal's only output.
+pub(crate) const SEAL_SIGNALLED: &str = "host-stop-controller: signal SIGTERM before the seal's mark; this seal wrote no \
+     collected.json and the run's marks stand as they were\n";
+
 /// `indented_one` writes Python's `json.dumps(value, indent=1)` and a newline, with members in
 /// document order.
 pub(crate) fn indented_one(value: &Value) -> String {

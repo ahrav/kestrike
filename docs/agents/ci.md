@@ -1530,8 +1530,13 @@ qualifies each alarm to signal the loss of its source within
 `observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
 path writes `abort.json` and sends no call that changes an instance. The abort
-path starts once `roles.json` stands: a failure before that ends as a
-refusal, so the controller writes `abort.json` only beside `roles.json`. A
+path starts once `roles.json` counts as written, which is once its write
+returns with the mark standing: a failure before that ends as a
+refusal, so the controller writes `abort.json` only beside `roles.json`. One
+such refusal leaves `roles.json` standing: a failure the controller did not
+foresee between the mark's link and the return of its write ends the run with
+exit 2 and a refusal that names `injection/` as possibly standing, with
+`roles.json` in it. A
 run that holds the lock of `injection/` then attempts to remove the directory
 again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
@@ -1604,8 +1609,13 @@ the judge refuses the evidence while that unsealed mark stands. `seal` also refu
 package other than the approval's, a package of kind other than `staging` (a
 simulation export seals its own files), a second seal, a held lock and a time
 before the run window's end, when a collection may still grow. A signal
-before the mark's write is held ends it with nothing written; one during the
-write waits for the write's end. `seal` checks for an existing mark and writes its own by
+raises in `seal` from the lock to the read of the signal record that ends its
+checks, ahead of the mark's write. That seal writes no mark, a
+`collected.json` that an earlier seal wrote keeps its bytes, and the seal
+ends with exit 2 and
+`host-stop-controller: signal <name> before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were`.
+A signal that arrives after that read waits through the mark's write and is
+left unraised. `seal` checks for an existing mark and writes its own by
 the pathname `DIR/injection`, as `restore` does, and refuses in the same way
 once it holds the lock, before it reads a file: a run that holds the lock can
 remove its new, empty `injection/` between a seal's open of the directory and

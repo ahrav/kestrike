@@ -2,8 +2,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::plane::{ALARMS, Action, CALLER, STATUS, State};
+use super::sealing::{marks_in, window_end};
 use super::steps::{Step, links, syncs};
 use super::{COPY, Case, listing, text_of};
+use crate::host_stop_support::free_lock;
 
 fn panic_in_the_sync_after(case: &Case, name: &'static str) {
     let mut linked = false;
@@ -63,6 +65,28 @@ fn a_panic_after_the_abort_marks_link_leaves_it_uncounted() {
         "{}",
         case.stderr()
     );
+}
+
+/// A sync panic after the link of `collected.json` unwinds before `seal` counts the mark as
+/// written: `seal` exits 2 with a line that ends `nothing written`, and `collected.json` stands in
+/// `injection/` beside the marks the seal found there.
+#[test]
+fn a_panic_after_the_seals_link_leaves_it_uncounted() {
+    let mut case = Case::new("seal-panic-after-link");
+    let root = case.restored_copy();
+    case.advance_to(window_end().0 + 30.0);
+    let mut marks = marks_in(&root);
+    panic_in_the_sync_after(&case, "collected.json");
+    let seen = case.output().len();
+    assert_eq!(case.seal_at(&root), 2, "{}", case.output());
+    assert_eq!(
+        &case.output()[seen..],
+        "host-stop-controller: panic: a planted sync fault; nothing written\n"
+    );
+    marks.push("collected.json".to_owned());
+    marks.sort();
+    assert_eq!(marks_in(&root), marks);
+    drop(free_lock(&root.join("injection")));
 }
 
 /// The controller treats `EACCES` from the `injection/` lookup as a missing entry. `mkdir` then

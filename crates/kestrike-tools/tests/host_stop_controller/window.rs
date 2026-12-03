@@ -27,6 +27,36 @@ fn an_injection_directory_that_cannot_be_made_is_a_refusal() {
     );
 }
 
+/// A deadline that passes during the `mkdir` of `injection/` comes after the last deadline check
+/// ahead of the `mkdir`: the run writes `roles.json`, the check ahead of the first alarm read finds
+/// the deadline passed, and the run aborts with cause `deadline` and exit 1 before that read
+/// starts. With the clock unchanged, the run exits 0.
+#[test]
+fn a_deadline_that_passes_while_injection_is_made_aborts_once_the_roles_mark_stands() {
+    for passes in [true, false] {
+        let mut case = Case::new("deadline-mkdir");
+        if !passes {
+            assert_eq!(case.run(), 0, "{}", case.output());
+            continue;
+        }
+        let mut moved = false;
+        case.plant(Box::new(move |state, step| {
+            if !moved && matches!(step, Step::Mkdir(path) if path.ends_with("injection")) {
+                moved = true;
+                state.t = state.deadline.expect("the plane holds the deadline");
+            }
+            None
+        }));
+        let found = case.assert_aborted("deadline", &["roles", "abort"], None, None);
+        let detail = super::text_of(&found["abort"], "detail");
+        assert!(
+            detail.starts_with("no stop request was sent; the deadline of "),
+            "{detail}"
+        );
+        assert_eq!(case.ops(), [CALLER, STATUS], "{}", case.output());
+    }
+}
+
 /// A signal delivered while `injection/` is held, here in the failing sync of the evidence
 /// directory, raises nothing: the refusal is the failure's. A signal delivered at the first step
 /// after a failed roles write has ended its hold, the removal of `injection/`, raises nothing either,

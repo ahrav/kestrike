@@ -34,15 +34,23 @@ use crate::text::{Text, push_backslashed, text};
 pub(super) const TOOL: &str = "host-stop-controller: ";
 
 /// Runs `command` on `cx` and returns the exit code. For `run`: 0 for a run that ends with the
-/// restoration pending, 1 for an abort, 2 for a refusal or a signal before any mark. For `restore`:
+/// restoration pending, 1 for an abort, 2 for a refusal or a signal raised before the run starts to
+/// make `injection/`. For `restore`:
 /// 0 for a restoration written; 1 for a restoration not shown within its bound, cut by a signal in
 /// the caller check or the poll, or unwritten, which can leave a linked mark standing, and for a
 /// restoration written after the seal that ends observation, which stands. For `seal`: 0 for a seal
 /// written; 1 for a seal unwritten or left standing with its durability unknown; 2 for a signal
-/// before the mark's write, which writes nothing. Every command returns 2 for a refusal and for an
+/// raised between the lock's take and the read that ends the seal's armed span, which follows the
+/// last of the seal's checks and precedes the mark's write. Every
+/// command returns 2 for a refusal and for an
 /// unforeseen failure that reaches the entry, whose line names the marks the command counted. A
 /// panic counts as an unforeseen failure, a panic inside the abort path itself included. The entry
 /// leaves the record unarmed and unheld, with a stored signal still stored, after a panic as well.
+///
+/// When a signal ends the command with exit 2, `run` prints `signal <name> before any mark; nothing
+/// written` and `seal` prints `signal <name> before the seal's mark; this seal wrote no
+/// collected.json and the run's marks stand as they were`. A `collected.json` that an earlier seal
+/// wrote keeps its bytes.
 ///
 /// The library installs no signal handler. A process calls
 /// [`install`](crate::host_stop::install) before it reads its arguments and passes in `cx` an unarmed,
@@ -97,7 +105,16 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
             }
         }
         Halt::Interrupted(raised) => {
-            line.push_str(&format!("signal {raised} before any mark; nothing written"));
+            let said = match command {
+                Command::Seal { .. } => format!(
+                    "signal {raised} before the seal's mark; this seal wrote no collected.json and \
+                     the run's marks stand as they were"
+                ),
+                Command::Run { .. } | Command::Restore { .. } => {
+                    format!("signal {raised} before any mark; nothing written")
+                }
+            };
+            line.push_str(&said);
         }
         halt => unforeseen(&mut line, halt_text(halt)),
     }
@@ -231,7 +248,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// Steps 1 to 3 up to the making of `injection/`: the evidence root, the admitted package and
-    /// the roles mark. A deadline passed here is a refusal.
+    /// the roles mark. A deadline that a check here finds passed is a refusal. The last check here
+    /// follows the roles mark's encoding; a deadline that passes after that check is found ahead of
+    /// the first alarm read, once `roles.json` is written, and takes the abort path.
     fn before_injection(
         &mut self,
         package: &Path,

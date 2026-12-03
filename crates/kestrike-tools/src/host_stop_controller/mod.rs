@@ -8,8 +8,8 @@
 //! and [`Controller::seal`] state their own signal points and lock spans: `restore` holds the lock
 //! of `injection/` from after its stop and identity checks through its mark's write and raises a
 //! signal in its caller check and its poll (exit 1), and `seal` makes no call, holds the lock through
-//! its collection and its mark's write, and raises a signal from the lock to the mark's write, which
-//! writes nothing (exit 2).
+//! its collection and its mark's write, and raises a signal from the lock to the read that ends its
+//! armed span, which follows the last of the seal's checks and precedes the mark's write (exit 2).
 //!
 //! The run holds these invariants. No call precedes a refusal of the first step, and
 //! `sts get-caller-identity` is the first call. `ec2 stop-instances` leaves at most once, with the
@@ -34,10 +34,11 @@
 //! hold, at the end of each mark's write that succeeds, and at the end of each armed span that
 //! returns, refuses or aborts. The system seam also reads it before the child starts, in each slice
 //! of a call's wait and in each slice of a sleep. A failed mark write or a failed or panicking span
-//! keeps its own end and leaves the signal stored. A signal raised before `injection/` is made ends
-//! the run with exit 2; one stored after the last read before `injection/` waits to the end of the
-//! roles' write, and later ones take the abort path. The abort path and the final `stopped.json` run
-//! unarmed, after a panic as well.
+//! keeps its own end and leaves the signal stored. A signal raised before `run` starts to make
+//! `injection/` ends the run with exit 2. A signal stored after the run's last read ahead of the
+//! `mkdir` of `injection/` waits to the end of the write of `roles.json` and raises there into the
+//! abort path, which a signal stored later in steps 3 to 7 also takes. The abort path and the write
+//! of the final `stopped.json` run unarmed, after a panic as well.
 //!
 //! [`entry`] is each command's one path. The other public items, [`Controller::restore`] and
 //! [`Controller::seal`] included, are the steps the cases take alone: each assumes the state the
