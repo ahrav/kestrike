@@ -13,13 +13,13 @@ use super::binding_tests::{
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, announced, answering, blank,
-    ceased, ceasing, check_as, checked, custody_exit, custody_held, end_published,
-    end_published_by, entered, fill_as, filled, last_open, lifecycle, mark_cleared, open_published,
-    opened_by, outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
-    refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
-    settle_step, settled_by, start_as, state_held, still_last, stop_as, stop_run, stopped, taken,
-    unit_env, untaken, unwound, within, within_state, yielded,
+    CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
+    announced, answering, blank, ceased, ceasing, check_as, checked, custody_exit, custody_held,
+    end_published, end_published_by, entered, fill_as, filled, last_open, lifecycle, mark_cleared,
+    open_published, opened_by, outside_state, owned, owner_as, patterned, peer, peer_rows,
+    prelaunch, readied, refused_cleared, released_by, relinquished, remote, returned, ruled,
+    ruled_by, settle_of, settle_step, settled_by, start_as, state_held, still_last, stop_as,
+    stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, record_name, start_record,
@@ -954,6 +954,74 @@ fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directo
     entered(&base, 1, &lock).unwrap();
     drop(lock);
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
+}
+
+#[test]
+fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_read() {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("state");
+    let at = |name: &str| scratch.path().join(name);
+    let first = include_str!("fixtures/workload.json");
+    let second = first.replace("[1, 3]", "[3, 1]");
+    std::fs::create_dir(at("other")).unwrap();
+    std::fs::write(at("other").join("workload.json"), &second).unwrap();
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
+    let substituted = || {
+        let (inputs, other, aside) = (at("inputs"), at("other"), at("aside"));
+        CHECKED.set(Some(Box::new(move || {
+            std::fs::rename(&inputs, aside).unwrap();
+            std::fs::rename(other, &inputs).unwrap();
+        })));
+    };
+    let restored = || {
+        assert!(
+            CHECKED.take().is_none(),
+            "the parent changed behind the check"
+        );
+        let read = std::fs::read_to_string(&exercise.workload).unwrap();
+        assert_eq!(read, second, "the path names the substituted workload");
+        std::fs::rename(at("inputs"), at("other")).unwrap();
+        std::fs::rename(at("aside"), at("inputs")).unwrap();
+    };
+    substituted();
+    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(admitted_workload(&exercise), refused);
+    restored();
+    let unchanged = admitted_workload(&exercise);
+    assert_eq!(
+        unchanged,
+        Ok(first.as_bytes().to_vec()),
+        "a path that stays"
+    );
+
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let identity = super::record::identity(&exercise.base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&exercise.base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let owner = || {
+        let mut served = Vec::new();
+        let serve = |_: &Exercise, _: u64, (_, loaded): (&str, &str), shape: &_| {
+            served.push((loaded.to_owned(), super::owner::Shape::clone(shape)));
+            0
+        };
+        let exit = owner_as(&var, (euid(), (0, &host)), serve);
+        (exit, served)
+    };
+    substituted();
+    assert_eq!(owner(), (2, Vec::new()), "the owner serves no workload");
+    restored();
+    let admitted = (super::tools::sha256_of(first.as_bytes()), shaped(first).1);
+    assert_eq!(owner(), (0, vec![admitted]), "the checked workload");
 }
 
 const UNIT: &str = "made-run-1-4-1";

@@ -934,6 +934,30 @@ fn tenure(
     hand.parted(boot, &binding, stopped, lock) && served
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn admitted_workload(exercise: &Exercise) -> Result<Vec<u8>, String> {
+    let path = exercise.workload.as_path();
+    let named = || {
+        let entry = std::fs::symlink_metadata(path).map_err(|_| Reader::name("WORKLOAD"))?;
+        Ok::<_, String>((entry.dev(), entry.ino()))
+    };
+    let checked = named()?;
+    outside_state(&exercise.base.state, &[("WORKLOAD", path)])?;
+    if named()? != checked {
+        return Err(Reader::name("WORKLOAD"));
+    }
+    #[cfg(test)]
+    if let Some(between) = CHECKED.take() {
+        between();
+    }
+    exercise.snapshot_of(|opened| (opened.dev(), opened.ino()) == checked)
+}
+
 fn owner_command(var: Var<'_>) -> i32 {
     owner_as(var, (0, (own_euid(), &Host::system())), served)
 }
@@ -946,9 +970,7 @@ pub(crate) fn owner_as(
     commanded(var, (owner, caller), |exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
-            let given = [("WORKLOAD", exercise.workload.as_path())];
-            outside_state(&exercise.base.state, &given)?;
-            let workload = exercise.snapshot()?;
+            let workload = admitted_workload(&exercise)?;
             let (_, shape) = exercise.shaped(&workload)?;
             let serial = serial_held(&exercise.base.state, &exercise.base)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
