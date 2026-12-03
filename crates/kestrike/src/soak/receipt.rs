@@ -104,19 +104,22 @@ impl Entry {
 
     /// The record an absent entry of this name would stand for: a reserved name in `state`, or any name in the soak
     /// store's directory under `state`, each matched by the opened parent's device and inode.
+    ///
+    /// # Errors
+    ///
+    /// `record` propagates errors from metadata lookups for `state` and the opened parent, and from [`store`].
     fn record(&self, state: &Path) -> io::Result<Option<String>> {
         let own = self.directory.metadata()?;
         let within =
-            |directory: Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
+            |directory: &Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
         let name = self.name.to_string_lossy();
-        if reserved(self.name.to_bytes()) && within(std::fs::metadata(state)?) {
+        let root = std::fs::metadata(state)?;
+        if reserved(self.name.to_bytes()) && within(&root) {
             return Ok(Some(name.into_owned()));
         }
-        match std::fs::metadata(state.join(STORE_DIR)) {
-            Ok(store) => Ok(within(store).then(|| format!("{STORE_DIR}/{name}"))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+        Ok(store(state)?
+            .filter(within)
+            .map(|_| format!("{STORE_DIR}/{name}")))
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
@@ -158,15 +161,29 @@ impl Entry {
     }
 }
 
+/// `store` returns metadata for `state/STORE_DIR`, or `None` if the lookup yields `NotFound`.
+///
+/// # Errors
+///
+/// `store` returns `NotADirectory` for a symlink or a file at that path and propagates other lookup errors.
+fn store(state: &Path) -> io::Result<Option<Metadata>> {
+    match std::fs::symlink_metadata(state.join(STORE_DIR)) {
+        Ok(entry) if entry.is_dir() => Ok(Some(entry)),
+        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// `alias` rejects receipts that alias records in the locked state directory `state`: the mappings, an authority
 /// file, a retained refusal record, the atomic writer's staging file of one of them, or an entry of the soak
 /// store, matched by device and inode through any link.
 ///
 /// # Errors
 ///
-/// Returns an error if the receipt aliases a state record, listing the state directory fails, opening the store
-/// directory or reading a record's metadata fails with an error other than `NotFound`, or reading a store entry
-/// fails.
+/// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
+/// returns an error, listing the store directory fails, reading a record's metadata fails with an error other than
+/// `NotFound`, or reading a store entry fails.
 fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
     let same = |path: &Path| match std::fs::metadata(path) {
         Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
@@ -187,22 +204,19 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
     for entry in records {
         let entry = entry.map_err(|error| format!("receipt: the state directory: {error}"))?;
         let name = entry.file_name();
-        let digested = digested(&name.as_bytes().to_ascii_lowercase());
-        if digested && same(&entry.path())? {
+        if digested(name.as_bytes()) && same(&entry.path())? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
             ));
         }
     }
-    let entries = match std::fs::read_dir(state.join(STORE_DIR)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("receipt: the {STORE_DIR} directory: {error}")),
-    };
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("receipt: the {STORE_DIR} directory: {error}"))?;
+    let listing = |error: io::Error| format!("receipt: the {STORE_DIR} directory: {error}");
+    if store(state).map_err(listing)?.is_none() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(listing)? {
+        let entry = entry.map_err(listing)?;
         if same(&entry.path())? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/{} record",
@@ -217,20 +231,25 @@ const FIXED: [&str; 4] = ["mappings", "host.key", "assignment", "authority"];
 const STAGED: &str = ".tmp";
 const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
 
-fn digested(lowered: &[u8]) -> bool {
-    DIGESTED
-        .iter()
-        .any(|prefix| lowered.starts_with(prefix.as_bytes()))
+fn digested(name: &[u8]) -> bool {
+    DIGESTED.iter().any(|prefix| {
+        name.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    })
 }
 
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
 /// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
 fn reserved(name: &[u8]) -> bool {
-    let lowered = name.to_ascii_lowercase();
-    let record = lowered.strip_suffix(STAGED.as_bytes()).unwrap_or(&lowered);
-    FIXED.iter().any(|fixed| record == fixed.as_bytes())
-        || digested(&lowered)
-        || lowered == STORE_DIR.as_bytes()
+    let record = match name.len().checked_sub(STAGED.len()) {
+        Some(at) if name[at..].eq_ignore_ascii_case(STAGED.as_bytes()) => &name[..at],
+        _ => name,
+    };
+    FIXED
+        .iter()
+        .any(|fixed| record.eq_ignore_ascii_case(fixed.as_bytes()))
+        || digested(name)
+        || name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }
 
 #[cfg(test)]

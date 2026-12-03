@@ -13,7 +13,7 @@ use super::*;
 #[test]
 fn a_refused_receipt_removes_the_file_it_created_after_its_directory_link_moves() {
     let state = state("receipt-moved-link");
-    fs::write(state.join(STORE_DIR), b"a regular file").unwrap();
+    looped_store_entry(&state);
     fs::write(state.join("authority"), b"the authority record").unwrap();
     let outside = state.with_extension("receipts");
     let created = outside.join("created");
@@ -31,22 +31,36 @@ fn a_refused_receipt_removes_the_file_it_created_after_its_directory_link_moves(
 
     let hook = BEFORE_REMOVAL.take();
     let kept = fs::read(state.join("authority")).unwrap();
-    let left = created.join("authority").exists();
+    let left = lookup(&created.join("authority"));
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
     assert!(hook.is_none(), "the refusal followed a create: {refused}");
-    assert!(refused.contains("the soak-store directory"), "{refused}");
+    assert!(refused.contains("soak-store/looped"), "{refused}");
     assert_eq!(
         kept, b"the authority record",
         "the state directory's record survives the refused open"
     );
-    assert!(!left, "the cleanup removes the file the open created");
+    assert_eq!(
+        left,
+        Some(std::io::ErrorKind::NotFound),
+        "the cleanup removes the file the open created"
+    );
+}
+
+fn looped_store_entry(state: &Path) {
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    std::os::unix::fs::symlink(store.join("looped"), store.join("looped")).unwrap();
+}
+
+fn lookup(path: &Path) -> Option<std::io::ErrorKind> {
+    fs::symlink_metadata(path).err().map(|error| error.kind())
 }
 
 #[test]
 fn a_refused_receipt_keeps_a_file_that_replaced_the_one_it_created() {
     let state = state("receipt-replaced");
-    fs::write(state.join(STORE_DIR), b"a regular file").unwrap();
+    looped_store_entry(&state);
     let receipt = state.join("fresh");
     let replaced = receipt.clone();
     BEFORE_REMOVAL.set(Some(Box::new(move || {
@@ -60,7 +74,7 @@ fn a_refused_receipt_keeps_a_file_that_replaced_the_one_it_created() {
     let kept = fs::read(&receipt).unwrap();
     remove(&state);
     assert!(hook.is_none(), "the refusal followed a create: {refused}");
-    assert!(refused.contains("the soak-store directory"), "{refused}");
+    assert!(refused.contains("soak-store/looped"), "{refused}");
     assert!(refused.contains("links another file"), "{refused}");
     assert_eq!(kept, b"another writer's file");
 }
@@ -86,23 +100,91 @@ fn a_receipt_whose_guard_cannot_look_up_the_state_or_store_directory_is_refused_
             outside.join("authority"),
             &missing,
         ),
+        (
+            "an absent state directory and an ordinary receipt name",
+            outside.join("receipt"),
+            &missing,
+        ),
     ] {
         BEFORE_REMOVAL.set(Some(Box::new(|| {})));
         let refusal = open_receipt(&receipt, state).err();
         let unset = BEFORE_REMOVAL.take().is_some();
         let expected = format!("{} cannot be created", receipt.to_string_lossy());
-        results.push((case, refusal, expected, unset, receipt.exists()));
+        results.push((case, refusal, expected, unset, lookup(&receipt)));
     }
     fs::remove_dir_all(&outside).unwrap();
     fs::remove_file(&looped).unwrap();
     remove(&state);
-    for (case, refusal, expected, unset, exists) in results {
+    for (case, refusal, expected, unset, entry) in results {
         assert_eq!(refusal, Some(expected), "{case}");
         assert!(
             unset,
             "{case}: the cleanup of a created entry ran, so the open created one"
         );
-        assert!(!exists, "{case}: the refused open created no entry");
+        assert_eq!(
+            entry,
+            Some(std::io::ErrorKind::NotFound),
+            "{case}: the refused open created no entry"
+        );
+    }
+}
+
+/// When `state.join(STORE_DIR)` names a symlink or regular file, `open_receipt` refuses the receipt before creation
+/// or truncation.
+#[test]
+fn a_receipt_beside_a_store_entry_that_is_no_directory_is_refused_and_writes_no_file() {
+    type Plant = (&'static str, fn(&Path, &Path));
+    let plants: [Plant; 3] = [
+        ("a dangling link", |store, outside| {
+            std::os::unix::fs::symlink(outside.join("absent"), store).unwrap()
+        }),
+        ("a regular file", |store, _| {
+            fs::write(store, b"a regular file").unwrap()
+        }),
+        ("a link to a directory", |store, outside| {
+            std::os::unix::fs::symlink(outside, store).unwrap()
+        }),
+    ];
+    let mut results = Vec::new();
+    for (case, plant) in plants {
+        let state = state("receipt-store-entry");
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        plant(&state.join(STORE_DIR), &outside);
+        let absent = outside.join("receipt");
+        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
+        let created = open_receipt(&absent, &state).err();
+        let unset = BEFORE_REMOVAL.take().is_some();
+        let expected = format!("{} cannot be created", absent.to_string_lossy());
+        let entry = lookup(&absent);
+        let existing = outside.join("existing");
+        fs::write(&existing, b"an earlier receipt").unwrap();
+        let opened = open_receipt(&existing, &state).err();
+        let kept = fs::read(&existing).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        results.push((case, created, expected, unset, entry, opened, kept));
+    }
+    for (case, created, expected, unset, entry, opened, kept) in results {
+        assert_eq!(created, Some(expected), "{case}");
+        assert!(
+            unset,
+            "{case}: the cleanup of a created entry ran, so the open created one"
+        );
+        assert_eq!(
+            entry,
+            Some(std::io::ErrorKind::NotFound),
+            "{case}: the refused open created no entry"
+        );
+        let opened = opened.unwrap_or_else(|| panic!("{case}: an existing receipt opened"));
+        assert!(
+            opened.contains("the soak-store directory"),
+            "{case}: {opened}"
+        );
+        assert_eq!(
+            kept, b"an earlier receipt",
+            "{case}: the refused open leaves the existing receipt's bytes"
+        );
     }
 }
 
