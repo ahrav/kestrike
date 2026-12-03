@@ -292,7 +292,6 @@
       "required": {
         "kestrike": {
           "catalog": "workspace",
-          "unbuilt": {"aarch64": ["entropy::syscall_tests"]},
           "modules": [
             "bind::authority_tests",
             "bind::replay_tests",
