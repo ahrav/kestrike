@@ -26,6 +26,9 @@ pub(super) struct Run {
     pub(super) from_commit: Vec<(Rising, Readiness)>,
     pub(super) commits_after: usize,
     pub(super) unanswered_after: usize,
+    pub(super) requests_after: usize,
+    pub(super) last_read: Option<(u64, bool)>,
+    pub(super) outage_end: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +119,9 @@ fn bring_up_stepped(
                 from_commit: Vec::new(),
                 commits_after: 0,
                 unanswered_after: 0,
+                requests_after: 0,
+                last_read: None,
+                outage_end: 0,
             };
         }
     };
@@ -137,13 +143,14 @@ fn rise_to_end(
     let commits = || world.store.0.borrow().commit_count(&super::key());
     let mut sent_at_commit = None;
     let mut from_commit = Vec::new();
-    let (mut commits_at, mut reads_at) = (None, 0);
+    let (mut commits_at, mut reads_at, mut requests_at) = (None, 0, 0);
     for _ in 0..4_000 {
-        let (before, counted) = (committed(), commits());
+        let (before, counted, requested) = (committed(), commits(), world.timed.writes.get());
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
         if !before && committed() {
             sent_at_commit = Some(renewal.sent_at());
             commits_at = Some(counted);
+            requests_at = requested;
             reads_at = world.timed.reads.borrow().len();
             let now = world.timed.clock.get();
             world.timed.outage.set((now, now + outage));
@@ -166,6 +173,9 @@ fn rise_to_end(
                 unanswered_after: (world.timed.reads.borrow()[reads_at..].iter())
                     .filter(|(_, answered)| !answered)
                     .count(),
+                requests_after: commits_at.map_or(0, |_| world.timed.writes.get() - requests_at),
+                last_read: world.timed.reads.borrow().last().copied(),
+                outage_end: world.timed.outage.get().1,
                 from_commit,
             };
         }
@@ -373,6 +383,15 @@ fn a_commit_that_outlasts_the_record_window_reaches_live_only_behind_a_later_nam
     assert_eq!(
         run.commits_after, 1,
         "the commit is the one store write from the commit turn on: {run:?}"
+    );
+    assert_eq!(
+        run.requests_after, 1,
+        "the store takes one write request from the commit turn on: {run:?}"
+    );
+    let (sent, answered) = run.last_read.expect("a read behind the commit");
+    assert!(
+        answered && sent >= run.outage_end,
+        "Live follows an answered read sent at or after the outage's end: {run:?}"
     );
 }
 
