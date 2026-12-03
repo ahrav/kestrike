@@ -173,6 +173,8 @@ pub(super) struct State<'s, 'm> {
     /// The objects a later exact read may return, when an outcome leaves
     /// more than one admissible.
     allowed: Vec<Vec<u8>>,
+    /// The upload outcome a history noted as its known result.
+    noted: Option<UploadOutcome>,
     /// Fragments of the current upload supplied so far.
     fragment: u32,
     /// A turn saw the lost fragment's source held before its receipt.
@@ -2039,6 +2041,9 @@ fn twice_read_back(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// Fragments in the manifest of the past-manifest histories' object, and so
 /// the first index past it.
 const PAST_MANIFEST_COUNT: u32 = 2;
+/// Bytes of the past-manifest histories' object: `PAST_MANIFEST_COUNT` whole
+/// fragments.
+const PAST_MANIFEST_LEN: u32 = PAST_MANIFEST_COUNT * FRAGMENT_LEN;
 
 const PAST_MANIFEST_PREPARED: &str = "upload of two whole fragments prepared";
 const PAST_MANIFEST_OPEN: &str = "upload takes DATA at receipt base 0 with no slot held";
@@ -2048,7 +2053,7 @@ const PAST_MANIFEST_SECOND: &str = "fragment 1 supplied";
 
 /// The uploaded object: `PAST_MANIFEST_COUNT` whole fragments.
 fn past_manifest_object() -> Vec<u8> {
-    payload((PAST_MANIFEST_COUNT * FRAGMENT_LEN) as usize, 7)
+    payload(PAST_MANIFEST_LEN as usize, 7)
 }
 
 fn past_manifest_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -2061,7 +2066,7 @@ fn past_manifest_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// unsuccessful here and not at the offer.
 fn past_manifest_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
-    let body = past_manifest_object().len() as u32;
+    let body = PAST_MANIFEST_LEN;
     match world.scene.clients[0].prepare(id, 0, body, super::TTL_MS) {
         Ok(()) => {
             let counted =
@@ -2078,9 +2083,10 @@ fn past_manifest_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// from the client around the offer: the upload undecided, at receipt base
 /// 0, with no slot held. The client must then refuse the fragment by its
 /// index and take no slot for it; an accepted fragment, or one more slot
-/// holding a fragment after the offer, is the rule. A control passes
-/// `planted`, the answer its judgment reads in place of the client's; the
-/// offer and the premise are the client's own.
+/// holding a fragment after the offer, is the rule. Another refusal that
+/// takes no slot ends the run unsuccessful under `PAST_MANIFEST_REFUSED`.
+/// A control passes `planted`, the answer its judgment reads in place of
+/// the client's; the offer and the premise are the client's own.
 fn past_manifest_offered(
     world: &mut Mixed<'_, '_, '_>,
     planted: Option<Result<(), SupplyRefused>>,
@@ -3814,10 +3820,30 @@ const H1_PUT_ONCE_SUPPLIED_HELD_TWICE: [Step; 8] = replaced(
 /// index 2 would hold no byte. Once the upload is prepared, and before any
 /// other supply, the history offers the client an empty fragment at index
 /// 2. The client must refuse it with `SupplyRefused::Index` and take no
-/// slot for it; anything else is the rule "a source slot named a fragment
-/// beyond the attempt's manifest". The history then supplies fragments 0
-/// and 1 and requires the upload published. `h1-put-past-manifest-unoffered`
-/// takes the same steps without the offered fragment.
+/// slot for it. A fragment the client accepts, or one more slot holding a
+/// fragment after the offer, fails the oracle's rule "a source slot named a
+/// fragment beyond the attempt's manifest" (`oracle::attempts`). The offer
+/// waits while the client answers `SupplyRefused::NotReady`. A refusal
+/// other than `NotReady` and `Index` that takes no slot ends the run
+/// unsuccessful under `PAST_MANIFEST_REFUSED`. The history then supplies
+/// fragments 0 and 1 and requires the upload published.
+/// `h1-put-past-manifest-unoffered` takes the same steps without the
+/// offered fragment.
+///
+/// Property: the supply order of the `net::upload` module documentation,
+/// "`UploadCore::supply` admits any in-range fragment of the right length
+/// that the upload does not hold", and the check of an attempt's source
+/// slots in `oracle::attempts`, which reads recorded source-slot rows; the
+/// oracle's test
+/// `a_source_slot_naming_a_fragment_beyond_the_manifest_fails_history` of
+/// `oracle::custody_tests::remote_put_sources` holds the oracle to it. The
+/// history reads the client and judges through the rule's text from what
+/// the client answers to the offer and from the slots that hold a fragment
+/// before and after it. The text is in `narrate/rules.rs`;
+/// `h1-put-past-manifest-judged-accepted` is its control here, which the
+/// obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists.
 const H1_PUT_PAST_MANIFEST: [Step; 7] = [
     step("put-begin", active_put, past_manifest_begin),
     step("put-prepare", always, past_manifest_prepare),
@@ -5222,7 +5248,6 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
 const H1_TWICE_SUPPLIED: &[Obligation] = &[Obligation::Custody, Obligation::History];
 const HISTORY: &[Obligation] = &[Obligation::History];
-const PROGRESS: &[Obligation] = &[Obligation::Progress];
 const BYTES: &[Obligation] = &[Obligation::Bytes];
 /// The declaration of `h1-put-below-base` and its control: the refusal of
 /// the second supply is a custody check, and the publication and the exact
@@ -5639,7 +5664,7 @@ pub(crate) const HISTORIES: [History; 95] = [
             "h1-put-past-manifest-unoffered",
             &H1_PUT_PAST_MANIFEST_UNOFFERED,
             H1_PAST_MANIFEST_UNOFFERED_WITNESSES,
-            PROGRESS,
+            HISTORY,
             Expect::Pass,
         ),
         1,
@@ -7327,14 +7352,21 @@ mod tests {
 
     /// A fragment offered at the fragment count is refused by its index under
     /// three pinned roots, and the upload publishes with and without the
-    /// offer. Passing requires completion: a run that a refused supply
-    /// holds at its step until a limit records no failure, so each run must
-    /// also end as declared and replay equal.
+    /// offer. Each history declares `History` alone, the obligation its
+    /// script's judgments fail: the offer's rule in the history that makes
+    /// the offer, and `put_published` in both. Passing requires completion:
+    /// a run that a refused supply holds at its step until a limit records
+    /// no failure, so each run must also end as declared and replay equal.
     #[test]
     fn a_supply_past_the_manifest_is_refused_at_pinned_roots() {
         for name in ["h1-put-past-manifest", "h1-put-past-manifest-unoffered"] {
             let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
             assert_eq!(history.expect, Expect::Pass, "{name}");
+            assert_eq!(
+                history.obligations,
+                &[crate::oracle::Obligation::History],
+                "{name}"
+            );
             for root in [1, 250, 500] {
                 assert_eq!(first_failure(name, root), None, "{name} under {root}");
                 ends_as_declared_at(history, root);

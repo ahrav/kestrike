@@ -2,9 +2,10 @@
 //! took the gate. A call that found neither had no obligation to return, costs its controls alone and leaves no
 //! work behind.
 //!
-//! Each test builds an indexed storage of 512 slots with maintenance watermarks and publishes three
-//! residents. A clean volume here is one whose ledger counts no retired slot and whose pending-mark counter reads
-//! zero. Premises are named `premise:` in their messages; every other check is a judgment.
+//! Each test builds an indexed storage of 512 slots with maintenance watermarks; every test but
+//! `an_empty_volume_reports_nothing_pending` publishes three residents. A clean volume here is one whose ledger
+//! counts no retired slot and whose pending-mark counter reads zero. Premises are named `premise:` in their
+//! messages; every other check is a judgment.
 
 use std::sync::atomic::Ordering;
 
