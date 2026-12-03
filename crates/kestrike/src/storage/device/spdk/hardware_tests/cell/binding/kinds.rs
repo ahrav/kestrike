@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
 use super::super::device::started;
-use super::super::exercise::USAGE;
-use super::super::inputs::{Reader, Workload};
+use super::super::exercise::{USAGE, identity_serial};
+use super::super::inputs::{Base, Reader, Workload};
 use super::super::measure::{Reads, Steps, Untenured, command, marked, regular};
 use super::super::owner::Refused;
 use super::super::tools::{children_awaited, limits_as_errors};
@@ -121,7 +121,9 @@ impl Stated {
         }
         match check {
             Ok(()) => Ok((Recorded(nvme.clone()), true)),
-            Err(MappingsError::Boot) => Ok((Recorded(nvme.clone()), false)),
+            Err(MappingsError::Boot) if super::boot_id(&mappings.boot) => {
+                Ok((Recorded(nvme.clone()), false))
+            }
             Err(error) => Err(format!("the mappings file: {error:?}")),
         }
     }
@@ -319,6 +321,20 @@ impl Owner for Local {
         let serial = (self.stated.stated.clone()).map(|serial| (Reader::name(SERIAL), serial));
         [Some(volume), serial].into_iter().flatten().collect()
     }
+
+    fn serial_held(&self, base: &Base) -> Result<String, String> {
+        let serial = identity_serial(self.state_dir(), base)?;
+        let mappings = match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
+            Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(serial);
+            }
+            read => read.map_err(|error| format!("the mappings record: {error:?}"))?,
+        };
+        match self.stated.standing(&mappings, Ok(()))?.0.serial() == serial {
+            true => Ok(serial),
+            false => Err("the mappings record names another device".to_owned()),
+        }
+    }
 }
 
 impl Local {
@@ -333,6 +349,11 @@ impl Local {
         let (record, admitted) =
             (self.admitted_record(&lock, (&instance, &boot), serial, whole))
                 .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+        if (self.resolved(serial)).is_ok_and(|live| !live.sits_at(&admitted)) {
+            return Err(
+                "release: the stated serial resolves at another place than the record's".to_owned(),
+            );
+        }
         let dir = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);
@@ -447,10 +468,18 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder| owned(var, binder))
 }
 
+fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
+    let local = Local::of(var, binder)?;
+    let read = Mappings::read_regular(&bind::mappings_path(local.state_dir()));
+    let nvme = read.ok().and_then(|mappings| mappings.nvme);
+    if let Some(part) = (nvme.as_ref()).and_then(|nvme| local.stated.other_part(nvme)) {
+        return Err(format!("the mappings file records another {part}"));
+    }
+    Ok(Box::new(local))
+}
+
 fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &|binder| {
-        Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Owner>)
-    })
+    stop_of(var, &|binder| stopping(var, binder))
 }
 
 fn run(command: fn(Var<'_>) -> i32) -> ! {
