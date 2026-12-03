@@ -50,9 +50,6 @@ impl std::fmt::Display for IdentityPart {
     }
 }
 
-/// Whether the driver's attach accepts `binding` at the checks it makes before its connect: each supply of the
-/// recorded kind and PCI pair has a mechanism ([`attaches_kind`](crate::storage::device::attaches_kind)), and the
-/// recorded serial keeps its row's [`SerialRule`] ([`recorded_identity`]).
 pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
     crate::storage::device::attaches_kind(binding.kind, binding.pci)
         && recorded_identity(binding).is_ok()

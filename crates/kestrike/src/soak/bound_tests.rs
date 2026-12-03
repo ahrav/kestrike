@@ -1016,14 +1016,6 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
-/// Outside the test build's assumed supplies the driver attaches an `ebs`
-/// binding alone, so the attach of an `nvme` or `hdd` binding always refuses,
-/// and a soak over one refuses before its session with the kind refusal. Under
-/// each single-reach row's assumed supplies the kind attaches, and the soak
-/// refuses it before its session with the single-reach refusal. Either way a
-/// state directory without a soak store gains none, and a store an `ebs` run
-/// left keeps every byte, so the next `ebs` run takes the session that follows
-/// the first `ebs` run's.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
     const STATED: &str = "AWS1F2E3D4C5B6A7980";

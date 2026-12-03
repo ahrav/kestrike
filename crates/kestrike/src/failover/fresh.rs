@@ -112,9 +112,7 @@ pub trait LocalRecords {
     /// admits for the holder's live attach: the key of the pair already recorded for it, or else
     /// [`VolumeRecord::attach_key`] (KEY-PER-ATTACH). An implementation returns [`AdmissionError::Key`], before any
     /// write, when the record it would write or keep carries another full key than `key`. If the attachment has a
-    /// retained refusal, `persist` returns [`AdmissionError::Retained`] before any write. For a mapped device the
-    /// driver's attach refuses before its connect, it returns [`AdmissionError::Unattached`] before any local-record
-    /// access.
+    /// retained refusal, `persist` returns [`AdmissionError::Retained`] before any write.
     fn persist(
         &mut self,
         holder: &Holder,

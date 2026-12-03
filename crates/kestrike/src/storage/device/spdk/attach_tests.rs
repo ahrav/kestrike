@@ -929,7 +929,7 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-const EARLY_DETACH: [Call; 7] = [
+pub(super) const EARLY_DETACH: [Call; 7] = [
     Call::ControllerData,
     Call::Pci,
     Call::ActiveNamespace,
