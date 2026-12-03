@@ -1440,6 +1440,22 @@ pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEn
         .clone()
 }
 
+/// The value the shipped status row `id` reads from `part`, sealed as one status by one fixture writer and accepted:
+/// the contract view's field at the row's signal, a zone signal, which the part must hold.
+pub(crate) fn signal_on_part(id: &str, part: &crate::failover::report::status::ZonePart) -> Value {
+    let row = record_row(id, "status");
+    in_scope(&row, "zones");
+    let (inputs, refused) = controls::sealed(&[controls::Step::Status(vec![part.clone()])]);
+    assert_eq!(refused, [], "{id}: the status is accepted");
+    let Input::Record { view, .. } = &inputs[0] else {
+        panic!("{id}: a status")
+    };
+    let zone = view["zones"].get(0).expect("the sealed zone part");
+    field(view, zone, row["signal"].as_str().unwrap())
+        .expect("the zone part holds the signal")
+        .clone()
+}
+
 /// The window of the shipped row `id`, in records.
 pub(crate) fn window_of(id: &str) -> usize {
     let window = &row(&catalog(), id)["window"]["reports"];
@@ -1496,7 +1512,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 63);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 64);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1772,6 +1788,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ),
         ("fresh-held-operator", "zones.flags.operator", false.into()),
         hold("no-standby-past-target"),
+        hold("enrolling-past-stuck-bound"),
         hold("census-refused-full"),
         hold("attach-closed"),
         hold("shard-silent"),
@@ -3764,7 +3781,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 16, "{covered:?}");
+    assert_eq!(covered.len(), 17, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
