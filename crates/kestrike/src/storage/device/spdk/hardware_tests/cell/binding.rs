@@ -244,6 +244,7 @@ mod verdict_tests {
         assert!(rig.media.borrow()[prefix..] == payload[..]);
         assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
         assert!(!store.exists());
+        assert!(!scratch.path().join("soak-store.removed").exists());
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
         assert_eq!(

@@ -417,6 +417,7 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
             "        assert!(rig.media.borrow()[prefix..] == payload[..]);\n",
             "        assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);\n",
             "        assert!(!store.exists());\n",
+            "        assert!(!scratch.path().join(\"soak-store.removed\").exists());\n",
             "        let storages = Storages::default();\n",
             "        let (record, tenure) = opened(&mut rig, scratch.path(), &storages);\n",
             "        assert_eq!(\n",
