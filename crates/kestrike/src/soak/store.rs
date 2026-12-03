@@ -298,6 +298,11 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
 /// created and before any store file is opened. A first run creates the shard record
 /// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
+    attachable(nvme)?;
+    volume_open(lock, &nvme.volume, reach(nvme))
+}
+
+fn attachable(nvme: &NvmeBinding) -> Result<(), String> {
     if !attaches_kind(nvme.kind, nvme.pci) {
         return Err(format!(
             "the mappings record kind {}, which the driver does not attach",
@@ -310,7 +315,7 @@ pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, S
             nvme.kind, nvme.serial, nvme.volume
         ));
     }
-    volume_open(lock, &nvme.volume, reach(nvme))
+    Ok(())
 }
 
 /// `session` returns the session from [`open`].
@@ -497,6 +502,7 @@ impl Draw {
                 if mapped.nvme.as_ref() != Some(&*nvme) {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
+                attachable(&nvme)?;
                 let (dir, owner) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach)?, own)
             }
@@ -537,10 +543,6 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
             records: None,
         }));
     }
-    assert!(
-        attaches_kind(nvme.kind, nvme.pci),
-        "the driver attaches the recorded kind"
-    );
     Draw::Deferred {
         state: lock.state_dir().to_owned(),
         volume: VolumeId::new(&nvme.volume).expect("the mappings' volume ID"),

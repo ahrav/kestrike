@@ -2790,3 +2790,72 @@ fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
     assert!(line.contains("\"aborted_fill\": true"), "{line}");
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
+
+fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
+    let mut mappings = setup.lock.mappings().unwrap();
+    let recorded = mappings.nvme.take().unwrap();
+    mappings.nvme = Some(NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: serial.into(),
+        ..recorded
+    });
+    mappings.write(&setup.state.join("mappings")).unwrap();
+}
+
+#[test]
+fn a_deferred_draw_of_a_serial_the_identity_row_refuses_ends_at_its_take_ahead_of_the_store() {
+    use super::bound_tests::store_files;
+    const WRONG: &str = "vol0123456789abcdef012";
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let refused = |setup: &mut crate::bind::authority_tests::Setup| {
+        remapped(setup, WRONG);
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert!(
+            crate::storage::device::recorded_identity(&nvme).is_err(),
+            "premise: the identity row refuses the serial"
+        );
+        let draw = super::draw(&mut setup.lock, own());
+        assert!(matches!(draw, super::Draw::Deferred { .. }));
+        let taken = draw.take(&setup.lock).map(drop);
+        assert_eq!(
+            setup.lock.mappings().unwrap().nvme,
+            Some(nvme.clone()),
+            "premise: the mappings stand across the draw and the take"
+        );
+        let expected = format!(
+            "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
+            nvme.kind, nvme.serial, nvme.volume
+        );
+        assert_eq!(taken, Err(expected));
+    };
+    let mut absent = crate::bind::authority_tests::Setup::new();
+    refused(&mut absent);
+    assert_eq!(store_files(&absent.state), None, "no soak store");
+
+    let mut kept = crate::bind::authority_tests::Setup::new();
+    remapped(&kept, SERIAL);
+    let first = super::draw(&mut kept.lock, own()).take(&kept.lock);
+    assert_eq!(first.map(|_| shard_now(&kept.lock).attempts), Ok(1));
+    let before = store_files(&kept.state);
+    assert!(before.is_some(), "premise: a store of one take");
+    refused(&mut kept);
+    assert_eq!(store_files(&kept.state), before, "the store's bytes");
+}
+
+#[test]
+fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_of_the_store() {
+    use super::bound_tests::store_files;
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0x8061));
+    assert!(
+        !crate::storage::device::attaches_kind(nvme.kind, nvme.pci),
+        "premise: the driver does not attach the kind"
+    );
+    let draw = super::draw(&mut setup.lock, own());
+    assert!(matches!(draw, super::Draw::Deferred { .. }));
+    let taken = draw.take(&setup.lock).map(drop);
+    let expected = "the mappings record kind hdd, which the driver does not attach";
+    assert_eq!(taken, Err(expected.to_owned()));
+    assert_eq!(store_files(&setup.state), None, "no soak store");
+}
