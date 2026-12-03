@@ -7,9 +7,11 @@ use kestrike_tools::readiness;
 use kestrike_tools::text::{self, Text};
 use regex::Regex;
 
-use super::cuts::joined;
-
 const CLOSING: &[u8] = b"])*_\"'";
+
+pub(super) fn joined(text: &str) -> String {
+    text::words(text).collect::<Vec<_>>().join(" ")
+}
 
 /// `table_lines` is `(id, line)` for each line that [`readiness::visible`] shows and that opens with a
 /// cell holding one id in a code span: `` | `id` | ``, the id a lowercase letter or digit followed by
@@ -33,9 +35,10 @@ pub(crate) fn table_lines(text: &str) -> Vec<(String, &str)> {
         .collect()
 }
 
-/// `sentences` cuts a table cell behind each `.`, `?` or `!` that a blank follows, with only closing
-/// marks between them, outside the code spans [`readiness::spans`] gives and outside link destinations
-/// `](...)`. `sentences` strips each part and drops empty parts.
+/// `sentences` cuts a table cell behind each `.`, `?` or `!` that a blank follows, where only the
+/// closing marks of `CLOSING` and whole link destinations `](...)` stand between them, outside the
+/// code spans [`readiness::spans`] gives and outside link destinations. `sentences` strips each part
+/// and drops empty parts.
 pub(crate) fn sentences(cell: &str) -> Vec<String> {
     let mut masked = cell.as_bytes().to_vec();
     for span in readiness::spans(cell) {
@@ -50,7 +53,7 @@ pub(crate) fn sentences(cell: &str) -> Vec<String> {
                 masked[open..end].fill(b')');
                 at = end;
             }
-            None => at = open + 1,
+            None => break,
         }
     }
     let mut cuts = vec![0];
