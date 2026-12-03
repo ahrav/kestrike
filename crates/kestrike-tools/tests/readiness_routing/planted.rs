@@ -686,7 +686,18 @@ fn a_guide_that_drops_a_row_or_links_no_procedure_is_reported() {
             )
         })
         .collect();
-    let recorded = json::parse_unique(PLANTED_CELLS)
-        .unwrap_or_else(|error| panic!("the recorded cells read as JSON: {error}"));
-    assert_eq!(Value::Array(cells), recorded);
+    let Value::Array(recorded) = json::parse_unique(PLANTED_CELLS)
+        .unwrap_or_else(|error| panic!("the recorded cells read as JSON: {error}"))
+    else {
+        panic!("the recorded cells are no list");
+    };
+    assert_eq!(cells.len(), recorded.len());
+    for (at, (table, (cells, recorded))) in tables
+        .borrow()
+        .iter()
+        .zip(cells.iter().zip(&recorded))
+        .enumerate()
+    {
+        assert_eq!(cells, recorded, "{at}: {table}");
+    }
 }

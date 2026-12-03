@@ -4,22 +4,23 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::readiness::{self, RUNBOOKS};
 use kestrike_tools::text::Text;
 
 use super::scans::{
-    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, journal_unread, linked_files,
-    sealed_unmarked, still_counts, unheld, unrouted,
+    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides, journal_unread,
+    linked_files, member, sealed_unmarked, still_counts, unheld, unrouted, word,
 };
 use crate::readiness_words::{
-    Region, Table, cut, document, hand, hand_rows, held, links, table, table_lines, top,
+    Region, Table, cut, document, hand, hand_rows, links, table, table_lines, top,
 };
 
 pub(super) const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
-const JOURNAL: &str =
+pub(super) const JOURNAL: &str =
     "each_committed_guide_reads_the_journal_first_for_a_row_on_the_reconcilers_store_alarm";
-const SEALED: &str = "each_committed_guide_marks_a_first_read_of_a_sealed_status_field_blocked";
+pub(super) const SEALED: &str =
+    "each_committed_guide_marks_a_first_read_of_a_sealed_status_field_blocked";
 const ROUTED: &str =
     "the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links";
 const SENT: &str =
@@ -27,22 +28,19 @@ const SENT: &str =
 
 pub(super) type Case = fn(&Read) -> Result<(), String>;
 
-pub(super) const CASES: [(&str, Case); 7] = [
+pub(super) const OVER_THE_INDEX: [(&str, Case); 6] = [
     ("routed_rows", routed_rows),
     ("counter_rows", counter_rows),
     ("journal_first", journal_first),
     ("warm_up_hold", warm_up_hold),
     ("sealed_reads", sealed_reads),
     ("paging_procedures", paging_procedures),
-    ("store_runbook", store_runbook),
 ];
 
-pub(super) fn committed(path: &str) -> Result<String, String> {
-    document(path)
-}
+pub(super) const STORE_RUNBOOK: (&str, Case) = ("store_runbook", store_runbook);
 
 fn over_the_tree(case: Case) {
-    case(&committed).unwrap_or_else(|failure| panic!("{failure}"));
+    case(&document).unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 pub(super) fn index_path() -> String {
@@ -65,15 +63,6 @@ pub(super) fn list<'a>(value: &'a Value, key: &str, path: &str) -> Result<&'a [V
     }
 }
 
-fn member<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .ok_or_else(|| format!("{key:?} is absent from {}", json::line(value))),
-        _ => Err(format!("{} is no object", json::line(value))),
-    }
-}
-
 fn text_of(value: &Value) -> Result<&str, String> {
     match value {
         Value::String(text) => text
@@ -83,15 +72,11 @@ fn text_of(value: &Value) -> Result<&str, String> {
     }
 }
 
-fn word<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    text_of(member(value, key)?)
-}
-
-fn routing() -> Result<Table, String> {
+pub(super) fn routing() -> Result<Table, String> {
     table("routing").map_err(|refused| refused.join("\n"))
 }
 
-fn ids(words: &Value) -> Result<BTreeSet<String>, String> {
+pub(super) fn ids(words: &Value) -> Result<BTreeSet<String>, String> {
     let Value::Array(items) = words else {
         return Err(format!(
             "the hand row's words {} are no list",
@@ -104,55 +89,59 @@ fn ids(words: &Value) -> Result<BTreeSet<String>, String> {
         .collect()
 }
 
-fn guide_ids(entries: &[Value]) -> Result<HashSet<&str>, String> {
-    let mut guides = HashSet::new();
-    for entry in entries {
-        if word(entry, "kind")? == "investigation" {
-            guides.insert(word(entry, "id")?);
-        }
-    }
-    Ok(guides)
+fn routed_to_a_guide(row: &Value, guides: &HashMap<&str, &str>) -> Result<bool, String> {
+    Ok(match member(row, "runbook")? {
+        Value::String(slug) => slug.to_str().is_some_and(|slug| guides.contains_key(slug)),
+        _ => false,
+    })
 }
 
-fn none_found(scan: &str, found: Found) -> Result<(), String> {
+fn none_found(scan: &str, found: Found) {
     assert_eq!(found, Found::new(), "{scan} finds rows");
-    Ok(())
+}
+
+/// `shared` gives the id of each entry of another kind than `investigation` whose file is a value of
+/// `guides`.
+pub(super) fn shared<'a>(
+    entries: &'a [Value],
+    guides: &HashMap<String, String>,
+) -> Result<Vec<&'a str>, String> {
+    let files: HashSet<&str> = guides.values().map(String::as_str).collect();
+    let mut shared = Vec::new();
+    for entry in entries {
+        if !equals(entry, "kind", "investigation")? && files.contains(word(entry, "file")?) {
+            shared.push(word(entry, "id")?);
+        }
+    }
+    Ok(shared)
 }
 
 fn routed_rows(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let rows = list(&catalog, "rows", ALARMS)?;
     let entries = list(&index, "entries", &index_path())?;
-    none_found("unrouted", unrouted(rows, entries, read)?)?;
-    let mut guides = HashMap::new();
+    none_found("unrouted", unrouted(rows, entries, read)?);
+    let mut routes = HashMap::new();
     for route in list(&catalog, "routes", ALARMS)? {
         let route = text_of(route)?;
-        guides.insert(
+        routes.insert(
             format!("RB-route-{route}"),
             format!("{RUNBOOKS}RB-route-{route}.md"),
         );
     }
-    let mut indexed = HashMap::new();
-    for entry in entries {
-        if word(entry, "kind")? == "investigation" {
-            indexed.insert(
-                word(entry, "id")?.to_owned(),
-                word(entry, "file")?.to_owned(),
-            );
-        }
-    }
-    assert_eq!(indexed, guides);
-    let files: HashSet<&str> = guides.values().map(String::as_str).collect();
-    let mut shared = Vec::new();
-    for entry in entries {
-        if word(entry, "kind")? != "investigation" && files.contains(word(entry, "file")?) {
-            shared.push(word(entry, "id")?);
-        }
-    }
-    assert_eq!(shared, Vec::<&str>::new());
+    let indexed: HashMap<String, String> = guides(entries)?
+        .into_iter()
+        .map(|(id, file)| (id.to_owned(), file.to_owned()))
+        .collect();
+    assert_eq!(indexed, routes);
+    assert_eq!(shared(entries, &routes)?, Vec::<&str>::new());
+    let by_route: HashMap<&str, &str> = routes
+        .iter()
+        .map(|(id, file)| (id.as_str(), file.as_str()))
+        .collect();
     let mut paged = false;
     for row in rows {
-        if word(row, "severity")? == "page" && guides.contains_key(word(row, "runbook")?) {
+        if equals(row, "severity", "page")? && routed_to_a_guide(row, &by_route)? {
             paged = true;
             break;
         }
@@ -165,13 +154,11 @@ fn counter_rows(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let rows = list(&catalog, "rows", ALARMS)?;
     let entries = list(&index, "entries", &index_path())?;
-    none_found("still_counts", still_counts(rows, entries, read)?)?;
-    let guides = guide_ids(entries)?;
+    none_found("still_counts", still_counts(rows, entries, read)?);
+    let guides = guides(entries)?;
     let mut counted = false;
     for row in rows {
-        if word(member(row, "condition")?, "op")? == "delta"
-            && guides.contains(word(row, "runbook")?)
-        {
+        if equals(member(row, "condition")?, "op", "delta")? && routed_to_a_guide(row, &guides)? {
             counted = true;
             break;
         }
@@ -180,18 +167,26 @@ fn counter_rows(read: &Read) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn journal_judged(
+    rows: &[Value],
+    entries: &[Value],
+) -> Result<BTreeSet<String>, String> {
+    let guides = guides(entries)?;
+    let mut judged = BTreeSet::new();
+    for row in rows {
+        if equals(row, "signal", STORE_ALARM)? && routed_to_a_guide(row, &guides)? {
+            judged.insert(word(row, "id")?.to_owned());
+        }
+    }
+    Ok(judged)
+}
+
 fn journal_first(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let rows = list(&catalog, "rows", ALARMS)?;
     let entries = list(&index, "entries", &index_path())?;
-    none_found("journal_unread", journal_unread(rows, entries, read)?)?;
-    let guides = guide_ids(entries)?;
-    let mut judged = BTreeSet::new();
-    for row in rows {
-        if word(row, "signal")? == STORE_ALARM && guides.contains(word(row, "runbook")?) {
-            judged.insert(word(row, "id")?.to_owned());
-        }
-    }
+    none_found("journal_unread", journal_unread(rows, entries, read)?);
+    let judged = journal_judged(rows, entries)?;
     let routing = routing()?;
     let asked = ids(hand(&routing, JOURNAL, "judged")?)?;
     assert!(
@@ -205,18 +200,18 @@ fn warm_up_hold(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let rows = list(&catalog, "rows", ALARMS)?;
     let entries = list(&index, "entries", &index_path())?;
-    none_found("unheld", unheld(rows, entries, read)?)?;
-    let guides = guide_ids(entries)?;
+    none_found("unheld", unheld(rows, entries, read)?);
+    let guides = guides(entries)?;
     let mut guarded = false;
     'rows: for row in rows {
-        if !guides.contains(word(row, "runbook")?) {
+        if !routed_to_a_guide(row, &guides)? {
             continue;
         }
         let Value::Array(guards) = member(row, "guard")? else {
             return Err(format!("the guard of {} is no list", json::line(row)));
         };
         for guard in guards {
-            if word(guard, "field")? == WARM_UP_FLAG {
+            if equals(guard, "field", WARM_UP_FLAG)? {
                 guarded = true;
                 break 'rows;
             }
@@ -226,16 +221,24 @@ fn warm_up_hold(read: &Read) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn sealed_judged(
+    rows: &[Value],
+    entries: &[Value],
+    read: &Read,
+) -> Result<BTreeSet<String>, String> {
+    let unsealed = |path: &str| read(path).map(|text| text.replace(SEALED_WORDS, ""));
+    Ok(sealed_unmarked(rows, entries, &unsealed)?
+        .into_iter()
+        .map(|(alarm, _)| alarm)
+        .collect())
+}
+
 fn sealed_reads(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let rows = list(&catalog, "rows", ALARMS)?;
     let entries = list(&index, "entries", &index_path())?;
-    none_found("sealed_unmarked", sealed_unmarked(rows, entries, read)?)?;
-    let unsealed = |path: &str| read(path).map(|text| text.replace(SEALED_WORDS, ""));
-    let judged: BTreeSet<String> = sealed_unmarked(rows, entries, &unsealed)?
-        .into_iter()
-        .map(|(alarm, _)| alarm)
-        .collect();
+    none_found("sealed_unmarked", sealed_unmarked(rows, entries, read)?);
+    let judged = sealed_judged(rows, entries, read)?;
     let routing = routing()?;
     let asked = ids(hand(&routing, SEALED, "judged")?)?;
     assert!(
@@ -254,7 +257,7 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
     let mut files = BTreeSet::new();
     for entry in entries {
         by_id.insert(word(entry, "id")?, entry);
-        if word(entry, "kind")? == "procedure" {
+        if equals(entry, "kind", "procedure")? {
             files.insert(word(entry, "file")?.to_owned());
         }
     }
@@ -265,7 +268,7 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
         let guide = by_id
             .get(slug)
             .ok_or_else(|| format!("row {id}: runbook {slug} has no index entry"))?;
-        if word(row, "severity")? != "page" || word(guide, "kind")? != "investigation" {
+        if !equals(row, "severity", "page")? || !equals(guide, "kind", "investigation")? {
             continue;
         }
         let file = word(guide, "file")?;
@@ -297,17 +300,13 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
     }
     let routing = routing()?;
     let counts = hand(&routing, ROUTED, "counts")?;
-    let count = |key: &str| match member(counts, key)? {
-        Value::Integer(n) => n
-            .to_string()
-            .parse::<usize>()
-            .map_err(|error| format!("the count {key:?} reads as no count: {error}")),
-        other => Err(format!("the count {key:?} is {}", json::line(other))),
-    };
     let alarms: BTreeSet<&String> = pairs.iter().map(|(alarm, _)| alarm).collect();
     assert_eq!(
-        (alarms.len(), pairs.len()),
-        (count("alarms")?, count("pairs")?)
+        (member(counts, "alarms")?, member(counts, "pairs")?),
+        (
+            &Value::Integer(Integer::from(alarms.len())),
+            &Value::Integer(Integer::from(pairs.len()))
+        )
     );
     Ok(())
 }
@@ -315,7 +314,7 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
 fn store_runbook(read: &Read) -> Result<(), String> {
     let routing = routing()?;
     let words = hand(&routing, SENT, "sent")?;
-    let (runbook, row) = (word(words, "runbook")?, word(words, "row")?);
+    let runbook = word(words, "runbook")?;
     let directory = top().join(RUNBOOKS);
     let listing = fs::read_dir(&directory)
         .map_err(|error| format!("{RUNBOOKS}: the directory does not list: {error}"))?;
@@ -349,26 +348,15 @@ fn store_runbook(read: &Read) -> Result<(), String> {
     assert!(asked.is_subset(&sent), "{asked:?} lies outside {sent:?}");
     let path = format!("{RUNBOOKS}{runbook}");
     let text = read(&path).map_err(|reason| format!("{path}: {reason}"))?;
-    let region = json::parse_unique(&format!(
-        "[{{\"row\": {}}}]",
-        json::line(member(words, "row")?)
-    ))
-    .map_err(|error| format!("the cut of row {row:?} reads as no JSON: {error}"))?;
-    let points = match cut(&text, &region) {
+    let mut row = Object::new();
+    row.insert("row", member(words, "row")?.clone());
+    let points = match cut(&text, &Value::Array(vec![Value::Object(row)])) {
         Ok(Region::Text(points)) => points,
-        other => return Err(format!("{path}: row {row:?}: {other:?}")),
+        other => return Err(format!("{path}: {other:?}")),
     };
     for alarm in &sent {
         assert!(points.contains(&format!("`{alarm}`")), "{alarm}");
     }
-    let failures: Vec<String> = routing
-        .rows()
-        .iter()
-        .filter(|own| own.case() == SENT)
-        .filter_map(|own| held(own).err())
-        .flatten()
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
 

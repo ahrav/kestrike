@@ -3,9 +3,10 @@
 //! `(alarm id, why)` for [`unrouted`] and `(alarm id, file)` for the other four.
 //!
 //! A scan reads each member of a row or an entry at the step its rule needs it, so a test row needs
-//! only the members its scan reads. A missing or non-string member at that step refuses the scan with
-//! the member's name. [`unrouted`] reads a link whose `read` gives an error as no file; every other
-//! read that gives an error refuses the scan with the path.
+//! only the members its scan reads. A member that a scan compares with a word reads as unequal where
+//! it is no text. A missing member, or a non-string member that the scan uses as a key, a path or a
+//! text of a finding, refuses the scan with the member's name. [`unrouted`] reads a link whose `read`
+//! gives an error as no file; every other read that gives an error refuses the scan with the path.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -111,7 +112,7 @@ fn unspanned(text: &str) -> String {
     kept
 }
 
-fn member<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
+pub(super) fn member<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
     match value {
         Value::Object(object) => object
             .get(key)
@@ -123,7 +124,7 @@ fn member<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
     }
 }
 
-fn word<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(super) fn word<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     match member(value, key)? {
         Value::String(text) => text
             .to_str()
@@ -135,15 +136,26 @@ fn word<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     }
 }
 
+pub(super) fn equals(value: &Value, key: &str, word: &str) -> Result<bool, String> {
+    Ok(matches!(member(value, key)?, Value::String(text) if *text == word))
+}
+
+fn guide_of<'a>(guides: &HashMap<&str, &'a str>, row: &Value) -> Result<Option<&'a str>, String> {
+    Ok(match member(row, "runbook")? {
+        Value::String(slug) => slug.to_str().and_then(|slug| guides.get(slug).copied()),
+        _ => None,
+    })
+}
+
 fn read_or_refuse(read: &Read, path: &str) -> Result<String, String> {
     read(path).map_err(|reason| format!("{path}: {reason}"))
 }
 
 /// Where two entries of kind `investigation` share an id, the later entry's file stands.
-fn guides(entries: &[Value]) -> Result<HashMap<&str, &str>, String> {
+pub(super) fn guides(entries: &[Value]) -> Result<HashMap<&str, &str>, String> {
     let mut guides = HashMap::new();
     for entry in entries {
-        if word(entry, "kind")? == "investigation" {
+        if equals(entry, "kind", "investigation")? {
             guides.insert(word(entry, "id")?, word(entry, "file")?);
         }
     }
@@ -190,7 +202,7 @@ pub(super) fn unrouted(rows: &[Value], entries: &[Value], read: &Read) -> Result
     }
     let mut procedure_files = HashSet::new();
     for entry in entries {
-        if word(entry, "kind")? == "procedure" {
+        if equals(entry, "kind", "procedure")? {
             procedure_files.insert(word(entry, "file")?.to_owned());
         }
     }
@@ -213,7 +225,7 @@ pub(super) fn unrouted(rows: &[Value], entries: &[Value], read: &Read) -> Result
             ));
             continue;
         };
-        if word(entry, "kind")? != "investigation" {
+        if !equals(entry, "kind", "investigation")? {
             continue;
         }
         let file = word(entry, "file")?;
@@ -300,10 +312,10 @@ pub(super) fn still_counts(
     let guides = guides(entries)?;
     let mut found = Vec::new();
     for row in rows {
-        let Some(&path) = guides.get(word(row, "runbook")?) else {
+        let Some(path) = guide_of(&guides, row)? else {
             continue;
         };
-        if word(member(row, "condition")?, "op")? != "delta" {
+        if !equals(member(row, "condition")?, "op", "delta")? {
             continue;
         }
         let id = word(row, "id")?;
@@ -326,7 +338,7 @@ pub(super) fn sealed_unmarked(
     let guides = guides(entries)?;
     let mut found = Vec::new();
     for row in rows {
-        let Some(&path) = guides.get(word(row, "runbook")?) else {
+        let Some(path) = guide_of(&guides, row)? else {
             continue;
         };
         let first = first_read(&read_or_refuse(read, path)?, word(row, "id")?);
@@ -349,10 +361,10 @@ pub(super) fn journal_unread(
     let guides = guides(entries)?;
     let mut found = Vec::new();
     for row in rows {
-        let Some(&path) = guides.get(word(row, "runbook")?) else {
+        let Some(path) = guide_of(&guides, row)? else {
             continue;
         };
-        if word(row, "signal")? != STORE_ALARM {
+        if !equals(row, "signal", STORE_ALARM)? {
             continue;
         }
         let first = first_read(&read_or_refuse(read, path)?, word(row, "id")?);
@@ -367,7 +379,7 @@ pub(super) fn unheld(rows: &[Value], entries: &[Value], read: &Read) -> Result<F
     let guides = guides(entries)?;
     let mut found = Vec::new();
     for row in rows {
-        let Some(&path) = guides.get(word(row, "runbook")?) else {
+        let Some(path) = guide_of(&guides, row)? else {
             continue;
         };
         let Value::Array(guards) = member(row, "guard")? else {
@@ -378,7 +390,7 @@ pub(super) fn unheld(rows: &[Value], entries: &[Value], read: &Read) -> Result<F
         };
         let mut held = false;
         for guard in guards {
-            if word(guard, "field")? == WARM_UP_FLAG {
+            if equals(guard, "field", WARM_UP_FLAG)? {
                 held = true;
                 break;
             }
