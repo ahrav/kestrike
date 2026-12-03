@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use super::degraded::{FAULT_ROUNDS, Kind, Plane, Tick};
-use super::faults::{Action, Close, Effect, Episode, Faults, RECOVERY_ROUNDS, Reach, Trigger};
+use super::faults::{
+    Action, Close, Effect, Episode, Faults, RECOVERY_ROUNDS, Reach, Trigger, Window,
+};
 use super::hosts;
 use super::oracles;
 use super::reconcile::{Repair, Stepped};
@@ -21,7 +23,7 @@ use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 use crate::failover::zone_loop::tests::world::Event;
 use crate::net::ownership::Shard;
-use crate::storage::store::sim::{Arm, Faulted, Sent, Shared};
+use crate::storage::store::sim::{Arm, Counts, Faulted, Sent, Shared};
 
 const H0: u64 = 1001;
 const H5: u64 = 1006;
@@ -1123,6 +1125,81 @@ fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_cen
     assert_eq!(unrun(&replace(&silent, resumed)), Some(oracles::UNTABLED));
     prompt.degraded.delayed = 0;
     assert_eq!(unrun(&prompt), Some(oracles::LATENCY_DEFERRED));
+}
+
+/// A store window stands under an episode that keeps one: a run opens a window for a store arm, a store outage, a
+/// store latency and an unknown-reply window alone (`Action::counted`), so a window row under a crash or a
+/// control-plane outage is a row no run writes, and it fails [`oracles::UNSCRIPTED`] at the row. Two reports hold
+/// such a row that is its episode's by action, reach and firing and faults no reconciler, so that no bound and no
+/// other clause of the judgment refuses it. The passing control-plane report with its control-plane row taken out
+/// and a window row under the outage's episode, with the outage's firing and heal and a first recovery window that
+/// holds the requests of its rounds' ticks: with no control-plane row, the scenario's witnesses would read the
+/// row's heal and first recovery window as the fault's and nothing of the outage. And the passing store-outage
+/// report with a second window row under its crash's episode, which fires in the outage's round, with the
+/// outage's own counts.
+#[test]
+fn a_window_row_under_an_episode_that_keeps_no_window_fails_the_unscripted_rule() {
+    let unscripted = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
+    assert_eq!(unscripted, oracles::UNSCRIPTED);
+    let plane_outage = passing(&Config::plane_outage(1));
+    let (fired, healed) = {
+        let row = plane(&plane_outage);
+        (row.fired, row.healed.expect("the heal"))
+    };
+    let recovery = healed..healed + RECOVERY_ROUNDS;
+    let mut after = Counts::new();
+    let ticks = plane_outage.degraded.ticks.iter();
+    for tick in ticks.filter(|tick| recovery.contains(&tick.round)) {
+        for (key, sent) in &tick.sent {
+            let sum = after.entry((tick.actor, *key)).or_default();
+            sum.reads += sent.reads;
+            sum.writes += sent.writes;
+            sum.stopped += sent.stopped;
+        }
+    }
+    assert!(!after.is_empty(), "a tick in the first recovery window");
+    let (script, _) = plane_outage.config.script();
+    let outage = Action::PlaneOutage(1);
+    let mut episodes = script.iter();
+    let episode = episodes.position(|episode| episode.action == outage);
+    let episode = episode.expect("the outage's episode");
+    assert_eq!(plane_outage.hosts.fired[episode], Some(fired));
+    let mut swapped = plane_outage.clone();
+    swapped.degraded.planes.clear();
+    swapped.degraded.windows.push(Window {
+        episode,
+        action: outage.clone(),
+        reach: Reach::of(&script[episode]),
+        fired,
+        at_fire: Counts::new(),
+        close: Close::Healed {
+            round: healed,
+            counts: Counts::new(),
+            after: Some(after),
+        },
+    });
+    let under_outage = Verdict::Fail(unscripted, format!("{outage:?} fired {fired}"));
+
+    let store_outage = passing(&Config::store_outage(1));
+    let (script, _) = store_outage.config.script();
+    let mut episodes = script.iter();
+    let episode = episodes.position(|episode| episode.action == Action::Crash);
+    let episode = episode.expect("the crash's episode");
+    let own = store_outage.degraded.windows[0].clone();
+    let fired = own.fired;
+    assert_eq!(store_outage.hosts.fired[episode], Some(fired));
+    let mut crashed = store_outage.clone();
+    crashed.degraded.windows.push(Window {
+        episode,
+        action: Action::Crash,
+        reach: Reach::of(&script[episode]),
+        ..own
+    });
+    let under_crash = Verdict::Fail(unscripted, format!("Crash fired {fired}"));
+    assert_eq!(
+        [hosts::expected(&swapped), hosts::expected(&crashed)],
+        [under_outage, under_crash]
+    );
 }
 
 /// A tick's bound is its survey and its own steps: a designation reads its volume record twice beside the survey's
