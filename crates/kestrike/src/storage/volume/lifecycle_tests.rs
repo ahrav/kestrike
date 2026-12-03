@@ -118,10 +118,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert!(out.is_empty(), "before its deadline the read waits");
     step(&mut volume, &control, 10, &mut out);
     assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
-    let report = volume.report();
-    assert_eq!((report.timed_out, report.quarantines), (1, 1));
-    assert_eq!(volume.table_report().abandoned, 1);
-    assert_eq!(arena.report(PoolKind::ReadResponse).quarantined, 1);
     let held = Custody {
         quarantines: 1,
         timed_out: 1,
@@ -150,8 +146,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
         step(&mut volume, &control, 1 << 40, &mut out);
     }
     assert!(out.is_empty(), "the late terminal frees silently");
-    assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
-    assert_eq!(volume.table_report().abandoned, 0);
     assert_eq!(
         custody(&volume, &arena),
         Custody {
@@ -198,10 +192,22 @@ fn a_terminal_before_the_deadline_tick_ends_timed_out_with_nothing_quarantined()
     control.hold(token);
     let mut out = Vec::with_capacity(4);
     step(&mut volume, &control, 9, &mut out);
-    assert_eq!(dones(&mut out), [], "before its deadline the read waits");
+    assert!(out.is_empty(), "before its deadline the read waits");
     control.release(token);
     step(&mut volume, &control, 10, &mut out);
-    assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
+    assert!(
+        matches!(
+            out.as_slice(),
+            [ReadEvent::Done { op: of, info: None, status: ReadStatus::TimedOut }] if *of == op
+        ),
+        "one Done with no info and no Chunk: {out:?}"
+    );
+    out.clear();
+    assert_eq!(
+        volume.report().validated_bytes,
+        0,
+        "the tick folded no byte of the arrived buffer"
+    );
     let free = Custody {
         quarantines: 0,
         timed_out: 1,
