@@ -13,16 +13,12 @@ use kestrike_tools::readiness as rd;
 use super::scans::{
     ESCALATION, GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands,
     committed, document, entries, field, indexed_files, indexed_runbooks, inherited_access, member,
-    miswritten_gate_states, not_read_only, root, step_reads_undeclared, string, undeclared,
-    unescalated, unprofiled,
+    miswritten_gate_states, not_read_only, owned, pairs, root, step_reads_undeclared, string,
+    undeclared, unescalated, unprofiled,
 };
 
 const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
 const STATUS_CONTRACT: &str = "crates/kestrike/src/failover/report/status_contract.json";
-
-fn owned(items: &[&str]) -> Vec<String> {
-    items.iter().map(|item| (*item).to_owned()).collect()
-}
 
 #[test]
 fn a_committed_runbook_passes_its_read_profile_first_to_every_aws_command() {
@@ -352,13 +348,6 @@ const PROFILED: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
-    items
-        .iter()
-        .map(|(field, value)| ((*field).to_owned(), (*value).to_owned()))
-        .collect()
-}
-
 #[test]
 fn a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads() {
     let contract = document(STATUS_CONTRACT);
@@ -378,7 +367,7 @@ fn a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads() {
         .chain(owned(SEALED_ONLY))
         .collect();
     states.sort_unstable();
-    assert_eq!(labels, states);
+    assert_eq!(labels, states, "{STATUS_CONTRACT}: labels.\"gate.state\"");
     let wrong: BTreeMap<String, Vec<(String, String)>> = indexed_runbooks()
         .into_iter()
         .map(|(name, text)| (name, miswritten_gate_states(&text)))
@@ -905,13 +894,17 @@ fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
         .filter(|(_, lacks)| !lacks.is_empty())
         .collect();
     assert_eq!(lacking, BTreeMap::new());
-    assert!(guides.iter().any(|file| {
-        let text = committed(file);
-        let ahead = text
-            .split_once("### Step")
-            .map_or(text.as_str(), |(ahead, _)| ahead);
-        ahead.contains("(README.md#reading-a-store-record)")
-    }));
+    assert!(
+        guides.iter().any(|file| {
+            let text = committed(file);
+            let ahead = text
+                .split_once("### Step")
+                .map_or(text.as_str(), |(ahead, _)| ahead);
+            ahead.contains("(README.md#reading-a-store-record)")
+        }),
+        "no guide of {}index.json cites the store-record section ahead of its first step: {guides:?}",
+        rd::RUNBOOKS
+    );
     let lacks = |text: &str| undeclared(text).unwrap_or_else(|unread| panic!("{text:?}: {unread}"));
     let (store, report, state, ec2) = (
         "{store_read_role}",
@@ -987,14 +980,18 @@ fn each_committed_guide_declares_in_its_escalation_row_each_escalation_parameter
         .filter(|(_, lacks)| !lacks.is_empty())
         .collect();
     assert_eq!(lacking, BTreeMap::new());
-    assert!(files.iter().any(|file| {
-        let text = committed(file);
-        let named: BTreeSet<&str> = ESCALATION
-            .find_iter(&text)
-            .map(|found| found.as_str())
-            .collect();
-        named.len() > 1
-    }));
+    assert!(
+        files.iter().any(|file| {
+            let text = committed(file);
+            let named: BTreeSet<&str> = ESCALATION
+                .find_iter(&text)
+                .map(|found| found.as_str())
+                .collect();
+            named.len() > 1
+        }),
+        "no file of {}index.json names two escalation parameters: {files:?}",
+        rd::RUNBOOKS
+    );
     let guides: BTreeSet<&str> = entries
         .iter()
         .filter(|entry| field(entry, "kind") == "investigation")
@@ -1012,8 +1009,12 @@ fn each_committed_runbook_header_agrees_with_its_index_entries() {
     let severities: BTreeMap<&str, &str> = array(member(&catalog, "rows", ALARMS), ALARMS)
         .iter()
         .map(|row| {
-            let id = string(member(row, "id", ALARMS), ALARMS);
-            (id, string(member(row, "severity", ALARMS), ALARMS))
+            let id = string(member(row, "id", ALARMS), &format!("{ALARMS}: \"id\""));
+            let severity = member(row, "severity", ALARMS);
+            (
+                id,
+                string(severity, &format!("{ALARMS}: \"severity\" of {id}")),
+            )
         })
         .collect();
     let entries = entries();
@@ -1048,12 +1049,14 @@ fn each_committed_runbook_header_agrees_with_its_index_entries() {
         let alarms: BTreeSet<String> = group
             .iter()
             .flat_map(|entry| {
+                let holder = format!("{}index.json: \"alarms\" of {path}", rd::RUNBOOKS);
                 let alarms = entry
                     .get("alarms")
-                    .unwrap_or_else(|| panic!("{path}: an entry has no alarms"));
-                array(alarms, path)
+                    .unwrap_or_else(|| panic!("{holder}: an entry has none"));
+                array(alarms, &holder)
                     .iter()
-                    .map(|alarm| string(alarm, path).to_owned())
+                    .map(|alarm| string(alarm, &holder).to_owned())
+                    .collect::<Vec<_>>()
             })
             .collect();
         assert!(

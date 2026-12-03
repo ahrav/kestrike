@@ -1,7 +1,10 @@
-//! These tests exercise [`unescalated`] and [`not_read_only`] on synthetic guide texts.
+//! These tests hold [`unescalated`] and [`not_read_only`] to synthetic guide texts, and the matchers
+//! of [`unprofiled`], [`miswritten_gate_states`] and [`step_reads_undeclared`] to one text for each
+//! of their branches.
 
 use super::scans::{
-    miswritten_gate_states, not_read_only, step_reads_undeclared, unescalated, unprofiled,
+    miswritten_gate_states, not_read_only, owned, pairs, step_reads_undeclared, unescalated,
+    unprofiled,
 };
 
 #[test]
@@ -36,10 +39,7 @@ fn filled(template: &str, first: &str, second: &str) -> String {
 fn found(entries: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
     entries
         .iter()
-        .map(|(place, values)| {
-            let values = values.iter().map(|value| (*value).to_owned()).collect();
-            ((*place).to_owned(), values)
-        })
+        .map(|(place, values)| ((*place).to_owned(), owned(values)))
         .collect()
 }
 
@@ -123,12 +123,6 @@ fn each_branch_of_the_matchers_written_as_code_gives_the_result_of_its_pattern()
     ] {
         assert_eq!(unprofiled(text), found, "{text:?}");
     }
-    let pairs = |items: &[(&str, &str)]| -> Vec<(String, String)> {
-        items
-            .iter()
-            .map(|(field, value)| ((*field).to_owned(), (*value).to_owned()))
-            .collect()
-    };
     for (text, wrong) in [
         (
             "`gate.state` reads `halted`, `held` or `done",
@@ -150,6 +144,9 @@ fn each_branch_of_the_matchers_written_as_code_gives_the_result_of_its_pattern()
         ("### Step\u{301}", "{state_dir}", "### Step\u{301}"),
         ("### Step\u{b2}", "### Step", "### Step"),
         ("### Step_1", "### Step", "### Step"),
+        ("###\tStep", "{state_dir}", "###\tStep"),
+        ("###  Step", "{state_dir}", "###  Step"),
+        ("### \tStep 1", "{state_dir}", "### \tStep 1"),
     ] {
         let text = format!(
             "| Required access | `{{escalation_owner}}`. |\n\n## Procedure\n\n{heading}\n\n- **Action:** `status.json`\n"

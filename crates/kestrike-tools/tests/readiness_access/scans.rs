@@ -21,7 +21,7 @@ pub(crate) static HEADER_ROW: LazyLock<Regex> = LazyLock::new(|| {
         r"(?m)^\| (Status|Highest effect and overlays|Entry conditions|Entry points) \| (.*) \|$",
     )
 });
-pub(crate) static STEP_EFFECT: LazyLock<Regex> =
+static STEP_EFFECT: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A- \*\*Effect(?::\*\*|\*\*:) (.+)\z"));
 pub(crate) static NAMED_ID: LazyLock<Regex> = LazyLock::new(|| compiled(r"`([a-z0-9][a-z0-9-]*)`"));
 static ACCESS_ROW: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^\| Required access \|.*$"));
@@ -91,7 +91,7 @@ const PROFILES: &[(&str, &str)] = &[
     ("dynamodb", "--profile {store_read_profile}"),
 ];
 
-pub(crate) fn short_spans(text: &str) -> String {
+fn short_spans(text: &str) -> String {
     let (mut short, mut from) = (String::with_capacity(text.len()), 0);
     for span in rd::spans(text) {
         let found = &text[span.clone()];
@@ -118,8 +118,7 @@ fn field_at(rest: &str) -> Option<(&'static str, usize)> {
 }
 
 /// `state_fields` pairs each field's prefix (`SEALED` or `""`) with the text that follows the field,
-/// left to right. That text ends before the first `.` outside a code span, before a code span that is
-/// itself a field, before a backtick with no later backtick, or at the end of `text`.
+/// left to right. That text ends where `sentence_end` ends it.
 fn state_fields(text: &str) -> Vec<(&'static str, &str)> {
     let (mut found, mut at) = (Vec::new(), 0);
     while let Some(tick) = text[at..].find('`').map(|offset| at + offset) {
@@ -127,54 +126,65 @@ fn state_fields(text: &str) -> Vec<(&'static str, &str)> {
             at = tick + 1;
             continue;
         };
-        let (start, mut end) = (tick + length, tick + length);
-        loop {
-            match text[end..].chars().next() {
-                Some('`') if field_at(&text[end..]).is_none() => match text[end + 1..].find('`') {
-                    Some(close) => end += close + 2,
-                    None => break,
-                },
-                Some(other) if other != '`' && other != '.' => end += other.len_utf8(),
-                _ => break,
-            }
-        }
-        found.push((sealed, &text[start..end]));
+        let end = sentence_end(text, tick + length);
+        found.push((sealed, &text[tick + length..end]));
         at = end;
     }
     found
 }
 
-/// `printed` returns the spelling that the field of prefix `sealed` prints for the lowercase state
-/// `lower`, `Some(None)` for a state whose every spelling is a finding behind that field, and `None`
-/// where `lower` names no state of the field.
-fn printed(sealed: &str, lower: &str) -> Option<Option<String>> {
-    let named = GATE_STATES
-        .iter()
-        .find(|name| name.to_lowercase() == lower)
-        .map(|name| (*name).to_owned());
-    let only = SEALED_ONLY.contains(&lower);
-    match (sealed.is_empty(), named) {
-        (true, Some(name)) => Some(Some(name)),
-        (true, None) => only.then_some(None),
-        (false, named) => (named.is_some() || only).then(|| Some(lower.to_owned())),
+/// The end of the sentence that starts at byte `from` of `text`: before the first `.` outside a code
+/// span, before a code span that is itself a field, before a backtick with no later backtick, or at
+/// the end of `text`.
+fn sentence_end(text: &str, from: usize) -> usize {
+    let mut end = from;
+    loop {
+        match text[end..].chars().next() {
+            Some('`') if field_at(&text[end..]).is_none() => match text[end + 1..].find('`') {
+                Some(close) => end += close + 2,
+                None => return end,
+            },
+            Some(other) if other != '`' && other != '.' => end += other.len_utf8(),
+            _ => return end,
+        }
+    }
+}
+
+/// `forms` maps each lowercase state that the field of prefix `sealed` reads to the spelling the
+/// field prints, or to `None` for a state whose every spelling is a finding behind that field.
+fn forms(sealed: &str) -> BTreeMap<String, Option<String>> {
+    let lower = GATE_STATES.iter().map(|name| (name.to_lowercase(), *name));
+    if sealed.is_empty() {
+        lower
+            .map(|(lower, name)| (lower, Some(name.to_owned())))
+            .chain(SEALED_ONLY.iter().map(|name| ((*name).to_owned(), None)))
+            .collect()
+    } else {
+        lower
+            .map(|(lower, _)| lower)
+            .chain(SEALED_ONLY.iter().map(|name| (*name).to_owned()))
+            .map(|lower| (lower.clone(), Some(lower)))
+            .collect()
     }
 }
 
 pub(crate) fn miswritten_gate_states(text: &str) -> Vec<(String, String)> {
-    let short = short_spans(&words(text).collect::<Vec<_>>().join(" "));
+    let short = short_spans(&blanked(text));
     let read = LINK_TARGET.replace_all(&short, "]");
     let mut found = Vec::new();
     for (sealed, sentence) in state_fields(&read) {
+        let forms = forms(sealed);
         for span in SPAN_TEXT.captures_iter(sentence) {
             let value = span.get(1).map_or("", |value| value.as_str());
             if value.ends_with("status.json") {
                 continue;
             }
-            let Some(form) = printed(sealed, &value.to_lowercase()) else {
-                break;
-            };
-            if form.as_deref() != Some(value) {
-                found.push((format!("{sealed}{STATE_FIELD}"), value.to_owned()));
+            match forms.get(&value.to_lowercase()) {
+                None => break,
+                Some(form) if form.as_deref() != Some(value) => {
+                    found.push((format!("{sealed}{STATE_FIELD}"), value.to_owned()));
+                }
+                Some(_) => {}
             }
         }
     }
@@ -185,7 +195,7 @@ fn first_line(text: &str) -> &str {
     text.split('\n').next().unwrap_or_default()
 }
 
-pub(crate) fn access_row(text: &str) -> Result<&str, String> {
+fn access_row(text: &str) -> Result<&str, String> {
     ACCESS_ROW
         .find(text)
         .map(|row| row.as_str())
@@ -218,7 +228,7 @@ pub(crate) fn inherited_access<'a>(
 }
 
 /// `makes` also matches a mark `(README.md#<anchor>)` when `cited` contains `<anchor>`.
-pub(crate) fn makes(mark: &str, text: &str, cited: &BTreeSet<String>) -> bool {
+fn makes(mark: &str, text: &str, cited: &BTreeSet<String>) -> bool {
     text.contains(mark)
         || LINK_MARK
             .captures(mark)
@@ -271,11 +281,11 @@ pub(crate) fn undeclared(text: &str) -> Result<Vec<&'static str>, String> {
 /// `lines` holds `rd::lines(text)`, `shown` indexes `rd::visible(text)` by line number, and `titles`
 /// holds the line numbers of the shown headings. `steps` pairs each step heading's line number with
 /// the exclusive end of its section, which is `lines.len()` for a section that reaches the end.
-pub(crate) struct Steps<'a> {
-    pub(crate) lines: Vec<&'a str>,
-    pub(crate) shown: BTreeMap<usize, &'a str>,
-    pub(crate) titles: BTreeSet<usize>,
-    pub(crate) steps: Vec<(usize, usize)>,
+struct Steps<'a> {
+    lines: Vec<&'a str>,
+    shown: BTreeMap<usize, &'a str>,
+    titles: BTreeSet<usize>,
+    steps: Vec<(usize, usize)>,
 }
 
 /// `opens_step` accepts the text behind a heading's `#` run when at least one space or tab precedes
@@ -290,7 +300,7 @@ fn opens_step(words: &str) -> bool {
 
 /// A step opens at a shown level-three heading whose text `opens_step` accepts and ends at the next
 /// shown heading of level one to three, or behind the last line.
-pub(crate) fn steps_of(text: &str) -> Steps<'_> {
+fn steps_of(text: &str) -> Steps<'_> {
     let lines = rd::lines(text);
     let shown: BTreeMap<usize, &str> = rd::visible(text).into_iter().collect();
     let headings: Vec<(usize, u8, &str)> = shown
@@ -336,20 +346,17 @@ pub(crate) fn not_read_only(text: &str) -> Vec<(String, Vec<String>)> {
             Some((at, found.get(1)?.as_str()))
         })
         .collect();
-    let stepped: Vec<(usize, Vec<&str>)> = steps
+    let stepped: Vec<(usize, Vec<usize>)> = steps
         .iter()
         .map(|&(start, end)| {
-            let held = (start + 1..end).filter(|at| shown.contains_key(at));
-            (
-                start,
-                held.filter_map(|at| fields.get(&at).copied()).collect(),
-            )
+            let held =
+                (start + 1..end).filter(|at| shown.contains_key(at) && fields.contains_key(at));
+            (start, held.collect())
         })
         .collect();
-    let own: BTreeSet<usize> = steps
+    let own: BTreeSet<usize> = stepped
         .iter()
-        .flat_map(|&(start, end)| start + 1..end)
-        .filter(|at| shown.contains_key(at))
+        .flat_map(|(_, held)| held.iter().copied())
         .collect();
     let other: Vec<String> = fields
         .iter()
@@ -360,9 +367,9 @@ pub(crate) fn not_read_only(text: &str) -> Vec<(String, Vec<String>)> {
     if steps.is_empty() {
         found.push(("### Step".to_owned(), Vec::new()));
     }
-    for (start, values) in stepped {
+    for (start, held) in stepped {
+        let values: Vec<String> = held.iter().map(|at| fields[at].to_owned()).collect();
         if values != ["READ-ONLY"] {
-            let values = values.into_iter().map(str::to_owned).collect();
             found.push((strip_str(lines[start]).to_owned(), values));
         }
     }
@@ -406,7 +413,7 @@ pub(crate) fn step_reads_undeclared(
     roles(STEP_READS, &reads, &cited, || Ok(declared))
 }
 
-pub(crate) fn header_row<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
+fn header_row<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
     let row = compiled(&format!(r"(?m)^\| {} \| (.*) \|$", regex::escape(name)));
     row.captures(text)
         .and_then(|found| found.get(1))
@@ -445,8 +452,7 @@ pub(crate) fn commands(text: &str) -> Vec<Vec<String>> {
             at += next.len_utf8();
             continue;
         }
-        let start =
-            at + 3 + text[at + 3..].len() - text[at + 3..].trim_start_matches([' ', '\t']).len();
+        let start = text.len() - text[at + 3..].trim_start_matches([' ', '\t']).len();
         let mut end = start;
         while let Some(next) = text[end..].chars().next() {
             if next == '\n' || next == '`' || starts_command(&text, end) {
@@ -462,7 +468,7 @@ pub(crate) fn commands(text: &str) -> Vec<Vec<String>> {
 
 /// Whether `words` open with a service of `PROFILES`, a subcommand of lowercase letters, digits and
 /// hyphens that starts with a letter, and the two words of that service's profile.
-pub(crate) fn opens_with_its_profile(words: &[String]) -> bool {
+fn opens_with_its_profile(words: &[String]) -> bool {
     let word = |at: usize| words.get(at).map_or("", String::as_str);
     PROFILES.iter().any(|&(service, profile)| {
         service == word(0)
@@ -490,14 +496,25 @@ pub(crate) fn unprofiled(text: &str) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+pub(crate) fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|(field, value)| ((*field).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
 pub(crate) fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// `committed` reads the repository file `path` as UTF-8 and converts `\r\n` and `\r` to `\n`.
 pub(crate) fn committed(path: &str) -> String {
-    let bytes = fs::read(root().join(path)).unwrap_or_else(|error| panic!("{path} reads: {error}"));
-    let text = String::from_utf8(bytes).unwrap_or_else(|error| panic!("{path} is UTF-8: {error}"));
+    let text = fs::read_to_string(root().join(path))
+        .unwrap_or_else(|error| panic!("{path} reads as UTF-8: {error}"));
     text::newlines(text)
 }
 
