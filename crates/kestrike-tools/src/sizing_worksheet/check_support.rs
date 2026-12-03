@@ -18,8 +18,8 @@ use crate::measurement_frame::tracked_tree::{repository, sources};
 use crate::measurement_frame::{Records, Sources, load};
 use crate::paths::tests::Scratch;
 
-/// The worksheet's judge digest covers the production files of its directory; a name ending in
-/// `_tests.rs`, `_support.rs` or `_recorded.json` marks a test file, as `command_support.rs` is.
+/// The build script computes the worksheet judge's digest over its production files and treats a
+/// file whose name ends in `_support.rs` as test support.
 #[path = "command_support.rs"]
 pub(crate) mod command_support;
 

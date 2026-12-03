@@ -287,10 +287,12 @@ pub(crate) fn starts(lines: &[Text], prefix: &str) -> bool {
         .any(|line| line.starts_with(&Text::from(prefix)))
 }
 
-/// `Listed` holds lines that `check` lists for the committed acceptance record under the committed
-/// documents' context: fourteen gates by their whole text, two gates by their opening words, the
-/// words of a line that the unrun domains take from the owners' open items, eighteen unrun domains by
-/// their opening words, and the cold class's retention line, which the unrun domains omit.
+/// `Listed` holds lines that `check` lists for the committed acceptance record: fourteen gates by
+/// their whole text, two gates by their opening words, the words of a line that the unrun domains
+/// take from the owners' open items, eighteen unrun domains by their opening words, and the cold
+/// class's retention line, which the unrun domains omit. The recorded context of
+/// `context_recorded.json` and the twin's copies of the committed documents each give these lines.
+/// When an expected line changes, update `Listed` and that recording together.
 pub(crate) struct Listed;
 
 impl Listed {
@@ -368,6 +370,10 @@ impl Listed {
         for prefix in Self::UNRUN_PREFIXES {
             assert!(starts(unrun, prefix), "an unrun domain starts {prefix}");
         }
-        assert!(!unrun.contains(&Text::from(Self::COLD)), "{}", Self::COLD);
+        assert!(
+            !unrun.contains(&Text::from(Self::COLD)),
+            "the unrun domains omit {}",
+            Self::COLD
+        );
     }
 }
