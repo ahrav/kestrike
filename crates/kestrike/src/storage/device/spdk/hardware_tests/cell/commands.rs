@@ -8,9 +8,9 @@ use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, fill_through,
-    identity_serial, in_host_time, last_start, open_record, opening, record_name, serial_held,
-    serve, start_reading, start_record, started, successor_pattern, tenure_record,
+    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
+    in_host_time, last_start, open_record, opening, record_name, serial_held, serve, start_reading,
+    start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
@@ -26,8 +26,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    POLL, Systemd, Units, Unlaunched, awaited, ended, prefix, ready_name, run_words, stop_exit,
-    unit_name,
+    POLL, Systemd, Units, Unlaunched, awaited, ended, prefix, ready_digest, ready_name,
+    ready_record, run_words, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -80,6 +80,12 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
         .any(|part| part == std::path::Component::ParentDir)
     {
         return Err(stated("a path with no parent step".to_owned()));
+    }
+    let spaced = |text: &str| text.chars().any(char::is_whitespace);
+    if base.state.to_str().is_none_or(spaced) {
+        return Err(stated(
+            "a path of UTF-8 text with no white space".to_owned(),
+        ));
     }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
@@ -180,26 +186,34 @@ pub(crate) fn admitted_start(
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
 ) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
-    let mut next = None;
+    let mut next = Err("the start history".to_owned());
     let admitted = admit(base, owner, |lock| {
-        let last = last_start(&base.state)
-            .map_err(|error| format!("the start history: {:?}", error.kind()))?;
-        super::units::none_above(&base.state, last)?;
-        if last > 0 {
-            started(&base.state, last, base)?;
+        next = history(base);
+        match &next {
+            Ok(_) => probe(lock),
+            Err(broken) => Err(broken.clone()),
         }
-        next = Some(
-            last.checked_add(1)
-                .ok_or("the cycle's starts are past u64")?,
-        );
-        probe(lock)
     });
+    if let Err(broken) = &next {
+        return Err((2, format!("{}: {broken}", Reader::name("STATE"))));
+    }
     let Admitted { device, lock, left } = admitted.map_err(|why| (2, why))?;
     if let Some(left) = left {
         return Err((1, format!("{IDENTITY_UNSYNCED}: {left}")));
     }
-    let next = next.ok_or((2, "the start history".to_owned()))?;
+    let next = next.map_err(|broken| (2, broken))?;
     Ok((device, lock, next))
+}
+
+fn history(base: &Base) -> Result<u64, String> {
+    let last = last_start(&base.state)
+        .map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    super::units::none_above(&base.state, last)?;
+    if last > 0 {
+        started(&base.state, last, base)?;
+    }
+    last.checked_add(1)
+        .ok_or_else(|| "the cycle's starts are past u64".to_owned())
 }
 
 /// `stop`'s step for the mappings file it reads under the owner lock.
@@ -486,8 +500,6 @@ pub(crate) fn took_record(ordinal: u64, boot: &str) -> String {
     )
 }
 
-/// On refusal, `refused_cleared` uses start's took record of `ordinal` and `boot` as proof of custody before
-/// attempting to clear the custody mark.
 pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
     let name = record_name("took", ordinal);
     let own = boot.as_deref().is_some_and(|boot| {
@@ -499,6 +511,13 @@ pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) ->
         return false;
     }
     mark_cleared(dir, boot)
+}
+
+pub(crate) fn untaken(dir: &Path, ordinal: u64, early: Option<Option<String>>) -> bool {
+    match early {
+        Some(boot) => refused_cleared(dir, ordinal, boot),
+        None => took_cleared(dir),
+    }
 }
 
 pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
@@ -545,14 +564,6 @@ fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
-    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
-    match last == ordinal {
-        true => Ok(()),
-        false => Err(Refused::new("superseded")),
-    }
-}
-
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(), Refused> {
     let dir = base.state.as_path();
     still_last(dir, ordinal, lock)?;
@@ -560,6 +571,14 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(),
     let line = tenure_record(base, ordinal);
     state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
         .map_err(|_| Refused::new("entry"))
+}
+
+pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
+    match last == ordinal {
+        true => Ok(()),
+        false => Err(Refused::new("superseded")),
+    }
 }
 
 /// `taken` can return a took publication error after `custody_begun` succeeds.
@@ -684,14 +703,14 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
-    serial: &str,
+    (serial, workload_sha256): (&str, &str),
     shape: &Shape,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
     let handed = |lock: OwnerLock, marked: bool| {
-        if marked && no_iommu_allowed() {
-            refused_cleared(dir, ordinal, boot_id());
+        if marked {
+            untaken(dir, ordinal, no_iommu_allowed().then(boot_id));
         }
         drop(lock);
         let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
@@ -736,7 +755,7 @@ fn tenure(
         if let Err(unfinished) = unbound(env) {
             eprintln!("cell: {unfinished}");
         }
-        handed(lock, false);
+        drop(lock);
         return false;
     }
     let early = no_iommu_allowed();
@@ -780,7 +799,7 @@ fn tenure(
     reported(&mut rig.started);
     let noted = noted(&record);
     if noted {
-        let _ = state::publish(dir, &ready_name(ordinal), format!("{ordinal}\n").as_bytes());
+        let _ = readied(dir, ordinal, workload_sha256);
     }
     let served = match (tenure, noted) {
         (Some(tenure), true) => serve(
@@ -832,27 +851,31 @@ fn owner_command(var: Var<'_>) -> i32 {
 pub(crate) fn owner_as(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
-    serve: impl FnOnce(&Exercise, u64, &str, &Shape) -> i32,
+    serve: impl FnOnce(&Exercise, u64, (&str, &str), &Shape) -> i32,
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
-            let (_, shape) = exercise.loaded()?;
+            super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
+            let workload = exercise.snapshot()?;
+            let (_, shape) = exercise.shaped(&workload)?;
             let serial = serial_held(&exercise.base.state, &exercise.base)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
-            Ok((ordinal, shape, serial))
+            Ok((ordinal, shape, (serial, sha256_of(&workload))))
         });
         match read {
-            Ok((ordinal, shape, serial)) => serve(&exercise, ordinal, &serial, &shape),
+            Ok((ordinal, shape, (serial, loaded))) => {
+                serve(&exercise, ordinal, (&serial, &loaded), &shape)
+            }
             Err(reason) => usage(&reason),
         }
     })
 }
 
-fn served(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> i32 {
+fn served(exercise: &Exercise, ordinal: u64, loaded: (&str, &str), shape: &Shape) -> i32 {
     let serving = Serving::start(Duration::MAX);
     let exit = owned(&exercise.base, ordinal, |lock| {
-        tenure(exercise, (ordinal, lock), serial, shape)
+        tenure(exercise, (ordinal, lock), loaded, shape)
     });
     drop(serving);
     exit
@@ -1252,21 +1275,29 @@ fn unended(base: &Base, last: u64) -> Result<(), String> {
     }
 }
 
-fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
+pub(crate) fn readied(dir: &Path, ordinal: u64, workload_sha256: &str) -> std::io::Result<()> {
+    let record = ready_record(ordinal, workload_sha256);
+    state::publish(dir, &ready_name(ordinal), record.as_bytes())
+}
+
+fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    if ready_digest(dir, last)?.is_some_and(|loaded| loaded != sha256_of(workload)) {
+        let name = Reader::name("WORKLOAD");
+        return Err(format!(
+            "{name}: the owner of start {last} loaded another workload"
+        ));
+    }
     Ok((last, opening))
 }
 
 /// `answering` dials `dir/owner.sock` once without blocking. A nonblocking Unix socket connect can report
 /// `WouldBlock` when the listener's accept queue is full, so that result counts as a listening owner.
-///
-/// # Errors
-///
-/// `answering` returns any other connect error by its kind.
 pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::symlink_metadata(dir.join(SOCKET)) {
@@ -1354,6 +1385,15 @@ pub(crate) fn fill_as<C: Call>(
     commanded(var, (owner, caller), |exercise| filled(&exercise, connect))
 }
 
+fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {
+    let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
+    if let Some((open, ledger)) = &exercise.peer {
+        inputs.push(("PEER_OPEN", open.as_path()));
+        inputs.push(("PEER_LEDGER", ledger.as_path()));
+    }
+    inputs
+}
+
 fn beside((open, ledger): &(Opening, Ledger)) -> Peer<'_> {
     Peer {
         open,
@@ -1386,11 +1426,10 @@ pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    let input = [("WORKLOAD", exercise.workload.as_path())];
-    let read = outside_state(&exercise.base.state, &input).and_then(|()| {
+    let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
-        let (last, opening) = last_open(exercise)?;
+        let (last, opening) = last_open(exercise, &workload)?;
         let peer = peer(exercise)?;
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
@@ -1425,7 +1464,7 @@ pub(crate) fn filled<C: Call>(
                 .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
         }
         let session = opening.session.ok_or("the open record names no session")?;
-        fill_through(&mut call, &mut book, (&pattern, session))
+        super::exercise::filled(&mut call, &mut book, session, &pattern)
     });
     match filled {
         Ok(()) => 0,
@@ -1492,6 +1531,10 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
     if held.ends_with(b"\n") {
         let header = std::str::from_utf8(&held).map_err(|_| unread("PEER_LEDGER"))?;
         Ledger::parse(header, Some(&expected)).map_err(named)?;
+    } else if held.len() > state::TEXT_LIMIT {
+        return Err(named(
+            "the ledger's header row is past a row's bound".to_owned(),
+        ));
     }
     let rest = MAX_LEDGER
         .saturating_sub(held.len() as u64)
@@ -1554,12 +1597,11 @@ pub(crate) fn checked<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    let input = [("WORKLOAD", exercise.workload.as_path())];
-    let read = outside_state(&exercise.base.state, &input).and_then(|()| {
+    let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-        let (last, opening) = last_open(exercise)?;
+        let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         patterned(exercise, &workload)?;

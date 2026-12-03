@@ -679,13 +679,26 @@ loaded inactive dead
     let units: Vec<String> = (live_units(unparsed, prefix).into_iter())
         .map(|live| live.unit)
         .collect();
-    let named = [
-        "made-run-1-4-8",
-        "made-run-1-4-9",
-        "made-run-1-4-10.servic",
-        "loaded",
+    let rows = [
+        "\u{25cf} made-run-1-4-8.service loaded inactive dead eight",
+        "made-run-1-4-9 loaded inactive dead",
+        "made-run-1-4-10.servic loaded inactive dead",
+        "loaded inactive dead",
     ];
-    assert_eq!(units, named, "a row that names no unit counts as live");
+    assert_eq!(units, rows, "a row that names no unit counts as live");
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut units = Fake {
+        live: vec![rows[3].to_owned(), "made-run-1-4-1".to_owned()],
+        ..Fake::default()
+    };
+    let unnamed = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap_err();
+    assert!(unnamed.contains(rows[3]), "{unnamed}");
+    assert_eq!(
+        units.stopped,
+        ["made-run-1-4-1"],
+        "the row's text is no unit to stop"
+    );
     let jobs = "made-run-1-4-3.service start waiting\n";
     let queued = queued_units(jobs, prefix);
     assert_eq!(queued.len(), 1, "{queued:?}");
@@ -771,7 +784,66 @@ fn an_end_of_output_read_at_or_past_the_limit_is_no_timely_end() {
         let ended = closed(&mut listing, "systemctl", (&mut clock(), limit));
         assert_eq!(ended.is_ok(), timely, "{ended:?}");
         assert!(listing.ended);
+        if let Err(Ran::Unknown(late)) = ended {
+            assert!(late.contains("ended at or past the limit"), "{late}");
+        }
     }
+}
+
+struct Interrupted;
+
+impl std::io::Read for Interrupted {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(1));
+        Err(std::io::ErrorKind::Interrupted.into())
+    }
+}
+
+#[test]
+fn a_reader_that_every_read_interrupts_leaves_the_listing_s_wait_to_end_at_its_limit() {
+    let mut listing = Listing::over(Interrupted).unwrap();
+    let began = Instant::now();
+    let limit = clock_us().unwrap() + 100_000;
+    let late = closed(&mut listing, "systemctl", (&mut clock_us, limit)).unwrap_err();
+    assert!(matches!(&late, Ran::Unknown(why) if why.contains("stayed open at the limit")));
+    assert!(!listing.ended && began.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_with_no_start() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    for kind in ["tenure", "took", "ready"] {
+        let line = tenure_record(&base, 2);
+        publish(dir, kind, 2, &line);
+        let above = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            above.contains(&format!("cell-{kind}.2 stands above")),
+            "{above}"
+        );
+        assert_eq!(none_above(dir, 1), Err(above));
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    publish(
+        dir,
+        "start",
+        3,
+        &start_record(&base, 3, "boot", (9, None, None), true),
+    );
+    publish(dir, "tenure", 2, &tenure_record(&base, 2));
+    let orphan = stop_exit(dir, &base, false).unwrap_err();
+    assert!(orphan.contains("no start record"), "{orphan}");
 }
 
 #[test]
@@ -830,17 +902,17 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
 }
 
 #[test]
-fn a_listing_child_that_outlives_the_limit_beside_a_writer_that_never_pauses_ends_at_the_limit() {
+fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes_the_budget() {
     let begun = Instant::now();
     let ran = ran(
         "sh",
         shell("yes & exec sleep 4"),
         true,
-        (&mut clock_us, within(300)),
+        (&mut clock_us, within(2_000)),
     );
-    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     assert!(
-        begun.elapsed() < Duration::from_secs(3),
+        begun.elapsed() < Duration::from_secs(1),
         "{:?}",
         begun.elapsed()
     );
@@ -1107,4 +1179,84 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
     assert_eq!(ended(&base, &mut units, (&mut clock(), 1_000)), Ok(true));
     assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
     assert!(units.live.is_empty());
+}
+
+const UNLISTED: &str = "systemctl list-units: exit status: 1";
+
+pub(crate) struct Unlisted {
+    pub(crate) listings: u32,
+    pub(crate) live: Vec<String>,
+    pub(crate) stopped: Vec<String>,
+}
+
+impl Unlisted {
+    pub(crate) fn behind(listings: u32, live: &[String]) -> Self {
+        Self {
+            listings,
+            live: live.to_vec(),
+            stopped: Vec::new(),
+        }
+    }
+}
+
+impl Units for Unlisted {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let Some(left) = self.listings.checked_sub(1) else {
+            return Err(UNLISTED.to_owned());
+        };
+        self.listings = left;
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+        };
+        Ok(self.live.iter().map(live).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn the_wait_for_the_open_record_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+    }
+    let line = open_record(&base, 1, &record(Opened::Refused));
+    publish(dir, "open", 1, &line);
+    let mut units = Unlisted::behind(0, &[]);
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    assert_eq!(waited, Err(UNLISTED.to_owned()), "an open record unready");
+}
+
+#[test]
+fn the_wait_for_the_units_end_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = ended(&base, &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(units.stopped.len(), listings as usize);
+    }
+}
+
+#[test]
+fn a_failed_start_s_cleanup_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = super::commands::ceased(&mut units, &base, 1, &mut clock());
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(units.stopped, unit);
+    }
 }

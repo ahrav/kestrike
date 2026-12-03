@@ -51,8 +51,7 @@ use std::fmt;
 
 use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
-use super::reach::reach_of;
-use crate::bind::{DeviceKind, format_pci};
+use crate::bind::{DeviceKind, format_pci, identity_reach};
 use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 
@@ -288,7 +287,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
             Some(Mechanism::ControlPlaneListing),
         ],
         DeviceKind::Nvme | DeviceKind::Hdd => {
-            let reach = reach_of(kind, pci);
+            let reach = identity_reach(kind, pci);
             let ownership = match reach {
                 Reach::Instance | Reach::Attached => Some(Mechanism::SingleReach),
                 Reach::Shared => None,
@@ -506,7 +505,7 @@ impl DeviceAcceptance {
         let decoded = facts.identify.decoded();
         let loss = match (
             row[Supply::Loss.index()],
-            LossState::of(reach_of(kind, identity.pci)),
+            LossState::of(identity_reach(kind, identity.pci)),
         ) {
             (Some(Mechanism::LabelAtOpen), Some(state)) => LossReading::LabelAtOpen { state },
             _ => LossReading::NothingAtAttach,

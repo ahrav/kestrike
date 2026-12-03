@@ -4,28 +4,31 @@
 //! working, except that a slot carrying the recovered-origin marker grants only while the word reads `Live`.
 //! Withheld"
 //!
-//! The scenario holds one published object under a lease and one fill reserved and received but not yet published
-//! on a `Live` volume, then calls `Storage::withdraw` with the serving authority left as the fixture attached it.
-//! After the call a reservation of a new key refuses `FillReserveError::Closed`, the leased slot's word is
-//! unchanged and the lease reads its exact bytes, a reader registered after the call looks the object up and
-//! reads the same bytes through its new lease, and the in-flight fill publishes and reads back its bytes. The
-//! counterpart runs the same steps without the withdrawal: the new key's reservation is admitted.
+//! The scenario holds one published object under a lease and one fill reserved, with the first four of its
+//! twenty-four payload bytes received and no write submitted, on a `Live` volume, then calls `Storage::withdraw`
+//! with the serving authority left as the fixture attached it. After the call the in-flight fill receives the
+//! rest of its payload, the record's one write is submitted and reaches its terminal as written, and the fill is
+//! ready. A reservation of a new key refuses `FillReserveError::Closed`, the leased slot's word is unchanged and
+//! the lease reads its exact bytes, a reader registered after the call looks the object up and reads the same
+//! bytes through its new lease, and the in-flight fill publishes and reads back its bytes. The counterpart runs
+//! the same steps without the withdrawal: the new key's reservation is admitted.
 
 use super::super::lookup_tests::lookup;
-use super::super::publication_tests::{DEADLINE, filled, publish, reserved};
+use super::super::publication_tests::{DEADLINE, publish, reserved};
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::readiness::State;
-use super::super::volume_fixture::{Device, arena_with};
+use super::super::volume_fixture::{Device, ample_io, arena_with};
 use super::super::writable::FillReserveError;
 use super::journal_tests::storage_with;
 
-/// The bytes a read of the object `publish` or `filled` stored under `key(n)` with a body of twenty `n` bytes.
+/// The payload of the object under `key(n)` with a body of twenty `n` bytes, the key's first four bytes and then
+/// the body, which is what a read of the object returns.
 fn stored(n: u8) -> Vec<u8> {
     [&key(n)[..4], &[n; 20]].concat()
 }
 
-/// The check: after `withdraw` a new fill refuses `Closed`, and the lease and the in-flight fill keep
-/// their rights.
+/// The check: after `withdraw` a new fill refuses `Closed`, the lease keeps its right, and the fill in flight
+/// receives the rest of its payload, has its write end as written and publishes.
 #[test]
 fn withdrawal_refuses_a_new_fill_closed_and_keeps_the_lease_and_the_in_flight_fill() {
     let storage = storage_with(|_| {});
@@ -35,7 +38,17 @@ fn withdrawal_refuses_a_new_fill_closed_and_keeps_the_lease_and_the_in_flight_fi
     storage
         .service_fills(crate::index::ShardIndex(0), 4, &mut budget())
         .unwrap();
-    let in_flight = filled(&storage, &mut dev, &key(2), &[2; 20]);
+    let submitted = dev.volume.report().writes_submitted;
+    let mut in_flight = reserved(&storage, &key(2), &[2; 20]).unwrap();
+    assert_eq!(
+        in_flight.receive(&mut dev.volume, &stored(2)[..4], &mut ample_io()),
+        Ok(4)
+    );
+    assert_eq!(
+        dev.volume.report().writes_submitted,
+        submitted,
+        "premise: the fill's first four bytes submit no write"
+    );
     let slot = lease.id().slot_index();
     let word = storage.live_pool().unwrap().word(slot);
     assert_eq!(
@@ -51,6 +64,16 @@ fn withdrawal_refuses_a_new_fill_closed_and_keeps_the_lease_and_the_in_flight_fi
     );
     assert_eq!(dev.volume.readiness(), State::Withheld);
 
+    dev.fill(&mut in_flight, &stored(2)[4..]);
+    assert_eq!(
+        dev.volume.report().writes_submitted,
+        submitted + 1,
+        "the record's one write was submitted after the withdrawal"
+    );
+    assert!(
+        in_flight.is_ready(&dev.volume),
+        "the write submitted after the withdrawal ended as written"
+    );
     assert_eq!(
         reserved(&storage, &key(3), &[3; 8]).err(),
         Some(FillReserveError::Closed),
@@ -96,8 +119,8 @@ fn withdrawal_refuses_a_new_fill_closed_and_keeps_the_lease_and_the_in_flight_fi
     assert_eq!(storage.withdraw(), State::Closed);
 }
 
-/// The counterpart without the withdrawal: the same lease and in-flight fill, and the new key's reservation is
-/// admitted.
+/// The counterpart without the withdrawal: the same lease and in-flight fill, which receives the rest of its
+/// payload where the withdrawal would stand, and the new key's reservation is admitted.
 #[test]
 fn without_a_withdrawal_the_live_volume_admits_the_new_fill() {
     let storage = storage_with(|_| {});
@@ -107,8 +130,13 @@ fn without_a_withdrawal_the_live_volume_admits_the_new_fill() {
     storage
         .service_fills(crate::index::ShardIndex(0), 4, &mut budget())
         .unwrap();
-    let in_flight = filled(&storage, &mut dev, &key(2), &[2; 20]);
+    let mut in_flight = reserved(&storage, &key(2), &[2; 20]).unwrap();
+    assert_eq!(
+        in_flight.receive(&mut dev.volume, &stored(2)[..4], &mut ample_io()),
+        Ok(4)
+    );
     assert_eq!(dev.volume.readiness(), State::Live);
+    dev.fill(&mut in_flight, &stored(2)[4..]);
 
     let admitted = reserved(&storage, &key(3), &[3; 8]);
     assert!(

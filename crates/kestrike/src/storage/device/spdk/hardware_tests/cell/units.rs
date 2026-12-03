@@ -93,6 +93,26 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
     record_name("ready", ordinal)
 }
 
+pub(crate) fn ready_record(ordinal: u64, workload_sha256: &str) -> String {
+    let value = serde_json::json!({"ordinal": ordinal, "workload_sha256": workload_sha256});
+    format!("{value}\n")
+}
+
+pub(crate) fn ready_digest(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    let name = ready_name(ordinal);
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let Some(text) = state::read(dir, &name).map_err(unread)? else {
+        return Ok(None);
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
+    let digest = value["workload_sha256"].as_str().unwrap_or("");
+    match ready_record(ordinal, digest) == text {
+        true => Ok(Some(digest.to_owned())),
+        false => Err(format!("{name} is no record")),
+    }
+}
+
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
     let unit = name.strip_suffix(".service")?;
     let ordinal = unit.strip_prefix(prefix)?;
@@ -108,9 +128,8 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
         let first = columns.first()?;
         let named = first.rsplit_once('.');
         if !named.is_some_and(|(name, kind)| !name.is_empty() && KINDS.contains(&kind)) {
-            let unit = columns.iter().find_map(|column| cycle_unit(column, prefix));
             return Some(Live {
-                unit: unit.unwrap_or(first).to_owned(),
+                unit: columns.join(" "),
                 state: None,
             });
         }
@@ -293,8 +312,9 @@ impl Listing {
         loop {
             match handed {
                 Ok(Ok(chunk)) if chunk.is_empty() => self.ended = true,
-                Ok(Ok(chunk)) if self.over || self.text.len() + chunk.len() > LISTING_BYTES => {
-                    self.over = true;
+                Ok(Ok(chunk)) if self.text.len() + chunk.len() > LISTING_BYTES => {
+                    (self.over, self.ended) = (true, true);
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
                 }
                 Ok(Ok(chunk)) => self.text.extend_from_slice(&chunk),
                 Ok(Err(error)) => {
@@ -418,9 +438,11 @@ pub(crate) fn closed(
         let most = CHILD_POLL.min(until(clock(), limit_us));
         let read = listing.read(most);
         if !inside(clock(), limit_us) {
-            return Err(Ran::Unknown(format!(
-                "{name}: its output stayed open at the limit"
-            )));
+            let late = match listing.ended && read.is_ok() {
+                true => "its output ended at or past the limit",
+                false => "its output stayed open at the limit",
+            };
+            return Err(Ran::Unknown(format!("{name}: {late}")));
         }
         read.map_err(|error| Ran::Unknown(format!("{name}: {:?}", error.kind())))?;
     }
@@ -457,16 +479,14 @@ pub(crate) fn ran(
         let read = |listing: &mut Listing| listing.read(Duration::ZERO);
         listing.as_mut().map_or(Ok(()), read)
     };
-    let status = reaped(&mut child, name, (clock, limit_us), &mut between)?;
+    let over = || unknown(format!("{name}: past {LISTING_BYTES} bytes of output"));
+    let reaped = reaped(&mut child, name, (clock, limit_us), &mut between);
     let Some(mut listing) = listing else {
-        return Ok((status, String::new()));
+        return Ok((reaped?, String::new()));
     };
-    closed(&mut listing, name, (clock, limit_us))?;
-    if listing.over {
-        return Err(unknown(format!(
-            "{name}: past {LISTING_BYTES} bytes of output"
-        )));
-    }
+    let status = reaped.map_err(|ran| if listing.over { over() } else { ran })?;
+    let closed = closed(&mut listing, name, (clock, limit_us));
+    closed.map_err(|ran| if listing.over { over() } else { ran })?;
     let text = listing.text;
     let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
     Ok((status, text))
@@ -603,6 +623,14 @@ pub(crate) fn ended(
             if asked.contains(&live.unit) {
                 continue;
             }
+            if cycle_unit(&format!("{}.service", live.unit), &prefix(base)).is_none() {
+                let unnamed = format!(
+                    "the units' listing holds a row that names no unit of the cycle: {}",
+                    live.unit
+                );
+                let _ = refused.get_or_insert(unnamed);
+                continue;
+            }
             match units.stop(&live.unit, limit_us) {
                 Ok(stopped) => ended_now |= stopped == Stopped::Ended,
                 Err(error) => drop(refused.get_or_insert(error)),
@@ -622,7 +650,7 @@ fn unread(error: std::io::Error) -> String {
 
 /// `none_above` rejects open or end records with ordinals greater than `last`.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
-    for kind in ["open", "end"] {
+    for kind in ["open", "end", "tenure", "took", "ready"] {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
@@ -636,6 +664,7 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
+        started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
     }
     if last > 0 {
