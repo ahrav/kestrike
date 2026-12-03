@@ -648,3 +648,96 @@ fn an_effect_timeout_past_the_largest_float_overflows_behind_the_abandon_mark() 
     );
     assert!(marks.abandoned().exists());
 }
+
+struct Faulted {
+    fault_at_fill: usize,
+    fault: Option<io::Error>,
+    fills: usize,
+    log: BufReader<Cursor<Vec<u8>>>,
+}
+
+impl Faulted {
+    fn new(log: &[u8], fault_at_fill: usize, fault: Option<io::Error>) -> Self {
+        Self {
+            fault_at_fill,
+            fault,
+            fills: 0,
+            log: BufReader::with_capacity(7, Cursor::new(log.to_vec())),
+        }
+    }
+}
+
+impl io::Read for Faulted {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.log.read(buffer)
+    }
+}
+
+impl io::BufRead for Faulted {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.fills += 1;
+        if self.fills == self.fault_at_fill
+            && let Some(fault) = self.fault.take()
+        {
+            return Err(fault);
+        }
+        self.log.fill_buf()
+    }
+
+    fn consume(&mut self, read: usize) {
+        self.log.consume(read);
+    }
+}
+
+#[test]
+fn an_interrupted_read_of_the_log_is_retried_and_the_receipt_behind_it_is_found() {
+    for fill in [1, 3, 4] {
+        let interrupted = io::Error::from(io::ErrorKind::Interrupted);
+        let mut log = Faulted::new(
+            b"chatter\nreceipt: /a/receipt.json\n",
+            fill,
+            Some(interrupted),
+        );
+        let mut line = Vec::new();
+        let found = last_receipt(&mut log, &mut line);
+        assert_eq!(
+            found.map_err(|error| error.kind()),
+            Ok(Some(Text::from("/a/receipt.json"))),
+            "interrupted at fill {fill}"
+        );
+        assert!(log.fault.is_none(), "fill {fill} was interrupted");
+    }
+}
+
+#[test]
+fn a_failed_read_of_the_log_is_returned_behind_a_receipt_line_already_scanned() {
+    for failing in [true, false] {
+        let fault = failing.then(|| io::Error::from_raw_os_error(libc::EIO));
+        let mut log = Faulted::new(b"receipt: /a\nchatter\n", 3, fault);
+        let mut line = Vec::new();
+        let found = last_receipt(&mut log, &mut line).map_err(|error| error.raw_os_error());
+        let expected = if failing {
+            Err(Some(libc::EIO))
+        } else {
+            Ok(Some(Text::from("/a")))
+        };
+        assert_eq!(found, expected, "a failing read: {failing}");
+        assert!(log.fills >= 3, "the scan reached fill 3");
+    }
+}
+
+#[test]
+fn a_failed_line_ends_the_walk_of_the_cases_ahead_of_a_later_malformed_summary() {
+    let failed = r#"{"summary": ["test result: FAILED. 0 passed"]}"#;
+    let malformed = r#"{"summary": [7]}"#;
+    for (cases, expected) in [
+        ([failed, malformed], ("uncredited", true, None)),
+        ([malformed, failed], ("unreadable", false, None)),
+    ] {
+        let receipt = format!(
+            r#"{{"hardware": {{"credited": false, "cases": [{}, {}]}}}}"#,
+            cases[0], cases[1]
+        );
+        assert_eq!(kind(receipt.as_bytes()), expected, "{receipt}");
+    }
+}
