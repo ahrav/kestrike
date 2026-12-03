@@ -125,6 +125,22 @@ impl Drop for Looking {
     }
 }
 
+/// `Held` kills its child and waits for it when dropped, whether or not the kill succeeded, so a
+/// panicking case still attempts to reap its child. For an already-reaped child, `Child::wait`
+/// returns the cached exit status. `Held` ignores cleanup errors during unwinding.
+struct Held(std::process::Child);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let killed = self.0.kill();
+        let waited = self.0.wait();
+        if !thread::panicking() {
+            killed.expect("the held child is killed");
+            waited.expect("the held child is reaped");
+        }
+    }
+}
+
 fn released(release: &Path) -> String {
     format!(
         "n=0; while [ ! -e '{}' ] && [ $n -lt 400 ]; do /usr/bin/sleep 0.05; n=$((n+1)); done",
@@ -306,21 +322,23 @@ fn a_child_past_its_limit_ends_by_signal_9_and_is_reaped_beside_one_that_exits_i
         "the killed child was reaped"
     );
 
-    let mut held = std::process::Command::new("/usr/bin/sleep")
-        .arg("30")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("the held child starts");
-    held.kill().expect("the held child is killed");
-    exited_unreaped(held.id());
+    let mut held = Held(
+        std::process::Command::new("/usr/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the held child starts"),
+    );
+    held.0.kill().expect("the held child is killed");
+    exited_unreaped(held.0.id());
     assert!(
-        unreaped(held.id()),
+        unreaped(held.0.id()),
         "a killed child that no wait has reaped reads as unreaped"
     );
-    held.wait().expect("the held child is reaped");
-    assert!(!unreaped(held.id()), "the reaped child reads as reaped");
+    held.0.wait().expect("the held child is reaped");
+    assert!(!unreaped(held.0.id()), "the reaped child reads as reaped");
 
     script(&program, "#!/bin/sh\nexec /usr/bin/sleep 0.05\n");
     assert!(exited(run(&program, None, LONG)).status.success());
@@ -1105,14 +1123,16 @@ fn nonblocking_sets_the_flag_on_the_one_end_it_is_given() {
 
 #[test]
 fn the_three_pipe_ends_of_a_started_child_are_set_nonblocking_beside_their_flags_before() {
-    let mut child = Command::new("/usr/bin/sleep")
-        .arg("30")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the child starts");
-    let pipes = Pipes::of(&mut child, b"input");
+    let mut child = Held(
+        Command::new("/usr/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the child starts"),
+    );
+    let pipes = Pipes::of(&mut child.0, b"input");
     let ends = [
         pipes.stdin.as_ref().map(AsRawFd::as_raw_fd),
         pipes.stdout.as_ref().map(AsRawFd::as_raw_fd),
@@ -1127,8 +1147,8 @@ fn the_three_pipe_ends_of_a_started_child_are_set_nonblocking_beside_their_flags
         assert_ne!(flags(end) & libc::O_NONBLOCK, 0, "{end}");
     }
     drop(pipes);
-    child.kill().expect("the child is killed");
-    child.wait().expect("the child is reaped");
+    child.0.kill().expect("the child is killed");
+    child.0.wait().expect("the child is reaped");
 }
 
 #[test]

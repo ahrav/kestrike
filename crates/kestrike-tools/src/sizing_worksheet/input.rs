@@ -93,7 +93,7 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 /// while a descendant still holds a stream open. While the call
 /// runs, the caller keeps the conditions of [`anchored`] and [`constant`]: the call is each
 /// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or
-/// at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
+/// at a handler, with `SA_NOCLDWAIT` clear in both cases, and SIGPIPE stays ignored.
 ///
 /// `entry` and `frame` nest at most [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON
 /// reader's limit: a fault's sentence writes an offending array or object by [`repr`], which
