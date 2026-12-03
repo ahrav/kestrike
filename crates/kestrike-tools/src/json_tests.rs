@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::json::{
     INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, UniqueError, Value, dump,
-    indented, indented_in_order, indented_unescaped, line, line_sorted, member_spans, parse,
-    parse_members, parse_unique, text, text_sorted,
+    indented, indented_by_nonfinite, indented_in_order, indented_in_order_by, indented_unescaped,
+    line, line_sorted, member_spans, parse, parse_members, parse_unique, text, text_sorted,
 };
 
 fn round_trip(text: &str) -> String {
@@ -463,6 +463,39 @@ fn indented_in_order_keeps_members_in_document_order() {
     let python = "{\n  \"b\": [\n    1,\n    {}\n  ],\n  \"a\": {\n    \"y\": [],\n    \"x\": NaN\n  },\n  \
                   \"c\": \"\\u00e9\",\n  \"d\": Infinity\n}";
     assert_eq!(indented_in_order(&value), python);
+}
+
+/// Python 3.9's `json.dumps(value, indent=width)` supplies each expected text, at the widths 0, 1 and
+/// 3. The sorted layout of the same width writes other bytes, since the value's keys stand out of code
+/// point order at the top and in a nested object.
+#[test]
+fn indented_in_order_by_writes_python_s_unsorted_layout_at_each_width() {
+    let value = parse(
+        r#"{"zeta": {"b": [1, {"y": null, "x": true}], "a": {}}, "alpha": [], "\u00e9": "\u00fc\u20ac\ud83d\ude00", "nan": NaN, "inf": [Infinity, -Infinity], "float": 0.1}"#,
+    )
+    .expect("JSON");
+    let rows = [
+        (
+            0,
+            "{\n\"zeta\": {\n\"b\": [\n1,\n{\n\"y\": null,\n\"x\": true\n}\n],\n\"a\": {}\n},\n\"alpha\": [],\n\"\\u00e9\": \"\\u00fc\\u20ac\\ud83d\\ude00\",\n\"nan\": NaN,\n\"inf\": [\nInfinity,\n-Infinity\n],\n\"float\": 0.1\n}",
+        ),
+        (
+            1,
+            "{\n \"zeta\": {\n  \"b\": [\n   1,\n   {\n    \"y\": null,\n    \"x\": true\n   }\n  ],\n  \"a\": {}\n },\n \"alpha\": [],\n \"\\u00e9\": \"\\u00fc\\u20ac\\ud83d\\ude00\",\n \"nan\": NaN,\n \"inf\": [\n  Infinity,\n  -Infinity\n ],\n \"float\": 0.1\n}",
+        ),
+        (
+            3,
+            "{\n   \"zeta\": {\n      \"b\": [\n         1,\n         {\n            \"y\": null,\n            \"x\": true\n         }\n      ],\n      \"a\": {}\n   },\n   \"alpha\": [],\n   \"\\u00e9\": \"\\u00fc\\u20ac\\ud83d\\ude00\",\n   \"nan\": NaN,\n   \"inf\": [\n      Infinity,\n      -Infinity\n   ],\n   \"float\": 0.1\n}",
+        ),
+    ];
+    for (width, python) in rows {
+        assert_eq!(indented_in_order_by(&value, width), python, "width {width}");
+        assert_ne!(
+            indented_by_nonfinite(&value, width),
+            python,
+            "width {width}"
+        );
+    }
 }
 
 /// The one-line layouts write what `json.dumps(value)`, `json.dumps(value, sort_keys=True)` and
