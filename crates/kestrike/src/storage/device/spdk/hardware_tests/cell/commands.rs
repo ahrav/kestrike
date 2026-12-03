@@ -301,7 +301,7 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
     }
 }
 
-const LINKS: usize = 40;
+pub(crate) const LINKS: usize = 40;
 
 pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     use std::path::Component;
@@ -952,20 +952,18 @@ thread_local! {
 
 pub(crate) fn admitted_workload(exercise: &Exercise) -> Result<Vec<u8>, String> {
     let path = exercise.workload.as_path();
-    let named = || {
-        let entry = std::fs::symlink_metadata(path).map_err(|_| Reader::name("WORKLOAD"))?;
-        Ok::<_, String>((entry.dev(), entry.ino()))
-    };
-    let checked = named()?;
-    outside_state(&exercise.base.state, &[("WORKLOAD", path)])?;
-    if named()? != checked {
-        return Err(Reader::name("WORKLOAD"));
-    }
+    let held = super::workload::admitted(&exercise.base.state, path)?;
     #[cfg(test)]
     if let Some(between) = CHECKED.take() {
         between();
     }
-    exercise.snapshot_of(|opened| (opened.dev(), opened.ino()) == checked)
+    let named = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
+    match (std::fs::symlink_metadata(path), held.metadata()) {
+        (Ok(standing), Ok(opened)) if named(&standing) == named(&opened) => {
+            super::workload::captured(&held)
+        }
+        _ => Err(Reader::name("WORKLOAD")),
+    }
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
