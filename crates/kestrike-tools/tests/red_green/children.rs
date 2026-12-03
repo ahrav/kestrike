@@ -12,6 +12,7 @@ use super::support::{
     Call, Fixture, Running, SPAWN, assert_alive, at, executable, kill, pid_in, private_dir,
     real_git, state_of, text, wait_for, write,
 };
+use crate::pre_push_checks::file_size::started;
 use crate::scratch_support::{
     FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
 };
@@ -514,7 +515,7 @@ fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
 fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     let python = executable_on("python3", &path);
-    for disposition in ["trap - XFSZ", "trap '' XFSZ"] {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let fx = Fixture::new();
         let first = fx.root.join("first");
         private_dir(&first);
@@ -533,16 +534,22 @@ fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
             env: Some(env),
             ..Call::default()
         };
-        let done = fx.spawn_tool_after(&call, disposition).finish();
-        assert_eq!(done.code, 0, "{disposition}: {}", done.shown());
+        let mut command = fx.start_tool(&call);
+        started(&mut command, disposition, None);
+        let done = Running::start(command).finish();
+        assert_eq!(done.code, 0, "{disposition:?}: {}", done.shown());
         let (gits, runners) = (
             ignored_masks(&first, "git"),
             ignored_masks(&first, "python3"),
         );
-        assert!(gits.len() >= 4, "{disposition}: {gits:x?}");
-        assert!(runners.len() >= 2, "{disposition}: {runners:x?}");
+        assert!(gits.len() >= 4, "{disposition:?}: {gits:x?}");
+        assert!(runners.len() >= 2, "{disposition:?}: {runners:x?}");
         for mask in gits.iter().chain(&runners) {
-            assert_eq!(mask & FILE_SIZE, 0, "{disposition}: {gits:x?} {runners:x?}");
+            assert_eq!(
+                mask & FILE_SIZE,
+                0,
+                "{disposition:?}: {gits:x?} {runners:x?}"
+            );
         }
         assert_eq!(
             ignoring_file_size(&first.join("git"), "REAL_GIT", &real_git()),

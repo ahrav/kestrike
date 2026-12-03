@@ -389,17 +389,26 @@ pub const MARK: &str = "echo ran > \"${0%/*}/ran\"";
 /// SIGXFSZ's bit in a `SigIgn` mask of `/proc/<pid>/status`.
 pub const FILE_SIZE: u64 = 1 << (libc::SIGXFSZ - 1);
 
-/// `executable_on` panics when no entry of `path` holds a regular file named `program` with an execute
-/// bit.
+/// `executable_on` panics when no entry of `path` holds a regular file named `program` that this
+/// process may execute.
 pub fn executable_on(program: &str, path: &std::ffi::OsStr) -> PathBuf {
     let found = std::env::split_paths(path)
         .map(|directory| directory.join(program))
         .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+            fs::metadata(candidate).is_ok_and(|status| status.is_file()) && runnable(candidate)
         })
         .unwrap_or_else(|| panic!("an executable {program} stands on {path:?}"));
     std::path::absolute(&found).expect("the program's path is made absolute")
+}
+
+fn runnable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes its other
+    // three arguments by value.
+    unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
 }
 
 /// The stand-in runs `record` and then becomes the program whose path the environment variable

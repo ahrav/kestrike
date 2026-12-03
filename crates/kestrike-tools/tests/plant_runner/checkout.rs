@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for};
+use crate::pre_push_checks::file_size::started;
 use crate::scratch_support::{
     FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
 };
@@ -712,25 +713,20 @@ fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
 /// records the signal in its set.
 #[test]
 fn every_git_child_starts_with_sigxfsz_at_its_default() {
-    for disposition in ["trap - XFSZ", "trap '' XFSZ"] {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut fx = Fixture::new();
         let [path, real] = git_first(&fx, &delegating(true, &mask_record("git"), "REAL_GIT"));
-        let start = format!("{disposition}; exec \"$@\"");
         let (code, err) = fx
-            .spawn_with(
-                &["p-catch"],
-                &["/bin/sh", "-c", &start, "sh"],
-                false,
-                |command| {
-                    command.env(path.0, &path.1).env(real.0, &real.1);
-                },
-            )
+            .spawn_with(&["p-catch"], &[], false, |command| {
+                command.env(path.0, &path.1).env(real.0, &real.1);
+                started(command, disposition, None);
+            })
             .finish();
-        assert_eq!(code, 0, "{disposition}: {err}");
+        assert_eq!(code, 0, "{disposition:?}: {err}");
         let found = ignored_masks(&fx.bin, "git");
-        assert!(found.len() >= 4, "{disposition}: {found:x?}");
+        assert!(found.len() >= 4, "{disposition:?}: {found:x?}");
         for mask in &found {
-            assert_eq!(mask & FILE_SIZE, 0, "{disposition}: {found:x?}");
+            assert_eq!(mask & FILE_SIZE, 0, "{disposition:?}: {found:x?}");
         }
         assert_eq!(
             ignoring_file_size(&fx.bin.join("git"), real.0, std::path::Path::new(&real.1)),
