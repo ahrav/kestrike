@@ -3135,6 +3135,78 @@ fn bind_does_not_unbind_a_device_moved_onto_a_third_driver_before_its_unbind() {
     );
 }
 
+/// A failed bind's rollback refuses a device whose driver it cannot read as
+/// it refuses one on a third driver it can name: it writes the recorded
+/// override back over the `vfio-pci` override the bind wrote, and nothing
+/// else. Here another actor puts the controller on a driver whose name is
+/// outside UTF-8 before the bind's override write. The kernel refuses the
+/// bind's unbind, and the rollback's first read cannot name the driver.
+#[test]
+fn bind_takes_its_override_back_from_a_device_whose_driver_its_rollback_cannot_read() {
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(BDF, "0000:00:1f.0");
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    assert_eq!(
+        observed(&fixture, BDF),
+        (Some("nvme".into()), None),
+        "premise: the controller starts on its kernel driver with no override"
+    );
+    let link = fixture.host.pci(BDF).join("driver");
+    let third = fixture
+        .host
+        .sys
+        .join("bus/pci/drivers")
+        .join(std::ffi::OsStr::from_bytes(b"stub\xff"));
+    let (from, to) = (link.clone(), third.clone());
+    binder.kernel.before_write.replace(Some((
+        "0000:00:1f.0/driver_override",
+        Box::new(move || {
+            fs::create_dir_all(&to).unwrap();
+            fs::remove_file(&from).unwrap();
+            symlink(&to, &from).unwrap();
+        }),
+    )));
+    let bound = bind_volume(&binder, VOLUME, ALLOWLISTED);
+    let Err(BindError::Unrestored(causes)) = bound else {
+        panic!("a bind that cannot restore the device is unrestored: {bound:?}");
+    };
+    assert!(
+        matches!(
+            *causes,
+            (BindError::Step { step: "unbind", .. }, BindError::Changed)
+        ),
+        "{causes:?}"
+    );
+    assert_eq!(
+        (fs::read_link(&link).unwrap(), fixture.host.driver_link(BDF)),
+        (third, None),
+        "the device stays on the driver the rollback cannot read"
+    );
+    assert_eq!(
+        fixture.host.driver_override(BDF),
+        Some(None),
+        "the override the bind wrote stayed on a device it did not move"
+    );
+    let writes = binder.kernel.writes.borrow();
+    let unbind = writes
+        .iter()
+        .position(|(path, _)| path.ends_with("nvme/unbind"))
+        .expect("premise: the bind wrote its unbind");
+    assert_eq!(
+        writes[unbind + 1..],
+        [(
+            format!("bus/pci/devices/{BDF}/driver_override"),
+            "\n".to_owned()
+        )],
+        "the rollback writes the recorded override and nothing else"
+    );
+    assert!(
+        mappings_path(&fixture.state_dir()).exists(),
+        "an unrestored bind keeps its record"
+    );
+}
+
 /// Moves `bdf` onto `driver` as another actor would, through a kernel of its
 /// own: an unbind from its current driver, an override naming `driver`, and
 /// a bind.

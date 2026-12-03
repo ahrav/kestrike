@@ -14,11 +14,11 @@
 use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
 
-use super::boundary_tests::free_runs;
 use super::readiness::{Event, State};
+use super::reservation_cutoff_tests::tables;
 use super::reserve::INTERPOSE_AFTER_OPEN_READ;
 use super::test_platform::TestPlatform;
-use super::{ReserveError, SlotIndex, Storage, WorkBudget};
+use super::{ReserveError, Storage, WorkBudget};
 
 thread_local! {
     /// The storage the interposed step acts on: it withdraws the storage's readiness or its authority.
@@ -31,28 +31,6 @@ fn withdraw(_cutoff: &AtomicBool) {
     let storage = PAUSED.take().expect("a test planted its storage");
     assert_eq!(storage.withdraw(), State::Withheld);
     super::probe::arm();
-}
-
-/// The ledger, every slot's state and incarnation, which slots the
-/// free-slot set holds, and the free runs of the extent bitmap.
-fn tables(storage: &Storage<TestPlatform>) -> impl PartialEq + std::fmt::Debug {
-    let report = storage.pool_report().unwrap();
-    let count = report.descriptor.slot_count;
-    let slots: Vec<_> = (0..count)
-        .map(|slot| storage.slot_state(SlotIndex(slot)))
-        .collect();
-    let free_slots: Vec<bool> = {
-        let mut access = storage.live_pool().unwrap().lock().unwrap();
-        let mut tables = access.tables();
-        let free = tables.free_slots();
-        (0..count).map(|slot| free.contains(slot)).collect()
-    };
-    (
-        report.ledger.expect("the gate is not poisoned"),
-        slots,
-        free_slots,
-        free_runs(storage),
-    )
 }
 
 /// A withdrawal that lands after the reservation's early cutoff read and
