@@ -172,7 +172,11 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// The caller trusts the checkout at `top`: `check` and `digest` build the lister from it with Cargo
 /// and start the lister, the Python command and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
-/// end of both streams and the exit; `pin` runs in the calling process alone. The caller also trusts
+/// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
+/// children too, the registry's child of the Python command under the same limit, the receipt
+/// verifier under [`LANE_TIMEOUT`], and Git's children of the checkout's commit and state and the
+/// rerun's child with no bound. Where `--output` names a path, `judge` writes its receipt there, and
+/// the caller trusts each directory on that path. The caller also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
 /// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
 /// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
@@ -331,16 +335,16 @@ fn committed(root: &Path, sources: &mut Sources) -> Result<Committed, Refusal> {
 
 const SCRIPTS: &str = "scripts";
 
-/// `owning` reads each file key of [`OWNING`] as `scripts/<key>` under `root` and returns the map of
-/// the receipt's owning judges: each judge key with the build's digest of its module, then each file
-/// key with the SHA-256 of the bytes read.
-fn owning(root: &Path) -> Result<Object, Refusal> {
+/// `owning_map` reads each file key of [`OWNING`] as `scripts/<key>` under `root` and returns the map
+/// of the receipt's owning judges: each judge key with the build's digest of its module, then each
+/// file key with the SHA-256 of the bytes read.
+fn owning_map(root: &Path) -> Result<Object, Refusal> {
     let mut map = Object::new();
     for (key, module) in OWNING.judges {
         map.insert(key, Value::String(own_digest(module)));
     }
     for key in OWNING.scripts {
-        let path = root.join(SCRIPTS).join(key);
+        let path = script(root, key);
         let data = hit_gate::read_file(&path, Form::Path, &Text::from(key), None)?;
         map.insert(key, Value::String(Text::from(hexdigest(&data))));
     }
@@ -351,18 +355,22 @@ fn own_digest(judge: &str) -> Text {
     Text::from(judges::digest(judge).expect("the judge is a judge of the build"))
 }
 
-/// `digests` gives the acceptance judges the build's digests of the packages', the frame's and the
-/// worksheet's modules, and the hit gate's digest as `owning` holds it under [`HIT_GATE`].
+fn script(root: &Path, key: &str) -> PathBuf {
+    root.join(SCRIPTS).join(key)
+}
+
+/// `digests` gives the acceptance judges the digests `owning` holds under the keys of the packages',
+/// the frame's, the hit gate's and the worksheet's judges.
 fn digests(owning: &Object) -> Digests {
-    let hit_gate = match owning.get(HIT_GATE) {
+    let held = |key: &str| match owning.get(key) {
         Some(Value::String(digest)) => digest.clone(),
-        _ => unreachable!("the owning map holds the hit gate's digest"),
+        _ => unreachable!("the owning map holds a digest under each judge key"),
     };
     Digests {
-        packages: own_digest("recovery_packages"),
-        frame: own_digest("measurement_frame"),
-        hit_gate,
-        worksheet: own_digest("sizing_worksheet"),
+        packages: held("recovery-packages"),
+        frame: held("measurement-frame"),
+        hit_gate: held(HIT_GATE),
+        worksheet: held("sizing-worksheet"),
     }
 }
 
@@ -375,7 +383,7 @@ fn judged(
     root: &Path,
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
-    let owning = owning(root)?;
+    let owning = owning_map(root)?;
     let subject = Text::from(SUBJECT);
     let data = hit_gate::read_file(record, Form::Text, &subject, Some(RECORD_LIMIT))?;
     let parsed = recovery_packages::parse(&data, &subject)?;
@@ -392,17 +400,17 @@ fn judged(
     let inputs = recovery_packages::parse(&raw, &what)?;
     let inputs_sha256 = Text::from(hexdigest(&raw));
     drop(raw);
+    let environ = sources.environ().clone();
     let mut frame = Sources::new(
         root.to_path_buf(),
         sources.build().to_path_buf(),
-        sources.environ().clone(),
+        environ.clone(),
     )
     .with_cargo(sources.cargo().to_owned())
     .with_python(sources.python().to_owned())
     .with_limit(sources.limit())
     .with_blob_limit(sources.blob_limit());
     let mut constants = Constants::new();
-    let environ = sources.environ().clone();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
     let (python, limit) = (sources.python().to_owned(), sources.limit());
@@ -413,7 +421,7 @@ fn judged(
     let digests = digests(&owning);
     let adapter = LaneAdapter {
         interpreter: PathBuf::from(&python),
-        verifier: root.join(SCRIPTS).join("verify-receipts.py"),
+        verifier: script(root, "verify-receipts.py"),
         catalog: root.join(OBLIGATIONS),
         quint: root.join(QUINT),
         top: root.to_path_buf(),
@@ -440,7 +448,7 @@ fn judged(
     );
     revised(&inputs, root, &environ)?;
     let judge_sha256 = own_digest(TOOL);
-    let mut again = || self::owning(root);
+    let mut again = || owning_map(root);
     let mut caller = Caller {
         judge_sha256: &judge_sha256,
         owning: &owning,
@@ -468,16 +476,27 @@ fn judged(
         return Ok((text, exit));
     };
     let mut named = vec![record.to_path_buf(), inputs_path];
-    named.extend(OWNING.scripts.map(|key| root.join(SCRIPTS).join(key)));
+    named.extend(OWNING.scripts.map(|key| script(root, key)));
     let given = Text::from_os(output);
     guard_output(&given, judges.adapters(), &named)?;
     let folded = paths::pure_os(output.as_bytes());
-    if fs::symlink_metadata(OsStr::from_bytes(&folded)).is_ok() {
-        return Err(Refusal::refused(text!(
-            "--output ",
-            given.repr(),
-            " names an existing entry: the judge creates its receipt and replaces no file"
-        )));
+    match fs::symlink_metadata(OsStr::from_bytes(&folded)) {
+        Ok(_) => {
+            return Err(Refusal::refused(text!(
+                "--output ",
+                given.repr(),
+                " names an existing entry: the judge creates its receipt and replaces no file"
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Refusal::fault(text!(
+                "--output ",
+                given.repr(),
+                " is not written: the entry's status: ",
+                strerror(&error)
+            )));
+        }
     }
     hit_gate::write_receipt(Path::new(output), &text)?;
     Ok((String::new(), exit))
