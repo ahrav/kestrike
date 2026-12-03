@@ -351,7 +351,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
         fs::write(&errors, &held).expect("the file is written");
         let mut command = fx.tool();
         started(&mut command, libc::SIG_DFL, soft);
-        let run = appending(command, &Fixture::input(&[(&head, &base)]), &errors);
+        let run = appending(command, &Fixture::input(&[(head, &base)]), &errors);
         let (code, written) = match (soft, emptied) {
             (Some(_), false) => (120, format!("{held}{announced}")),
             (None, false) => (0, format!("{held}{announced}{REPORT}")),
