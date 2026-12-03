@@ -210,6 +210,57 @@ fn a_report_past_the_file_size_limit_exits_120() {
     assert!(fs::metadata(scratch.0.join("out")).expect("stats").len() <= 100);
 }
 
+/// The walk of the crate's sources holds one directory open at a time, so a chain of 100
+/// directories fits within the child's descriptor limit. The hook sets the soft `RLIMIT_NOFILE`
+/// to the smaller of 64 and the hard limit in the child alone. In the control one directory
+/// stands in the chain's place and the report is the same.
+#[test]
+fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
+    use std::os::unix::process::CommandExt;
+    let top = top();
+    let mut reports = Vec::new();
+    for depth in [100, 1] {
+        let scratch = Scratch::new("check-nofile");
+        copy_tracked(&top, "verification", &scratch.0);
+        let mut deep = scratch.0.join("crates/kestrike/src");
+        for _ in 0..depth {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).expect("made");
+        fs::write(deep.join("leaf.rs"), "").expect("written");
+        let mut command = Command::new(super::BINARY);
+        command
+            .arg(&scratch.0)
+            .args(["weaken-orderings", "check"])
+            .current_dir(&scratch.0);
+        // SAFETY: the hook runs in the forked child before `exec`. It passes a local `rlimit` to
+        // `getrlimit` and `setrlimit` and calls `last_os_error` if either fails.
+        unsafe {
+            command.pre_exec(|| {
+                let mut limit: libc::rlimit = std::mem::zeroed();
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = limit.rlim_max.min(64);
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let run = command.output().expect("the binary starts");
+        let printed = String::from_utf8(run.stdout).expect("UTF-8");
+        assert_eq!(run.status.code(), Some(1), "depth {depth}: {printed}");
+        let Value::Object(report) = json::parse(&printed).expect("one JSON report") else {
+            panic!("the report is an object");
+        };
+        assert_eq!(report.get("error"), None, "depth {depth}");
+        assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
+        reports.push(printed);
+    }
+    assert_eq!(reports[0], reports[1]);
+}
+
 /// The help written to a standard output that refuses every write exits 120.
 #[test]
 fn a_help_that_standard_output_refuses_exits_120() {
@@ -227,6 +278,65 @@ fn a_help_that_standard_output_refuses_exits_120() {
         .status()
         .expect("the binary starts");
     assert_eq!(status.code(), Some(120));
+}
+
+/// A macro containing `mod` in an unscoped crate source stops all exclusions: the report records
+/// the full stop line, sets `excluded` to `[]`, and refuses each file the control excludes as a
+/// production file that `files` lacks, so the exit is 1. In the control the same file holds a
+/// function, the report has no `stop` member and the exit is 0.
+#[test]
+fn the_command_reports_the_stop_for_a_construct_in_a_file_no_row_scopes() {
+    let fixture = Fixture::new("check-stop");
+    let file = "crates/kestrike/src/planted_stop.rs";
+    let checked = |text: &str| {
+        replace_entry(&fixture.repo, file, text.as_bytes());
+        let run = tool(&fixture.repo, &["check"], &fixture.repo);
+        let printed = String::from_utf8(run.stdout).expect("UTF-8");
+        let Value::Object(report) = json::parse(&printed).expect("one JSON report") else {
+            panic!("the report is an object");
+        };
+        (run.status.code(), report, printed)
+    };
+    let (code, control, printed) = checked("fn made() {}\n");
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(control.get("stop"), None, "{printed}");
+    let Some(Value::Array(excluded)) = control.get("excluded") else {
+        panic!("the report lists the excluded files: {printed}");
+    };
+    assert!(!excluded.is_empty(), "{printed}");
+    let lacked: Vec<Value> = excluded
+        .iter()
+        .map(|file| {
+            let Value::String(file) = file else {
+                panic!("an excluded file is a text: {printed}");
+            };
+            let refusal = format!(
+                r#"{{"refusal": "scope file", "message": "{file} is a production file the kernel package includes and files lacks"}}"#
+            );
+            json::parse(&refusal).expect("JSON")
+        })
+        .collect();
+
+    let (code, stopped, printed) = checked("make! { mod live; }\n");
+    assert_eq!(code, Some(1), "{printed}");
+    let line = format!(
+        "{file}:1: a macro whose tokens hold `mod` or a path attribute; no file is excluded, and \
+         each file the declarations would exclude counts as production"
+    );
+    let Some(Value::String(stop)) = stopped.get("stop") else {
+        panic!("the report holds the stop's line: {printed}");
+    };
+    assert_eq!(stop.to_string(), line, "{printed}");
+    assert_eq!(
+        stopped.get("excluded"),
+        Some(&Value::Array(Vec::new())),
+        "{printed}"
+    );
+    assert_eq!(
+        stopped.get("refusals"),
+        Some(&Value::Array(lacked)),
+        "{printed}"
+    );
 }
 
 /// `check` on a clone whose tracked content names a file outside the clone, or a GenMC case that is no

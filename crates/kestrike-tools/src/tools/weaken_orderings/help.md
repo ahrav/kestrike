@@ -321,19 +321,38 @@ file. It reads the tokens of every `.rs` file under
 `crates/kestrike/src` once, and while that directory holds one of the
 constructs below no file is excluded: every file the declarations found
 would exclude counts as production, and the report names the first
-construct, by path and then by line, under `stop`. The constructs: a
-symbolic link, whatever it leads to; a directory that cannot be listed;
+construct, by path and then by line, under `stop`. A link is named by
+its own path; a path attribute that names it is no construct by that.
+In a source the token reading does not read, the construct is what
+keeps it from being read, at its line or, for a file that cannot be
+read, by its path alone, whatever else the source holds. The
+constructs: a symbolic link under `crates/kestrike/src`, whatever it
+leads to, and a link at `crates/kestrike/src` or at a directory above it
+in the tree, which leaves the sources unlisted; a directory that cannot
+be listed or searched;
 a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
-attribute; an attribute whose tokens hold `path` and `=` in another form
+attribute, and the keyword `macro`; a `mod` keyword outside a macro's
+tokens that starts no module declaration, as among an attribute's
+arguments; a module declaration whose name holds a character outside
+ASCII; an attribute whose tokens hold `path` and `=`, at any depth of
+the file's tokens, a macro's included, in another form
 than `#[path = "..."] mod name;` with a cooked literal that holds no
 escape (a `cfg_attr` that holds them in its list or in its predicate, a
 raw literal, a comment inside the attribute, an attribute on an inline
-module, a second one on an item); and an attribute of that one form
+module, a second one on an item); an attribute of that one form
 where it stands inside an inline module, where its target's name does
 not end in `.rs`, or where its target stands outside
-`crates/kestrike/src`. The stop is coarse: one such construct anywhere
+`crates/kestrike/src`; an `include!`, unless it is
+`::core::include!("mod.rs");` at the top of a file directly in
+`crates/kestrike/src`, or its one argument is a cooked literal with no
+escape that names, from its file's directory and with no `..`, a `.rs`
+file under `crates/kestrike/src` whose tokens hold no `mod` keyword and
+no attribute with `path` before `=`; and, in a file under
+`crates/kestrike/src/bin`, where Cargo builds a file as the root of a
+binary, a module declaration with no body, an attribute with `path`
+before `=` or an `include!`. The stop is coarse: one such construct anywhere
 under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
@@ -605,8 +624,14 @@ module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
 declared more than once is held. The classification holds each path
 attribute of the form `#[path = "..."] mod name;`, in every `.rs` file
-under `crates/kestrike/src` and in each module file it parses,
-to the checkout the same way. A module gives no model source, with its
+under `crates/kestrike/src` whose tokens it reads and in each module
+file it parses, to the checkout the same way; inside an inline module it
+holds the target from the file's directory and from the directory named
+by the file's stem, each extended by the inline modules' names. A file
+that holds a carriage return with no line feed behind it, that the
+token reader refuses or that cannot be read is a construct of the stop,
+and the classification gives it that and leaves its attributes unheld.
+A module gives no model source, with its
 attribute unheld, where the attribute stands on an inline module, holds
 an escape, or names a target other than an absolute one below an inline
 module or a module file that a path attribute moves. Build state under a `target`

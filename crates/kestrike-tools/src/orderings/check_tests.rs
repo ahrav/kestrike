@@ -5851,6 +5851,16 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
         (GRACE, Plant::Refused),
         (CATALOG, text(planted)),
     ]);
+    let Value::Object(members) = &report else {
+        panic!("the report is an object");
+    };
+    let keys: Vec<String> = members.iter().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(
+        keys,
+        [
+            "refusals", "rows", "unrun", "sites", "excluded", "stop", "credited"
+        ]
+    );
     let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
         .iter()
         .map(|entry| {

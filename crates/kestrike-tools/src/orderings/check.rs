@@ -31,7 +31,10 @@
 //! disposition's name, or null for none or several, in catalog order; `unrun`, the ids of the unrun
 //! rows in code point order; `sites`, the count of sites in the files read; `excluded`, the files
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
-//! code point order; and `credited`. `credited` is true exactly when both `refusals` and `unrun` are
+//! code point order; and `credited`. A seventh member, `stop`, stands between `excluded` and
+//! `credited` only when the crate's sources contain a construct that stops all file exclusions:
+//! one line with the first construct's place and name, and `excluded` is then empty. `credited`
+//! is true exactly when both `refusals` and `unrun` are
 //! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one.
 //!
 //! An unreadable or misshapen catalog, declaration, litmus list or obligation record, a kernel package
