@@ -2545,3 +2545,53 @@ fn a_handle_whose_store_names_a_later_attempt_starts_no_format_and_no_replay() {
     drop(lock);
     remove(&state);
 }
+
+fn unformatted_under_an_open_window(scene: &mut Scene<'_, '_, '_, '_>) {
+    let unformatted =
+        |soak: &SimSoak<'_, '_>| soak.volume.metadata_outcome() == MetadataOutcome::Unformatted;
+    for _ in 0..400 {
+        if scene.soak.volume.record_window_open() {
+            break;
+        }
+        scene.step();
+    }
+    for _ in 0..400 {
+        if unformatted(&scene.soak) {
+            break;
+        }
+        let _ = scene.soak.step_with(None);
+    }
+    assert!(unformatted(&scene.soak), "premise: unformatted");
+    assert!(scene.soak.volume.record_window_open(), "premise: open");
+}
+
+#[test]
+fn a_second_format_during_the_reset_refuses_ahead_of_the_label_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-second-format");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        unformatted_under_an_open_window(scene);
+        let first = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+        assert_eq!(first, Ok(()));
+        let id = scene.soak.volume.format_id().expect("the RESET's format");
+        let pending = Label {
+            id,
+            state: LabelState::Pending,
+        };
+        let (record, read) = (shard_now(lock), scene.records.enrolled().cloned());
+        assert_eq!(record.label, Some(pending), "premise: the pending label");
+        let second = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+        let refused = SoakFailure::Metadata {
+            outcome: MetadataOutcome::Bootstrapping,
+        };
+        assert_eq!(second, Err(refused));
+        assert_eq!(shard_now(lock), record, "the record stands");
+        assert_eq!(scene.records.enrolled().cloned(), read, "the read stands");
+        assert_eq!(scene.soak.volume.format_id(), Some(id));
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}

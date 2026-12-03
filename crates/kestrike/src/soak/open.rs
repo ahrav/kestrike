@@ -37,6 +37,9 @@ pub(crate) fn format<P: Platform, D: Disk>(
         Some((Own::Matched, records)) => records,
         Some(_) => return Ok(()),
     };
+    if !volume.format_admitted() {
+        return Err(metadata(volume.metadata_outcome()));
+    }
     if !window_open(volume) {
         return Ok(());
     }
