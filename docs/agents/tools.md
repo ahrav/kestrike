@@ -528,6 +528,61 @@ asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
+## The readiness word tables
+
+The case directory `crates/kestrike-tools/tests/readiness_words/` of the test executable `tools`
+holds what a case expects of a committed document as rows of JSON tables under its `tables/`
+directory, for example `crates/kestrike-tools/tests/readiness_words/tables/gamedays.json`. A table
+is `{"rows": [...]}`, and a row has one of three forms:
+
+- A word row holds `case`, the name of the case it stands for without the prefix `test_`;
+  `document`, a path from the tree's top; `region`, a list of cuts applied in order, where `[]` is
+  the whole text; and any of the keys `in` and `out` (lists of marks the region holds or lacks),
+  `count` (an object of a mark and the number of times it stands), `equals` (the region whole, or a
+  JSON value), `order` (two or more marks whose first places rise), `starts` and `ends`. A word row
+  with none of the keys holds that every cut is made and gives a text that is not empty.
+- An entries row adds `each`, a member path to a list of objects, and `ids`: the `id`s, in the
+  list's order, of the elements whose `region` holds every mark of `in`. Its region opens with a
+  `member` cut from the element.
+- A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
+  reads through `hand`.
+
+The cuts, each a JSON object:
+
+- `{"step": "7"}`: from the line that opens with `### Step 7: ` to the next line that opens with
+  `#`, or the end, its runs of white space as one blank; `{"step": "G1", "field": "Deviation"}`:
+  in that step, the text behind `- **Deviation:** ` at a line's start to the next line that opens
+  with `- **`, joined the same way.
+- `{"section": "## A heading"}`: from the line that is the heading to the next line that opens with
+  `## `, joined.
+- `{"row": "Verification"}`: of the line `| Verification | ... |`, the text between the name's cell
+  and the closing ` |`; `{"line": "| Outcome |"}`: the whole line that opens with the text;
+  `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
+  cell is the id in a code span.
+- `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
+  end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element.
+- `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
+  ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
+  joined by one blank.
+
+A heading, field, row or line that a cut names must stand once, a mark that a cut cuts at must stand,
+and a cut that leaves an empty text fails its row.
+
+A `document` can be a runbook, a source file of another crate or a JSON record. The pull request
+that changes a document's words changes its rows in the same pull request, by the session that
+prepares it; a port of a document from another repository is one such pull request. The walking
+cases `readiness_words::walking::every_word_row_of_the_tables_holds`,
+`every_entries_row_of_the_tables_holds` and `every_table_has_its_form` read every table in name
+order and print one line for each failure:
+
+```text
+tables/gamedays.json row 6 case a_committed_abort_stops_the_controllers_dispatch_first_and_accounts_for_each_command_sent: document verification/readiness/gamedays.json: key in "decides no command": absent from the region
+```
+
+The line names the table, the row's index from 0, its `case`, the document, the cut or key that
+failed and its word. Run the cases with
+`cargo test -p kestrike-tools --test tools -- readiness_words::`.
+
 ## The FIS controller's Python
 
 The tool `fis-controller` and its cases start Python in these places, each for one task:
