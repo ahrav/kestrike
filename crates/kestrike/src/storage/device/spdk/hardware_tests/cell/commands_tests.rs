@@ -305,13 +305,24 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
         assert!(OwnerLock::acquire(dir).is_err(), "the lock is held");
         acts.set((acts.get().0 + 1, acts.get().1));
     };
-    let release = || {
-        drop(OwnerLock::acquire(dir).unwrap());
+    let base = base(dir);
+    let release = |lock: OwnerLock| {
+        let (exit, refused) = admitted_start(&base, euid(), |_| Ok(bindable(&base)))
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(exit, 2, "a start beside the hand-back's release");
+        assert!(refused.contains("the owner lock"), "{refused}");
+        assert!(!dir.join(record_name("start", 2)).exists());
+        drop(lock);
         acts.set((acts.get().0, acts.get().1 + 1));
     };
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(returned(dir, 1, lock, held, release));
     assert_eq!(acts.get(), (1, 1), "the last start");
+    assert!(
+        OwnerLock::acquire(dir).is_ok(),
+        "the release freed the lock"
+    );
     started(dir, 2);
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(!returned(dir, 1, lock, held, release));
@@ -321,11 +332,13 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
     let source = include_str!("commands.rs");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
-    assert!(tenure.contains("returned(dir, ordinal, lock, held, || {"));
+    assert!(tenure.contains("returned(dir, ordinal, lock, held, |lock| {"));
+    assert!(tenure.contains("released_under(serial, &binder(base), lock, limit)"));
+    assert!(tenure.contains("binder(base).release_under(lock, serial, None)"));
     let last = tenure.find("let last = still_last(dir, ordinal, &lock)");
     let yielded = tenure.find("yielded(dir, custody, stopped, lock, freed)");
     assert!(last.is_some() && last < yielded, "{tenure}");
-    assert_eq!(tenure.matches("release(serial").count(), 2, "{tenure}");
+    assert_eq!(tenure.matches("release(serial").count(), 0, "{tenure}");
 }
 
 #[test]
@@ -469,7 +482,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
         assert!(!custody_held(dir, BOOT), "the mark stays unwritten");
         let lock = OwnerLock::acquire(dir).unwrap();
         let clean = super::measure::Stopped::Clean;
-        assert!(yielded(dir, (1, boot, false), clean, lock, || Ok(())));
+        assert!(yielded(dir, (1, boot, false), clean, lock, |_| Ok(())));
         assert!(!dir.join(&took).exists());
     }
     let scratch = Scratch::new();
@@ -480,7 +493,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let lock = OwnerLock::acquire(dir).unwrap();
     let clean = super::measure::Stopped::Clean;
     let custody = (1, Some(BOOT.to_owned()), false);
-    assert!(yielded(dir, custody, clean, lock, || Ok(())));
+    assert!(yielded(dir, custody, clean, lock, |_| Ok(())));
     assert!(!dir.join(&took).exists(), "the start's own took record");
     assert!(dir.join(&other).is_file(), "another ordinal's took record");
     let scratch = Scratch::new();
@@ -488,7 +501,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     std::fs::create_dir(dir.join(&took)).unwrap();
     let lock = OwnerLock::acquire(dir).unwrap();
     let (clean, mut released) = (super::measure::Stopped::Clean, false);
-    let release = || {
+    let release = |_| {
         released = true;
         Ok(())
     };
@@ -2456,7 +2469,7 @@ fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() 
         assert_eq!(custody_held(dir, BOOT), early);
         let lock = OwnerLock::acquire(dir).unwrap();
         let mut released = false;
-        let release = || {
+        let release = |_| {
             released = true;
             Ok(())
         };
@@ -2490,10 +2503,11 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         let dir = scratch.path();
         let lock = OwnerLock::acquire(dir).unwrap();
         let mut released = None;
-        let release = || {
+        let release = |held: OwnerLock| {
             let lock = OwnerLock::acquire(dir)
                 .map(drop)
                 .map_err(|error| error.kind());
+            drop(held);
             let marked = custody_held(dir, BOOT);
             released = Some((lock, marked));
             if marked {
@@ -2502,8 +2516,11 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
             frees.then_some(()).ok_or("release: refused".to_owned())
         };
         assert_eq!(yielded(dir, (1, boot, true), stopped, lock, release), clean);
-        let behind = Some((Ok(()), false));
-        assert_eq!(released, behind, "release behind the lock and the mark");
+        let under = Some((Err(std::io::ErrorKind::WouldBlock), false));
+        assert_eq!(
+            released, under,
+            "release under the lock and behind the mark"
+        );
         assert!(!custody_held(dir, BOOT));
         assert!(!dir.join(record_name("took", 1)).exists());
         assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
@@ -2511,32 +2528,35 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
     let scratch = marked_by_start(true);
     let dir = scratch.path();
     let mut released = None;
-    let release = || {
+    let release = |held: OwnerLock| {
         released = Some(
             OwnerLock::acquire(dir)
                 .map(drop)
                 .map_err(|error| error.kind()),
         );
+        drop(held);
         Ok(())
     };
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(!yielded(dir, (1, None, true), Clean, lock, release));
-    assert_eq!(released, Some(Ok(())), "an unknown boot id");
+    let under = Some(Err(std::io::ErrorKind::WouldBlock));
+    assert_eq!(released, under, "an unknown boot id");
     assert!(custody_held(dir, BOOT), "an unknown boot id");
     let scratch = Scratch::new();
     let dir = scratch.path();
     let lock = OwnerLock::acquire(dir).unwrap();
     let mut released = None;
-    let release = || {
+    let release = |held: OwnerLock| {
         released = Some(
             OwnerLock::acquire(dir)
                 .map(drop)
                 .map_err(|error| error.kind()),
         );
+        drop(held);
         Ok(())
     };
     assert!(yielded(dir, (1, boot(), false), Clean, lock, release));
-    assert_eq!(released, Some(Ok(())), "no mark");
+    assert_eq!(released, under, "no mark");
     assert!(!custody_held(dir, BOOT), "no mark is written");
 }
 

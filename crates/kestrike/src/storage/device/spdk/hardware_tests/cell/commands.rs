@@ -17,7 +17,7 @@ use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, Untenured, admit, bind, clock_us,
     collides, custody_begun, custody_ended, handed_back, inside, marked, placed, release,
-    state_rule, tagged, unrecorded_read,
+    released_then, returned as returned_node, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -466,7 +466,7 @@ pub(crate) fn yielded(
     (ordinal, boot, early): (u64, Option<String>, bool),
     stopped: Stopped,
     lock: OwnerLock,
-    release: impl FnOnce() -> Result<(), String>,
+    release: impl FnOnce(OwnerLock) -> Result<(), String>,
 ) -> bool {
     if matches!(stopped, Stopped::Unproven(_)) {
         let kept = match boot {
@@ -489,8 +489,7 @@ pub(crate) fn yielded(
         true => mark_cleared(dir, ordinal, boot),
         false => took_cleared(dir, ordinal),
     };
-    drop(lock);
-    let freed = release().map_err(|error| eprintln!("cell: {error}"));
+    let freed = release(lock).map_err(|error| eprintln!("cell: {error}"));
     match stopped {
         Stopped::Clean => cleared && freed.is_ok(),
         Stopped::Unfinished(why) | Stopped::Unproven(why) => {
@@ -574,18 +573,30 @@ pub(crate) fn returned(
     ordinal: u64,
     lock: OwnerLock,
     held: impl FnOnce(),
-    release: impl FnOnce(),
+    release: impl FnOnce(OwnerLock),
 ) -> bool {
     let last = still_last(dir, ordinal, &lock);
-    if last.is_ok() {
-        held();
-    }
-    drop(lock);
     match &last {
-        Ok(()) => release(),
+        Ok(()) => {
+            held();
+            release(lock);
+        }
         Err(refused) => eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code),
     }
     last.is_ok()
+}
+
+fn released_under(serial: &str, binder: &Binder, lock: OwnerLock, limit_us: u64) -> Released {
+    let host = binder.host();
+    released_then(
+        || binder.release_under(lock, serial, None),
+        || limit_us,
+        |admitted| {
+            returned_node(host, serial, admitted).and_then(|_| unrecorded_read(host, serial))
+        },
+        &mut clock_us,
+        || std::thread::sleep(NODE_POLL),
+    )
 }
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
@@ -740,10 +751,9 @@ fn tenure(
                 untaken(dir, ordinal, no_iommu_allowed().then(boot_id));
             }
         };
-        returned(dir, ordinal, lock, held, || {
-            let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
-            let released = release(serial, None, &binder(base), deadline);
-            if let Err(error) = released {
+        returned(dir, ordinal, lock, held, |lock| {
+            let limit = window(&mut clock_us, base.limit_s).unwrap_or(0);
+            if let Err(error) = released_under(serial, &binder(base), lock, limit) {
                 eprintln!("cell: {error}");
             }
         });
@@ -863,9 +873,9 @@ fn tenure(
         },
     };
     let last = still_last(dir, ordinal, &lock).map_err(|refused| refused.code);
-    let freed = || {
+    let freed = |lock: OwnerLock| {
         last.map_err(|code| format!("start {ordinal} hands nothing back: {code}"))?;
-        let freed = binder(base).release(serial, None);
+        let freed = binder(base).release_under(lock, serial, None);
         freed.map(drop).map_err(|error| format!("release: {error}"))
     };
     let custody = (ordinal, Some(boot), no_iommu_allowed());

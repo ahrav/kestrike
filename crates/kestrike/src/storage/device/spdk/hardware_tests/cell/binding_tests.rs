@@ -1421,7 +1421,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         let length = source[start..].find(to).unwrap_or_else(|| panic!("{to}"));
         &source[start..start + length + to.len()]
     }
-    let release = |source| between(source, "    pub(crate) fn release(\n", "\n    }\n");
+    let release = |source| between(source, "    pub(crate) fn release(\n", "\n    }\n}\n");
     let helpers = |source| between(source, "fn admitted_record(\n", "\npub(crate) fn reusable(");
     let (built, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
     assert_eq!(release(built), release(start));
@@ -1432,6 +1432,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
+        "self.release_under(lock, serial, whole)",
+        "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "marked(&self.state_dir, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let dir = handed(&lock, &record)",
