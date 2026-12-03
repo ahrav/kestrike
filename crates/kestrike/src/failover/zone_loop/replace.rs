@@ -44,12 +44,14 @@
 //!   `failover::reconcile`), as the create under the receipt leaves it. A replacement whose record names no shard,
 //!   which a create leaves when its receipt read `Created` before any write named the volume, refuses
 //!   `ForeignVolume` there on every repeat with no write, an alarm of `Reason::Step`, and its record stays short
-//!   of retired. For a replacement short of active that the shard record does not name spare,
-//!   `Reconciler::retire_spare` also reads the shard's receipt and refuses `Conflict` with no write while it reads
-//!   issued (RETIRE-AFTER-ISSUED-CREATE in `failover::reconcile`). The rejection and the abandon follow a receipt
-//!   read of the same step that records the replacement as created, so they meet that refusal only where another
-//!   reconciler retired the replacement, raised the attempt and issued its create after this step's volume read;
-//!   the step then waits `Reason::Moved`.
+//!   of retired. `add_spare` names a replacement only where its record names the shard too
+//!   (NAME-UNDER-NAMED-SHARD), so the loop's naming of such a replacement refuses `ForeignVolume` the same way on
+//!   every repeat, and the loop neither names it nor flips to it. For a replacement short of active that the shard
+//!   record does not name spare, `Reconciler::retire_spare` also reads the shard's receipt and refuses `Conflict`
+//!   with no write while it reads issued (RETIRE-AFTER-ISSUED-CREATE in `failover::reconcile`). The rejection and
+//!   the abandon follow a receipt read of the same step that records the replacement as created, so they meet that
+//!   refusal only where another reconciler retired the replacement, raised the attempt and issued its create after
+//!   this step's volume read; the step then waits `Reason::Moved`.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other

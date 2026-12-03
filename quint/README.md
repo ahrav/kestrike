@@ -5560,9 +5560,11 @@ step for that read. While the receipt reads issued the code refuses
 retirement write. That takes another abandon that retires the volume and
 raises the attempt, and a create that issues the next attempt, between this
 abandon's volume read and its shard read; the model's retirement write then
-fails its condition. No committed trace holds that schedule. The receipt
-recheck of a flip also answers `flip`'s read of the displaced active volume's record,
-before the receipt read. A write request is matched by its key, and its
+fails its condition. No committed trace holds that schedule. A flip's read of
+its spare's record that finds the spare unused also answers `flip`'s read of
+the displaced active volume's record, which follows it: the flip reads both
+records before its first write, and refuses a record that names another
+shard. A write request is matched by its key, and its
 condition and value are compared through the stored records once it commits.
 At the end of a trace each operation still running must be the operation and
 shard its process names and stand at the request its process's `pc` names.

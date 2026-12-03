@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -490,12 +490,16 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
   mismatch needs a new LISTED-SPARE observation and a new approval.
 - **Expected invariant:** the flip refuses `Stale` when the record moved, `Conflict` when the request is for no
-  active volume or the spare changed between the flip's own rounds, and `Retry` after its rounds; a later round's
+  active volume or the spare changed between the flip's own rounds, `ForeignVolume`, before any write of its
+  round, when the record of the spare or of the volume it displaces names another shard than the request's
+  (NAME-UNDER-NAMED-SHARD in `failover/reconcile.rs`), and `Retry` after its rounds; a later round's
   refusal can follow volume-record writes of earlier rounds. A `Past` result is no refusal: an earlier flip of the
   request committed; reread the shard record and go on to the retire.
 - **Timeout:** none.
 - **Deviation:** the record names no spare: stop and escalate to `{escalation_owner}` with the request, which
-  stands; this procedure provisions nothing. The flip committed and the retire failed or its outcome is unknown:
+  stands; this procedure provisions nothing. The flip refused `ForeignVolume`: the record of the spare or of the
+  active volume names another shard, the shard record is not flipped and no repeat changes that; stop and
+  escalate with both volume records. The flip committed and the retire failed or its outcome is unknown:
   reread the shard and volume records and run the retire alone, under the shard the displaced volume's record
   names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again

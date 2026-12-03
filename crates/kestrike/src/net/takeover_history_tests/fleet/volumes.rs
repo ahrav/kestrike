@@ -540,7 +540,8 @@ impl Fleet<'_> {
 
     /// The operator's exit B of RB-retirement for cell `at`, whose owner parked with a retirement request on its
     /// volume's stored format: once a shard read holds the parked tenure's `(g, owner, E)` with that volume active, the
-    /// zone double's provider creates a spare, which the reconciler provisions and records attached to the named
+    /// zone double's provider creates a spare, which the reconciler provisions with the shard named on its record,
+    /// as a create under the shard's replacement receipt leaves it, and records attached to the named
     /// standby's host, and which the zone double then lists attached to that host's instance alone (LISTED-SPARE);
     /// the reconciler names it the shard's spare, `flip_for` serves the request under the operator's release and
     /// `retire` retires the refused volume. The flipped shard's owner then starts on the spare cold
@@ -574,7 +575,7 @@ impl Fleet<'_> {
         };
         double.volume(spare, available);
         let mut reconciler = self.recon_client(0);
-        if reconciler.provision(spare, layout).is_err() {
+        if reconciler.provision_for(shard, spare, layout).is_err() {
             return;
         }
         let era = crate::failover::records::ERA;
