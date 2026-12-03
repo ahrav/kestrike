@@ -230,7 +230,8 @@ mod verdict_tests {
         private(&store);
         put(&store.join("watermark"), b"x").unwrap();
         let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
-        assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
+        let marked = prefix + 4 * crate::storage::IO_UNIT;
+        rig.media.borrow_mut()[..marked].fill(0xA5);
         let payload = rig.media.borrow()[prefix..].to_vec();
 
         zero(&mut rig, scratch.path(), &shape()).unwrap();
@@ -244,6 +245,7 @@ mod verdict_tests {
             (record.open, record.owner_file, record.fallback),
             (Opened::Cold, false, false)
         );
+        assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
         stop(&mut rig, tenure).unwrap();
     }
 }

@@ -914,9 +914,9 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
     for open in (2..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["!", "("]) {
-        let (mut depth, mut pattern, guards) = match tokens[open - 2] {
-            "matches" => (1, false, true),
-            "coded" => (1, true, false),
+        let (mut depth, mut pattern) = match tokens[open - 2] {
+            "matches" => (1, false),
+            "coded" => (1, true),
             _ => continue,
         };
         let mut guard = false;
@@ -926,7 +926,7 @@ fn patterns(tokens: &[&str]) -> Vec<bool> {
             if depth == 0 {
                 break;
             }
-            guard |= guards && pattern && depth == 1 && tokens[at] == "if";
+            guard |= pattern && depth == 1 && tokens[at] == "if";
             pattern |= depth == 1 && tokens[at] == ",";
             marked[at] |= pattern && !guard;
         }
