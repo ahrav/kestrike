@@ -10,6 +10,7 @@
 //! that serve it make no maintenance call, and a lookup after them still answers `Expired`.
 
 use super::fetch::{Outcome, Releases};
+use super::frame::Status;
 use super::link::{Faults, LinkEnd, network};
 use super::owner::{Bundle, Keys, Owner, OwnerConfig};
 use super::owner_tests::{
@@ -65,9 +66,9 @@ fn started<'s, 'a, 'm>(
 
 /// An expiry is a change the owner does not forward: it waits out the rest. The object expires inside a rest
 /// and a client reads it with a GET. The GET ends `Missing`, the client's rendering of the owner's `Expired`
-/// refusal, the turns that serve it make no maintenance call and leave the rest deadline as it was, and a
-/// lookup after them answers `Expired`: the object is refused from its deadline on while it still holds its
-/// units.
+/// refusal: the owner's serve report counts one ERROR of `Expired` and none of `Missing`. The turns that serve
+/// it make no maintenance call and leave the rest deadline as it was, and a lookup after them answers
+/// `Expired`: the object is refused from its deadline on while it still holds its units.
 #[test]
 fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintenance_call() {
     let object = payload(900, 31);
@@ -123,6 +124,7 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
     let outcome = client.outcome(get);
     let calls_after = owner.report().maintained;
     let until_after = owner.maintain_rest_until_us();
+    let serve = owner.serve_report();
     let looked_up = {
         let mut reader = storage.register().expect("a registration");
         reader
@@ -139,6 +141,14 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
         outcome,
         Some(Outcome::Missing),
         "the GET of the expired object is refused inside the rest"
+    );
+    assert_eq!(
+        (
+            serve.errors_of(Status::Expired),
+            serve.errors_of(Status::Missing)
+        ),
+        (1, 0),
+        "the owner refuses the GET as Expired, from its lookup"
     );
     assert_eq!(
         calls_after, calls,
