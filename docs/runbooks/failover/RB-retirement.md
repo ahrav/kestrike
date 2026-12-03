@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -57,14 +57,20 @@ generation can activate: at the last generation a session activates, qualifying 
 (`Exhausted`), and an operator diagnoses the shard. `Reconciler::supersede` then commits
 `(g + 1, V', host, E = 0)` by one write at the exact version of its read. That write clears the label, the binding
 and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is.
+That record names no shard, and neither does the successor's, which the step creates through `provision`: no
+flip and no create under a replacement receipt writes a volume of single reach. No step of this build retires
+such a volume, the superseded one or a successor that is superseded later: `retire` and `retire_spare` refuse
+`ForeignVolume` for a record that names no shard. The operator stops for that volume and escalates to
+`{escalation_owner}` with the volume record, as
+[RB-volume-unnamed step 2](RB-volume-unnamed.md#step-2-find-the-shard-it-was-displaced-from) says.
 While that volume lists impaired or lost, it counts as an unnamed volume of the zone beside each later loss: a
 later loss of a `Shared` shard holds beside it, and a later loss of an `Attached` shard retains, as the third
-form above states, with no hold and no receipt ([RB-volume-unnamed](RB-volume-unnamed.md) is the volume's
-procedure). Between the successor write
+form above states, with no hold and no receipt. Between the successor write
 and the creation of the record of `V'`, the zone loop reads the shard as unread, so it judges no shard of the zone
 complete until a rerun of the step completes the creation. The name `V'` is the
 caller's to keep exclusive: the step refuses a name that a volume record holds at its read and reserves nothing.
-The successor's host is the caller's to choose with a coverage interval bound (`intervals` of its host inputs) at
+The successor's host is the caller's to choose with a fencing bound (`intervals` of its host inputs, or 1 where
+that input reads 0) at
 least as large as that of every earlier tenure of the shard: the successor fences the kept pages under its own
 bound, and a page that holds more intervals of one key than that bound refuses its fence as malformed at each
 start ([RB-blocker](RB-blocker.md#a-coverage-fencing-refusal)). The step reads no host's bound. The remedy for

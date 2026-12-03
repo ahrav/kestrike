@@ -776,7 +776,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "400c13d7886e68c3ad82bfce1f9d11b8edccd554d2a9adb1ea866c7dd342af6a"}
       ],
-      "note": "`label_committed` computes the record whose label is committed under the pending ID for the tenure's shard and `(g, owner, E)`, and refuses any other label state; `Client::label_commit` writes it at the exact version of the witness the pending write returned, after both RESET roots persist."
+      "note": "`label_committed` computes the record whose label is committed under the pending ID for the tenure's shard and `(g, owner, E)`, and refuses any other label state; `Client::label_commit` writes it at the exact version of the witness the tenure holds (`Renewal::write_label` writes through its `enrolled` witness), after both RESET roots persist. A bring-up that wrote the pending label commits at the witness that write returned. A restart over a stored pending label, the model's `Resume` with no `Draw`, commits at the restarted tenure's own acknowledged witness."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Admit",

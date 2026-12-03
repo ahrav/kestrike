@@ -7,7 +7,9 @@
 //!   [`Write::Exact`] expecting the version
 //!   their [`Read`] holds, with the whole next value; the flip, the bump, [`Client::bump_bound`], the takeover, the
 //!   transfer, the designation, the supersession and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
-//!   issues a request.
+//!   issues a request. [`Client::supersede`] writes the record [`superseded`] computes from `read.value`, `volume`
+//!   and `host`. If [`superseded`] returns an error, the client returns [`StoreError::Flip`] before issuing a
+//!   request.
 //! - ACKNOWLEDGED-ADOPTION: the client adopts a value, and creates a witness such as [`Bumped`] or [`Transferred`],
 //!   only from its own acknowledged successful write. Only [`Bumped`] activates a session.
 //! - WATERMARK: a [`Regression`] withdraws the client, and so does a failed record of the raised watermark or a

@@ -8159,6 +8159,50 @@ class RouteGuides(unittest.TestCase):
             with self.subTest("the row states the step names are variants of the row's state", state=state):
                 self.assertIn(f"{state},", variants)
 
+    def test_the_committed_guides_give_a_volume_of_a_single_reach_shard_no_retire_act(self):
+        retirement = committed(f"{rd.RUNBOOKS}RB-retirement.md")
+        section = " ".join(retirement.partition("\n### A single-reach shard\n")[2].partition("\n### Step 1")[0].split())
+        stop = ("The operator stops for that volume and escalates to `{escalation_owner}` with the volume record, as "
+                "[RB-volume-unnamed step 2](RB-volume-unnamed.md#step-2-find-the-shard-it-was-displaced-from) says.")
+        for mark in ("The step leaves the superseded volume's record as it is. That record names no shard, and neither "
+                     "does the successor's, which the step creates through `provision`",
+                     "No step of this build retires such a volume, the superseded one or a successor that is "
+                     "superseded later: `retire` and `retire_spare` refuse `ForeignVolume` for a record that names no "
+                     "shard.", stop,
+                     "While that volume lists impaired or lost, it counts as an unnamed volume of the zone beside each "
+                     "later loss"):
+            with self.subTest("RB-retirement, a single-reach shard", mark=mark):
+                self.assertIn(mark, section)
+        unnamed = committed(f"{rd.RUNBOOKS}RB-volume-unnamed.md")
+        with self.subTest("the step the section names stops for a record that names no shard"):
+            self.assertEqual(GUIDE_LINK.findall(stop),
+                             [("RB-volume-unnamed.md", "step-2-find-the-shard-it-was-displaced-from")])
+            self.assertIn("### Step 2: Find the shard it was displaced from\n", unnamed)
+            self.assertIn("A record that names no shard (format 2 or 3) has no retire act: `retire` refuses it "
+                          "`ForeignVolume` under every shard, so stop for that volume and escalate to "
+                          "`{escalation_owner}` with the volume record.", step_field(unnamed, 2, "Action"))
+        does = " ".join(unnamed.partition("\n## What the code does\n")[2].partition("\n### Step 1")[0].split())
+        with self.subTest("RB-volume-unnamed lists the volumes of a single-reach shard among the records with no shard"):
+            self.assertIn("and of every volume of a shard of single reach (`Reach::Instance` or `Reach::Attached`): "
+                          "the volume a single-reach supersession left behind, which no flip displaced, and the "
+                          "successor's volume, which `Reconciler::supersede` creates through `provision` "
+                          "([RB-retirement](RB-retirement.md#a-single-reach-shard)).", does)
+        code = " ".join(committed("crates/kestrike/src/failover/reconcile.rs").split())
+        with self.subTest("the retire steps' check refuses a record that names no shard"):
+            belongs = code.partition("fn belongs(held: &VolumeRecord, shard: Shard)")[2].partition(" fn ")[0]
+            self.assertIn("Some(_) | None => Err(ReconcileError::ForeignVolume),", belongs)
+            self.assertEqual(code.count("belongs(read.value(), shard)?;"), 2)
+        with self.subTest("the successor's creation names no shard"):
+            creation = code.partition("fn create_successor(")[2].partition(" fn pair_enrolled(")[0]
+            self.assertIn("match self.provision(successor.volume, successor.layout) {", creation)
+            provision = code.partition("pub fn provision(")[2].partition(" fn provision_for(")[0]
+            self.assertIn("self.provision_naming(None, volume, layout)", provision)
+            self.assertNotIn("shard: Some(", creation)
+        with self.subTest("the flip and the create under a receipt refuse single reach"):
+            for step in ("fn flip_read(", "fn create_at("):
+                body = code.partition(step)[2].partition(" fn ")[0]
+                self.assertIn("shared(", body, step)
+
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
         # poll that deposes the holder first, a successor observation and a planned exit each leave the label beside
