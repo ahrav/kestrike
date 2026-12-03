@@ -171,7 +171,6 @@ fn admitted_seam(used: &str, seam: &Object) {
 }
 
 const FRAME_REASON: &str = "a path to no file reads stale with the reason it does not resolve";
-const ESCAPED_RUST: &str = "a Rust source below a folder spelled by escapes of its bytes";
 const UNDECODED: &str = " does not decode as its language reads it";
 
 /// `anchor_paths` collects the first element of each array in `args["anchors"]` whose first element
@@ -229,8 +228,7 @@ fn declares(sentence: &str, head: &str) -> bool {
 ///   being the override's reason and `<path>` a path of [`anchor_paths`];
 /// - under `anchored_source` in another row, a refusal that [`declares`] matches with a head of
 ///   [`source_heads`], beside a recorded `value`, a raised `UnicodeError`, or the refusal of that
-///   head followed by [`UNDECODED`];
-/// - under the row [`ESCAPED_RUST`] of `anchored_source`, a `value` beside a recorded refusal.
+///   head followed by [`UNDECODED`].
 fn stated(name: &str, used: &str, args: &Object, differs: &Value, result: &Value) -> bool {
     let one = |outcome: &Value| {
         let Value::Object(outcome) = outcome else {
@@ -292,7 +290,6 @@ fn stated(name: &str, used: &str, args: &Object, differs: &Value, result: &Value
                     })
                 })
         }
-        ("value", "refused") => name == ESCAPED_RUST && used == "anchored_source",
         _ => false,
     }
 }
@@ -816,7 +813,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
     assert_eq!(rows.len(), 244);
-    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 28);
+    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
     for row in &rows {
         if let Some(differs) = row.differs {
             assert!(
@@ -1320,7 +1317,7 @@ fn a_fault_of_resolve_passes_on_unchanged() {
     anchor.insert("path", path.clone());
     anchor.insert("symbol", symbol.clone());
     let data = fs::read(planted.root.join("scripts/tool.py")).expect("the source reads");
-    let target = planted.root.join("scripts/tool.py");
+    let target = Text::from_os(planted.root.join("scripts/tool.py").as_os_str());
     let direct = crate::measurement_frame::resolve(
         &mut built(&planted.root, &planted.tools)
             .with_python(planted.scratch.0.join("absent").into_os_string()),
@@ -1496,8 +1493,6 @@ fn a_difference_outside_the_stated_ones_fails_the_guard() {
         (FRAME_REASON, "anchored_source", &reason, &digests, false),
         (FRAME_REASON, "check_action", &reason, &missing, false),
         (FRAME_REASON, "anchored_source", &digests, &missing, false),
-        (ESCAPED_RUST, "anchored_source", &digests, &missing, true),
-        (ESCAPED_RUST, "anchored_source", &digests, &digests, false),
         ("a row", "anchored_source", &digests, &missing, false),
     ] {
         assert_eq!(
