@@ -3,7 +3,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{READS, parent_gates};
+use super::{READS, parent_gates, spelled_gates};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
@@ -13,7 +13,7 @@ use crate::measurement_frame::tracked_tree::{
 };
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
@@ -80,6 +80,20 @@ struct Built {
     root: PathBuf,
     sources: Sources,
     target: PathBuf,
+    /// The target's text under the root, where the recorded target spells bytes as surrogate
+    /// escapes that decode to other text.
+    spelled: Option<Text>,
+}
+
+impl Built {
+    /// `gated` asks the walk about the recorded target: by its path through `parent_gates`, or by
+    /// its text through `spelled_gates` where the path's bytes decode to other text.
+    fn gated(&mut self) -> Result<bool, Refusal> {
+        match &self.spelled {
+            Some(target) => spelled_gates(&mut self.sources, target),
+            None => parent_gates(&mut self.sources, &self.target),
+        }
+    }
 }
 
 fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
@@ -147,6 +161,8 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
     let Some(Value::String(target)) = case.get("target") else {
         panic!("target is a text");
     };
+    let decoded = Text::from_os(os(&bytes(target)).as_os_str());
+    let spelled = (decoded != *target).then(|| text!(&root, "/", target));
     let target = match bytes(target).strip_prefix(b"<above>/") {
         Some(rest) => scratch.0.join(os(rest)),
         None => root.join(os(&bytes(target))),
@@ -156,6 +172,7 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
         root,
         sources,
         target,
+        spelled,
     }
 }
 
@@ -241,7 +258,7 @@ fn walked(name: &str, files: &[(Vec<u8>, Vec<u8>)], rows: &[(&[u8], &str)]) -> W
         let digest = hexdigest(String::from_utf8_lossy(source).as_bytes());
         fs::write(built.scratch.0.join("rust").join(digest), reply).expect("the reply is written");
     }
-    let found = parent_gates(&mut built.sources, &built.target);
+    let found = built.gated();
     let found = shown(
         outcome(found, &built.root),
         &built.scratch.0.join("rust/replay"),
@@ -1427,5 +1444,67 @@ fn a_code_point_unassigned_in_unicode_13_stands_as_itself_inside_a_path_s_repr()
         refused(
             "its parent module x/src/lib.rs: source PosixPath('<root>/x/src/lib.rs') exceeds 10 bytes"
         )
+    );
+}
+
+/// Each escaped row shares its tree with a plain row, and its target encodes to the plain target's
+/// bytes, which decode to the plain target's text. The plain row answers ungated. The walk refuses
+/// the escaped target text with a sentence that quotes the escaped spelling.
+#[test]
+fn a_target_that_spells_a_tracked_name_as_escapes_matches_no_tracked_name() {
+    let text = |name: &str, key: &str| match spec(name).get(key) {
+        Some(Value::String(text)) => text.clone(),
+        other => panic!("{key} of {name} is a text, not {other:?}"),
+    };
+    for (escaped, plain) in [
+        ("escaped_folder", "plain_folder"),
+        ("escaped_file_name", "plain_file_name"),
+        ("escaped_module_folder", "plain_module_folder"),
+        ("escaped_path_row", "plain_path_row"),
+        ("escaped_bin_path", "plain_bin_path"),
+        ("escaped_bin_name", "plain_bin_name"),
+    ] {
+        assert_eq!(spec(escaped).get("files"), spec(plain).get("files"));
+        let (spelled, decoded) = (text(escaped, "target"), text(plain, "target"));
+        assert_ne!(spelled, decoded, "{escaped} spells its target otherwise");
+        assert_eq!(bytes(&spelled), bytes(&decoded), "both name one file");
+        assert_eq!(Text::from_os(os(&bytes(&spelled)).as_os_str()), decoded);
+        assert_eq!(agreed(plain), Outcome::Value(false), "{plain}");
+        let Outcome::Refused(sentence) = agreed(escaped) else {
+            panic!("{escaped} is refused");
+        };
+        assert!(sentence.contains(&spelled), "{sentence:?}");
+        assert!(!sentence.contains(&decoded), "{sentence:?}");
+        if escaped == "escaped_folder" {
+            let above = text!(
+                "no file above ",
+                &spelled,
+                " declares it, and it is no crate root"
+            );
+            assert_eq!(sentence, above);
+        }
+    }
+    assert!(recorded_reads("escaped_folder").is_empty());
+    let beside = |name: &str, file: &str| {
+        recorded_reads(name)
+            .iter()
+            .any(|(path, _)| bytes(path).ends_with(file.as_bytes()))
+    };
+    for (escaped, plain, file) in [
+        ("escaped_file_name", "plain_file_name", "/src/st\u{e9}r.rs"),
+        ("escaped_path_row", "plain_path_row", "/src/st\u{e9}r.rs"),
+        ("escaped_bin_path", "plain_bin_path", "/src/bin/\u{e9}.rs"),
+        ("escaped_bin_name", "plain_bin_name", "/src/bin/\u{e9}.rs"),
+    ] {
+        assert!(
+            beside(escaped, file),
+            "{escaped} reads {file} as a file beside"
+        );
+        assert!(!beside(plain, file), "{plain}");
+    }
+    assert_eq!(
+        agreed("escaped_bin_file"),
+        Outcome::Value(false),
+        "a file of src/bin is a root by its place, whatever its name's spelling"
     );
 }

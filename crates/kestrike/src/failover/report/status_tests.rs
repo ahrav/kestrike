@@ -597,7 +597,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_16_kib() {
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 4 - 4 - 2 - 4 - 4 * 49 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -622,13 +622,17 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    let mut schema = bytes.clone();
-    schema[5] = 2;
-    schema.truncate(8);
-    assert_eq!(
-        StatusReader::default().accept(&schema, key_of),
-        Err(ReportError::Schema { found: 2 })
-    );
+    for found in [1, 3] {
+        let mut schema = bytes.clone();
+        schema[5] = found;
+        schema.truncate(8);
+        assert_eq!(
+            StatusReader::default().accept(&schema, key_of),
+            Err(ReportError::Schema {
+                found: found.into()
+            })
+        );
+    }
     for at in 0..bytes.len() {
         let mut flipped = bytes.clone();
         flipped[at] ^= 1;

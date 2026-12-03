@@ -116,7 +116,7 @@ type Holders = HashMap<Text, Vec<Text>>;
 
 /// `Constants` caches the answers for one root: an anchor's problem by its path text and symbol, a
 /// file's production constants by its path text, and a crate's files by constant name under the
-/// crate's directory. Each table keeps the first answer under a key for the value's lifetime:
+/// text of the crate's directory, so two spellings of one directory hold two tables. Each table keeps the first answer under a key for the value's lifetime:
 /// `files` holds the first `Items` successfully produced for each path, and `anchors` holds each
 /// `(path, symbol)` pair's first successful `resolve` result. Each lookup returns any refusal or fault
 /// and caches only successful answers. The first call binds the root of its `Sources`, and a call
@@ -127,7 +127,7 @@ pub struct Constants {
     root: Option<PathBuf>,
     anchors: HashMap<(Text, Text), Option<Text>>,
     files: HashMap<Text, Arc<Items>>,
-    crates: HashMap<PathBuf, Arc<Holders>>,
+    crates: HashMap<Text, Arc<Holders>>,
 }
 
 impl Constants {
@@ -281,8 +281,10 @@ fn production(
 /// file at `path`, in the lister's row order: `path` as given, and the declaration's value text or
 /// `None` for a declaration without a `value` row. A production declaration is a `const` item of a
 /// build without `test` for which [`resolve`] returns no problem; an item with a problem is left
-/// out. `path` is an absolute, resolved path below the root of `sources`, as
-/// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
+/// out. `path` is the text of an absolute, resolved path below the root of `sources`, as
+/// `spelled_path` of the measurement frame gives it: a component of the input's anchor that
+/// survives the resolution keeps the anchor's spelling, and a link gives its target's decoded text.
+/// [`resolve`] places the file by that text. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
 /// read of the file stands under the blob limit of `sources`.
@@ -328,7 +330,7 @@ fn crate_constants(
     let Some((directory, shown)) = crate_directory(sources.root(), path)? else {
         return Ok(Arc::default());
     };
-    if let Some(holders) = constants.crates.get(&directory) {
+    if let Some(holders) = constants.crates.get(&shown) {
         return Ok(Arc::clone(holders));
     }
     let named = Text::from("Rust source");
@@ -345,7 +347,7 @@ fn crate_constants(
         }
     }
     let holders = Arc::new(holders);
-    constants.crates.insert(directory, Arc::clone(&holders));
+    constants.crates.insert(shown, Arc::clone(&holders));
     Ok(holders)
 }
 
@@ -736,9 +738,9 @@ fn value(
 }
 
 /// `constant` returns the value of the Rust constant `name` as the file at `path` names it, from
-/// the single production declaration that [`declared`] finds in that file. `path` is an absolute,
-/// resolved path below the root of `sources`, as
-/// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
+/// the single production declaration that [`declared`] finds in that file. `path` is the text of an
+/// absolute, resolved path below the root of `sources`, as `spelled_path` of the measurement frame
+/// gives it for the input's anchor. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. Each
 /// read of a Rust file stands under the blob limit of `sources`. A bare name in a value
