@@ -257,6 +257,57 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
     }
 }
 
+fn soak_names(text: &str) -> std::collections::BTreeSet<String> {
+    let ident = |text: &str| -> String {
+        text.chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let mut named = std::collections::BTreeSet::new();
+    for (at, _) in text.match_indices("crate::soak::") {
+        let rest = &text[at + "crate::soak::".len()..];
+        let Some(group) = rest.strip_prefix('{') else {
+            named.insert(ident(rest));
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut entry = String::new();
+        for c in group.chars() {
+            match c {
+                '}' if depth == 0 => break,
+                ',' if depth == 0 => named.extend([ident(std::mem::take(&mut entry).trim())]),
+                _ => {
+                    depth = match c {
+                        '{' => depth + 1,
+                        '}' => depth - 1,
+                        _ => depth,
+                    };
+                    entry.push(c);
+                }
+            }
+        }
+        named.insert(ident(entry.trim()));
+    }
+    named.remove("");
+    named
+}
+
+#[test]
+fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
+    let names = |text: &str| soak_names(text).into_iter().collect::<Vec<_>>();
+    let single = concat!("let dir = crate::", "soak::STORE_DIR;");
+    assert_eq!(names(single), ["STORE_DIR"]);
+    let grouped = concat!("use crate::", "soak::{Draw, read_step};");
+    assert_eq!(names(grouped), ["Draw", "read_step"]);
+    let spread = concat!(
+        "use crate::",
+        "soak::{\n    SoakFailure,\n    store::{Tenancy, Records},\n    format as soak_format,\n};"
+    );
+    assert_eq!(names(spread), ["SoakFailure", "format", "store"]);
+    let module = concat!("use crate::", "soak::{self};");
+    assert_eq!(names(module), ["self"]);
+}
+
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
@@ -290,15 +341,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         if uses > 0 {
             head_forms.insert(name.clone(), uses);
         }
-        for (at, _) in text.match_indices("crate::soak::") {
-            let item: String = text[at + "crate::soak::".len()..]
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !item.is_empty() {
-                named.insert(item);
-            }
-        }
+        named.extend(soak_names(&text));
     }
     let held: std::collections::BTreeSet<String> =
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
@@ -717,7 +760,8 @@ const REPLACEMENTS: [(&str, &str, &str); 33] = [
         SOAK,
         concat!(
             "pub(crate) use crate::failover::records::Reach;\n",
-            "pub(crate) use crate::soak::{\n",
+            "pub(crate) use crate::",
+            "soak::{\n",
             "    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,\n",
             "};\n",
         ),
