@@ -5,8 +5,8 @@ use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
-use crate::soak::bound::{OperatorInputError, operator_reservations, store_opened};
-use crate::soak::bound_tests::store_files;
+use crate::soak::bound::{OperatorInputError, operator_reservations};
+use crate::soak::bound_tests::{store_files, store_opened};
 use crate::storage::OpenReason;
 
 thread_local! {

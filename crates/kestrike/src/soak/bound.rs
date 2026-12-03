@@ -561,7 +561,7 @@ pub(super) fn composed<'c>(
     (records, reservations.filter(|_| reach == Reach::Shared))
 }
 
-type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
+pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 
 /// `receipted` reads the mappings under the lock once. A mapping [`admitted`](super::policy::admitted) refuses
 /// ends the run before `receipt` is called. A failed mappings read returns its error after `receipt` returned
@@ -578,15 +578,14 @@ pub(super) fn receipted<W>(
     }
     let receipt = receipt(lock.state_dir())?;
     let Recorded { nvme, .. } = read?;
-    Ok((receipt, opened_for(host, lock, nvme)?))
+    Ok((receipt, store_opened(host, lock, nvme)?))
 }
 
-pub(super) fn store_opened(host: &Host, lock: &mut OwnerLock) -> Result<StoreOpened, String> {
-    let Recorded { nvme, .. } = recorded(host, lock)?;
-    opened_for(host, lock, nvme)
-}
-
-fn opened_for(host: &Host, lock: &mut OwnerLock, nvme: NvmeBinding) -> Result<StoreOpened, String> {
+pub(super) fn store_opened(
+    host: &Host,
+    lock: &mut OwnerLock,
+    nvme: NvmeBinding,
+) -> Result<StoreOpened, String> {
     let reach = super::store::reach(&nvme);
     super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)

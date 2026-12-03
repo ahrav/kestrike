@@ -6,7 +6,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::bound::store_opened;
 use super::bound::{
     BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, storage,
     storage_config,
@@ -869,6 +868,14 @@ pub(super) fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBindin
         serial: serial.into(),
         pci: (0x1d0f, device),
     }
+}
+
+pub(in crate::soak) fn store_opened(
+    host: &crate::bind::Host,
+    lock: &mut OwnerLock,
+) -> Result<super::bound::StoreOpened, String> {
+    let super::bound::Recorded { nvme, .. } = super::bound::recorded(host, lock)?;
+    super::bound::store_opened(host, lock, nvme)
 }
 
 /// The name and bytes of each file in the state directory's soak store, in
