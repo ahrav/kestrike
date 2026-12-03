@@ -708,6 +708,34 @@ fn a_tool_whose_descriptor_signal_is_refused_is_killed_by_pid_behind_a_wait_and_
                 "the drop"
             );
             assert!(!is_child(pid), "the drop left {pid} unreaped");
+
+            forbid(libc::SYS_kill);
+            let exited = spawn_sh("read line");
+            let pid = exited.id();
+            let mut exited = Running::new(exited);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            exited.feed("go\n");
+            await_state(pid, None, 'Z');
+            drop(exited);
+            assert_eq!(
+                tool::acts(),
+                [BY_DESCRIPTOR, polled(By::Descriptor, Found::Exited)],
+                "the drop of an exited tool"
+            );
+            assert!(!is_child(pid), "the drop left {pid} unreaped");
+
+            let released = spawn_released_at_exit("read line");
+            let pid = released.id();
+            let mut released = Running::new(released);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            released.feed("go\n");
+            await_release(pid);
+            drop(released);
+            assert_eq!(
+                tool::acts(),
+                [BY_DESCRIPTOR, polled(By::Descriptor, ECHILD)],
+                "the drop of a released tool"
+            );
         },
     );
 }
@@ -886,10 +914,10 @@ fn a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped() {
 }
 
 #[test]
-fn a_run_begun_four_seconds_after_new_ends_thirty_seconds_after_new() {
+fn a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new() {
     let before = Instant::now();
     let mut running = Running::new(spawn_sh("exec sleep 60"));
-    thread::sleep(Duration::from_secs(4));
+    thread::sleep(Duration::from_secs(8));
     let error = running.run().expect_err("the run past its deadline");
     let elapsed = before.elapsed();
     assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
@@ -899,7 +927,7 @@ fn a_run_begun_four_seconds_after_new_ends_thirty_seconds_after_new() {
         "{error}"
     );
     assert!(
-        elapsed >= LIMITS.total && elapsed < LIMITS.total + Duration::from_secs(2),
+        elapsed >= LIMITS.total && elapsed < LIMITS.total + LIMITS.cleanup,
         "{elapsed:?}"
     );
 }

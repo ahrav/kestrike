@@ -342,7 +342,7 @@
             "bind::tool_tests::a_released_tool_whose_descriptor_was_refused_gets_no_signal",
             "bind::tool_tests::a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait",
             "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
-            "bind::tool_tests::a_run_begun_four_seconds_after_new_ends_thirty_seconds_after_new",
+            "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
             "bind::uptime_tests::ib_uptime_arithmetic_matches_the_widened_floor_at_every_edge",
