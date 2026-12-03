@@ -2830,6 +2830,10 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             ),
             "a failed read at byte {at} beside a matching root is no pass"
         );
+        assert!(
+            *store.borrow() == clean,
+            "a failed read at byte {at}: the medium is unchanged"
+        );
     }
     for (at, slot, sealed) in [
         (0, Slot::A, false),

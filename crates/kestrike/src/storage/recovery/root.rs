@@ -280,7 +280,6 @@ pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item =
 /// The result of [`elsewhere`] over the root positions it walked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Elsewhere {
-    /// Returned bytes rule out a root at every walked position.
     Clear,
     /// A read gap leaves a root possible at a walked position.
     Unread,
