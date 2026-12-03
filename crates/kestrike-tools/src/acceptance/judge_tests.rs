@@ -2157,6 +2157,7 @@ fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
     assert_eq!(verdict(&accepted), "pass");
     assert!(reasons(&accepted, &["reasons"]).is_empty());
     let provisional = progress_under("provisional");
+    assert_eq!(verdict(&provisional), "inconclusive");
     assert_eq!(
         reasons(&provisional, &["reasons"]),
         ["power None is provisional"]

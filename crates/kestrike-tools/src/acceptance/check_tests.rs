@@ -1063,3 +1063,40 @@ fn the_kept_rows_of_341_and_345_pass_beside_a_row_that_refuses() {
         );
     }
 }
+
+fn own_fault(record: &Object, ctx: &Context) -> Refusal {
+    let mut owner = Object::new();
+    for (name, source) in object(record.get("sources").expect("sources")).iter() {
+        if let Err(refusal) = check_source(name, source, record, ctx, &mut owner) {
+            return refusal;
+        }
+    }
+    for (name, class) in object(record.get("classes").expect("classes")).iter() {
+        if let Err(refusal) = check_class(name, class, record, ctx) {
+            return refusal;
+        }
+    }
+    panic!("a source or a class of the record is refused");
+}
+
+#[test]
+fn a_fault_of_a_source_or_a_class_is_the_refusal_check_returns() {
+    for (edit, sentence) in [
+        (
+            r#"["delete", ["ctx", "quint", "tests"]]"#,
+            "the acceptance check reads member 'tests' of the Quint manifest, which is no object or \
+             holds no such member",
+        ),
+        (
+            r#"["delete", ["ctx", "records", "frame", 0, "stages"]]"#,
+            "the acceptance check reads member 'stages' of the frame, which is no object or holds \
+             no such member",
+        ),
+    ] {
+        let (record, ctx) = edited(&[json::parse(edit).expect("JSON")]);
+        let own = own_fault(object(&record), &ctx);
+        assert_eq!(own.kind(), Kind::Fault, "{edit}");
+        assert_eq!(own.sentence().to_str(), Some(sentence), "{edit}");
+        assert_eq!(check(&record, &ctx), Err(own), "{edit}");
+    }
+}
