@@ -2122,6 +2122,39 @@ fn a_listing_that_names_the_start_s_id_again_under_another_tag_keeps_the_fault_s
 }
 
 #[test]
+fn the_later_of_two_rows_one_listing_gives_an_id_decides_whether_the_start_is_bound() {
+    let rows = [
+        ("the token's row last", ["own retagged", "own"], false),
+        ("another tag's row last", ["own", "own retagged"], true),
+    ];
+    for (name, listed, unconfirmed) in rows {
+        let mut scene = Scene::new("clean-row-order", LATENCY);
+        let cleaned = scene.cleaned(Run {
+            aws: Aws {
+                discovery_pages: Some(vec![page("", &listed)]),
+                experiment_pages: Some(vec![Page {
+                    own_status: "stopped",
+                    ..page("", &["own"])
+                }]),
+                ..lost_start()
+            },
+            ..Run::default()
+        });
+        settled(&cleaned);
+        assert_eq!(cleaned.before(LIST, STOP), 1, "{name}");
+        assert!(cleaned.get("start_unconfirmed").is_none(), "{name}");
+        assert_eq!(cleaned.stopped, ["EXP1"], "{name}");
+        assert_eq!(cleaned.restoration, Some(true), "{name}");
+        assert_eq!(
+            cleaned.unconfirmed(),
+            unconfirmed,
+            "{name}: {:?}",
+            cleaned.section
+        );
+    }
+}
+
+#[test]
 fn a_discovered_start_whose_window_the_run_deadline_ended_gets_no_stop() {
     for crossed in [true, false] {
         let mut scene = Scene::new("clean-discovery-crossed", LATENCY);
