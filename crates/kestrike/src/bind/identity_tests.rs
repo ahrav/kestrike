@@ -7305,8 +7305,12 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
 fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
     let serial = "vol0123456789abcdef0";
     let (good, other) = (Path::new("/c/nvme1"), Path::new("/c/nvme2"));
+    let unreadable = Path::new("/c/nvme3");
     let identity = |path: &Path| {
         let controller = path.parent()?;
+        if controller == unreadable {
+            return None;
+        }
         Some(
             if controller == good {
                 serial
@@ -7338,5 +7342,15 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
         scan(vec![Ok(other.into()), failed()]),
         Err(IdentityError::Unverifiable("controllers")),
         "a failed entry behind a controller of another serial"
+    );
+    assert_eq!(
+        scan(vec![Ok(unreadable.into()), failed()]),
+        Err(IdentityError::Attribute("serial")),
+        "an unreadable serial ahead of a failed entry: the first refusal in listing order"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(good.into()), failed()]),
+        Err(IdentityError::Duplicate),
+        "a second match ahead of a failed entry: the first refusal in listing order"
     );
 }

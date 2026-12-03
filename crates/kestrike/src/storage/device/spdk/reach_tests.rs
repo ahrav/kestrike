@@ -2187,10 +2187,44 @@ fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead
         "an invalid configuration under the mapped entry's reach"
     );
     assert_eq!(
+        attach(invalid, Reach::Instance),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under the other single reach: the configuration check comes first"
+    );
+    assert_eq!(
         attach(invalid, Reach::Shared),
         binding,
         "a shared reach under an invalid configuration"
     );
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::Placement;
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let setup = recorded_attach(3, Live::Recorded, "0000:5e:13.4");
+    let invalid = crate::storage::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert!(
+        !invalid.is_valid(),
+        "premise: a zero queue depth is invalid"
+    );
+    let admit =
+        |config, reach| admit_fresh(setup.host(), &setup.lock, &Placement, config, reach).map(drop);
+    assert_eq!(
+        admit(CONFIG, Reach::Shared),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "premise: a valid configuration under a shared reach meets the shared guard"
+    );
+    assert_eq!(
+        admit(invalid, Reach::Shared),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under a shared reach: the configuration check comes first"
+    );
 }
