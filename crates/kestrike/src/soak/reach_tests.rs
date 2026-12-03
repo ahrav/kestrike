@@ -34,8 +34,16 @@ const WINDOW: u64 = 10_000;
 
 const SERIAL: &str = "AWS1F2E3D4C5B6A7980";
 
+/// An `ebs` binding carries the serial its volume ID names, as the identity row's serial rule requires; the local
+/// kinds carry [`SERIAL`].
 fn binding(kind: DeviceKind, device: u16) -> NvmeBinding {
-    super::bound_tests::binding(kind, device, SERIAL)
+    let ebs = crate::bind::serial_of("vol-0a").unwrap();
+    let serial = if kind == DeviceKind::Ebs {
+        &ebs
+    } else {
+        SERIAL
+    };
+    super::bound_tests::binding(kind, device, serial)
 }
 
 fn nvme() -> NvmeBinding {
@@ -130,7 +138,7 @@ fn run_with(
         mut client,
         read,
     } = open(lock, &nvme())?;
-    let taken = read.value().attempts;
+    let taken = read.read().value().attempts;
     let (storage, arena) = fixture();
     let (disk, control) = sim_attached(config_for(7), Rc::clone(device), facts(BUFFER));
     control.state_single_reach(own(), Reach::Instance);
@@ -229,6 +237,7 @@ fn code(line: &str, reason: &str) -> bool {
 
 #[test]
 fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-drains");
     let device = media(MEDIA);
     let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
@@ -283,6 +292,7 @@ impl Drop for NoRead {
 /// `Live` and the run ends `NeverServing`.
 #[test]
 fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-unrenewed");
     let device = media(MEDIA);
     let planted = NoRead::planted();
@@ -304,6 +314,7 @@ fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving(
 /// and the transition follows the first read that opens a window.
 #[test]
 fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read_opens_it() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-window");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -347,6 +358,7 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
 
 #[test]
 fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-never-live");
     let device = media(MEDIA);
     let planted = std::cell::RefCell::new(None);
@@ -411,6 +423,7 @@ fn a_report_basis_soak_begins_replay_with_no_record_read() {
 /// A read that names another tenure ends the run withdrawn, with the withdrawal in the receipt.
 #[test]
 fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-withdrawn");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -446,6 +459,7 @@ fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
 /// clock sample reaches the last send sample plus the report period.
 #[test]
 fn the_loop_reads_the_shard_record_once_a_report_period_of_the_serving_clock() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-period");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -518,6 +532,7 @@ fn formatted(name: &str) -> (std::path::PathBuf, OwnerLock, Media) {
 
 #[test]
 fn a_device_with_roots_under_no_label_ends_other_device_with_no_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, other_lock, other) = formatted("reach-other-source");
     let (state, mut lock) = scratch("reach-other");
     refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
@@ -529,6 +544,7 @@ fn a_device_with_roots_under_no_label_ends_other_device_with_no_device_write() {
 
 #[test]
 fn a_device_with_other_roots_under_a_committed_label_ends_other_device_with_no_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, other_lock, other) = formatted("reach-foreign-source");
     let (state, mut lock, _own) = formatted("reach-foreign");
     refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
@@ -539,6 +555,7 @@ fn a_device_with_other_roots_under_a_committed_label_ends_other_device_with_no_d
 
 #[test]
 fn a_wiped_device_under_a_kept_soak_store_ends_blank_device_with_no_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock, _own) = formatted("reach-blank");
     let blank = media(MEDIA);
     refused_with_no_write(&mut lock, &blank, MetadataOutcome::BlankDevice);
@@ -554,6 +571,7 @@ fn store_bytes(state: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 /// ahead of the bump, in both directions.
 #[test]
 fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the_reach_code() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let ebs = binding(DeviceKind::Ebs, 0x8061);
     for (name, first, second, created, code) in [
         (
@@ -573,9 +591,9 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
     ] {
         let (state, mut lock) = scratch(name);
         let opened = open(&mut lock, first).unwrap();
-        assert_eq!(opened.read.value().reach, created, "{name}");
-        assert_eq!(opened.read.value().label, None);
-        assert_eq!(opened.read.value().binding, None);
+        assert_eq!(opened.read.read().value().reach, created, "{name}");
+        assert_eq!(opened.read.read().value().label, None);
+        assert_eq!(opened.read.read().value().binding, None);
         drop(opened);
         let before = store_bytes(&state);
         let refused = open(&mut lock, second).map(drop).unwrap_err();
@@ -585,7 +603,7 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
         );
         assert_eq!(store_bytes(&state), before, "{name}: no bump");
         let again = open(&mut lock, first).unwrap();
-        assert_eq!(again.read.value().attempts, 2, "{name}");
+        assert_eq!(again.read.read().value().attempts, 2, "{name}");
         drop((again, lock));
         remove(&state);
     }
@@ -595,6 +613,7 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
 /// and drains, and the same loop with the record read planted out ends `NeverServing`.
 #[test]
 fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_disk() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let looped = Some(std::time::Duration::from_millis(200));
     let (state, mut lock) = scratch("reach-loop");
     let run = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
@@ -618,6 +637,7 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
 /// own bump left and a second draw standing beside the first supersedes nothing.
 #[test]
 fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut setup = crate::bind::authority_tests::Setup::new();
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
@@ -646,7 +666,7 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
 
 thread_local! {
     static UNENROLLED: Cell<bool> = const { Cell::new(false) };
-    static FOREIGN: std::cell::RefCell<Option<crate::storage::store::Read<ShardRecord>>> =
+    static FOREIGN: std::cell::RefCell<Option<crate::host::recover::Enrollment>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -654,6 +674,7 @@ thread_local! {
 /// another store's roots takes no write and keeps every byte.
 #[test]
 fn a_record_basis_run_with_an_unenrolled_store_handle_ends_before_any_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, other_lock, other) = formatted("reach-unenrolled-source");
     let (state, mut lock) = scratch("reach-unenrolled");
     let before = other.borrow().clone();
@@ -674,6 +695,7 @@ fn a_record_basis_run_with_an_unenrolled_store_handle_ends_before_any_device_wri
 #[test]
 fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_before_any_device_write()
  {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, mut other_lock, other) = formatted("reach-foreign-source");
     let foreign = open(&mut other_lock, &nvme()).unwrap().read;
     let (state, mut lock) = scratch("reach-foreign");
@@ -681,7 +703,7 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_befo
         open(&mut lock, &nvme()).unwrap();
     }
     assert_ne!(
-        foreign.value().attempts,
+        foreign.read().value().attempts,
         shard_now(&lock).attempts + 1,
         "premise: the two stores' bumps name different tenures"
     );
@@ -705,17 +727,18 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_ends_label_befo
 /// label's roots stays unchanged.
 #[test]
 fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_at_its_own_attempt_ends_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, mut other_lock, other) = formatted("reach-foreign-equal-source");
     let foreign = open(&mut other_lock, &nvme()).unwrap().read;
     let (state, mut lock) = scratch("reach-foreign-equal");
     open(&mut lock, &nvme()).unwrap();
     assert_eq!(
-        foreign.value().attempts,
+        foreign.read().value().attempts,
         shard_now(&lock).attempts + 1,
         "premise: the foreign read names the attempt the run's own bump takes"
     );
-    assert_eq!(foreign.value().active, shard_now(&lock).active);
-    assert!(foreign.value().label.is_some() && shard_now(&lock).label.is_none());
+    assert_eq!(foreign.read().value().active, shard_now(&lock).active);
+    assert!(foreign.read().value().label.is_some() && shard_now(&lock).label.is_none());
     let (before, foreign_label) = (other.borrow().clone(), shard_now(&other_lock).label);
     FOREIGN.set(Some(foreign));
     let run = run_over(&mut lock, &other, WIDE, soak_for(600));
@@ -739,6 +762,7 @@ fn a_record_basis_run_whose_handle_enrolled_another_store_s_read_at_its_own_atte
 
 #[test]
 fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until_the_next_read() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-commit-window");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -781,6 +805,7 @@ fn a_label_commit_that_outlasts_the_record_window_leaves_the_volume_loaded_until
 
 #[test]
 fn begin_replay_on_a_live_volume_answers_a_refusal_with_no_store_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use super::open::begin_replay;
     let (state, mut lock) = scratch("reach-replay-answer");
     let device = media(MEDIA);
@@ -843,6 +868,7 @@ fn paused_for_fifty_turns(
 
 #[test]
 fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-unavailable");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -882,6 +908,7 @@ fn an_unavailable_shard_read_pauses_a_live_soak_until_the_next_read_renews_it() 
 
 #[test]
 fn a_record_window_past_its_end_pauses_a_live_soak_until_the_next_read_renews_it() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-expired");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -909,6 +936,7 @@ fn a_record_window_past_its_end_pauses_a_live_soak_until_the_next_read_renews_it
 
 #[test]
 fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-unrenewed-bound");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -937,6 +965,7 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
 
 #[test]
 fn a_deferred_draw_taken_behind_the_store_s_removal_opens_a_fresh_record() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut setup = crate::bind::authority_tests::Setup::new();
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
@@ -962,6 +991,7 @@ fn a_deferred_draw_taken_behind_the_store_s_removal_opens_a_fresh_record() {
 
 #[test]
 fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_that_store() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut setup = crate::bind::authority_tests::Setup::new();
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
@@ -1007,6 +1037,7 @@ fn close_by_an_unavailable_read(scene: &mut Scene<'_, '_, '_, '_>, lock: &OwnerL
 
 #[test]
 fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::device::sim::Fault;
     let (state, mut lock) = scratch("reach-pause-failed-fill");
     let device = media(MEDIA);
@@ -1034,6 +1065,7 @@ fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
 
 #[test]
 fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-pause-open-fill");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1062,6 +1094,7 @@ fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
 
 #[test]
 fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-pending-refused");
     let device = media(MEDIA);
     let before = device.borrow().clone();
@@ -1109,6 +1142,7 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
 
 #[test]
 fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-commit-refused");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
@@ -1157,6 +1191,7 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
 
 #[test]
 fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failure() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-close-in-turn");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -1195,6 +1230,7 @@ fn a_record_window_that_closes_inside_a_turn_aborts_the_open_fill_with_no_failur
 
 #[test]
 fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::device::sim::Fault;
     let (state, mut lock) = scratch("reach-pause-late-failure");
     let device = media(MEDIA);
@@ -1223,6 +1259,7 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
 
 #[test]
 fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-end-paused");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1246,6 +1283,7 @@ fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
 
 #[test]
 fn begin_replay_ahead_of_loaded_writes_no_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::Readiness as State;
     let (state, mut lock) = scratch("reach-replay-early");
     let device = media(MEDIA);
@@ -1279,6 +1317,7 @@ fn begin_replay_ahead_of_loaded_writes_no_label() {
 
 #[test]
 fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut refused_paused = Vec::new();
     for n in 1..=16 {
         let (state, mut lock) = scratch(&format!("reach-submit-closed-{n}"));
@@ -1333,6 +1372,7 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
 
 #[test]
 fn a_deferred_draw_taken_behind_a_rewrite_of_the_mappings_refuses_before_the_store() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut setup = crate::bind::authority_tests::Setup::new();
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
@@ -1360,6 +1400,7 @@ fn a_deferred_draw_taken_behind_a_rewrite_of_the_mappings_refuses_before_the_sto
 
 #[test]
 fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-pause-renew-held");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1400,6 +1441,7 @@ fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first()
 
 #[test]
 fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_that_turn() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, mut other_lock) = scratch("reach-swap-source");
     let foreign = (0..3)
         .map(|_| open(&mut other_lock, &nvme()).unwrap().read)
@@ -1486,6 +1528,7 @@ fn a_read_behind_a_renewed_closure(
 
 #[test]
 fn a_withdrawal_outside_a_due_read_behind_a_renewed_closure_fails_the_run_withdrawn() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-withdrawn-behind-closure");
     let device = media(MEDIA);
     let withdrawn = Some(SoakFailure::Withdrawn {
@@ -1602,6 +1645,7 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
 
 #[test]
 fn a_pending_label_waits_for_the_record_window_and_formats_behind_the_next_renewal() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut waited = Vec::new();
     for n in 1..=40 {
         let (state, mut lock) = scratch(&format!("reach-format-window-{n}"));
@@ -1646,6 +1690,7 @@ fn a_pending_label_waits_for_the_record_window_and_formats_behind_the_next_renew
 
 #[test]
 fn a_renewing_read_between_closed_reads_restarts_the_closed_read_count() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-unrenewed-consecutive");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1699,6 +1744,7 @@ fn a_renewing_read_between_closed_reads_restarts_the_closed_read_count() {
 
 #[test]
 fn successful_reads_that_leave_the_window_closed_end_the_run_unrenewed_with_no_store_class() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-unrenewed-storeless");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
@@ -1747,6 +1793,7 @@ fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
 
 #[test]
 fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at_close() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-withdrawn-in-flight");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1851,7 +1898,7 @@ fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_wri
             let mut client = crate::storage::store_tests::client(&store);
             let read = client.create_shard(record).unwrap();
             let mut foreign = Renewal::new(&mut client);
-            foreign.enroll(Some(read));
+            foreign.enroll(Some(crate::host::recover::Enrollment::planted(read)));
             assert_eq!(refusals(scene, Some(&mut foreign)), label_err, "{name}");
         }
         assert_eq!(write_tokens(&control).len(), writes, "no device write");

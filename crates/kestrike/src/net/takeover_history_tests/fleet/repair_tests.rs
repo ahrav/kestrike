@@ -140,6 +140,46 @@ fn a_store_write_of_a_settled_zone_fails_the_fixpoint_rule_and_the_quiet_sibling
     );
 }
 
+/// Control: the slot move of `Config::slot_moved` leaves the profile's plant due. The move commits inside loop 0's
+/// first designation after the loss, ahead of the round on which every shard reads settled, so each settled plant
+/// falls due after it: the census write and the create request are each made once, counted by the loop actuation's
+/// fold, and fail LOOP-FIXPOINT by its rule text in a run whose slot moved.
+#[test]
+fn a_settled_write_and_a_settled_call_after_a_moved_slot_fail_the_fixpoint_rule() {
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let written = planted(Config::slot_moved(1), Plant::SettledWrite, 0);
+    assert!(written.recon.slot_moved.is_some(), "the slot moved");
+    let writes = written.recon.after_settle.map(|(writes, _)| writes);
+    assert_eq!(writes, Some(1), "the plant's census write");
+    assert_eq!(hosts::expected(&written).rule(), Some(fixpoint));
+    let called = planted(Config::slot_moved(1), Plant::SettledCall, 0);
+    assert!(called.recon.slot_moved.is_some(), "the slot moved");
+    assert_eq!(called.recon.after_settle, Some((0, 1)), "the plant's call");
+    assert_eq!(hosts::expected(&called).rule(), Some(fixpoint));
+}
+
+/// Control: the slot move of `Config::slot_moved` leaves the loss-evidence plant due. The plant waits until the
+/// takeover of its lost host's shard has swept, which falls after the move's commit inside loop 0's first designation
+/// after the loss. The zone double then lists s0's volume in state `error` with no volume lost by the injector, the
+/// production replacement makes one volume with one create call and flips s0 to it, and fleet oracle F2 fails by its
+/// host-loss rule at shard 1, which the summary line's credit names, in a run whose slot moved.
+#[test]
+fn a_host_loss_reported_as_volume_loss_after_a_moved_slot_fails_host_loss_keeps_volume() {
+    let rule = "a host loss changed a shard's generation or provisioned a volume";
+    let report = planted(Config::slot_moved(1), Plant::LossEvidence, 0);
+    assert!(report.recon.slot_moved.is_some(), "the slot moved");
+    let volumes = &report.volumes;
+    assert!(volumes.lost.is_empty(), "the injector lost no volume");
+    let replaced = (volumes.calls, volumes.made, volumes.flipped);
+    assert_eq!(replaced, (1, 1, 1), "the plant's replacement");
+    let failed = Verdict::Fail(rule, "shard 1".to_owned());
+    assert_eq!(report.verdicts.keeps_volume, failed);
+    let credit = format!("credit FAIL [{rule}] at shard 1");
+    assert!(report.summary().contains(&credit), "{}", report.summary());
+    let provisioned = Verdict::Fail(hosts::PROVISIONED, "1 create calls".to_owned());
+    assert_eq!(hosts::expected(&report), provisioned);
+}
+
 /// Control: every reconciler actor down once the fixpoint count started counts no tick, so the settle run ends with
 /// its fixpoint witness unrun.
 #[test]
@@ -2223,10 +2263,12 @@ fn each_blocker_names_a_refusal_of_its_own() {
     }
 }
 
-/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED`. An unserved shard with `blocker: None` yields
-/// `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss report lacks prober quorum,
-/// `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over `Verdict::Unrun("premise prober-quorum missing")`,
-/// which takes precedence over `UNSETTLED`.
+/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED` from either of its sources: an unserved shard
+/// with `blocker: None`, and a settle count past the bound, which reads `None` where the phase's last sample found a
+/// shard unsettled and a count above the bound where the settled rounds began late. An unserved shard with
+/// `blocker: None` yields `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss
+/// report lacks prober quorum, `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over
+/// `Verdict::Unrun("premise prober-quorum missing")`, which takes precedence over `UNSETTLED`.
 #[test]
 fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
     // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
@@ -2241,6 +2283,10 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         shard: shard(1),
         served: false,
         blocker: None,
+    };
+    let serving = oracles::Settled {
+        served: true,
+        ..silent
     };
     let stale = oracles::Settled {
         shard: shard(2),
@@ -2267,31 +2313,42 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
     backed.enter(2, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
     let mut unbacked = log.clone();
     unbacked.blockers.push((1, 2, Blocker::CensusFull, None));
-    let mut late = backed.clone();
-    late.settle = Some(SettlePhase {
-        started: 0,
-        turns: None,
-    });
     let mut closed = backed.clone();
     closed.enter(
         2,
         Refused::row(Blocker::AttachClosed),
         Blocker::AttachClosed,
     );
+    // A copy of a log with its settle count past the bound, in the count's two forms: `None`, and a count one above
+    // the bound.
+    let past = |log: &ReconLog, turns| {
+        let mut late = log.clone();
+        late.settle = Some(SettlePhase { started: 0, turns });
+        late
+    };
+    let over = Some(reconcile::REPAIR_SETTLE_ROUNDS + 1);
+    let late = [past(&backed, None), past(&backed, over)];
+    let unbacked_late = [past(&unbacked, None), past(&unbacked, over)];
+    let closed_late = [past(&closed, None), past(&closed, over)];
+    let entry = "shard 2 CensusFull";
     let cases = [
         ([silent, stale], &backed, stale_rule, stale_at),
-        (
-            [silent, held],
-            &unbacked,
-            unbacked_rule,
-            "shard 2 CensusFull",
-        ),
+        ([silent, held], &unbacked, unbacked_rule, entry),
         ([silent, held], &closed, unbacked_rule, stale_at),
-        ([held, stale], &late, stale_rule, stale_at),
+        // No shard below ends unserved with no blocker, so the count past the bound is the one source of `UNSETTLED`
+        // left. Beside each form of it the stale row, the entry with no refusal and the final blocker that is not
+        // the last one entered each fail by their own rule.
+        ([serving, stale], &late[0], stale_rule, stale_at),
+        ([serving, stale], &late[1], stale_rule, stale_at),
+        ([serving, held], &unbacked_late[0], unbacked_rule, entry),
+        ([serving, held], &unbacked_late[1], unbacked_rule, entry),
+        ([serving, held], &closed_late[0], unbacked_rule, stale_at),
+        ([serving, held], &closed_late[1], unbacked_rule, stale_at),
     ];
-    for (shards, log, rule, at) in &cases {
+    for (case, (shards, log, rule, at)) in cases.iter().enumerate() {
         let judged = oracles::settled(shards, log, unfaulted);
-        assert_eq!(judged, Verdict::Fail(rule, (*at).into()), "{shards:?}");
+        let expected = Verdict::Fail(rule, (*at).into());
+        assert_eq!(judged, expected, "case {case}: {shards:?} {:?}", log.settle);
     }
     let mut entered = backed.clone();
     entered.enter(1, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
@@ -2309,7 +2366,9 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         // reconcilers run: the case's rows of shards 1 and 2, then the run's own rows of the other four.
         let kept = &double.evidence.settled[shards.len()..];
         report.evidence.settled = [shards, kept].concat();
-        assert_eq!(report.evidence.settled.len(), report.shards.len());
+        let rows = report.evidence.settled.iter().map(|row| row.shard);
+        let placed = report.shards.iter().map(|row| row.placement.shard);
+        assert!(rows.eq(placed), "{:?}", report.evidence.settled);
         let faults = report.end_faults();
         report.verdicts.settles = oracles::settled(
             &report.evidence.settled,
@@ -2318,8 +2377,9 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         );
         report.credit()
     };
-    for (shards, log, rule, at) in &cases {
-        assert_eq!(rejudged(shards, log), Verdict::Fail(rule, (*at).into()));
+    for (case, (shards, log, rule, at)) in cases.iter().enumerate() {
+        let expected = Verdict::Fail(rule, (*at).into());
+        assert_eq!(rejudged(shards, log), expected, "case {case}");
     }
     let premise = Verdict::Unrun("premise prober-quorum missing");
     assert_eq!(rejudged(&[silent, held], &backed), premise);
@@ -3092,7 +3152,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         ("rerun-and-retake-controls", 1, |root| {
             let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
-            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
             super::restarting_tests::rerun_and_retake_controls_on(root)
         }),

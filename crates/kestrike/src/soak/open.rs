@@ -44,9 +44,8 @@ pub(crate) fn format<P: Platform, D: Disk>(
         Ok(id) => FormatId(id),
         Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
     };
-    let target = volume.tenure().target();
     records
-        .write_label(target, id, LabelState::Pending)
+        .write_label(volume.tenure(), id, LabelState::Pending)
         .map_err(|error| self::records(&error))?;
     let formatted = volume.format_from(|bytes| {
         *bytes = id.0;
@@ -204,9 +203,8 @@ fn commit<P: Platform, D: Disk>(
     if volume.format_id() != Some(id) {
         return Err(SoakFailure::Label);
     }
-    let target = volume.tenure().target();
     records
-        .write_label(target, id, LabelState::Committed)
+        .write_label(volume.tenure(), id, LabelState::Committed)
         .map(|()| true)
         .map_err(|error| self::records(&error))
 }

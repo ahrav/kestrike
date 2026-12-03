@@ -4,14 +4,14 @@
 use std::path::Path;
 
 use super::bound::{OperatorInputError, operator_reservations};
-use crate::bind::{DeviceKind, NvmeBinding};
+use crate::bind::NvmeBinding;
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::{OpenReason, ReservationLimits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Refused {
-    pub(super) kind: DeviceKind,
+    pub(super) kind: &'static str,
     pub(super) code: OpenReason,
 }
 
@@ -34,12 +34,12 @@ pub(super) fn admitted(
         return Ok(());
     }
     Err(Refused {
-        kind: nvme.kind,
+        kind: nvme.kind.name(),
         code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
     })
 }
 
-/// `reservation_inputs` uses operator-supplied limits for every `DeviceKind` and propagates the first
+/// `reservation_inputs` uses operator-supplied limits for every device kind and propagates the first
 /// `OperatorInputError` from `operator_reservations`.
 pub(super) fn reservation_inputs(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,

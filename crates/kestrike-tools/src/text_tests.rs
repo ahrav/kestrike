@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::python::say;
-use crate::text::{LONE_RETURN, Text, escaped, is_space, lone_return, newlines};
+use crate::text::{LONE_RETURN, Text, escaped, is_line_break, is_space, lone_return, newlines};
 
 fn text(codes: &[u32]) -> Text {
     Text::from_code_points(codes.iter().copied()).expect("each code point is at most U+10FFFF")
@@ -440,4 +440,94 @@ fn partition_cuts_at_the_first_separator_as_python_partitions_a_string() {
 #[should_panic(expected = "the separator is one ASCII byte")]
 fn partition_refuses_a_separator_that_is_no_ascii_byte() {
     let _ = Text::from("\u{e9}").partition(0xc3);
+}
+
+/// The range cases cover all four encoded widths, including a lone surrogate, to check that
+/// `push_range` interprets its offsets as byte positions.
+#[cfg(target_os = "linux")]
+#[test]
+fn push_range_appends_the_code_points_between_its_two_offsets() {
+    let codes = [0x61, 0xe9, 0xd800, 0x1_f600, 0x62];
+    let whole = text(&codes);
+    for (range, held) in [
+        (0..11, &codes[..]),
+        (1..10, &codes[1..4]),
+        (3..6, &codes[2..3]),
+        (6..6, &codes[..0]),
+        (11..11, &codes[..0]),
+    ] {
+        let mut grown = Text::from("x");
+        grown.push_range(&whole, range.clone());
+        let mut expected = vec![0x78];
+        expected.extend(held);
+        assert_eq!(
+            grown.code_points().collect::<Vec<_>>(),
+            expected,
+            "{range:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "the range starts and ends between two code points")]
+fn push_range_refuses_a_range_that_starts_inside_a_code_point() {
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), 2..4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "the range starts and ends between two code points")]
+fn push_range_refuses_a_range_that_ends_inside_a_code_point() {
+    Text::new().push_range(&text(&[0x61, 0x1_f600, 0x62]), 0..3);
+}
+
+fn lines_of(codes: &[u32]) -> Vec<Vec<u32>> {
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let mut at = 0;
+    while at < codes.len() {
+        if is_line_break(codes[at]) {
+            lines.push(std::mem::take(&mut line));
+            if codes[at] == 0xd && codes.get(at + 1) == Some(&0xa) {
+                at += 1;
+            }
+        } else {
+            line.push(codes[at]);
+        }
+        at += 1;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The alphabet holds every line break and covers all four encoded widths, so each ordered pair of
+/// breaks stands side by side in some text, and `lines_of` splits by code points alone.
+#[test]
+fn the_line_ranges_hold_the_lines_of_every_text_of_up_to_four_code_points() {
+    let mut alphabet = vec![0x61, 0xe9, 0xd800, 0x1_f600];
+    alphabet.extend((0..=0x10_ffff).filter(|&code| is_line_break(code)));
+    assert_eq!(alphabet.len(), 14);
+    for length in 0..=4 {
+        for number in 0..alphabet.len().pow(length) {
+            let codes: Vec<u32> = (0..length)
+                .map(|place| alphabet[number / alphabet.len().pow(place) % alphabet.len()])
+                .collect();
+            let whole = text(&codes);
+            let lines = whole.splitlines();
+            let found: Vec<Vec<u32>> = lines
+                .iter()
+                .map(|line| line.code_points().collect())
+                .collect();
+            assert_eq!(found, lines_of(&codes), "{whole:?}");
+            let ranges: Vec<&[u8]> = whole
+                .line_ranges()
+                .map(|line| &whole.as_bytes()[line])
+                .collect();
+            let bytes: Vec<&[u8]> = lines.iter().map(Text::as_bytes).collect();
+            assert_eq!(ranges, bytes, "{whole:?}");
+        }
+    }
 }

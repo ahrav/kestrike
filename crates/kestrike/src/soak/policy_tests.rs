@@ -37,7 +37,7 @@ pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) 
         kind,
         pci,
         serial: match kind {
-            DeviceKind::Ebs => recorded.serial.clone(),
+            DeviceKind::Ebs => crate::bind::serial_of(&recorded.volume).unwrap(),
             DeviceKind::Nvme | DeviceKind::Hdd => "AWS1F2E3D4C5B6A7980".into(),
         },
         ..recorded
@@ -58,7 +58,7 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_store_and_the_test
         let host = setup.host().clone();
         let nvme = mapped(&setup, kind, (0x1d0f, device));
         let expected = Refused {
-            kind,
+            kind: kind.name(),
             code: OpenReason::SingleReach(SingleReachCheck::Reach(Reach::Instance)),
         };
         assert_eq!(
@@ -68,12 +68,13 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_store_and_the_test
         let refused = store_opened(&host, &mut setup.lock, Some(limits())).map(drop);
         assert_eq!(refused, Err(expected.to_string()), "{kind}");
         assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let opened = simulated(&mut setup, |setup| {
             store_opened(&host, &mut setup.lock, Some(limits())).map(|(_, reach, opened, _)| {
                 (
                     reach,
-                    opened.read.value().reach,
-                    opened.read.value().attempts,
+                    opened.read.read().value().reach,
+                    opened.read.read().value().attempts,
                 )
             })
         });
@@ -101,7 +102,7 @@ fn an_ebs_mapping_opens_a_store_of_shared_reach_outside_the_test_entry() {
     assert_eq!(admitted(&nvme, Reach::Shared, Some(limits())), Ok(()));
     let (_, reach, opened, _) = store_opened(&host, &mut setup.lock, Some(limits())).unwrap();
     assert_eq!(
-        (reach, opened.read.value().reach),
+        (reach, opened.read.read().value().reach),
         (Reach::Shared, Reach::Shared)
     );
 }

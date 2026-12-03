@@ -28,7 +28,7 @@ pub enum Grade {
 ///
 /// Basic evidence requires the record to match the admitted generation, reach the admitted attempt count plus one for
 /// a restart and plus two for a transfer (its write and its target's own bump), and name
-/// the serving host as owner and a standby that [`standby_of`] accepts; the serving host's fresh report to name the
+/// the serving host as owner and a standby that `standby_of` accepts; the serving host's fresh report to name the
 /// target digest and hold the owner entry at the record's tenure, serving with nothing withheld, no refusal, no
 /// withdrawal and a nonzero served count; that report to carry another boot or a higher sequence than `action.seen`;
 /// and the observation window since admission to have passed. Full evidence adds a checkpoint in the

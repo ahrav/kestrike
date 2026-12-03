@@ -16,6 +16,14 @@ use sha2::{Digest, Sha256};
 pub(crate) const COMPLETE_MISREAD: &str =
     "a complete read returned bytes other than the label's content";
 
+/// The rule of a failed read with bytes outside the verified prefix. The
+/// world's read check raises it for a failed read whose bytes start the
+/// body of no registered content of the key, and the oracle for one whose
+/// bytes differ from the prefix of its label's content. [`WORLD`] names it,
+/// [`ORACLE`] holds its text, and a scripted control names it as its
+/// declared ending.
+pub(crate) const PREFIX_MISREAD: &str = "a failed read exposed bytes outside the verified prefix";
+
 /// The violations the stopped-boundary and teardown observer raises.
 const OBSERVER: &[&str] = &[
     "a binding names a slot holding no resident object at its incarnation",
@@ -186,6 +194,7 @@ const MIXED: &[&str] = &[
     "a PUT frame naming a GET changed more than its counter",
     "a cancel released custody before the read's terminal",
     "a cancelled upload whose DATA was accepted claimed no effect",
+    "a checkpoint with a torn unit was named",
     "a close released DATA the device still held",
     "a closed owner kept sending",
     "a closed owner settled an upload from its receipt",
@@ -239,9 +248,13 @@ const MIXED: &[&str] = &[
     "a successor's result came from its predecessor",
     "a timed-out upload claimed no effect after its DATA reached the owner",
     "a timed-out upload claimed publication before its RESULT",
+    "a torn delta block did not end its suffix's tail",
+    "a torn sealed root slot read other than root-invalid",
     "a write command went to a peer at its share while a peer below its share waited",
     "an abort with a write outstanding unwound",
     "an admitted upload whose write submit unwound claimed no effect",
+    "an attach over facts that report a cache was not refused VolatileWriteCache",
+    "an attach refused for a reported cache called the device's driver",
     "an attach wrote a root generation at or below one the root slots held",
     "an eligible peer's GET starved behind a saturated share",
     "an eligible peer's GET starved beside a stalled upload",
@@ -303,7 +316,7 @@ const CLUSTER: &[&str] = &[
 /// texts.
 const WORLD: &[&str] = &[
     COMPLETE_MISREAD,
-    "a failed read exposed bytes outside the verified prefix",
+    PREFIX_MISREAD,
     "a healed request settled without its update",
     "a healed request stalled past its bound",
     "a hit of a version no linearized fill published",

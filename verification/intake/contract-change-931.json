@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-931",
+  "kind": "contract-change",
+  "pull_request": 931,
+  "changed": "The record single-reach-label-decides-every-open gains the first attach under the test build's assumed supplies: nvme on 1d0f:cd01 reads S1 to S4 accepted, S4 as the label at open, and opens warm under a committed label over the simulated disk. Outside those assumed supplies S4 of each single-reach row reads no mechanism, so no build outside tests attaches a single-reach kind, and a set NMIC bit 0 of the mapped namespace refuses S3 as SharedNamespace on each single-reach row. The record assignment-authentication-and-first-failure-order gains the kind check of the three local-record writers, which refuse Unattached before any write and the E compare-and-swap.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "S4 on nvme and hdd is the label at open under the test build's assumed supplies, so a single-reach kind attaches there with all four supplies accepted, and outside them it ends unsupplied; S3 of a single-reach row is refused on a namespace that states sharing; the extended records state the first attach, the closure, the sharing bit and the writers' kind check."
+  }
+}

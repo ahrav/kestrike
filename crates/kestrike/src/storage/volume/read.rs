@@ -77,7 +77,7 @@ pub enum KeyReadError {
     /// The read's refusal after its lookup.
     Read(ReadRefusal),
     /// The join's refusal after the lookup proved the key missing, from
-    /// [`Volume::read_or_join_prepared`](super::Volume::read_or_join_prepared)
+    /// `Volume::read_or_join_prepared`
     /// alone.
     Join(super::super::join::JoinError),
 }

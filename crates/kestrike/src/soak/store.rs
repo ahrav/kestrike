@@ -30,7 +30,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, attaches_kind, exclusion};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Read, Refusal, Store, StoreError, Unavailable,
+    Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
     Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
@@ -281,7 +281,7 @@ pub(super) type SoakClient = Client<LocalStore, FileLog>;
 pub(super) struct Opened {
     pub(super) session: Session,
     pub(super) client: SoakClient,
-    pub(super) read: Read<ShardRecord>,
+    pub(super) read: crate::host::recover::Enrollment,
 }
 
 /// The reach of the device kind and PCI identity `nvme` records: its single reach, or `Shared` for a kind whose
@@ -293,14 +293,21 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check runs
-/// before the store directory is created and before any store file is opened. A first run creates the shard record
+/// `open` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
+/// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
+/// created and before any store file is opened. A first run creates the shard record
 /// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
     if !attaches_kind(nvme.kind, nvme.pci) {
         return Err(format!(
             "the mappings record kind {}, which the driver does not attach",
             nvme.kind
+        ));
+    }
+    if crate::storage::device::recorded_identity(nvme).is_err() {
+        return Err(format!(
+            "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
+            nvme.kind, nvme.serial, nvme.volume
         ));
     }
     volume_open(lock, &nvme.volume, reach(nvme))
@@ -361,11 +368,10 @@ fn open_in(dir: PathBuf, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
-    // The soak expands the default shard creation range (2 to 3) to `SHARD_READS`.
-    let mut client = Client::open(store, log)
-        .map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?
-        .with_shard_writes(crate::failover::records::SHARD_READS)
-        .map_err(|error| format!("soak store: {error:?}"))?;
+    let mut client =
+        Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    #[cfg(test)]
+    client.admit_single_reach_creates();
     let failed = |error: StoreError| format!("soak store: {error:?}");
     let read = if first {
         client
@@ -419,7 +425,7 @@ fn open_in(dir: PathBuf, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
         ));
     }
     let bumped = client.bump(&read).map_err(failed)?;
-    let read = bumped.committed().clone();
+    let read = crate::host::recover::Enrollment::of(bumped.enrolled());
     let session = Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))?;
     Ok(Opened {
         session,

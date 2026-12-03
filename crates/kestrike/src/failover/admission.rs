@@ -4,7 +4,7 @@
 //!
 //! The fresh path persists the record before it enrolls the record's pair in the volume record, and enrolls the pair before Register. The standby's persist (`bind::OwnerLock::persist_standby`) applies the same keep-or-draw rule through [`kept_or_drawn`] at any `E`, after its own retained-refusal check, and writes the record before the standby's enrollment; it writes only a record whose full key is the requested key, draws only under the assignment's attach key, and otherwise refuses `Key` with no write. Fresh and connect keep the incarnation-only rule.
 //!
-//! ONE-KEY-PER-ATTACHMENT: [`owned`]'s key check accepts matching incarnations across epoch differences.
+//! ONE-KEY-PER-ATTACHMENT: `owned`'s key check accepts matching incarnations across epoch differences.
 
 use super::assignment::AuthenticatedAssignment;
 use super::identity::Key;
@@ -35,6 +35,10 @@ pub enum AdmissionError {
     Assignment(super::assignment::AssignmentError),
     RecordCodec(RecordError),
     DurableWrite,
+    /// The mapped device is one the driver's attach refuses before its connect: a supply of its kind and PCI pair has
+    /// no mechanism, or its recorded serial breaks its identity row's serial rule. A writer returns it before any
+    /// local-record access.
+    Unattached,
 }
 
 /// A fresh-path failure: `Admission` for a refusal or a failed record write before the compare-and-swap ran, `Cas` for the compare-and-swap's own error after the record was written.

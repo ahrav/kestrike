@@ -9,9 +9,11 @@ use super::inputs::{Inputs, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, variables};
 use super::owner_tests::Scratch;
-use super::phases::Plan;
+use super::phases::{Plan, five_phases};
 use super::phases_tests::TAPE;
+use super::sim::Sim;
 use super::tape::Tape;
+use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
@@ -291,6 +293,43 @@ fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_an
     assert!(!scratch.path().join("state").exists());
 }
 
+/// The preflight holds the load, steady and restart rows to the judge's limit of one measure and admits the longest saturation at the highest rate, so the usage text states that the saturation's hits meet that limit at the judge.
+#[test]
+fn the_usage_text_states_that_the_saturation_s_hits_meet_the_row_limit_at_the_judge() {
+    let sentence = "The saturation's count of hits depends on the measured throughput and is not checked ahead of the run. A run
+that counts more than 2^25 hits in its saturation, the judge's limit of rows of one measure, ends at the judge
+with exit 1 behind all five phases, unless the samples file of all phases would first pass 8 GiB: that run is
+cut at the line that would pass it, with exit 1 and no judge.
+";
+    assert_eq!(super::inputs::USAGE.matches(sentence).count(), 1);
+    let above = refused(
+        "\"population_objects\":8",
+        "\"population_objects\":33554433",
+    );
+    let limit = format!("above the judge's limit of {}", 1u64 << 25);
+    assert!(above.ends_with(&limit), "{above}");
+    let longest = changed("\"saturation_s\":1", "\"saturation_s\":86400");
+    let longest = longest.replacen(
+        "\"requests_per_second\":3",
+        "\"requests_per_second\":1000000",
+        1,
+    );
+    let longest = longest.replacen("\"steady_s\":2", "\"steady_s\":1", 1);
+    let longest = longest.replacen("\"restart_span_s\":3", "\"restart_span_s\":1", 1);
+    for held in ["\"saturation_s\":86400", "\"requests_per_second\":1000000"] {
+        assert_eq!(longest.matches(held).count(), 1, "{held}");
+    }
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    assert_eq!(refusal(&whole, &[]), None);
+    std::fs::write(scratch.path().join("workload.json"), &longest).unwrap();
+    assert_eq!(refusal(&whole, &[]), None);
+    let over = longest.replacen("\"steady_s\":1", "\"steady_s\":64", 1);
+    std::fs::write(scratch.path().join("workload.json"), over).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    assert!(refused.ends_with(&limit), "{refused}");
+}
+
 #[test]
 fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_effect() {
     let wide = |concurrency: u64| {
@@ -311,7 +350,11 @@ fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_
         "\"large_object_bytes\":4096",
         1,
     );
-    assert!(Workload::parse(unweighted.as_bytes()).is_ok());
+    let unselected = "rates.concurrency: 1024 fills in flight of 1048640 bytes stage 1073807360 bytes, above the owner's bound of 1073741824";
+    assert_eq!(
+        Workload::parse(unweighted.as_bytes()).unwrap_err(),
+        unselected
+    );
 
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
@@ -319,6 +362,18 @@ fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_
     let refused = refusal(&whole, &[]).unwrap();
     assert_eq!(refused, format!("KESTRIKE_CELL_WORKLOAD: {over}"));
     assert!(!scratch.path().join("state").exists());
+
+    let edge = Workload::parse(wide(1023).as_bytes()).unwrap();
+    let other = Plan {
+        population: 9,
+        ..edge.plan("made-run-1", 1 << 30, u64::MAX)
+    };
+    let small = super::phases_tests::plan().shape;
+    let arena = small.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, small.bytes);
+    let tape = Tape::parse(TAPE).unwrap();
+    let ran = five_phases(&mut rig, scratch.path(), &other, &tape, || Some(1));
+    assert_eq!(ran.cut.map(|cut| cut.what).as_deref(), Some("tape"));
 }
 
 #[test]
@@ -385,7 +440,7 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
     assert_eq!(62 * 261 + 38 * 2, 16258);
     assert_eq!(loaded(62), Ok(plan.clone()));
     assert_eq!(63 * 261 + 37 * 2, 16517);
-    let refused = "the tape: its load rows charge 16517 units, and a tenure's payload offers 16291";
+    let refused = "the tape: its load rows charge 16517 units and the new keys of its open rows 0, and a tenure's payload offers 16291";
     assert_eq!(loaded(63), Err(refused.to_owned()));
     assert_eq!(loaded(0), Ok(plan.clone()));
 }
@@ -401,36 +456,38 @@ fn a_tape_of_other_rows_than_the_workloads_is_refused() {
         .collect();
     let whole = taped(&load, 3, &hits, &saturation);
     assert_eq!(workload.sized(&plan, &whole), Ok(plan.clone()));
-    let refused = |change: &dyn Fn(&mut Tape)| {
-        let mut tape = whole.clone();
-        change(&mut tape);
+    type Rows<'r> = &'r [(u64, usize)];
+    let refused = |load: &[usize], rate: u64, open: Rows<'_>, saturation: Rows<'_>| {
+        let tape = taped(load, rate, open, saturation);
         workload.sized(&plan, &tape).unwrap_err()
     };
     let dimensions = "the tape: sections of";
-    assert!(refused(&|tape| tape.load.truncate(7)).starts_with(dimensions));
-    assert!(refused(&|tape| tape.open.truncate(8)).starts_with(dimensions));
-    assert!(refused(&|tape| tape.open.push(tape.open[0])).starts_with(dimensions));
-    assert!(refused(&|tape| tape.saturation.truncate(7)).starts_with(dimensions));
-    assert!(refused(&|tape| tape.rate = 4).starts_with(dimensions));
-    let load = "the tape: load row 2 ";
-    assert!(refused(&|tape| tape.load[2].request.key = 3).starts_with(load));
-    assert!(refused(&|tape| tape.load[2].request.class = 2).starts_with(load));
-    let open = "the tape: open row 4 ";
-    assert!(refused(&|tape| tape.open[4].request.key = 9).starts_with(open));
-    assert!(refused(&|tape| tape.open[4].request.class = 0).starts_with(open));
-    assert!(refused(&|tape| tape.open[4].request.class = 2).starts_with(open));
-    let new = |tape: &mut Tape, at: usize, class: usize| {
-        (tape.open[at].request.key, tape.open[at].request.class) = (8, class);
+    assert!(refused(&load[..7], 3, &hits, &[(6, 1); 7]).starts_with(dimensions));
+    assert!(refused(&load, 3, &hits[..8], &saturation).starts_with(dimensions));
+    let longer = [&hits[..], &hits[..1]].concat();
+    assert!(refused(&load, 3, &longer, &saturation).starts_with(dimensions));
+    assert!(refused(&load, 4, &hits, &saturation).starts_with(dimensions));
+    let mut unweighted = load;
+    unweighted[2] = 2;
+    let row = "the tape: load row 2 ";
+    assert!(refused(&unweighted, 3, &hits, &saturation).starts_with(row));
+    let opened = |changes: &[(usize, (u64, usize))]| {
+        let mut open = hits.clone();
+        for (at, row) in changes {
+            open[*at] = *row;
+        }
+        refused(&load, 3, &open, &saturation)
     };
-    assert!(refused(&|tape| new(tape, 4, 2)).starts_with(open));
-    let again = |tape: &mut Tape| {
-        new(tape, 2, 0);
-        new(tape, 4, 0);
-    };
-    assert!(refused(&again).starts_with(open));
-    let saturation = "the tape: saturation row 5 ";
-    assert!(refused(&|tape| tape.saturation[5].request.key = 8).starts_with(saturation));
-    assert!(refused(&|tape| tape.saturation[5].request.class = 0).starts_with(saturation));
+    let row = "the tape: open row 4 ";
+    assert_eq!(hits[4], (4, 1));
+    for other in [(9, 1), (4, 0), (4, 2), (8, 2)] {
+        assert!(opened(&[(4, other)]).starts_with(row), "{other:?}");
+    }
+    assert!(opened(&[(2, (8, 0)), (4, (8, 0))]).starts_with(row));
+    let mut unfilled = saturation;
+    unfilled[5] = (7, 0);
+    let row = "the tape: saturation row 5 ";
+    assert!(refused(&load, 3, &hits, &unfilled).starts_with(row));
 }
 
 #[test]
@@ -911,24 +968,43 @@ fn a_workload_of_many_seeds_reads_and_a_repeated_one_is_refused_at_its_place() {
     assert_eq!(refused, "seeds[150000]: repeats an earlier item");
 }
 
+/// The 2 MiB volume fits every class's record. With 100 new keys, `sized` counts 108 keys (8 existing and 100 new); with 1,200 new keys, `sized` rejects the tape because the metadata prefix fills the volume.
 #[test]
 fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":400");
+    let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 2 << 20, u64::MAX);
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let (load, saturation) = ([0; 8], [(7, 0); 8]);
+    let opened = |new: u64| -> Vec<(u64, usize)> {
+        let hits = (0..1200 - new).map(|at| (at % 8, 0));
+        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
+    };
+    let fitting = workload.sized(&plan, &taped(&load, 400, &opened(100), &saturation));
+    assert_eq!(fitting.map(|plan| plan.shape.keys), Ok(108));
+    let filling = workload.sized(&plan, &taped(&load, 400, &opened(1200), &saturation));
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
+    assert_eq!(filling, Err(refused.to_owned()));
+}
+
+#[test]
+fn a_volume_below_the_record_of_a_class_is_refused_at_the_plan_and_at_every_tape() {
     let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":200");
     let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
-    let unplaced = workload.held(&plan.shape).unwrap_err();
     let named = "KESTRIKE_CELL_WORKLOAD: storage config: RecordExceedsPayload";
+    let unplaced = workload.held(&plan.shape).unwrap_err();
     assert!(unplaced.starts_with(named), "{unplaced}");
     let (load, saturation) = ([0; 8], [(7, 0); 8]);
-    let opened = |new: u64| -> Vec<(u64, usize)> {
+    for new in [0, 100] {
         let hits = (0..600 - new).map(|at| (at % 8, 0));
-        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
-    };
-    let fitting = workload.sized(&plan, &taped(&load, 200, &opened(100), &saturation));
-    assert!(fitting.unwrap_err().starts_with(named));
-    let filling = workload.sized(&plan, &taped(&load, 200, &opened(500), &saturation));
-    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_WORKLOAD: "));
+        let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
+        let unsized_plan = workload.sized(&plan, &taped(&load, 200, &opened, &saturation));
+        let refused = unsized_plan.unwrap_err();
+        assert!(refused.starts_with(named), "{new}: {refused}");
+    }
 }
 
 pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
@@ -957,7 +1033,7 @@ pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
 
 #[test]
 fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
-    let (workload, plan, fitting) = single_extent(200);
+    let (workload, plan, fitting) = single_extent(89);
     assert_eq!(plan.shape.large_objects(), Ok(0));
     assert_eq!(workload.held(&plan.shape), Ok(()));
     let heavy = changed(
@@ -972,7 +1048,10 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     let heavy = Workload::parse(heavy.as_bytes()).unwrap();
     let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8 objects charge at least 392 units, 49 each in the smallest class with a weight, and a tenure's payload offers 207";
     assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
-    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 208);
+    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 97);
+    let (workload, plan, charged) = single_extent(90);
+    let over = "the tape: its load rows charge 16 units and the new keys of its open rows 180, and a tenure's payload offers 195";
+    assert_eq!(workload.sized(&plan, &charged), Err(over.to_owned()));
     let (workload, plan, filling) = single_extent(1450);
     let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));

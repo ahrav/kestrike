@@ -6,76 +6,22 @@
 //! The run returns what it saw as a value after its fixtures are gone, and the tests assert on that value.
 
 use super::super::budget::WorkBudget;
-use super::super::checkpoint::SuffixLimits;
-use super::super::device::sim::{Fault, SimControl, media};
-use super::super::device::{BufferArena, DeviceStatus, Operation};
+use super::super::device::sim::{Fault, SimControl};
+use super::super::device::{DeviceStatus, Operation};
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
-use super::super::record::Crc32c;
-use super::super::recovery::session_at;
-use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{
-    Device, MEDIA, TestVolume, arena_with, attach_under, bootstrap,
-};
-use super::super::{IO_UNIT, MetadataOutcome, ServingAuthority, Storage};
-use super::bootstrap_tests::submitted;
-use super::warm::sim_tests::{block_unit, layout, storage};
-use crate::failover::records::Suffix;
+use super::super::volume_fixture::{TestVolume, arena_with};
+use super::super::{IO_UNIT, MetadataOutcome, Storage};
+use super::bootstrap_tests::{submitted, tick};
+use super::warm::sim_tests::{block_unit, storage, tenure};
 use crate::index::ShardIndex;
-
-/// A block seals at the next delta stage, and under the fixture's one-sample clock no record stalls.
-const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 0,
-    queue_blocks: 8,
-    oldest_ns: 1 << 40,
-    uncertified: 16,
-};
 
 /// The ticks each phase of the scenario may take.
 const TICKS: usize = 256;
 
 /// The ticks the scenario runs after the second block's phase, with no fault.
 const LATER_TICKS: usize = 32;
-
-/// One tick of the device and the volume; the parked recovery helpers then release the terminals of the jobs they
-/// ran, as the volume's own simulation tests tick.
-fn tick(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
-    let mut out = Vec::with_capacity(16);
-    control.tick(64);
-    let _ = volume.poll_storage(0, &mut out);
-    if let Some((ran, released)) = volume
-        .metadata
-        .helpers
-        .as_mut()
-        .and_then(|helpers| helpers.parked())
-    {
-        released.extend(ran.drain(..));
-    }
-}
-
-/// A cold tenure over fresh media with its suffix log open over the blocks `[0, end)` of the layout's delta region.
-fn tenure<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a BufferArena<TestPlatform>,
-    end: u64,
-) -> Device<'s, 'a> {
-    let session = session_at(3, 3);
-    let own = Suffix {
-        session: session.get(),
-        start: 0,
-        certified: 0,
-        end,
-    };
-    let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session);
-    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
-    bootstrap(&mut volume, &control);
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
-    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
-    Device { volume, control }
-}
 
 /// The write commands the device has seen for the block of LSN `lsn`, in submission order.
 fn block_writes(control: &SimControl, lsn: u64) -> Vec<super::super::device::CommandToken> {

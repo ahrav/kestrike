@@ -2,17 +2,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use super::HostGate;
 use super::fencer::{Connected, Fencer, Release};
+use super::serve::loop_tests::{ROUND_US, staged_over_on};
+use super::serve::tests::warm_volume_certified;
+use super::{Exit, HostGate};
 use crate::failover::evidence::{NotSole, Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::record::LocalRecord;
-use crate::failover::records::VolumeRecord;
+use crate::failover::records::{Record, VolumeRecord};
 use crate::failover::restart::tests::{
     self as restart_tests, own, sample, shard_now, shard_record, store as records,
 };
 use crate::failover::restart::{Check, Driver, Failed, Lineage, Refused, Restarted};
 use crate::failover::retire::Target;
+use crate::failover::serving::{Cause, ReportTrigger, State};
 use crate::failover::takeover;
 use crate::failover::takeover::tests::{
     self as takeover_tests, Reservation, c_host, c_pair, d_host, stored_c, takeover_of, with_c,
@@ -25,13 +28,15 @@ use crate::storage::gate_fixture::{
     registry, reserving_as,
 };
 use crate::storage::store::sim::Shared;
+use crate::storage::store::{Key, Outcome, Store, Write};
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, device_with};
+use crate::storage::warm_sim::storage;
 use crate::storage::{
     Admission, BufferArena, CommandTable, DeviceStatus, Disk, EngineBudget, HolderRefusal,
-    QuiesceProgress, Quiesced, ReservationCommand, ReservationLimits, ServingClock,
-    SpdkAttachError, Terminal,
+    QuiesceProgress, Quiesced, RegistrantJudgment, ReservationCommand, ReservationLimits,
+    ServingClock, SpdkAttachError, Terminal,
 };
 
 /// A serving clock that returns its scripted readings in order and panics past the script, so a step that reads
@@ -799,6 +804,114 @@ fn the_predecessor_over_a_table_above_the_bound_holds_unobserved_and_serves_once
         },
         "the rerun bumped A's tenure once"
     );
+}
+
+/// The serving owner's side of a table one above the bound, through the serving loop and the fencer. A serves as the
+/// one holder beside the registrations of `N_reg - 1` ended attaches, a full table, and the late Register of one more
+/// ended attach lands: the Report counts `N_reg + 1` and the volume record admits every row. The driver's identity
+/// check withholds the serving authority's next Report for its count, the authority withdraws on `Excess` with the
+/// flip to its own `(g, owner, E)`, and the tenure parks `Exit::Retire` at that target. The same host's restart reads
+/// the refused bytes, its own pair holding beside rows its checks admit, and refuses `Unobserved` before its bump
+/// with no flip request and its own tenure as the recovery hint, on each of two runs, with the table and the shard
+/// record as they stood. The request ends with the incarnation that raised it.
+#[test]
+fn a_serving_owner_over_a_table_above_the_bound_retires_on_excess_and_its_restart_holds_unobserved()
+{
+    let n_reg = limits().registrants() as usize;
+    let (full, reservation) =
+        takeover_tests::a_holds_beside_ended_registrants(u8::try_from(n_reg).unwrap());
+    let mut rows = reservation.borrow().entries.clone();
+    let late = rows.pop().expect("the last ended attach's registration");
+    assert_eq!(rows.len(), n_reg, "A serves over a full table");
+
+    let (store, media) = warm_volume_certified(1);
+    let key = Key::Volume(restart_tests::volume_id());
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut record = VolumeRecord::decode(&item.value).unwrap();
+    assert_eq!(
+        full.events[..record.events.len()],
+        record.events[..],
+        "the ended attaches follow the stored history"
+    );
+    (record.events, record.next) = (full.events.clone(), full.next);
+    let ended = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let written = store.clone().write(&key, &ended);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+
+    let registry = shared_table(rows);
+    let volume = (store.clone(), media);
+    let (target, landed_serving, judged) = staged_over_on(
+        volume,
+        registry.clone(),
+        || storage(1),
+        |mut stage| {
+            let target = Target::of(&shard_now(&stage.store));
+            let table = stage.registry.clone();
+            let mut start = None;
+            let (mut landed_serving, mut judged) = (None, None);
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let start = *start.get_or_insert(now);
+                    if landed_serving.is_none() && now >= start + 20 * ROUND_US {
+                        landed_serving = Some(owner.authority_state() == State::Serving);
+                        table.borrow_mut().entries.push(late);
+                    }
+                    judged = Some(owner.authority_report());
+                    None
+                },
+            );
+            assert_eq!(served.exit, Exit::Retire(target), "the request parks");
+            assert!(served.teardown.is_ok());
+            (target, landed_serving, judged)
+        },
+    );
+    assert_eq!(
+        landed_serving,
+        Some(true),
+        "A served over the full table until the late Register"
+    );
+    let judged = judged.expect("the tenure's last turn");
+    let excess = ReportTrigger::new(NotSole::Excess).unwrap();
+    assert_eq!(
+        (judged.withdrawal, judged.flip, judged.registrants),
+        (
+            Some(Cause::Report(excess)),
+            Some(target),
+            Some(RegistrantJudgment::Refused(NotSole::Excess))
+        ),
+        "the withdrawal requests the flip on the count"
+    );
+    let left = registry.borrow().entries.clone();
+    assert_eq!(left.len(), n_reg + 1);
+    assert!(
+        left.iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "A still holds"
+    );
+
+    let committed = shard_now(&store);
+    assert_eq!(Target::of(&committed), target, "the request stands");
+    let a_record = crate::failover::assignment_tests::record();
+    for run in 0..2 {
+        let (restarted, issued) = restarts(&store, &registry, restart_tests::host(), &a_record);
+        let held = restarted.unwrap_err();
+        assert_eq!(
+            (held.check, held.flip, held.recovery),
+            (Check::Unobserved, None, Some(target)),
+            "run {run}: A holds with no flip request"
+        );
+        assert_eq!(
+            issued,
+            ["report"],
+            "run {run}: Report #1 is the last command"
+        );
+        assert_eq!(registry.borrow().entries, left, "run {run}: A still holds");
+        assert_eq!(shard_now(&store), committed, "run {run}: no bump");
+    }
 }
 
 /// Two host doubles on one volume's table: C's takeover registers and preempts A's key, after which C holds, A's

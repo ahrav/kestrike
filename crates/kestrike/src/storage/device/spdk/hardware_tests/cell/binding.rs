@@ -1,25 +1,39 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.
+//!
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
 
-use std::fs;
+use std::cell::Cell;
+use std::ffi::CStr;
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
+use std::net::Ipv4Addr;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::owner::Refused;
+use super::measure::marked;
+use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
-    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Mappings, MappingsError,
-    NvmeBinding, SysfsKernel, VfioPosture, WcManifest,
+    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Kernel, Mappings,
+    MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
 };
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
-use crate::storage::ReservationLimits;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::{Area, AreaRefusal};
+use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
+pub(crate) const HANDOFF: &str = "cell-release";
+const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -117,6 +131,15 @@ impl Host {
         self.0.driver(bdf).as_deref() == Some(KERNEL_DRIVER)
     }
 
+    pub(crate) fn on_vfio(&self, bdf: &str) -> bool {
+        self.0.driver(bdf).as_deref() == Some(bind::VFIO)
+    }
+
+    /// `holds` returns `true` when the serial of `record` resolves to the address in `record` with the recorded namespace number, sector size and capacity.
+    fn holds(&self, record: &Recorded) -> bool {
+        (self.resolved(record.serial())).is_ok_and(|live| live.sits_at(record))
+    }
+
     pub(crate) fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         (self.0.resolve(&DeviceRequest::ebs(serial)))
             .map(Resolved)
@@ -136,6 +159,82 @@ pub(crate) fn attach<'l>(
     SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)
 }
 
+type Seal = (Crc32c, crate::storage::device::BlockWrite);
+
+pub(crate) fn seal(storage: &Storage<TestPlatform>) -> Option<Seal> {
+    Some((Crc32c::detect(), storage.block_write()?))
+}
+
+pub(crate) fn area(
+    profile: PersistenceProfile,
+    units: u64,
+    facts: &AttachFacts,
+) -> Result<Area, AreaRefusal> {
+    Area::new(profile, units, facts.block_write)
+}
+
+mod verdict_tests {
+    use super::{area, seal};
+    use crate::failover::records::ACTIVATION_UNIT;
+    use crate::storage::PersistenceProfile;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::AreaRefusal;
+
+    #[test]
+    fn the_seal_holds_no_verdict_until_the_storage_does_and_then_the_storage_s() {
+        let storage = crate::storage::owner_fixture::storage(2);
+        assert!(seal(&storage).is_none());
+        for write in [BlockWrite::Sealed, BlockWrite::Atomic] {
+            storage.set_block_write(write).unwrap();
+            assert_eq!(seal(&storage).map(|(_, held)| held), Some(write));
+        }
+    }
+
+    /// The fixture's 4096-byte unit distinguishes the two verdicts: `Area::new` accepts it under `Atomic` and returns `AreaRefusal::SealedUnit` under `Sealed`.
+    #[test]
+    fn the_area_is_built_under_the_block_write_verdict_of_the_attach_facts() {
+        let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+        let profile = PersistenceProfile::derive(&facts).expect("the fixture's profile derives");
+        let units = ACTIVATION_UNIT + 1;
+        facts.block_write = BlockWrite::Atomic;
+        let atomic = area(profile.clone(), units, &facts).map(|area| area.block_write());
+        assert_eq!(atomic, Ok(BlockWrite::Atomic));
+        facts.block_write = BlockWrite::Sealed;
+        let sealed = area(profile, units, &facts).map(|area| area.block_write());
+        assert_eq!(sealed, Err(AreaRefusal::SealedUnit { unit: 4096 }));
+    }
+}
+
+/// `Capped` preserves the inner driver's single-reach statement.
+macro_rules! forward_single_reach {
+    () => {
+        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+            self.disk.single_reach()
+        }
+    };
+}
+pub(crate) use forward_single_reach;
+
+mod reach_tests {
+    use super::super::cap::Capped;
+    use crate::storage::volume_fixture::{attached, config_for};
+    use crate::storage::{Disk, IO_UNIT, gate_fixture};
+
+    #[test]
+    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
+        let (disk, control) = attached(config_for(7));
+        let cap = disk.geometry().capacity - IO_UNIT as u64;
+        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+        assert!(capped.single_reach().is_none());
+        control.state_single_reach(
+            gate_fixture::own(),
+            crate::failover::records::Reach::Instance,
+        );
+        let reach = capped.single_reach().map(|reach| reach.own());
+        assert_eq!(reach, Some(gate_fixture::own()));
+    }
+}
+
 fn standing(
     mappings: &Mappings,
     check: Result<(), MappingsError>,
@@ -144,8 +243,14 @@ fn standing(
         return Err("the mappings file records an ENI".to_owned());
     }
     let nvme = (mappings.nvme.as_ref()).ok_or("the mappings file records no volume")?;
+    if nvme.original_driver != KERNEL_DRIVER {
+        return Err("the mappings file records another original driver than nvme".to_owned());
+    }
     if nvme.kind != DeviceKind::Ebs {
         return Err("the mappings file records a device of another kind".to_owned());
+    }
+    if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {
+        return Err("the mappings file records a serial of another volume ID".to_owned());
     }
     match check {
         Ok(()) => Ok((Recorded(nvme.clone()), true)),
@@ -169,22 +274,114 @@ pub(crate) fn held(
     standing(&mappings, check).map(Some)
 }
 
-pub(crate) fn admitted_volume(
+fn admitted_record(
     lock: &OwnerLock,
     (instance, boot): (&str, &str),
     serial: &str,
     whole: Option<&Recorded>,
-) -> Result<Recorded, Refused> {
+) -> Result<(Mappings, Recorded), Refused> {
     let mappings = lock.0.mappings().map_err(|_| Refused::new("mappings"))?;
     let check = mappings.check_current(instance, boot);
     match standing(&mappings, check) {
         Ok((nvme, true))
             if nvme.serial() == serial && whole.is_none_or(|expected| *expected == nvme) =>
         {
-            Ok(nvme)
+            Ok((mappings, nvme))
         }
         Ok((_, true)) => Err(Refused::new("mappings-volume")),
         _ => Err(Refused::new("mappings")),
+    }
+}
+
+pub(crate) fn admitted_volume(
+    lock: &OwnerLock,
+    pair: (&str, &str),
+    serial: &str,
+    whole: Option<&Recorded>,
+) -> Result<Recorded, Refused> {
+    admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
+}
+
+/// `handoff_cleared` validates the opened directory and all entries before the first unlink. Validation requires mode 0700, ownership by the effective UID, and a directory distinct from any mount root. Each entry must have a name in `HANDOFF_ENTRIES` and a type other than directory. A validation error leaves every entry in place.
+fn handoff_cleared(dir: &Path) -> io::Result<()> {
+    handoff_cleared_with(dir, &mount_root)
+}
+
+pub(crate) fn handoff_cleared_with(
+    dir: &Path,
+    mounted: &dyn Fn(&File) -> io::Result<bool>,
+) -> io::Result<()> {
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let opened = OpenOptions::new().read(true).custom_flags(flags).open(dir);
+    let root = match opened {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Err(error) => return Err(error),
+    };
+    let meta = root.metadata()?;
+    // SAFETY: The `geteuid` contract permits an unconditional call.
+    let user = unsafe { libc::geteuid() };
+    if meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if mounted(&root)? {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", root.as_raw_fd()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let own = |own: &&&CStr| own.to_bytes() == name.as_bytes();
+        let Some(own) = HANDOFF_ENTRIES.iter().find(own) else {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        };
+        if entry.file_type()?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        names.push(*own);
+    }
+    for name in names {
+        // SAFETY: `name` is a NUL-terminated constant, and `root` holds the directory's descriptor open across the call.
+        if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    match fs::remove_dir(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// `discarded` removes the mappings file of the state directory `lock` holds when it still reads as `record`. A file that reads as another record, or that is unread, stays in place and is refused by that state.
+fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
+    match lock.0.mappings() {
+        Ok(standing) if standing == *record => {}
+        Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
+        Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
+    }
+    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
+        .map_err(|error| format!("the mappings file: {:?}", error.kind()))
+}
+
+/// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
+fn handed(lock: &OwnerLock, record: &Mappings) -> Result<PathBuf, String> {
+    let kind = |error: io::Error| format!("{:?}", error.kind());
+    let dir = lock.0.state_dir().join(HANDOFF);
+    handoff_cleared(&dir).map_err(kind)?;
+    (DirBuilder::new().mode(0o700).create(&dir)).map_err(kind)?;
+    let Err(unwritten) = record.write(&bind::mappings_path(&dir)) else {
+        return Ok(dir);
+    };
+    match handoff_cleared(&dir) {
+        Ok(()) => Err(kind(unwritten)),
+        Err(left) => Err(format!(
+            "{}, and its removal: {}",
+            kind(unwritten),
+            kind(left)
+        )),
     }
 }
 
@@ -203,9 +400,9 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
     }
 }
 
-pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
+pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
     match step {
-        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(state))
+        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
             .map_err(|error| format!("mappings: {:?}", error.kind())),
         _ => Ok(()),
     }
@@ -213,6 +410,98 @@ pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
 
 pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
     bind::prepare_state_dir(state, owner)
+}
+
+/// The keys of a format 3 mappings record that binds a volume alone: the seven head keys, then the seven volume
+/// keys.
+const FORMAT_3_KEYS: [&str; 14] = [
+    "format",
+    "instance",
+    "boot",
+    "wc.kernel",
+    "wc.config_sha256",
+    "wc.patch",
+    "wc.modules",
+    "nvme.volume",
+    "nvme.bdf",
+    "nvme.nsid",
+    "nvme.sector_size",
+    "nvme.capacity",
+    "nvme.original_driver",
+    "nvme.original_override",
+];
+
+/// The byte bound of a mappings record of format 3: 34 bytes per peer's next hop and 1 MiB for the other lines.
+const FORMAT_3_BYTES: u64 = crate::net::MAX_PEERS as u64 * 34 + (1 << 20);
+
+/// A canonical PCI address, `dddd:bb:dd.f` in lowercase hexadecimal with the device below 32 and the function below 8.
+fn canonical_bdf(bdf: &str) -> bool {
+    let bytes = bdf.as_bytes();
+    let hex = |range: std::ops::Range<usize>| {
+        (bytes[range].iter()).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    };
+    bytes.len() == 12
+        && (bytes[4], bytes[7], bytes[10]) == (b':', b':', b'.')
+        && hex(0..4)
+        && hex(5..7)
+        && (b'0'..=b'1').contains(&bytes[8])
+        && hex(8..10)
+        && (b'0'..=b'7').contains(&bytes[11])
+}
+
+fn driver_name(name: &str) -> bool {
+    !name.is_empty() && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. It returns
+/// the serial of `nvme.volume`.
+fn format_3_serial(text: &str) -> Result<String, String> {
+    let refused = |why: String| format!("the mappings record of format 3: {why}");
+    let mut values: [Option<&str>; 14] = [None; 14];
+    for line in text.lines() {
+        let (key, value) =
+            (line.split_once('=')).ok_or_else(|| refused("a line with no key".to_owned()))?;
+        let at = (FORMAT_3_KEYS.iter().position(|known| *known == key))
+            .ok_or_else(|| refused(format!("the key {key}")))?;
+        if value.contains('=') || values[at].replace(value).is_some() {
+            return Err(refused(format!("the line of {key}")));
+        }
+    }
+    let value = |at: usize| values[at].ok_or_else(|| refused(format!("no {}", FORMAT_3_KEYS[at])));
+    let valid = |at: usize, holds: &dyn Fn(&str) -> bool| match value(at)? {
+        given if holds(given) => Ok(given),
+        given => Err(refused(format!("{}={given}", FORMAT_3_KEYS[at]))),
+    };
+    valid(0, &|format| format == "3")?;
+    valid(1, &|instance| !instance.is_empty())?;
+    valid(2, &|boot| !boot.is_empty())?;
+    (3..7).try_for_each(|at| value(at).map(drop))?;
+    valid(8, &canonical_bdf)?;
+    valid(9, &|nsid| nsid.parse::<u32>().is_ok())?;
+    valid(10, &|sector| sector.parse::<u32>().is_ok())?;
+    valid(11, &|capacity| capacity.parse::<u64>().is_ok())?;
+    valid(12, &driver_name)?;
+    value(13)?;
+    serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
+}
+
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
+pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+    let path = bind::mappings_path(state);
+    match Mappings::read_regular(&path) {
+        Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(MappingsError::Version) => {
+            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+                .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
+            let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
+            format_3_serial(&text).map(Some)
+        }
+        Err(error) => Err(format!("the mappings record: {error:?}")),
+        Ok(mappings) => {
+            standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
+        }
+    }
 }
 
 pub(crate) fn read_bytes(
@@ -227,6 +516,12 @@ pub(crate) type Files = Mappings;
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
+}
+
+/// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
+/// the way to it. The error names an entry that breaks the rule.
+pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
+    bind::private_state_dir(state, owner)
 }
 
 impl Manifest {
@@ -246,6 +541,70 @@ impl Manifest {
     }
 }
 
+pub(crate) struct Restoring<'r> {
+    host: &'r Host,
+    record: &'r Recorded,
+    kernel: SysfsKernel,
+    bound: Cell<bool>,
+}
+
+impl<'r> Restoring<'r> {
+    pub(crate) fn of(host: &'r Host, record: &'r Recorded) -> Self {
+        Self {
+            host,
+            record,
+            kernel: SysfsKernel,
+            bound: Cell::new(false),
+        }
+    }
+
+    /// `written` forwards writes to the host's control files. For the recorded controller's `driver_override` on the kernel driver, `written` requires either a prior bind of that controller forwarded by `self` or a `true` result from `holds` for the record.
+    pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
+        let bdf = self.record.bdf();
+        let overrides = path == self.host.0.pci(bdf).join("driver_override");
+        let standing = overrides && !self.bound.get() && self.host.on_kernel(bdf);
+        if standing && !self.host.holds(self.record) {
+            let why = "the recorded address holds another volume than the recorded one";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        self.kernel.write(path, value)?;
+        if path == self.host.0.bind_file(KERNEL_DRIVER) && value == bdf {
+            self.bound.set(true);
+        }
+        Ok(())
+    }
+}
+
+impl Kernel for Restoring<'_> {
+    fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        self.written(path, value)
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start(program, args)
+    }
+
+    fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
+        self.kernel.solicit(netdev, hop)
+    }
+
+    fn settle(&self, interval: Duration) {
+        self.kernel.settle(interval);
+    }
+
+    fn now(&self) -> Instant {
+        self.kernel.now()
+    }
+
+    fn open_group(&self, path: &Path) -> io::Result<File> {
+        self.kernel.open_group(path)
+    }
+
+    fn group_status(&self, group: &File) -> io::Result<u32> {
+        self.kernel.group_status(group)
+    }
+}
+
 fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> BindRequest<'r> {
     BindRequest {
         device: Some(DeviceRequest::ebs(serial)),
@@ -258,7 +617,12 @@ fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> Bin
 
 pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
     let request = request(serial, &manifest.wc, false);
-    request.device.is_some() && request.eni.is_none() && request.others.is_empty()
+    let named = DeviceRequest {
+        kind: DeviceKind::Ebs,
+        volume: serial,
+        serial: None,
+    };
+    request.device == Some(named) && request.eni.is_none() && request.others.is_empty()
 }
 
 impl Binder {
@@ -274,11 +638,11 @@ impl Binder {
         &self.state_dir
     }
 
-    fn product(&self) -> bind::Binder<SysfsKernel> {
+    fn product_at<K: Kernel>(&self, state_dir: PathBuf, kernel: K) -> bind::Binder<K> {
         bind::Binder {
             host: self.host.0.clone(),
-            kernel: SysfsKernel,
-            state_dir: self.state_dir.clone(),
+            kernel,
+            state_dir,
         }
     }
 
@@ -289,7 +653,7 @@ impl Binder {
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
         let request = request(serial, &manifest.wc, allow_no_iommu);
-        match self.product().bind(&request) {
+        match (self.product_at(self.state_dir.clone(), SysfsKernel)).bind(&request) {
             Ok(mappings) => Ok(mappings.nvme.map(Recorded)),
             Err(error) => Err(Unbound {
                 why: error.to_string(),
@@ -299,6 +663,11 @@ impl Binder {
         }
     }
 
+    /// `release` acquires the state directory's owner lock internally, checks the stop mark through `marked`, and admits the mappings record for `serial` and, when supplied, `whole`. It runs the product's release on a handoff copy and removes the cell's record only if it still matches the admitted record.
+    ///
+    /// # Errors
+    ///
+    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark or admission refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -308,11 +677,43 @@ impl Binder {
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        let admitted = admitted_volume(&lock, (&instance, &boot), serial, whole)
+        marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
-        drop(lock);
-        (self.product().release(&[])).map_err(|error| format!("release: {error}"))?;
-        Ok(admitted)
+        let dir = handed(&lock, &record)
+            .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
+        let copy = bind::mappings_path(&dir);
+        let restoring = Restoring::of(&self.host, &admitted);
+        let released = self.product_at(dir.clone(), restoring).release(&[]);
+        // The product reaches the `mappings` removal step after restoring every recorded device. If that step fails, `release` uses the handoff copy's absence to decide whether to discard the matching cell record.
+        let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let unlinked = matches!(
+            &released,
+            Err(BindError::Step {
+                step: "mappings",
+                ..
+            })
+        );
+        let removed = match released.is_ok() || (unlinked && gone) {
+            true => discarded(&lock, &record),
+            false => Ok(()),
+        };
+        let cleared = handoff_cleared(&dir).map_err(|error| {
+            let kind = error.kind();
+            format!("the handoff directory behind the product's release: {kind:?}")
+        });
+        let failed: Vec<String> = [
+            released.map_err(|error| error.to_string()),
+            removed,
+            cleared,
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+        match failed.is_empty() {
+            true => Ok(admitted),
+            false => Err(format!("release: {}", failed.join("; "))),
+        }
     }
 }
 
@@ -345,6 +746,10 @@ impl Resolved {
 
     pub(crate) fn capacity(&self) -> u64 {
         self.0.capacity
+    }
+
+    pub(crate) fn sits_at(&self, expected: &Recorded) -> bool {
+        self.0.bdf == expected.bdf() && self.same_namespace(expected)
     }
 
     pub(crate) fn same_namespace(&self, expected: &Recorded) -> bool {
@@ -479,6 +884,14 @@ impl Record {
         Self(other)
     }
 
+    pub(crate) fn restored_to(&self, driver: &str) -> Self {
+        let mut other = self.0.clone();
+        if let Some(nvme) = other.nvme.as_mut() {
+            nvme.original_driver = driver.to_owned();
+        }
+        Self(other)
+    }
+
     pub(crate) fn of_another_manifest(&self) -> Self {
         let mut other = self.0.clone();
         other.wc.kernel.push_str("-other");
@@ -498,6 +911,12 @@ impl Record {
     pub(crate) fn of_another_kind(&self) -> Option<Self> {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.kind = DeviceKind::Nvme;
+        Some(Self(other))
+    }
+
+    pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.serial = serial.to_owned();
         Some(Self(other))
     }
 
@@ -541,24 +960,9 @@ pub(crate) use crate::soak::{
     Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
 };
 
-pub(crate) fn staged_checksum<P: crate::storage::Platform>(
-    storage: &crate::storage::Storage<P>,
-) -> Option<(crate::storage::Crc32c, crate::storage::device::BlockWrite)> {
-    Some((crate::storage::Crc32c::detect(), storage.block_write()?))
-}
-
 macro_rules! head_form {
     ($($tokens:tt)*) => {
         $($tokens)*
     };
 }
 pub(crate) use head_form;
-
-macro_rules! forward_single_reach {
-    () => {
-        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
-            self.disk.single_reach()
-        }
-    };
-}
-pub(crate) use forward_single_reach;

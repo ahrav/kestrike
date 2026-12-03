@@ -773,13 +773,13 @@ fn the_terminal_sequence_stops_one_shard_and_a_poisoned_gate_refuses() {
     discard(&storage, owner);
 }
 
-/// The same history two brackets further from the reserved value: both
+/// The same history one bracket further from the reserved value: both
 /// commits land, readers find both keys, and the shard is not terminal and
 /// has lost nothing; the third commit is the one that would land on
 /// `TERMINAL`, and it is refused with the two keys visible and two
 /// admissions lost, while the other shard serves.
 #[test]
-fn two_brackets_further_from_terminal_both_commits_land_and_only_the_third_is_refused() {
+fn one_bracket_further_from_terminal_both_commits_land_and_only_the_third_is_refused() {
     let storage = two_shards_at(TERMINAL - 6);
     let first = completed(&storage, key(1))
         .publish(TRIES, &mut budget())

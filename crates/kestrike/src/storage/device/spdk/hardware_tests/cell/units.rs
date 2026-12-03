@@ -4,14 +4,13 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
-use super::exercise::{end_status, last_start, opening, record_name, started};
+use super::exercise::{end_status, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::rules::Opening;
-use super::tools::Clock;
+use super::tools::{Clock, Watched, stopped};
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
@@ -206,12 +205,47 @@ pub(crate) fn system_tool(program: &str) -> Result<Command, String> {
     Ok(command)
 }
 
-fn drained(out: impl Read) -> std::io::Result<Option<Vec<u8>>> {
-    let mut text = Vec::new();
-    let mut out = out.take(LISTING_BYTES as u64 + 1);
-    out.read_to_end(&mut text)?;
-    std::io::copy(&mut out.into_inner(), &mut std::io::sink())?;
-    Ok((text.len() <= LISTING_BYTES).then_some(text))
+/// `ran` tracks the pipe's end apart from the child's exit, because a descendant can hold the pipe open after the child exits.
+struct Listing {
+    pipe: std::process::ChildStdout,
+    text: Vec<u8>,
+    over: bool,
+    ended: bool,
+}
+
+impl Listing {
+    fn ready(&self) -> std::io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        let mut polled = libc::pollfd {
+            fd: self.pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `self.pipe` holds its descriptor open across it.
+            let ready = unsafe { libc::poll(&mut polled, 1, 0) };
+            match (ready, std::io::Error::last_os_error()) {
+                (-1, error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                (-1, error) => return Err(error),
+                (ready, _) => return Ok(ready > 0),
+            }
+        }
+    }
+
+    fn read(&mut self) -> std::io::Result<()> {
+        if self.ended || !self.ready()? {
+            return Ok(());
+        }
+        let mut block = vec![0u8; 65536];
+        match self.pipe.read(&mut block) {
+            Ok(0) => self.ended = true,
+            Ok(read) if self.over || self.text.len() + read > LISTING_BYTES => self.over = true,
+            Ok(read) => self.text.extend_from_slice(&block[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
 }
 
 /// One reading of a child's wait against its limit.
@@ -276,34 +310,17 @@ pub(crate) fn launched(ran: Result<(ExitStatus, String), Ran>) -> Result<(), Unl
     }
 }
 
-pub(crate) trait Watched {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
-
-    fn kill(&mut self) -> std::io::Result<()>;
-
-    fn wait(&mut self) -> std::io::Result<ExitStatus>;
-}
-
-impl Watched for std::process::Child {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        std::process::Child::try_wait(self)
-    }
-
-    fn kill(&mut self) -> std::io::Result<()> {
-        std::process::Child::kill(self)
-    }
-
-    fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        std::process::Child::wait(self)
-    }
-}
-
 pub(crate) fn reaped(
     child: &mut dyn Watched,
     name: &str,
     (clock, limit_us): Clock<'_>,
+    between: &mut dyn FnMut() -> std::io::Result<()>,
 ) -> Result<ExitStatus, Ran> {
     loop {
+        if let Err(error) = between() {
+            let unread = format!("{name}: {:?}", error.kind());
+            return Err(Ran::Unknown(stopped(unread, child)));
+        }
         let observed = child.try_wait();
         match waited(observed, inside(clock(), limit_us)) {
             Waited::Running => std::thread::sleep(CHILD_POLL),
@@ -312,9 +329,8 @@ pub(crate) fn reaped(
                 return Err(Ran::Unknown(format!("{name}: ended at or past the limit")));
             }
             Waited::Unfinished => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Ran::Unknown(format!("{name}: unfinished at the limit")));
+                let late = format!("{name}: unfinished at the limit");
+                return Err(Ran::Unknown(stopped(late, child)));
             }
             Waited::Failed(kind) => {
                 return Err(Ran::Unknown(format!("{name}: its wait: {kind:?}")));
@@ -323,7 +339,6 @@ pub(crate) fn reaped(
     }
 }
 
-/// `ran` kills and reaps the child on `Waited::Unfinished`.
 pub(crate) fn ran(
     name: &str,
     mut command: Command,
@@ -346,33 +361,35 @@ pub(crate) fn ran(
     let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
-    let read = (child.stdout.take()).map(|out| {
-        let (sent, read) = mpsc::channel();
-        std::thread::spawn(move || sent.send(drained(out)));
-        read
+    let mut listing = (child.stdout.take()).map(|pipe| Listing {
+        pipe,
+        text: Vec::new(),
+        over: false,
+        ended: false,
     });
-    let status = reaped(&mut child, name, (clock, limit_us))?;
-    let Some(read) = read else {
+    let mut between = || listing.as_mut().map_or(Ok(()), Listing::read);
+    let status = reaped(&mut child, name, (clock, limit_us), &mut between)?;
+    let Some(mut listing) = listing else {
         return Ok((status, String::new()));
     };
-    let left = clock().map_or(0, |now| limit_us.saturating_sub(now));
-    let text = match read.recv_timeout(Duration::from_micros(left)) {
-        Ok(Ok(Some(text))) => text,
-        Ok(Ok(None)) => {
-            return Err(unknown(format!(
-                "{name}: past {LISTING_BYTES} bytes of output"
-            )));
+    while !listing.ended {
+        listing.read().map_err(|error| unknown(failed(error)))?;
+        if listing.ended {
+            break;
         }
-        Ok(Err(error)) => return Err(unknown(failed(error))),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
+        if !inside(clock(), limit_us) {
             return Err(unknown(format!(
                 "{name}: its output stayed open at the limit"
             )));
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return Err(unknown(format!("{name}: the output's reader panicked")));
-        }
-    };
+        std::thread::sleep(CHILD_POLL);
+    }
+    if listing.over {
+        return Err(unknown(format!(
+            "{name}: past {LISTING_BYTES} bytes of output"
+        )));
+    }
+    let text = listing.text;
     let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
     Ok((status, text))
 }
@@ -499,26 +516,10 @@ fn unread(error: std::io::Error) -> String {
     format!("the state directory: {:?}", error.kind())
 }
 
-fn records(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
-    let prefix = format!("cell-{kind}.");
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        let ordinal = (name.to_str())
-            .and_then(|name| name.strip_prefix(prefix.as_str()))
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|&ordinal| ordinal > 0)
-            .filter(|&ordinal| name.to_str() == Some(&record_name(kind, ordinal)));
-        found.extend(ordinal);
-    }
-    found.sort_unstable();
-    Ok(found)
-}
-
 /// `none_above` rejects open or end records with ordinals greater than `last`.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
     for kind in ["open", "end"] {
-        let found = records(dir, kind).map_err(unread)?;
+        let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
             return Err(format!("{name} stands above the last start {last}"));
@@ -530,6 +531,7 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
+    ordinals(dir, "tenure").map_err(unread)?;
     if last > 0 {
         started(dir, last, base)?;
         if end_status(dir, last)? == Some(0) {
@@ -540,7 +542,7 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     if ended_now {
         return Ok(1);
     }
-    for ordinal in records(dir, "open").map_err(unread)? {
+    for ordinal in ordinals(dir, "open").map_err(unread)? {
         if opening(dir, ordinal, base)?.is_some() {
             return Ok(1);
         }

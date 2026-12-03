@@ -2055,8 +2055,9 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
 /// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a
 /// Publish of that tenure with an unknown outcome is unsettled and its publication due. With `committed` the read
 /// the Confirm wrote names the checkpoint that Publish submitted; otherwise it names the checkpoint of that Publish's
-/// base. Returns whether the publication is due and the open afterwards.
-fn reopening_confirm(committed: bool) -> (bool, Open) {
+/// base. Returns whether the publication is due, the open afterwards, whether the Confirm left no Publish unsettled,
+/// and the publications the capture counted.
+fn reopening_confirm(committed: bool) -> (bool, Open, bool, u64) {
     let mut result = None;
     staged_over(warm_volume_certified(0), |stage| {
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
@@ -2082,23 +2083,26 @@ fn reopening_confirm(committed: bool) -> (bool, Open) {
         });
         duties.capture.as_mut().unwrap().publish_due = true;
         duties.settle(Ok((read, false)), Open::Opening, 0);
-        let due = duties.capture.as_ref().unwrap().publish_due;
-        result = Some((due, duties.open));
+        let capture = duties.capture.as_ref().unwrap();
+        let (due, published) = (capture.publish_due, capture.published);
+        result = Some((due, duties.open, duties.unsettled.is_none(), published));
     });
     result.expect("the stage ran")
 }
 
 /// A reopening Confirm whose read names the checkpoint an unsettled Publish submitted shows that Publish committed:
-/// the publication it served is no longer due.
+/// the publication it served is no longer due and is counted once, and the acknowledged Confirm clears the
+/// unsettled Publish.
 #[test]
 fn a_reopening_confirm_over_a_committed_lost_publish_clears_the_due_publication() {
-    assert_eq!(reopening_confirm(true), (false, Open::Opening));
+    assert_eq!(reopening_confirm(true), (false, Open::Opening, true, 1));
 }
 
-/// A reopening Confirm whose read names the unsettled Publish's base checkpoint leaves the publication due.
+/// A reopening Confirm whose read names the unsettled Publish's base checkpoint leaves the publication due and
+/// counts none, and the acknowledged Confirm clears the unsettled Publish.
 #[test]
 fn a_reopening_confirm_over_the_base_checkpoint_keeps_the_publication_due() {
-    assert_eq!(reopening_confirm(false), (true, Open::Opening));
+    assert_eq!(reopening_confirm(false), (true, Open::Opening, true, 0));
 }
 
 /// What a planted settling Confirm refusal left: the open and the settling slot on the turn of the plant, whether
@@ -2441,6 +2445,179 @@ fn step_without_a_signal() -> Result<(), String> {
         assert_eq!(served.exit, Exit::Stopped);
     });
     result.expect("the tenure opened")
+}
+
+fn floor_zero_log(
+    write: crate::storage::device::BlockWrite,
+    end: u64,
+) -> (Storage<TestPlatform>, Shared, u64) {
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::failover::restart::tests as restart_tests;
+    let session = crate::storage::session_at(3, 3).get();
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end,
+    };
+    let earlier = Suffix {
+        session: session - 2,
+        start: 0,
+        certified: 4,
+        end: 4,
+    };
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 0,
+        units: 1,
+    };
+    let storage = crate::storage::warm_sim::storage(1);
+    storage.set_attached_pair((shard(), session)).unwrap();
+    storage.set_block_write(write).unwrap();
+    let store = restart_tests::store(
+        ShardRecord {
+            checkpoint: Some(named),
+            ancestry: Ancestry::new(&[earlier, mine]).unwrap(),
+            ..restart_tests::shard_record(4)
+        },
+        restart_tests::volume_record(),
+    );
+    let opened = storage.with_suffix(|log| {
+        log.seals(write);
+        let open = (bounds().limits, &layout());
+        log.open((crate::storage::Crc32c::detect(), shard()), open, mine, 0)
+    });
+    assert_eq!(opened, Ok(true), "premise: the log opens at floor 0");
+    (storage, store, session)
+}
+
+#[test]
+fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch() {
+    use crate::failover::records::Host;
+    use crate::failover::retire::Target;
+    use crate::host::lane::{Done, Job};
+    use crate::storage::checkpoint::PossiblyNamed;
+    use crate::storage::device::BlockWrite;
+    assert!(!default_signal(), "premise: no default signal stands in");
+    let key = Key::Shard(shard());
+    let both = Some(SuffixDue {
+        handoff: true,
+        publication: true,
+    });
+    let wide = SuffixBounds {
+        step: 22,
+        margin: 22,
+        ..bounds()
+    };
+    let arms = [BlockWrite::Atomic, BlockWrite::Sealed]
+        .into_iter()
+        .flat_map(|write| [(write, 22), (write, 9)]);
+    for (write, end) in arms {
+        let arm = format!("{write:?}, the reserved end {end}");
+        let (storage, store, session) = floor_zero_log(write, end);
+        let client = Client::open(store.clone(), MemLog::default()).unwrap();
+        let gates = (
+            &HostGate::qualified(),
+            crate::failover::reconcile::StandbyGate::qualified(),
+        );
+        let lane = Lane::inline(client, &storage);
+        let duties = Duties::new(gates, lane, records(), None, wide, super::tests::periods());
+        let mut duties = duties
+            .capturing(policy_every(NEVER), EngineBudget::unlimited())
+            .unwrap();
+        let read = Client::open(store.clone(), MemLog::default())
+            .unwrap()
+            .read::<ShardRecord>(key)
+            .unwrap();
+        assert_eq!(
+            (read.value().cut, read.value().ancestry.as_slice()[0].start),
+            (0, 0),
+            "{arm}: premise: the read's floor is 0"
+        );
+        let own = Target::of(read.value());
+        let other = Target {
+            owner: Host::new(own.owner.get() + 1).unwrap(),
+            ..own
+        };
+        let log = || {
+            storage
+                .with_suffix(|log| {
+                    let due = (log.handoff_due(22), log.publication_due(22));
+                    (due, log.capacity(), log.recorded())
+                })
+                .unwrap()
+        };
+        let requests = || store.0.borrow().requests(&key);
+        let latches = |duties: &CaptureDuties<'_>| {
+            let publish_due = duties.capture.as_ref().unwrap().publish_due;
+            (
+                duties.roll_due(),
+                publish_due,
+                duties.suffix_due(),
+                duties.sampled,
+            )
+        };
+        let step = |duties: &mut CaptureDuties<'_>, own: Target| {
+            let possible = match duties.set_here() {
+                true => duties.take_set(),
+                false => PossiblyNamed::new((shard(), session), layout(), read.value().checkpoint),
+            };
+            (duties.writing, duties.stepping) = (true, true);
+            let job = Job::Step {
+                possible,
+                read: read.clone(),
+                own,
+                bounds: wide,
+            };
+            assert!(duties.lane.submit(job).is_ok(), "the lane is idle");
+            let Some(Done::Step {
+                possible,
+                stepped,
+                due,
+            }) = duties.lane.poll()
+            else {
+                panic!("the step completes")
+            };
+            let result = stepped.as_ref().map(|read| read.version()).map_err(|e| *e);
+            duties.stepped(possible, stepped, due);
+            (result, due)
+        };
+        let (before, sent) = (log(), requests());
+        assert_eq!(
+            before.0,
+            (true, end == 22),
+            "{arm}: premise: the signals due"
+        );
+        let unheld = step(&mut duties, other);
+        let expected = match end {
+            22 => Ok(read.version()),
+            _ => Err(WriteRefused::Tenure),
+        };
+        assert_eq!(
+            (unheld, latches(&duties)),
+            ((expected, None), (false, false, None, false)),
+            "{arm}: the unheld step returns no signal and sets no latch"
+        );
+        assert_eq!((log(), requests()), (before, sent), "{arm}: no change");
+        if end != 22 {
+            assert_eq!(duties.open, Open::Stopped, "{arm}: the refusal stops");
+            continue;
+        }
+        let held = step(&mut duties, own);
+        assert_eq!(
+            (held, latches(&duties)),
+            ((Ok(read.version()), both), (true, true, both, true)),
+            "{arm}: the held step's signals latch"
+        );
+        let unsampled = storage.with_suffix(|_| step(&mut duties, own)).unwrap();
+        assert_eq!(
+            (unsampled, latches(&duties)),
+            ((Ok(read.version()), None), (true, true, None, true)),
+            "{arm}: a step that sampled nothing clears no latch"
+        );
+        assert_eq!((log(), requests()), (before, sent), "{arm}: no change");
+    }
 }
 
 /// A step that sampled no signal, as `suffix_step` returns when its one try of the capture mutex fails, still

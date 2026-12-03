@@ -16,7 +16,7 @@
 //! bit flipped. Records forged that way are read through `verify_header`, and from the header crc on through
 //! `check_header` itself, given a header crc folded over the header in two pieces.
 
-use super::super::device::IO_UNIT;
+use super::super::layout::IO_UNIT;
 use super::header::{
     ALLOCATION, BODY_LEN, CACHE_VERSION, CHUNK_LEN, CONTEXT_CRC, EXTENT_INDEX, EXTENT_LEN,
     HEADER_CRC, KEY, MAGIC, METADATA_LEN, OFFSET, SESSION, VERSION, header_crc,
