@@ -748,7 +748,7 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
     let syncs = retirement_steps().into_iter().filter(|step| *step == sync);
     let syncs = syncs.count();
     assert!(syncs >= 3, "{syncs}");
-    for passed in 0..syncs {
+    for (passed, mixed) in (0..syncs).flat_map(|passed| [(passed, false), (passed, true)]) {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let live = dir.join("soak-store");
@@ -760,12 +760,17 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
         let mut calls = 0;
         let draw = || {
             calls += 1;
-            VecDeque::from([Err::<(), _>(Refused::new("store"))])
+            let accepted = mixed.then_some(Ok(()));
+            let refused = Err(Refused::new("store"));
+            accepted
+                .into_iter()
+                .chain([refused])
+                .collect::<VecDeque<_>>()
         };
         let (drawn, reached) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, draw));
         assert!(reached.contains(&(failed.0, Some(failed.1))), "{passed}");
-        assert!(drawn.is_err(), "{passed}");
-        assert_eq!(calls, 1, "{passed}");
+        assert!(drawn.is_err(), "{passed} {mixed}");
+        assert_eq!(calls, 1, "{passed} {mixed}");
         assert!(!dir.join(KEPT).exists() && !dir.join(KEEPING).exists());
         if passed == 0 {
             let standing = || (identity_of(&live), leftovers(dir));
