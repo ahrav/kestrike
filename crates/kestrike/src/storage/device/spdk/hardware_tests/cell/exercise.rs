@@ -13,6 +13,7 @@ use super::owner::{
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{Answer, Case, Event, Opening, Peer, admitted, unwritten};
 use super::state;
+use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
@@ -34,7 +35,9 @@ Required variables:
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most
-  KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800
+  KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. The
+                             owner refuses a limit whose eighth is below its rig's patience for a close:
+                             below 80 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
@@ -461,6 +464,20 @@ pub(crate) const DRAIN_US_PER_LIMIT_S: u64 = 250_000;
 
 /// The checkpoint budget spans three eighths of the command limit and starts at the same clock reading as the drain budget.
 pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
+
+/// A close gets one eighth of the command limit to accommodate the rig's wall-clock patience.
+pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
+
+/// # Errors
+///
+/// `stoppable` returns the limit variable's name in `Err` when `R::PATIENCE` specifies more whole microseconds of wall time than the close budget allows.
+pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
+    let close_us = u128::from(limit_s) * u128::from(CLOSE_US_PER_LIMIT_S);
+    match R::PATIENCE {
+        Patience::Wall(patience) if close_us < patience.as_micros() => Err(Reader::name("LIMIT_S")),
+        _ => Ok(()),
+    }
+}
 
 /// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. An empty drain enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline.
 pub(crate) fn serve<'a, R: CellRig<'a>>(

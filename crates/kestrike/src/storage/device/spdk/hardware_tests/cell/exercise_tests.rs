@@ -1178,6 +1178,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
         "a check with no event finds its open under a session below the ledger's last line's",
+        "below 80 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
@@ -2742,7 +2743,6 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         pattern().starting_at(2).unwrap(),
         "the former's next act is an invalidation at version 1 of a key it would fill again"
     );
-    let based = pattern().starting_at(2).unwrap();
     let none = Ledger {
         header: theirs.header.clone(),
         lines: Vec::new(),
@@ -2757,6 +2757,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         pattern().starting_at(4).unwrap(),
         "a former of a header alone starts its pattern at the peer's base"
     );
+    let based = pattern().starting_at(2).unwrap();
     let unfilled = Ledger {
         header: own.header.clone(),
         lines: Vec::new(),
@@ -3228,4 +3229,24 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
     });
     assert_eq!(cold.open, Opened::Cold);
     assert_eq!((result.map(drop), refills.get()), (size, 0));
+}
+
+#[test]
+fn the_owner_s_limit_leaves_an_eighth_at_or_above_its_rig_s_patience_for_a_close() {
+    use super::exercise::stoppable;
+    use crate::storage::warm_cycle::{Patience, Rig};
+    type Bound<'a, 'l> = super::device::Spdk<'a, 'l>;
+    let Patience::Wall(patience) = <Bound<'_, '_> as Rig<'_>>::PATIENCE else {
+        panic!("the rig over a bound volume waits by wall time");
+    };
+    let least = patience.as_secs() * 8;
+    assert_eq!(patience.subsec_nanos(), 0, "{patience:?}");
+    assert_eq!(
+        stoppable::<Bound<'_, '_>>(least - 1),
+        Err("KESTRIKE_CELL_LIMIT_S".to_owned())
+    );
+    assert_eq!(stoppable::<Bound<'_, '_>>(least), Ok(()));
+    assert_eq!(stoppable::<Bound<'_, '_>>(u64::MAX), Ok(()));
+    assert!(USAGE.contains(&format!("below {least} on a bound volume")));
+    assert_eq!(stoppable::<Sim<'_>>(1), Ok(()));
 }
