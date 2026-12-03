@@ -673,6 +673,31 @@ pub(crate) fn custody_ended<T>(
     }
 }
 
+pub(crate) const MARK_PAUSE: Duration = Duration::from_secs(1);
+
+pub(crate) fn mark_written(
+    state: &Path,
+    mut boot: impl FnMut() -> Option<String>,
+    mut pause: impl FnMut(),
+) {
+    let mut printed = false;
+    loop {
+        let written = match boot() {
+            Some(boot) => mark(state, &boot).map_err(|error| format!("{:?}", error.kind())),
+            None => Err("the host's boot id is unreadable".to_owned()),
+        };
+        let Err(failed) = written else {
+            return;
+        };
+        if !std::mem::replace(&mut printed, true) {
+            let mut err = std::io::stderr().lock();
+            let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
+            let _ = writeln!(err, "{UNSTOPPED}: {failed}: {held}").and_then(|()| err.flush());
+        }
+        pause();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
     Clean,
@@ -893,12 +918,14 @@ pub(crate) struct Concluded {
     pub(crate) released: Released,
     pub(crate) teardown: Option<String>,
     pub(crate) unstopped: bool,
+    pub(crate) unproven: bool,
 }
 
 pub(crate) fn concluded(
     ran: Result<(Ran, Stopped), Untenured>,
     release: impl FnOnce() -> Released,
 ) -> Concluded {
+    let unproven = matches!(&ran, Ok((_, Stopped::Unproven(_))));
     let (ran, teardown, unstopped) = match ran {
         Ok((ran, Stopped::Clean)) => (Ok(ran), None, false),
         Ok((ran, Stopped::Unfinished(what))) => (Ok(ran), Some(what), false),
@@ -915,6 +942,7 @@ pub(crate) fn concluded(
         released,
         teardown,
         unstopped,
+        unproven,
     }
 }
 
@@ -1389,12 +1417,14 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         }),
         teardown: None,
         unstopped: false,
+        unproven: false,
     };
     let Concluded {
         ran,
         released,
         teardown,
         unstopped,
+        unproven,
     } = match begun(&inputs.state, &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
@@ -1466,6 +1496,10 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     );
     let locked = sealing.is_some();
     let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
+    if unproven {
+        let boot = || Some(device.boot.clone());
+        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));
+    }
     parted(sealing, unstopped);
     drop(tools);
     exit
