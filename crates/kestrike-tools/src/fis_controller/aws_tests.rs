@@ -351,13 +351,13 @@ fn a_signal_ends_the_wait_for_a_child_that_outlives_a_failed_kill() {
     let delivered = Delivered::new();
     let mut id = 0;
     let (reply, took) = thread::scope(|scope| {
+        let begun = Instant::now();
         scope.spawn(|| {
             thread::sleep(Duration::from_millis(500));
             delivered.deliver(Signal::Terminate);
         });
         let mut record = Record::new(&delivered);
         record.arm();
-        let begun = Instant::now();
         let unkilled = |child: &mut Child| {
             id = child.id();
             refused(child)

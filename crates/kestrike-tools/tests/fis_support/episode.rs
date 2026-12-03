@@ -298,11 +298,13 @@ impl Scene {
             .join(format!("{}.jsonl", self.episode))
     }
 
-    /// The custody marker of the episode.
+    /// The scene's custody directory. A case that sets `custody_name` to `artifacts` gives the
+    /// receipts and the markers one directory.
     pub(crate) fn custody(&self) -> PathBuf {
         self.path(self.custody_name)
     }
 
+    /// The custody marker of the episode.
     pub(crate) fn marker(&self) -> PathBuf {
         self.custody().join(format!("fis-{}.json", self.episode))
     }
