@@ -1177,33 +1177,44 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
     let mut writer = client(&crashed);
     let held = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     writer.supersede(&held, next.volume, next.host).unwrap();
+    let written = stored(&crashed);
+    assert_eq!(written.1, expected(&read, next));
+    let recorder = Recorder::new(&crashed);
+    let mut rerun = Reconciler::new(Client::open(recorder.clone(), MemLog::default()).unwrap());
     assert!(matches!(
-        reconciler(&crashed).supersede(shard(), ended(b"incarn-9"), short),
+        rerun.supersede(shard(), ended(b"incarn-9"), short),
         Err(ReconcileError::Layout(_))
     ));
+    for (refused, clause) in [
+        (early, "an era below the minimum"),
+        (wide, "a prefix that leaves one payload unit"),
+        (flat, "a prefix with no delta region"),
+    ] {
+        assert_eq!(
+            rerun.supersede(shard(), ended(b"incarn-9"), refused),
+            Err(ReconcileError::Conflict),
+            "a rerun refuses {clause}, which the creation of the volume record accepts"
+        );
+    }
+    let sent = recorder.take();
+    let reads = sent
+        .iter()
+        .filter(|request| **request == Request::Read(Key::Shard(shard())))
+        .count();
+    assert_eq!(
+        (reads, sent.len()),
+        (4, 4),
+        "each refused rerun reads the shard record once and sends no other request: {sent:?}"
+    );
     assert!(
         !volume_held(&crashed, next.volume),
-        "a rerun with a refused layout creates no volume record"
+        "a refused rerun creates no volume record"
     );
     assert_eq!(
-        reconciler(&crashed).supersede(shard(), ended(b"incarn-9"), early),
-        Err(ReconcileError::Conflict),
-        "a rerun refuses an era below the minimum, which the creation of the volume record accepts"
+        stored(&crashed),
+        written,
+        "the shard record keeps its value and its version"
     );
-    assert!(!volume_held(&crashed, next.volume));
-    assert_eq!(
-        reconciler(&crashed).supersede(shard(), ended(b"incarn-9"), wide),
-        Err(ReconcileError::Conflict),
-        "a rerun refuses a prefix that leaves one payload unit, which the creation of the volume record accepts"
-    );
-    assert!(!volume_held(&crashed, next.volume));
-    assert_eq!(
-        reconciler(&crashed).supersede(shard(), ended(b"incarn-9"), flat),
-        Err(ReconcileError::Conflict),
-        "a rerun refuses a prefix with no delta region, which the creation of the volume record accepts"
-    );
-    assert!(!volume_held(&crashed, next.volume));
-    assert_eq!(stored(&crashed).1, expected(&read, next));
     let last = store_of(ShardRecord {
         generation: ShardGeneration::new(u64::from(u32::MAX - 1)).unwrap(),
         checkpoint: None,
