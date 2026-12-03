@@ -199,6 +199,8 @@ pub enum Blocker {
     Placement,
     /// Every candidate holds `standbys_per_host_max` census entries, counting for an entry that adds to the host's
     /// entries and displaced designations those designations and the tick's unread shards, or `host_roles_max` roles.
+    /// A designation is displaced while the shard's census entry names another host and the named standby holds a
+    /// live attach of the active volume.
     PerHostCap,
     /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
     /// tick's verdicts and a retired host's instance and report evidence, span fewer than
