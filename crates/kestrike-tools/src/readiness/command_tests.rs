@@ -117,12 +117,7 @@ fn pinned_path(key: &str) -> &'static str {
 
 /// `DIFFERS` holds the entry's own stderr for each recorded row on which it differs from the script;
 /// `<cwd>` stands for the process's working directory.
-const DIFFERS: [(&str, &str); 18] = [
-    (
-        "digest of a hyphen and a non-ASCII digit",
-        "usage: readiness digest [-h] runbook\nreadiness digest: error: the following arguments are \
-         required: runbook\n",
-    ),
+const DIFFERS: [(&str, &str); 17] = [
     (
         "check of an absent record",
         "readiness: refused: readiness record '<scratch>/absent.json' is unreadable: No such file or \
