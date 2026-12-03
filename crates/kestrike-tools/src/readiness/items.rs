@@ -85,16 +85,19 @@ fn object(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
     }
 }
 
-/// Python's `in` for a text `member`: a key of an object, an array member by [`python::same`], or a
-/// substring of a text. Any other container is a fault.
-fn holds(container: &Value, member: &Text, what: impl FnOnce() -> Text) -> Result<bool, Refusal> {
+/// Python's `in` for a text of the bytes `member`: a key of an object, an array member that is that
+/// text, or a substring of a text. Any other container is a fault.
+fn holds(container: &Value, member: &[u8], what: impl FnOnce() -> Text) -> Result<bool, Refusal> {
     match container {
-        Value::Object(object) => Ok(object.get_text(member).is_some()),
-        Value::Array(items) => {
-            let needle = Value::String(member.clone());
-            Ok(items.iter().any(|item| python::same(item, &needle)))
-        }
-        Value::String(text) => Ok(text.contains(member)),
+        Value::Object(object) => Ok(object.iter().any(|(key, _)| key.as_bytes() == member)),
+        Value::Array(items) => Ok(items
+            .iter()
+            .any(|item| matches!(item, Value::String(text) if text.as_bytes() == member))),
+        Value::String(text) => Ok(member.is_empty()
+            || text
+                .as_bytes()
+                .windows(member.len())
+                .any(|window| window == member)),
         other => Err(fault(text!(
             what(),
             " is no object, array or text but ",
@@ -110,9 +113,13 @@ fn needed<T>(value: Option<T>, message: impl FnOnce() -> Text) -> Result<T, Refu
     }
 }
 
-/// A miss in `table` reads as null, so it matches a null `kind` alone.
-fn paired(table: &[(&str, &str)], value: &Value, kind: &Value) -> bool {
-    match table.iter().find(|(name, _)| among(value, &[name])) {
+/// A miss in `table`, which every `value` other than a text is, reads as null, so it matches a null
+/// `kind` alone.
+fn paired(table: &[(&str, &str)], value: Option<&Text>, kind: &Value) -> bool {
+    match table
+        .iter()
+        .find(|(name, _)| value.is_some_and(|value| *value == *name))
+    {
         Some((_, paired)) => among(kind, &[paired]),
         None => matches!(kind, Value::Null),
     }
@@ -158,7 +165,7 @@ fn acceptance_class<'a>(classes: &'a Value, class: &Text) -> Result<&'a Object, 
 fn profiled(ctx: &Context, profile: &Text) -> Result<bool, Refusal> {
     let fis = object(&ctx.fis, "the fault-injection profiles")?;
     let profiles = member(fis, "profiles", "the fault-injection profiles")?;
-    holds(profiles, profile, || {
+    holds(profiles, profile.as_bytes(), || {
         text!("the fault-injection profiles' profiles")
     })
 }
@@ -205,7 +212,7 @@ fn sourced(
     need(
         !among(kind, &["review"])
             || source.is_none_or(|source| {
-                *source == "review" || source.starts_with(&Text::from("gate:"))
+                *source == "review" || source.as_bytes().starts_with(b"gate:")
             }),
         || {
             text!(
@@ -288,9 +295,9 @@ fn sourced(
             SUBJECT,
         )?;
         need(
-            python::equal(id, &Value::String(rest.clone()))
+            matches!(id, Value::String(id) if *id == rest)
                 && among(floor, &["activation"])
-                && paired(&ACTIVATION, &Value::String(rest.clone()), kind),
+                && paired(&ACTIVATION, Some(&rest), kind),
             || {
                 text!(
                     "item ",
@@ -306,7 +313,7 @@ fn sourced(
     } else if head == DELEGATE {
         let (cited_class, column) = rest.partition(b'/');
         need(
-            python::equal(class, &Value::String(cited_class.clone()))
+            matches!(class, Value::String(class) if *class == cited_class)
                 && delegated
                 && COLUMNS.iter().any(|name| column == *name)
                 && among(kind, &EVIDENCE),
@@ -354,7 +361,7 @@ fn sourced(
             _ => None,
         };
         let cites = match cell {
-            Some(cell) => holds(cell, &column, || {
+            Some(cell) => holds(cell, column.as_bytes(), || {
                 text!("an evidence cell of ", &cited_class)
             })?,
             None => false,
@@ -401,7 +408,14 @@ fn sourced(
             )));
         }
         need(
-            paired(&JOB_KINDS, job, kind),
+            paired(
+                &JOB_KINDS,
+                match job {
+                    Value::String(job) => Some(job),
+                    _ => None,
+                },
+                kind,
+            ),
             || {
                 text!(
                     "item ",
@@ -553,8 +567,10 @@ pub fn check_item(
                 counted(&TABLE_SEARCHES, 1);
                 rows.get_text(class).map(Named::Row)
             }
-            table => holds(table, class, || text!("the readiness record's classes"))?
-                .then_some(Named::Listed(table)),
+            table => holds(table, class.as_bytes(), || {
+                text!("the readiness record's classes")
+            })?
+            .then_some(Named::Listed(table)),
         },
         _ => None,
     };
@@ -640,7 +656,7 @@ pub fn check_item(
     )?;
     let excluded = match (waived, kind) {
         (false, Value::String(kind)) => match row.get("excluded") {
-            Some(excluded) => holds(excluded, kind, || {
+            Some(excluded) => holds(excluded, kind.as_bytes(), || {
                 text!("the exclusions of class row ", python::str_of(class))
             })?,
             None => false,
@@ -811,19 +827,16 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
         || text!("floors ", listed(&empty), " hold no item"),
         SUBJECT,
     )?;
-    let mut activation = Object::new();
-    for item in on(by_floor, "activation") {
-        let Value::String(id) = field(item, "id") else {
-            panic!("a checked item id is a text");
-        };
-        activation.insert(id.clone(), field(item, "source").clone());
-    }
-    let mut gates = Object::new();
-    for (gate, _) in ACTIVATION {
-        gates.insert(gate, Value::String(text!("gate:", gate)));
-    }
+    let gated = on(by_floor, "activation");
+    let cited = |gate: &str| {
+        gated.iter().any(|item| {
+            among(field(item, "id"), &[gate])
+                && matches!(field(item, "source"), Value::String(source)
+                    if source.as_bytes().strip_prefix(b"gate:") == Some(gate.as_bytes()))
+        })
+    };
     need(
-        python::equal(&Value::Object(activation), &Value::Object(gates)),
+        gated.len() == ACTIVATION.len() && ACTIVATION.iter().all(|(gate, _)| cited(gate)),
         || {
             text!(
                 "the activation floor is not the items of gates ",
@@ -944,7 +957,7 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
             )?;
         }
         let simulated = !matches!(delegated, Value::Null)
-            || holds(excluded, &Text::from("simulation"), || {
+            || holds(excluded, b"simulation", || {
                 text!("the exclusions of class row ", name)
             })?
             || safety
@@ -1117,18 +1130,19 @@ pub fn check_items(
 pub fn check_launch(record: &Object) -> Result<Object, Refusal> {
     let waves = member(record, "waves", "the readiness record")?;
     let authority = member(record, "authority", "the readiness record")?;
-    let authorization = Value::Array(AUTHORIZATION.iter().map(|key| string(key)).collect());
     let planned = matches!(waves, Value::Object(waves)
         if keys_are(waves, &["authorization", "order", "unit"])
             && among(field(waves, "unit"), &["az-color"])
             && distinct_texts(field(waves, "order"))
-            && python::equal(field(waves, "authorization"), &authorization));
+            && matches!(field(waves, "authorization"), Value::Array(keys)
+                if keys.len() == AUTHORIZATION.len()
+                    && keys.iter().zip(AUTHORIZATION).all(|(key, name)| among(key, &[name]))));
     need(
         planned,
         || {
             text!(
                 "waves are not one az-color unit at a time in an order, each authorized by ",
-                python::str_of(&authorization)
+                listed(AUTHORIZATION)
             )
         },
         SUBJECT,
