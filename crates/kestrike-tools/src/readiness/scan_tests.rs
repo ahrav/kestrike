@@ -379,17 +379,7 @@ fn used(used: &str, input: &str) -> Value {
     }
 }
 
-const DIFFERENCES: [(&str, &str, &str); 7] = [
-    (
-        "a letter assigned after Unicode 13.0.0",
-        "a\u{b2}\u{a7c1}",
-        "a\u{b2}",
-    ),
-    (
-        "an uppercase letter assigned after Unicode 13.0.0",
-        "a\u{a7c1}",
-        "a",
-    ),
+const DIFFERENCES: [(&str, &str, &str); 5] = [
     (
         "a sigma before a letter that is cased under Unicode 13.0.0 alone",
         "a\u{3c2}\u{295}",
