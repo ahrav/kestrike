@@ -746,7 +746,7 @@ loaded inactive dead
         unnamed: vec![rows[3].to_owned()],
         ..Fake::default()
     };
-    let unnamed = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap_err();
+    let unnamed = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
     assert!(unnamed.contains(rows[3]), "{unnamed}");
     assert_eq!(
         units.stopped,
@@ -769,7 +769,7 @@ loaded inactive dead
         unnamed: vec!["made-run-1-4-1".to_owned()],
         ..Fake::default()
     };
-    let unnamed = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap_err();
+    let unnamed = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
     assert!(unnamed.contains("names no unit"), "{unnamed}");
     assert!(
         units.stopped.is_empty(),
