@@ -360,6 +360,16 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
         assert_eq!(released, Err(refused.clone()));
     }
     let released = freed(|| local.release(SPARE_SERIAL, None));
+    assert_eq!(released, Err(refused.clone()));
+    assert_eq!(unmoved(), before);
+    let replaced = changed(&record, |nvme| nvme.bdf = OTHER_BDF.to_owned());
+    replaced.write(&cell.state);
+    let before = unmoved();
+    let lock = cell.lock();
+    let standing = local.held(&lock, pair).unwrap().unwrap();
+    assert_eq!((standing.0.bdf(), standing.1), (OTHER_BDF, true));
+    drop(lock);
+    let released = freed(|| local.release(LOCAL_SERIAL, Some(&bound)));
     assert_eq!(released, Err(refused));
     assert_eq!(unmoved(), before);
 
