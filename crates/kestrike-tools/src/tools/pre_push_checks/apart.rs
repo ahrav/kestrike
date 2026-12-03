@@ -63,14 +63,19 @@ pub(super) fn opened(
         unsafe { answer(dir, name.as_ptr(), flags, to) }
     }
     drop(theirs);
-    let answered = received(&ours, limit);
-    match &answered {
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => abandon(child),
-        _ => {
+    match received(&ours, limit) {
+        Ok(answered) => {
             reap(child, None)?;
+            answered
         }
+        Err(unanswered) => match abandon(child) {
+            Ok(()) => Err(unanswered),
+            Err(failed) => Err(io::Error::new(
+                unanswered.kind(),
+                format!("{unanswered}; the stop of the child of the open failed: {failed}"),
+            )),
+        },
     }
-    answered
 }
 
 /// `answer` is the child's whole run: it closes each standard stream that is neither `dir` nor `to`,
@@ -126,9 +131,16 @@ unsafe fn answer(
     }
 }
 
-/// `received` waits up to `limit` for the child's answer on `from` and reads it: the error number of
-/// the child's open and, for 0, the one descriptor it sent.
-fn received(from: &UnixStream, limit: Duration) -> io::Result<OwnedFd> {
+/// `received` waits up to `limit` for the child's answer on `from` and reads it. The inner result is
+/// the child's answer: the one descriptor it sent, or the error of its open.
+///
+/// # Errors
+///
+/// `received` returns `TimedOut` when the poll times out at `limit`. It also returns poll, receive,
+/// and invalid-reply errors in the outer result. A valid reply contains exactly one `c_int` and has
+/// both truncation flags clear. Zero requires exactly one descriptor; a positive errno requires zero
+/// descriptors.
+fn received(from: &UnixStream, limit: Duration) -> io::Result<io::Result<OwnedFd>> {
     let start = Instant::now();
     loop {
         let rest = limit.saturating_sub(start.elapsed());
@@ -211,8 +223,8 @@ fn received(from: &UnixStream, limit: Duration) -> io::Result<OwnedFd> {
         && message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) == 0;
     let mut sent = sent.into_iter();
     match (whole, errno, sent.next(), sent.next()) {
-        (true, 0, Some(fd), None) => Ok(fd),
-        (true, errno, None, None) if errno > 0 => Err(io::Error::from_raw_os_error(errno)),
+        (true, 0, Some(fd), None) => Ok(Ok(fd)),
+        (true, errno, None, None) if errno > 0 => Ok(Err(io::Error::from_raw_os_error(errno))),
         _ => Err(io::Error::other(
             "the child of the open ended with no answer, or with one of another form",
         )),
@@ -244,10 +256,13 @@ fn reap(child: libc::pid_t, within: Option<Duration>) -> io::Result<bool> {
 }
 
 /// `abandon` sends SIGKILL to `child`, this process's unreaped child whose answer did not come, and
-/// reaps it where it ends within [`REAP_WAIT`].
-fn abandon(child: libc::pid_t) {
+/// reaps it where it ends within [`REAP_WAIT`]. A child still in its open then is left to the process
+/// that adopts it.
+fn abandon(child: libc::pid_t) -> io::Result<()> {
     // SAFETY: `kill` takes two integers; `child` is this process's child and is not yet reaped, so
     // its id names it.
-    unsafe { libc::kill(child, libc::SIGKILL) };
-    let _ = reap(child, Some(REAP_WAIT));
+    if unsafe { libc::kill(child, libc::SIGKILL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    reap(child, Some(REAP_WAIT)).map(drop)
 }
