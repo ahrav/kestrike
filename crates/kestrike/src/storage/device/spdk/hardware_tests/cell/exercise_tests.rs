@@ -145,6 +145,15 @@ impl Cycle {
     }
 
     fn publish(&self, kind: &str, ordinal: u64, line: &str) {
+        if kind == "open" {
+            let entry = tenure_record(&self.base, ordinal);
+            state::publish(
+                self.dir(),
+                &record_name("tenure", ordinal),
+                entry.as_bytes(),
+            )
+            .unwrap();
+        }
         state::publish(self.dir(), &record_name(kind, ordinal), line.as_bytes()).unwrap();
     }
 

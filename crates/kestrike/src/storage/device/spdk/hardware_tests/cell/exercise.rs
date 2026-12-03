@@ -482,19 +482,28 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
     let mut before = listed("open")?;
-    before.extend(listed("start")?);
-    before.extend(listed("tenure")?);
-    before.extend(listed("end")?);
+    for kind in ["start", "tenure", "end", "ready", "took"] {
+        before.extend(listed(kind)?);
+    }
     before.retain(|&before| before < ordinal);
     before.sort_unstable_by(|a, b| b.cmp(a));
     before.dedup();
     for before in before {
         started(dir, before, base)?;
+        let tenured = entered(dir, before, base)?;
+        let owned = ["open", "ready", "took", "end"].into_iter().find(|kind| {
+            let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
+            !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        });
+        if let (false, Some(kind)) = (tenured, owned) {
+            let name = record_name(kind, before);
+            return Err(format!("{name} stands with no tenure record of its start"));
+        }
         let ended = end_status(dir, before, base)?;
         let entered = match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => false,
             Some(_) => return Ok(ended == Some(0)),
-            None => entered(dir, before, base)?,
+            None => tenured,
         };
         if ended == Some(0) {
             let name = record_name("end", before);

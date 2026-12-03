@@ -10,12 +10,13 @@ use serde_json::Value;
 use super::binding::{Check, OwnerLock, Record};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, answering, blank, ceased, ceasing,
-    check_as, checked, custody_exit, custody_held, end_published, end_published_by, entered,
-    fill_as, filled, lifecycle, mark_cleared, open_published, opened_by, outside_state, owned,
-    owner_as, patterned, peer, prelaunch, readied, refused_cleared, released_by, relinquished,
-    remote, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, state_held, still_last,
-    stop_as, stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state, yielded,
+    LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, announced, answering, blank, ceased,
+    ceasing, check_as, checked, custody_exit, custody_held, end_published, end_published_by,
+    entered, fill_as, filled, lifecycle, mark_cleared, open_published, opened_by, outside_state,
+    owned, owner_as, patterned, peer, prelaunch, readied, refused_cleared, released_by,
+    relinquished, remote, returned, ruled, ruled_by, settle_of, settle_step, settled_by, start_as,
+    state_held, still_last, stop_as, stop_run, stopped, taken, unit_env, untaken, unwound, within,
+    within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, record_name, start_record,
@@ -31,7 +32,7 @@ use super::record::{Binding, Released};
 use super::rules::{Event, Opening, superseded};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
-use super::units::{Live, Stopped, Units, Unlaunched, own_unit};
+use super::units::{Live, Stopped, Units, Unlaunched, own_unit, ready_digest, ready_record};
 use super::units_tests::Unlisted;
 
 struct Fake {
@@ -288,6 +289,39 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
 }
 
 #[test]
+fn an_owner_hands_back_only_while_its_start_is_the_last() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    started(dir, 1);
+    let acts = std::cell::Cell::new((0, 0));
+    let held = || {
+        assert!(OwnerLock::acquire(dir).is_err(), "the lock is held");
+        acts.set((acts.get().0 + 1, acts.get().1));
+    };
+    let release = || {
+        drop(OwnerLock::acquire(dir).unwrap());
+        acts.set((acts.get().0, acts.get().1 + 1));
+    };
+    let lock = OwnerLock::acquire(dir).unwrap();
+    assert!(returned(dir, 1, lock, held, release));
+    assert_eq!(acts.get(), (1, 1), "the last start");
+    started(dir, 2);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    assert!(!returned(dir, 1, lock, held, release));
+    assert_eq!(acts.get(), (1, 1), "a superseded start");
+    assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
+
+    let source = include_str!("commands.rs");
+    let tenure = &source[source.find("\nfn tenure(").unwrap()..];
+    let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
+    assert!(tenure.contains("returned(dir, ordinal, lock, held, || {"));
+    let last = tenure.find("let last = still_last(dir, ordinal, &lock)");
+    let yielded = tenure.find("yielded(dir, custody, stopped, lock, freed)");
+    assert!(last.is_some() && last < yielded, "{tenure}");
+    assert_eq!(tenure.matches("release(serial").count(), 2, "{tenure}");
+}
+
+#[test]
 fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let source = include_str!("commands.rs");
     let arm = &source[source
@@ -478,6 +512,30 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     });
     assert_eq!((lost, ran), (1, false), "a second owner of start 1");
     assert_eq!(records(), before);
+    std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
+    let lost = owned(&base, 1, |_| {
+        ran = true;
+        true
+    });
+    assert_eq!((lost, ran), (1, false), "the tenure record removed");
+    assert_eq!(records(), before);
+    assert!(!dir.join(record_name("tenure", 1)).exists());
+    for kind in ["open", "ready", "took", "end"] {
+        let alone = Scratch::new();
+        let (dir, base) = (alone.path(), super::exercise_tests::base(alone.path()));
+        started(dir, 1);
+        std::fs::write(dir.join(record_name(kind, 1)), b"{}\n").unwrap();
+        let lost = owned(&base, 1, |_| {
+            ran = true;
+            true
+        });
+        assert_eq!((lost, ran), (1, false), "{kind}");
+        assert_eq!(
+            listed(dir).len(),
+            3,
+            "{kind}: the lock, the start and the record"
+        );
+    }
     started(dir, 2);
     let held = OwnerLock::acquire(dir).unwrap();
     let lost = owned(&base, 2, |_| {
@@ -597,14 +655,9 @@ fn a_refusal_ahead_of_the_attach_removes_the_took_record_on_a_host_with_an_iommu
 fn the_owner_refuses_an_ordinal_whose_owner_has_run_with_exit_2_and_no_tenure() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let (scratch, mut vars) = launchable();
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(scratch.path(), euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: the owner's rows need the host's PID namespace and a private scratch directory (host's \
-             namespace {in_host}, private {premise})"
-        );
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
     let state = scratch.path().join("state");
@@ -627,7 +680,7 @@ fn the_owner_refuses_an_ordinal_whose_owner_has_run_with_exit_2_and_no_tenure() 
             |exercise, ordinal, (serial, loaded), _| {
                 served += 1;
                 assert_eq!(serial, "vol-held");
-                readied(&exercise.base.state, ordinal, loaded).unwrap();
+                readied(&exercise.base, ordinal, loaded).unwrap();
                 0
             },
         );
@@ -641,14 +694,36 @@ fn the_owner_refuses_an_ordinal_whose_owner_has_run_with_exit_2_and_no_tenure() 
         (2, 0),
         "an eighth of 159 s is below twice the rig's patience"
     );
+    let inside = state.join("workload.json");
+    std::fs::write(&inside, workload).unwrap();
+    let mut within = vars.clone();
+    let path = inside.to_str().unwrap().to_owned();
+    within.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
+    let before = SNAPSHOTS.get();
+    assert_eq!(owner(&within), (2, 0), "a workload in the state directory");
+    assert_eq!(
+        SNAPSHOTS.get(),
+        before,
+        "refused ahead of the workload's read"
+    );
+    std::fs::remove_file(&inside).unwrap();
+    assert!(!state.join(record_name("tenure", 1)).exists());
+    let before = SNAPSHOTS.get();
     assert_eq!(owner(&vars), (0, 1), "an ordinal no owner has entered");
-    let loaded = super::units::ready_digest(&state, 1).unwrap();
+    assert_eq!(SNAPSHOTS.get() - before, 1, "one read of the workload");
+    let loaded = ready_digest(&state, 1, &base).unwrap();
     let hashed = super::tools::sha256_of(workload.as_bytes());
     assert_eq!(
         loaded,
         Some(hashed),
         "the owner records the workload it loaded"
     );
+    assert_eq!(
+        owner(&vars),
+        (2, 0),
+        "a ready record of the ordinal and no tenure record"
+    );
+    std::fs::remove_file(state.join("cell-ready.1")).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
     entered(&base, 1, &lock).unwrap();
     drop(lock);
@@ -1026,7 +1101,7 @@ fn fill_and_check_each_read_the_workload_once_for_the_requests_and_the_record_s_
 
     let cell = Cell::beside(Opened::Warm);
     std::fs::write(&cell.exercise.workload, &second).unwrap();
-    readied(cell.dir(), 1, &digest(&second)).unwrap();
+    readied(&cell.exercise.base, 1, &digest(&second)).unwrap();
     let mut mem = Mem::new();
     mem.pattern = cell.exercise.loaded().unwrap().0;
     assert_eq!(cell.fill(&mut mem), 0);
@@ -1396,13 +1471,17 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             .unwrap()
     };
     let identity = super::record::identity(&held, "vol-held", "nvme1n1");
-    let start = start_record(&held, 1, BOOT, (1_000_000, None, None), true);
-    let open = open_record(&held, 1, &opened(Opened::Warm));
+    let starts =
+        [1, 2].map(|ordinal| start_record(&held, ordinal, BOOT, (1_000_000, None, None), true));
+    let open = open_record(&held, 2, &opened(Opened::Warm));
     for dir in &stocked {
-        readied(dir, 1, &loaded_digest()).unwrap();
+        let mut stocked = held.clone();
+        stocked.state.clone_from(dir);
+        readied(&stocked, 2, &loaded_digest()).unwrap();
         state::publish(dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
-        state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
-        state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+        state::publish(dir, &record_name("start", 1), starts[0].as_bytes()).unwrap();
+        state::publish(dir, &record_name("start", 2), starts[1].as_bytes()).unwrap();
+        state::publish(dir, &record_name("open", 2), open.as_bytes()).unwrap();
     }
     std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
     std::os::unix::fs::symlink(&state, root.join("link")).unwrap();
@@ -2479,8 +2558,10 @@ impl Cell {
         state::publish(&dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
         let start = start_record(&base, 1, "b1", (1_000_000, None, None), true);
         state::publish(&dir, &record_name("start", 1), start.as_bytes()).unwrap();
+        let tenure = super::exercise::tenure_record(&base, 1);
+        state::publish(&dir, &record_name("tenure", 1), tenure.as_bytes()).unwrap();
         if open != Opened::Refused {
-            readied(&dir, 1, &loaded_digest()).unwrap();
+            readied(&base, 1, &loaded_digest()).unwrap();
         }
         let open = open_record(&base, 1, &opened(open));
         state::publish(&dir, &record_name("open", 1), open.as_bytes()).unwrap();
@@ -2788,11 +2869,11 @@ fn a_second_fill_leaves_the_pattern_record_of_the_fill_that_holds_the_ledger() {
         let other = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
         std::fs::write(&second.workload, &other).unwrap();
         let other = super::tools::sha256_of(other.as_bytes());
-        readied(first.dir(), 1, &other).unwrap();
+        readied(&first.exercise.base, 1, &other).unwrap();
         let (mut held, mut late) = (Mem::new(), Mem::new());
         held.granted = granted;
         let exit = filled(&second, |_: &Exercise, _: &Pattern, _: &Opening| {
-            readied(first.dir(), 1, &loaded_digest()).unwrap();
+            readied(&first.exercise.base, 1, &loaded_digest()).unwrap();
             assert_eq!(first.fill(&mut held), i32::from(granted == 0));
             Ok::<_, String>(&mut late)
         });
@@ -2841,7 +2922,7 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
         .replace("[64, 256]", "[128, 256]");
     let digest = |text: &str| super::tools::sha256_of(text.as_bytes());
     let cell = Cell::new(Opened::Warm);
-    readied(cell.dir(), 1, &digest(first)).unwrap();
+    readied(&cell.exercise.base, 1, &digest(first)).unwrap();
     let mut mem = Mem::new();
     assert_eq!(cell.fill(&mut mem), 0, "the workload the owner loaded");
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
@@ -2849,7 +2930,7 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
 
     let other = Cell::beside(Opened::Warm);
     let (loaded, _) = other.exercise.loaded().unwrap();
-    readied(other.dir(), 1, &digest(first)).unwrap();
+    readied(&other.exercise.base, 1, &digest(first)).unwrap();
     std::fs::write(&other.exercise.workload, &second).unwrap();
     let (split, _) = other.exercise.loaded().unwrap();
     let totals = |pattern: &Pattern| -> Vec<usize> {
@@ -2871,6 +2952,47 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
         (2, 0),
         "a ready record of another form"
     );
+
+    let mut foreign = cell.exercise.base.clone();
+    foreign.cycle += 1;
+    for (record, what) in [
+        (ready_record(&foreign, 1, &digest(first)), "another cycle"),
+        (
+            ready_record(&cell.exercise.base, 1, &digest(first).to_uppercase()),
+            "an uppercase digest",
+        ),
+    ] {
+        let third = Cell::beside(Opened::Warm);
+        std::fs::write(third.dir().join("cell-ready.1"), record).unwrap();
+        let mut mem = Mem::new();
+        assert_eq!((third.fill(&mut mem), mem.asked), (2, 0), "{what}");
+        let (exit, out) = third.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{what}");
+    }
+}
+
+#[test]
+fn the_open_record_s_publication_writes_the_ready_record_that_fill_reads() {
+    let cell = Cell::new(Opened::Warm);
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    for kind in ["open", "ready"] {
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
+    assert!(announced(base, 1, &opened(Opened::Warm), &loaded_digest()));
+    let written = std::fs::read_to_string(dir.join("cell-ready.1")).unwrap();
+    assert_eq!(written, ready_record(base, 1, &loaded_digest()));
+    assert_eq!(ready_digest(dir, 1, base), Ok(Some(loaded_digest())));
+    assert_eq!(cell.fill(&mut Mem::new()), 0);
+
+    let unpublished = Cell::beside(Opened::Warm);
+    let dir = unpublished.dir();
+    for kind in ["open", "ready"] {
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
+    std::fs::create_dir(dir.join("cell-open.1")).unwrap();
+    let base = &unpublished.exercise.base;
+    assert!(!announced(base, 1, &opened(Opened::Warm), &loaded_digest()));
+    assert!(!dir.join("cell-ready.1").exists());
 }
 
 #[test]
@@ -2899,7 +3021,7 @@ fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     };
     let open = open_record(base, 2, &unfiled);
     state::publish(dir, &record_name("open", 2), open.as_bytes()).unwrap();
-    readied(dir, 2, &loaded_digest()).unwrap();
+    readied(base, 2, &loaded_digest()).unwrap();
     let first = dir.join(record_name("start", 1));
     let whole = std::fs::read(&first).unwrap();
     std::fs::write(&first, b"{").unwrap();
@@ -2911,6 +3033,17 @@ fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
         assert!(!dir.join(written).exists(), "{written}");
     }
     std::fs::write(&first, whole).unwrap();
+    let tenure = dir.join(record_name("tenure", 1));
+    let entry = std::fs::read(&tenure).unwrap();
+    std::fs::remove_file(&tenure).unwrap();
+    assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "no tenure record");
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(
+        (exit, out.as_str(), mem.asked),
+        (2, "", 0),
+        "no tenure record"
+    );
+    std::fs::write(&tenure, entry).unwrap();
     assert_eq!(cell.fill(&mut mem), 0, "an earlier start read whole");
 }
 
@@ -2982,12 +3115,12 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
         &from[..from.find("\n}\n").unwrap()]
     };
     let tenure = body("\nfn tenure(");
-    let published = tenure.find("open_published(").unwrap();
-    let readied = tenure
-        .find("readied(dir, ordinal, workload_sha256)")
-        .unwrap();
-    assert!(published < readied, "{tenure}");
-    assert_eq!(tenure.matches("ready_name(").count(), 0, "{tenure}");
+    assert!(
+        tenure.contains("announced(base, ordinal, &record, workload_sha256)"),
+        "{tenure}"
+    );
+    let written = tenure.matches("readied(").count() + tenure.matches("ready_name(").count();
+    assert_eq!(written, 0, "{tenure}");
     let served = body("\nfn served(");
     assert!(
         served.contains("tenure(exercise, (ordinal, lock), loaded, shape)"),
@@ -3290,8 +3423,27 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
 }
 
-fn launchable() -> (Scratch, HashMap<String, String>) {
+fn private_scratch() -> Scratch {
+    let private =
+        |scratch: &Scratch| super::binding::private_state_dir(scratch.path(), euid()).is_ok();
     let scratch = Scratch::new();
+    if private(&scratch) {
+        return scratch;
+    }
+    let executable = std::env::current_exe().unwrap();
+    let scratch = Scratch::under(executable.parent().unwrap());
+    assert!(
+        private(&scratch),
+        "no private scratch directory under the temporary directory or beside the test executable"
+    );
+    scratch
+}
+
+fn launchable() -> (Scratch, HashMap<String, String>) {
+    launchable_in(Scratch::new())
+}
+
+fn launchable_in(scratch: Scratch) -> (Scratch, HashMap<String, String>) {
     let (state, inputs) = (scratch.path().join("state"), scratch.path().join("inputs"));
     for dir in [&state, &inputs] {
         std::fs::create_dir(dir).unwrap();

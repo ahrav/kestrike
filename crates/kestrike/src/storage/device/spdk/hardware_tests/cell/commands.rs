@@ -556,10 +556,32 @@ fn took_cleared(dir: &Path) -> bool {
 }
 
 fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
-    match std::fs::symlink_metadata(dir.join(record_name("tenure", ordinal))) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(format!("an owner of start {ordinal} has run")),
+    for kind in ["tenure", "open", "ready", "took", "end"] {
+        match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("an owner of start {ordinal} has run")),
+        }
     }
+    Ok(())
+}
+
+pub(crate) fn returned(
+    dir: &Path,
+    ordinal: u64,
+    lock: OwnerLock,
+    held: impl FnOnce(),
+    release: impl FnOnce(),
+) -> bool {
+    let last = still_last(dir, ordinal, &lock);
+    if last.is_ok() {
+        held();
+    }
+    drop(lock);
+    match &last {
+        Ok(()) => release(),
+        Err(refused) => eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code),
+    }
+    last.is_ok()
 }
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
@@ -709,15 +731,18 @@ fn tenure(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
     let handed = |lock: OwnerLock, marked: bool| {
-        if marked {
-            untaken(dir, ordinal, no_iommu_allowed().then(boot_id));
-        }
-        drop(lock);
-        let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
-        let released = release(serial, None, &binder(base), deadline);
-        if let Err(error) = released {
-            eprintln!("cell: {error}");
-        }
+        let held = || {
+            if marked {
+                untaken(dir, ordinal, no_iommu_allowed().then(boot_id));
+            }
+        };
+        returned(dir, ordinal, lock, held, || {
+            let deadline = || window(&mut clock_us, base.limit_s).unwrap_or(0);
+            let released = release(serial, None, &binder(base), deadline);
+            if let Err(error) = released {
+                eprintln!("cell: {error}");
+            }
+        });
     };
     let binding = (Host::system().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
@@ -797,10 +822,7 @@ fn tenure(
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
-    let noted = noted(&record);
-    if noted {
-        let _ = readied(dir, ordinal, workload_sha256);
-    }
+    let noted = announced(base, ordinal, &record, workload_sha256);
     let served = match (tenure, noted) {
         (Some(tenure), true) => serve(
             &mut rig,
@@ -836,7 +858,9 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
+    let last = still_last(dir, ordinal, &lock).map_err(|refused| refused.code);
     let freed = || {
+        last.map_err(|code| format!("start {ordinal} hands nothing back: {code}"))?;
         let freed = binder(base).release(serial, None);
         freed.map(drop).map_err(|error| format!("release: {error}"))
     };
@@ -856,6 +880,8 @@ pub(crate) fn owner_as(
     commanded(var, (owner, caller), |exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
+            let given = [("WORKLOAD", exercise.workload.as_path())];
+            outside_state(&exercise.base.state, &given)?;
             let workload = exercise.snapshot()?;
             let (_, shape) = exercise.shaped(&workload)?;
             let serial = serial_held(&exercise.base.state, &exercise.base)?;
@@ -1314,9 +1340,24 @@ fn unended(base: &Base, last: u64) -> Result<(), String> {
     }
 }
 
-pub(crate) fn readied(dir: &Path, ordinal: u64, workload_sha256: &str) -> std::io::Result<()> {
-    let record = ready_record(ordinal, workload_sha256);
-    state::publish(dir, &ready_name(ordinal), record.as_bytes())
+pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::io::Result<()> {
+    let record = ready_record(base, ordinal, workload_sha256);
+    state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
+}
+
+/// If `announced` successfully publishes the open record for `ordinal`, it attempts to publish the ready record
+/// that names `workload_sha256`. It returns whether the open record's publication succeeded.
+pub(crate) fn announced(
+    base: &Base,
+    ordinal: u64,
+    record: &OpenRecord,
+    workload_sha256: &str,
+) -> bool {
+    let noted = open_published(base, ordinal, record, &mut state::publish);
+    if noted {
+        let _ = readied(base, ordinal, workload_sha256);
+    }
+    noted
 }
 
 fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
@@ -1327,7 +1368,7 @@ fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), Str
     none_above(dir, last)?;
     started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
-    match ready_digest(dir, last)? {
+    match ready_digest(dir, last, base)? {
         Some(loaded) if loaded != sha256_of(workload) => {
             let name = Reader::name("WORKLOAD");
             Err(format!(

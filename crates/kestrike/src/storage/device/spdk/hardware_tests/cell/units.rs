@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::exercise::{end_status, entered, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
-use super::owner::Opened;
+use super::owner::{FORM, Opened};
 use super::rules::Opening;
 use super::state;
 use super::tools::{Clock, Watched, stopped, threaded, until};
@@ -93,12 +93,23 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
     record_name("ready", ordinal)
 }
 
-pub(crate) fn ready_record(ordinal: u64, workload_sha256: &str) -> String {
-    let value = serde_json::json!({"ordinal": ordinal, "workload_sha256": workload_sha256});
+pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
+    let value = serde_json::json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "workload_sha256": workload_sha256,
+    });
     format!("{value}\n")
 }
 
-pub(crate) fn ready_digest(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+/// `ready_digest` returns the workload digest for `ordinal`, or `Ok(None)` if the ready record is missing.
+pub(crate) fn ready_digest(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<String>, String> {
     let name = ready_name(ordinal);
     let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
     let Some(text) = state::read(dir, &name).map_err(unread)? else {
@@ -107,9 +118,15 @@ pub(crate) fn ready_digest(dir: &Path, ordinal: u64) -> Result<Option<String>, S
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
     let digest = value["workload_sha256"].as_str().unwrap_or("");
-    match ready_record(ordinal, digest) == text {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    match digest.len() == 64
+        && digest.bytes().all(hex)
+        && ready_record(base, ordinal, digest) == text
+    {
         true => Ok(Some(digest.to_owned())),
-        false => Err(format!("{name} is no record")),
+        false => Err(format!(
+            "{name} is no ready record of this run, cycle and ordinal"
+        )),
     }
 }
 
@@ -576,11 +593,7 @@ pub(crate) fn awaited(
     (clock, limit_us): Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
-    let ready = || {
-        let name = ready_name(ordinal);
-        let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()));
-        read.map(|text| text.is_some())
-    };
+    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
     loop {
         let found = if ready()? {
             Some(opening(dir, ordinal, base)?)
@@ -588,8 +601,11 @@ pub(crate) fn awaited(
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
-            let complete = |(open, _): &(Opening, String)| open.open == Opened::Refused;
-            Some(ended.filter(|open| complete(open) || ready().is_ok_and(|ready| ready)))
+            let complete = match &ended {
+                Some((open, _)) => open.open == Opened::Refused || ready()?,
+                None => false,
+            };
+            Some(ended.filter(|_| complete))
         };
         if !clock().is_some_and(|now| now < limit_us) {
             return Err("the open record did not stand inside the limit".to_owned());

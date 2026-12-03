@@ -17,8 +17,8 @@ use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
     Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, own_unit, queued_units, ran, reaped, run_words, show_words, stop_exit, stop_status,
-    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    none_above, own_unit, queued_units, ran, ready_record, reaped, run_words, show_words,
+    stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -429,7 +429,26 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let ended_unit = &mut Fake::default();
     let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
     assert_eq!(waited, Ok(None), "the same record behind the unit's end");
-    publish(dir, "ready", 1, "1\n");
+    let mut foreign = base.clone();
+    foreign.cycle += 1;
+    let digest = "ab".repeat(32);
+    for (text, what) in [
+        ("1\n".to_owned(), "other text"),
+        (ready_record(&foreign, 1, &digest), "another cycle's record"),
+        (ready_record(&base, 2, &digest), "another ordinal's record"),
+        (
+            ready_record(&base, 1, &"AB".repeat(32)),
+            "an uppercase digest",
+        ),
+        (ready_record(&base, 1, &digest[..62]), "a short digest"),
+    ] {
+        publish(dir, "ready", 1, &text);
+        for units in [&mut units, &mut *ended_unit] {
+            let refused = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX)).unwrap_err();
+            assert!(refused.contains("cell-ready.1"), "{what}: {refused}");
+        }
+    }
+    publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
     for units in [&mut units, ended_unit] {
         let waited = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX));
         assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
@@ -735,7 +754,7 @@ fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    publish(dir, "ready", 1, "1\n");
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
     let late = awaited((dir, &base, 1), &mut units, (&mut clock(), 1)).unwrap_err();
     assert!(late.contains("inside the limit"), "{late}");
     let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 2));
