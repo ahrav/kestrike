@@ -54,6 +54,7 @@ fn nvme() -> NvmeBinding {
 struct Run {
     failure: Option<SoakFailure>,
     line: String,
+    cuts: Vec<String>,
     witnesses: Witnesses,
     windows: u64,
     writes: usize,
@@ -212,9 +213,15 @@ fn run_with(
             })
             .collect()
     });
+    let cuts = String::from_utf8_lossy(&ended.receipt)
+        .lines()
+        .filter(|line| line.contains("\"cut\""))
+        .map(str::to_owned)
+        .collect();
     Ok(Run {
         failure: ended.failure,
         line: lifecycle(&ended.receipt),
+        cuts,
         witnesses,
         windows,
         writes: control.accepted(Operation::Write),
@@ -2561,7 +2568,7 @@ fn settlements_of_trailing_paused_turns_stand_in_the_close_s_cut() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-paused-cut");
     let device = media(MEDIA);
-    let mut window = 0;
+    let (mut window, mut settled) = (0, 0);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
@@ -2583,10 +2590,20 @@ fn settlements_of_trailing_paused_turns_stand_in_the_close_s_cut() {
         assert_eq!(scene.soak.stepped, 0, "premise: paused turns alone");
         assert!(scene.soak.settled > 0, "premise: a settlement uncut");
         assert_eq!(scene.soak.window, window, "premise: no cut yet");
+        settled = scene.soak.settled;
     })
     .unwrap();
     let cut = format!("\"windows\": {},", window + 1);
     assert!(run.line.contains(&cut), "the close cuts them: {run:?}");
+    let row = format!("\"soak\": {{\"cut\": {window}, \"settled\": {settled}, ");
+    let last = run.cuts.last().expect("a cut row");
+    assert!(last.contains(&row), "the close's cut row: {last}");
+    assert_eq!(
+        run.cuts.iter().filter(|cut| cut.contains(&row)).count(),
+        1,
+        "one row for the window: {:?}",
+        run.cuts
+    );
     drop(lock);
     remove(&state);
 }
