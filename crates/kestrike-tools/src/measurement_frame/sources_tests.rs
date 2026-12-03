@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{resolve, source_problem};
 use crate::hit_gate::{Kind, Refusal};
@@ -12,7 +12,7 @@ use crate::measurement_frame::sources_support::{Replayed, recorded, replayed};
 use crate::measurement_frame::test_support::members;
 use crate::measurement_frame::tracked_tree::{environ, git, starts};
 use crate::paths::tests::Scratch;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 fn items(value: Option<&Value>) -> &[Value] {
     match value {
@@ -133,13 +133,13 @@ impl Planted {
         }
     }
 
-    fn shown(&self, problem: Option<Text>) -> Option<String> {
-        let root = self.root.to_str().expect("a scratch path is UTF-8");
-        problem.map(|problem| problem.to_string().replace(root, "<root>"))
+    fn named(&self, problem: Option<Text>) -> Option<Text> {
+        let root = Text::from_os(self.root.as_os_str());
+        problem.map(|problem| problem.replace(&root, &Text::from("<root>")))
     }
 
     /// `asked` returns the library's problem for the recorded `ask`, with the root written `<root>`.
-    fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<String>, Refusal> {
+    fn asked(&self, sources: &mut Sources, ask: &Object) -> Result<Option<Text>, Refusal> {
         let source = ask.get("source").expect("an ask holds its source");
         let found = match ask.get("resolve") {
             None => source_problem(sources, source)?,
@@ -149,13 +149,17 @@ impl Planted {
                 let content = word(direct.get("content")).as_bytes();
                 let target = match direct.get("target") {
                     Some(Value::Null) => None,
-                    target => Some(self.root.join(word(target))),
+                    target => Some(spelled(&self.root.join(word(target)))),
                 };
-                resolve(sources, source, producer, Some(content), target.as_deref())?
+                resolve(sources, source, producer, Some(content), target.as_ref())?
             }
         };
-        Ok(self.shown(found))
+        Ok(self.named(found))
     }
+}
+
+fn spelled(path: &Path) -> Text {
+    Text::from_os(path.as_os_str())
 }
 
 fn flag(value: &Value) -> bool {
@@ -165,51 +169,58 @@ fn flag(value: &Value) -> bool {
     }
 }
 
-/// `cut` keeps `problem` through the first occurrence of `upto` to omit the system's or the
-/// interpreter's own text behind it.
-fn cut(problem: Option<String>, upto: Option<&str>) -> Option<String> {
+/// `cut` keeps the written form of `problem` through the first occurrence of `upto` to omit the
+/// system's or the interpreter's own text behind it, and keeps `problem` whole without an `upto`.
+fn cut(problem: Option<Text>, upto: Option<&str>) -> Option<Text> {
     match (problem, upto) {
         (Some(problem), Some(upto)) => {
+            let problem = problem.to_string();
             let end = problem
                 .find(upto)
                 .unwrap_or_else(|| panic!("{problem:?} holds {upto:?}"));
-            Some(problem[..end + upto.len()].to_owned())
+            Some(Text::from(&problem[..end + upto.len()]))
         }
         (problem, _) => problem,
     }
 }
 
-/// `answers` plants each tree of the recorded case `name` and asserts that each of its asks gives
-/// the script's recorded result on the same tree, comparing problem text only through the first
-/// `upto` when the ask specifies one.
+/// `answers` plants each tree of the recorded case `name` and asserts with [`answered`] that each
+/// of its asks gives the script's recorded result on the same tree.
 fn answers(name: &str) {
     for tree in case(name).iter().map(members) {
-        let label = word(tree.get("label"));
-        let planted = planted(tree);
-        let asks = items(tree.get("asks"));
-        let unrun = |ask: &Object| ask.get("unrun").is_some_and(flag);
-        let absent = planted.scratch.0.join("absent-cargo");
-        let shown = absent.to_str().expect("a scratch path is UTF-8").to_owned();
-        let mut sources = planted.sources(tree);
-        if asks.iter().map(members).any(unrun) {
-            sources = sources.with_cargo(absent.clone().into());
+        answered(tree, &planted(tree));
+    }
+}
+
+/// `answered` asserts that each ask of the recorded `tree` gives the script's recorded result on
+/// `planted`. It compares the problems code point by code point, and only through the first `upto`
+/// of their written form when the ask specifies one.
+fn answered(tree: &'static Object, planted: &Planted) {
+    let label = word(tree.get("label"));
+    let asks = items(tree.get("asks"));
+    let unrun = |ask: &Object| ask.get("unrun").is_some_and(flag);
+    let absent = planted.scratch.0.join("absent-cargo");
+    let shown = Text::from_os(absent.as_os_str());
+    let mut sources = planted.sources(tree);
+    if asks.iter().map(members).any(unrun) {
+        sources = sources.with_cargo(absent.clone().into());
+    }
+    for ask in asks.iter().map(members) {
+        let upto = ask.get("upto").map(|upto| word(Some(upto)));
+        let found = planted
+            .asked(&mut sources, ask)
+            .map(|found| found.map(|problem| problem.replace(&shown, &Text::from("cargo"))));
+        if unrun(ask) {
+            fs::hard_link(&planted.stand_ins.cargo, &absent)
+                .expect("the working cargo takes the path that named no file");
         }
-        for ask in asks.iter().map(members) {
-            let upto = ask.get("upto").map(|upto| word(Some(upto)));
-            let found = planted
-                .asked(&mut sources, ask)
-                .map(|found| found.map(|problem| problem.replace(&shown, "cargo")));
-            if unrun(ask) {
-                fs::hard_link(&planted.stand_ins.cargo, &absent)
-                    .expect("the working cargo takes the path that named no file");
-            }
-            let found = found.unwrap_or_else(|fault| panic!("{label}: {ask:?} faults: {fault:?}"));
-            let expected = match ask.get("problem") {
-                Some(Value::Null) => None,
-                problem => Some(word(problem).to_owned()),
-            };
-            assert_eq!(cut(found, upto), cut(expected, upto), "{label}: {ask:?}");
-        }
+        let found = found.unwrap_or_else(|fault| panic!("{label}: {ask:?} faults: {fault:?}"));
+        let expected = match ask.get("problem") {
+            Some(Value::Null) => None,
+            Some(Value::String(problem)) => Some(problem.clone()),
+            other => panic!("a recorded problem is null or a text, not {other:?}"),
+        };
+        assert_eq!(cut(found, upto), cut(expected, upto), "{label}: {ask:?}");
     }
 }
 
@@ -312,28 +323,113 @@ fn a_linked_or_untracked_source_resolves_by_its_target() {
 fn a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text() {
     let name = "a_source_that_is_no_utf_8_outside_its_symbol_is_judged_by_its_replaced_text";
     for tree in case(name).iter().map(members) {
+        let planted = planted(tree);
+        let mut sources = [0, 0];
         for file in items(tree.get("files")) {
             let [path, text] = items(Some(file)) else {
                 panic!("a file is a path and its text, not {file:?}");
             };
-            let source = word(Some(path)).ends_with(".rs") || word(Some(path)).ends_with(".py");
+            let path = word(Some(path));
+            let kinds = [path.ends_with(".rs"), path.ends_with(".py")];
+            let written = fs::read(planted.root.join(path)).expect("the planted file is read");
+            assert_eq!(written, bytes(text), "{path} holds its recorded bytes");
             assert_eq!(
-                String::from_utf8(bytes(text)).is_err(),
-                source,
+                String::from_utf8(written).is_err(),
+                kinds.contains(&true),
                 "each source of the tree holds bytes that are no UTF-8: {path:?}"
             );
+            for (count, kind) in sources.iter_mut().zip(kinds) {
+                *count += usize::from(kind);
+            }
         }
+        assert_eq!(sources, [1, 1], "the tree holds a Rust and a Python source");
+        answered(tree, &planted);
     }
+}
+
+/// The case's tree tracks `crates/é/src/store.rs` and `crates/é/src/stér.rs`. Each Rust producer
+/// whose path spells the bytes of `é` as surrogate escapes names one of those files and has a
+/// recorded problem that quotes the escaped path, and the Rust producer of the same file and symbol
+/// in the decoded spelling resolves.
+#[test]
+fn a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text() {
+    let name = "a_source_cited_by_the_escapes_of_its_bytes_is_placed_by_its_spelled_text";
+    let member =
+        |ask: &'static Object, key: &str| match members(ask.get("source").expect("a source"))
+            .get(key)
+        {
+            Some(Value::String(text)) => text,
+            other => panic!("{key} is a text, not {other:?}"),
+        };
+    let rust = Text::from(".rs");
+    let mut refused = 0;
     for tree in case(name).iter().map(members) {
-        let planted = planted(tree);
-        for source in ["src/lib.rs", "tool.py"] {
-            let written = fs::read(planted.root.join(source)).expect("the planted source is read");
-            assert!(
-                String::from_utf8(written).is_err(),
-                "the planted {source} holds bytes that are no UTF-8"
-            );
+        let asks: Vec<&Object> = items(tree.get("asks")).iter().map(members).collect();
+        for ask in &asks {
+            let path = member(ask, "path");
+            let decoded = Text::from_os(&path.to_os().expect("a recorded path encodes"));
+            if decoded == *path || *member(ask, "kind") != "producer" || !path.ends_with(&rust) {
+                continue;
+            }
+            let twin = asks
+                .iter()
+                .find(|twin| {
+                    *member(twin, "path") == decoded
+                        && ["kind", "symbol"]
+                            .iter()
+                            .all(|key| member(twin, key) == member(ask, key))
+                })
+                .expect("the decoded spelling is asked beside the escaped one");
+            assert_eq!(twin.get("problem"), Some(&Value::Null), "{decoded:?}");
+            let Some(Value::String(problem)) = ask.get("problem") else {
+                panic!("the escaped spelling {path:?} has a recorded problem");
+            };
+            assert!(problem.contains(path), "{problem:?}");
+            refused += 1;
         }
     }
+    assert_eq!(
+        refused, 3,
+        "an escaped folder, an escaped file name and an escaped folder behind a parent step"
+    );
+    answers(name);
+}
+
+/// Each ask of the case names a directory or a file over the tree's limit, so its read is refused
+/// in the escaped and in the decoded spelling. The refusal quotes the citation as given, with its
+/// parent step when present, and names the resolved path inside `PosixPath(...)`. A Rust producer
+/// under the escaped folder gets the read's refusal, since the read comes before the walk.
+#[test]
+fn a_refused_read_of_a_source_cited_by_escapes_names_the_path_as_spelled() {
+    let name = "a_refused_read_of_a_source_cited_by_escapes_names_the_path_as_spelled";
+    let mut asks = 0;
+    for tree in case(name).iter().map(members) {
+        for ask in items(tree.get("asks")).iter().map(members) {
+            let Some(Value::String(problem)) = ask.get("problem") else {
+                panic!("each read of the case is refused: {ask:?}");
+            };
+            let shown = problem.to_string();
+            let (cited, read) = shown
+                .split_once(" PosixPath('<root>/crates/")
+                .expect("the refusal names the file it read");
+            let path = match members(ask.get("source").expect("a source")).get("path") {
+                Some(Value::String(path)) => path.to_string(),
+                other => panic!("a path is a text, not {other:?}"),
+            };
+            assert_eq!(
+                cited,
+                format!("source {path}"),
+                "the citation stands as given"
+            );
+            assert!(
+                !read.contains(".."),
+                "{shown}: the resolved path holds no parent step"
+            );
+            assert!(ask.get("upto").is_none(), "the whole sentence is compared");
+            asks += 1;
+        }
+    }
+    assert_eq!(asks, 6);
     answers(name);
 }
 
@@ -378,8 +474,10 @@ fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
     )
     .expect("the anchor resolves without a fault");
     assert_eq!(
-        planted.shown(held).as_deref(),
-        Some("src/lib.rs declares no 'pub fn real' outside docstrings and test items")
+        held,
+        Some(Text::from(
+            "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+        ))
     );
     assert_eq!(starts(&planted.stand_ins.rust_log).len(), 1);
 }
@@ -411,8 +509,14 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
     fs::write(&outside, "pub fn real() {}\n").expect("the file outside is written");
     let content: &[u8] = b"pub fn real() {}\n";
     let source = anchor("src/lib.rs", "pub fn real");
-    let fault = resolve(&mut sources, &source, false, Some(content), Some(&outside))
-        .expect_err("a target outside the root faults");
+    let fault = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&outside)),
+    )
+    .expect_err("a target outside the root faults");
     assert_eq!(fault.kind(), Kind::Fault);
     assert_eq!(
         fault.sentence().to_string(),
@@ -422,7 +526,13 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
         )
     );
     let inside = planted.root.join("src/lib.rs");
-    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    let found = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&inside)),
+    );
     assert_eq!(found.expect("a target below the root resolves"), None);
 }
 
@@ -444,7 +554,7 @@ fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
             &source,
             false,
             Some(&content),
-            Some(&climbing),
+            Some(&spelled(&climbing)),
         )
         .expect_err("a target that climbs out of the root faults");
         assert_eq!(fault.kind(), Kind::Fault);
@@ -456,7 +566,13 @@ fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
             )
         );
     }
-    let found = resolve(&mut sources, &source, false, Some(&content), Some(&inside));
+    let found = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(&content),
+        Some(&spelled(&inside)),
+    );
     assert_eq!(found.expect("a target below the root resolves"), None);
 }
 
@@ -474,8 +590,14 @@ fn a_target_equal_to_the_root_is_a_fault() {
         Sources::new(root.clone(), root.clone(), environ()).with_python(python.into());
     let content: &[u8] = b"def real():\n    pass\n";
     let source = anchor("tool.py", "def real");
-    let fault = resolve(&mut sources, &source, false, Some(content), Some(&root))
-        .expect_err("a target that is the root faults");
+    let fault = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&root)),
+    )
+    .expect_err("a target that is the root faults");
     assert_eq!(fault.kind(), Kind::Fault);
     assert_eq!(
         fault.sentence().to_string(),
@@ -485,8 +607,47 @@ fn a_target_equal_to_the_root_is_a_fault() {
         )
     );
     let inside = root.join("tool.py");
-    let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
+    let found = resolve(
+        &mut sources,
+        &source,
+        false,
+        Some(content),
+        Some(&spelled(&inside)),
+    );
     assert_eq!(found.expect("a target below the root resolves"), None);
+}
+
+#[test]
+fn a_given_target_under_two_leading_slashes_is_a_fault() {
+    let (planted, mut sources) = given();
+    let content: &[u8] = b"pub fn real() {}\n";
+    let source = anchor("src/lib.rs", "pub fn real");
+    let inside = spelled(&planted.root.join("src/lib.rs"));
+    let doubled = text!("/", &inside);
+    assert!(doubled.as_bytes().starts_with(b"//") && !doubled.as_bytes().starts_with(b"///"));
+    for producer in [false, true] {
+        let fault = resolve(
+            &mut sources,
+            &source,
+            producer,
+            Some(content),
+            Some(&doubled),
+        )
+        .expect_err("a target under two leading slashes faults");
+        assert_eq!(fault.kind(), Kind::Fault);
+        assert_eq!(
+            fault.sentence().to_string(),
+            format!("the source {} is not below the root", doubled.repr())
+        );
+        let found = resolve(
+            &mut sources,
+            &source,
+            producer,
+            Some(content),
+            Some(&inside),
+        );
+        assert_eq!(found.expect("a target under one slash resolves"), None);
+    }
 }
 
 #[test]
@@ -564,4 +725,29 @@ fn each_resolve_of_a_python_source_starts_its_own_child() {
         assert_eq!(found.expect("the source resolves"), None);
         assert_eq!(starts(&planted.stand_ins.python_log).len(), started);
     }
+}
+
+#[test]
+fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
+    let (planted, mut sources) = given();
+    let lone = Text::from_code_points([0xd800]).expect("a surrogate is a code point");
+    let target = text!(&planted.root, "/src/", lone, ".rs");
+    assert_eq!(target.to_os(), None);
+    let source = anchor("src/lib.rs", "pub fn real");
+    for producer in [false, true] {
+        let found = resolve(&mut sources, &source, producer, None, Some(&target));
+        assert_eq!(
+            found.expect("the read's problem is no fault"),
+            Some(text!(
+                "source src/lib.rs PosixPath(",
+                target.repr(),
+                ") is unreadable: surrogates not allowed"
+            )),
+            "producer {producer}"
+        );
+    }
+    assert_eq!(starts(&planted.stand_ins.rust_log), Vec::<String>::new());
+    let inside = spelled(&planted.root.join("src/lib.rs"));
+    let found = resolve(&mut sources, &source, false, None, Some(&inside));
+    assert_eq!(found.expect("a target that encodes resolves"), None);
 }
