@@ -1295,7 +1295,7 @@ fn standing(
         campaign_sha256,
         &supported(),
         manifest_sha256,
-        judges,
+        judges.frame,
         held.as_mut(),
         &binding,
         &per_request,
