@@ -44,7 +44,7 @@ use crate::measurement_frame::{
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
-use crate::sizing_worksheet::check_support::command_support::one_tree;
+use crate::sizing_worksheet::check_support::command_support::{input, one_tree};
 use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::{COUNTS, WORKSHEET};
 use crate::stream::Unbuffered;
@@ -974,9 +974,21 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
 #[test]
 fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
     let tree = one_tree();
+    for (name, path) in [
+        ("frame", "verification/measurement/frame.json"),
+        ("worksheet", WORKSHEET),
+    ] {
+        assert_eq!(
+            input(name).as_bytes(),
+            committed(path).as_slice(),
+            "the worksheet's recorded {name} differs from {path}"
+        );
+    }
     for path in DOCUMENTS {
         added(&tree.root.join(path), &committed(path));
     }
+    let unread = tree.unread();
+    assert!(tree.framed.iter().all(|digest| unread.contains(digest)));
     let mut sources = tree.sources();
     let scratch = Scratch::new("acceptance-sizing");
     let dir = path_text(&scratch.0);
@@ -1001,10 +1013,18 @@ fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
         ran(&tree.root, &args, &mut sources),
         expect(1, String::new(), String::new())
     );
+    let unread = tree.unread();
+    assert!(
+        tree.framed.iter().all(|digest| !unread.contains(digest)),
+        "{unread:?}"
+    );
     let receipt = read_receipt(&scratch.0.join("out.json"));
     let evaluation = word(at(&receipt, &["evidence", "sizing"]));
     assert!(
-        evaluation.len() == 64 && evaluation.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        evaluation.len() == 64
+            && evaluation
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
         "{evaluation}"
     );
     let scenarios = items(at(&receipt, &["classes", "host-loss", "sizing"]));

@@ -281,6 +281,12 @@ pub(crate) fn names_context(values: &Object) {
     );
 }
 
+pub(crate) fn starts(lines: &[Text], prefix: &str) -> bool {
+    lines
+        .iter()
+        .any(|line| line.starts_with(&Text::from(prefix)))
+}
+
 /// `Listed` holds lines that `check` lists for the committed acceptance record under the committed
 /// documents' context: fourteen gates by their whole text, two gates by their opening words, the
 /// words of a line that the unrun domains take from the owners' open items, eighteen unrun domains by
@@ -288,7 +294,7 @@ pub(crate) fn names_context(values: &Object) {
 pub(crate) struct Listed;
 
 impl Listed {
-    pub(crate) const GATES: [&str; 14] = [
+    const GATES: [&str; 14] = [
         "class controller-reset has no frame stratum or policy budget row, so its quantitative members \
          read unscored",
         "25 budget rows hold no accepted budget and read unscored",
@@ -305,13 +311,13 @@ impl Listed {
         "4 model cases are blocked on AQ-15",
         "the protocol declares no blocks",
     ];
-    pub(crate) const GATE_PREFIXES: [&str; 2] = [
+    const GATE_PREFIXES: [&str; 2] = [
         "preservation takeover-history-suffix-damage-qualification-failure is unqualified",
         "no native class and credit interface: #30",
     ];
-    pub(crate) const LEG: &str = " leg ";
-    pub(crate) const OWNED: [&str; 3] = ["the reopen claim", "phase ", "recovery is"];
-    pub(crate) const UNRUN_PREFIXES: [&str; 18] = [
+    const LEG: &str = " leg ";
+    const OWNED: [&str; 3] = ["the reopen claim", "phase ", "recovery is"];
+    const UNRUN_PREFIXES: [&str; 18] = [
         "power-loss: ",
         "provider-phenomena: ",
         "store-restore: ",
@@ -331,8 +337,7 @@ impl Listed {
         "the reopen claim is closed: no namespace record of #123",
         "the reopen claim is closed: no coverage record of #123",
     ];
-    pub(crate) const COLD: &str =
-        "class actual-volume-loss cites no hardware evidence under retention";
+    const COLD: &str = "class actual-volume-loss cites no hardware evidence under retention";
 
     /// `owned` is true where a line of `gates` holds [`Self::LEG`] or opens with one of
     /// [`Self::OWNED`]: such a line belongs to the unrun domains.
@@ -350,11 +355,6 @@ impl Listed {
     /// opening with each of [`Self::UNRUN_PREFIXES`] and no [`Self::COLD`] line; it panics at the
     /// first requirement that fails.
     pub(crate) fn asserted(gates: &[Text], unrun: &[Text]) {
-        let starts = |lines: &[Text], prefix: &str| {
-            lines
-                .iter()
-                .any(|line| line.starts_with(&Text::from(prefix)))
-        };
         for item in Self::GATES {
             assert!(gates.contains(&Text::from(item)), "the gates hold {item}");
         }

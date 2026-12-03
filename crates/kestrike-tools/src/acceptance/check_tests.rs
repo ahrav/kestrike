@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use super::*;
-use crate::acceptance::context_support::{Listed, edited, names_context};
+use crate::acceptance::context_support::{Listed, edited, names_context, starts};
 use crate::acceptance::{ROWS, SUBJECT, Table};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
@@ -587,12 +587,6 @@ fn the_carried_cases_make_97_calls_of_which_96_are_refused() {
 
 fn gates_and_unrun(row: &Object) -> (Vec<Text>, Vec<Text>) {
     result_of(row).unwrap_or_else(|refusal| panic!("{} passes: {refusal:?}", name(row)))
-}
-
-fn starts(lines: &[Text], prefix: &str) -> bool {
-    lines
-        .iter()
-        .any(|line| line.starts_with(&Text::from(prefix)))
 }
 
 /// The unrun domains own the lines they share with the owners' open items, and a class's `cold`
