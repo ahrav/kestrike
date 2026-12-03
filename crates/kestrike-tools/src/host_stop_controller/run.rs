@@ -1,5 +1,6 @@
-//! The run's seven steps, the abort path, and the entry that reads the catalog and the operator
-//! file and prints the line of a run that ends before `roles.json` stands.
+//! The run's seven steps, the abort path, and the entry, which reads the catalog and the operator
+//! file, runs `run`, `restore` or `seal`, and prints the line of a command that ends with exit 2: a
+//! refusal, a signal or an unforeseen failure.
 //!
 //! Once `injection/` is made the run takes its lock and holds it to the run's end. A failure before
 //! `roles.json` counts as written is a refusal: a run that holds the lock attempts the removal of
@@ -9,8 +10,10 @@
 //! end of steps 3 to 7 but the observation's enters the abort path, which attempts `abort.json`,
 //! then `stopped.json` when the stop was shown and the abort mark counts as written, reads the
 //! target's status once when a stop request may have left, and prints GD-2's restoration steps. A
-//! panic between the roles mark's link and its write's return leaves `roles.json` standing and
-//! uncounted, so that run ends in the refusal that names `injection/` as possibly standing.
+//! panic between the roles mark's link and its write's return leaves `roles.json` uncounted. Where
+//! `roles.json` still stands after that panic, the run ends in the refusal that names `injection/`
+//! as possibly standing. Where the write had unlinked `roles.json` after a failed sync, the run
+//! attempts to remove `injection/` while holding the lock.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -110,6 +113,8 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
                     "signal {raised} before the seal's mark; this seal wrote no collected.json and \
                      the run's marks stand as they were"
                 ),
+                // `restore` returns 1 for a signal its armed span raises, so of these two commands
+                // `run` alone reaches this arm.
                 Command::Run { .. } | Command::Restore { .. } => {
                     format!("signal {raised} before any mark; nothing written")
                 }
@@ -249,8 +254,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 
     /// Steps 1 to 3 up to the making of `injection/`: the evidence root, the admitted package and
     /// the roles mark. A deadline that a check here finds passed is a refusal. The last check here
-    /// follows the roles mark's encoding; a deadline that passes after that check is found ahead of
-    /// the first alarm read, once `roles.json` is written, and takes the abort path.
+    /// follows the roles mark's encoding. The next deadline check precedes the first alarm read.
     fn before_injection(
         &mut self,
         package: &Path,

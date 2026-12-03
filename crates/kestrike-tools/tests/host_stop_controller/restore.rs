@@ -1187,16 +1187,13 @@ fn restore_refuses_a_mark_whose_lookup_fails() {
                 errno(libc::EIO)
             })
         }));
-        let seen = case.stderr().len();
+        let at = case.lengths();
         case.assert_restore_refused(None, &format!("injection/{name}.json cannot be looked up"));
-        assert_eq!(
-            case.stderr()[seen..],
-            format!(
-                "host-stop-controller: refused: injection/{name}.json cannot be looked up: \
-                 Input/output error; nothing written\n"
-            ),
-            "{name}"
+        let line = format!(
+            "host-stop-controller: refused: injection/{name}.json cannot be looked up: \
+             Input/output error; nothing written\n"
         );
+        assert_eq!(case.since(at), (String::new(), line), "{name}");
     }
 }
 

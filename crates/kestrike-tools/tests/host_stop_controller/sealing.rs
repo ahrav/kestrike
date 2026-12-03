@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use kestrike_tools::gameday::{Evidence, FILE_LIMIT, ReadError, ends_observation, read_evidence};
-use kestrike_tools::host_stop::Record;
+use kestrike_tools::host_stop::{Record, read_bytes};
 use kestrike_tools::host_stop_controller::{Command, entry};
-use kestrike_tools::json::{Value, indented_in_order};
+use kestrike_tools::json::{Text, Value, indented_in_order};
 
 use super::restoring::dumps;
 use super::steps::{Step, named_fd};
@@ -19,9 +19,20 @@ pub(crate) fn held() -> PathBuf {
     tree().join("scripts/gameday-fixtures/held")
 }
 
-/// The line a `seal` that SIGTERM ends prints on standard error, the seal's only output.
-pub(crate) const SEAL_SIGNALLED: &str = "host-stop-controller: signal SIGTERM before the seal's mark; this seal wrote no \
-     collected.json and the run's marks stand as they were\n";
+/// The line `seal` prints on standard error when the signal `name` ends it.
+pub(crate) fn seal_signalled(name: &str) -> String {
+    format!(
+        "host-stop-controller: signal {name} before the seal's mark; this seal wrote no \
+         collected.json and the run's marks stand as they were\n"
+    )
+}
+
+/// `mark_bytes` returns the regular file's bytes and panics if the final path component is a
+/// symlink. A pipe at `path` also triggers a panic, even when the pipe has no writer.
+pub(crate) fn mark_bytes(path: &Path) -> Vec<u8> {
+    read_bytes(path, &Text::from("the mark"), FILE_LIMIT)
+        .unwrap_or_else(|refusal| panic!("{}", refusal.message()))
+}
 
 /// `indented_one` writes Python's `json.dumps(value, indent=1)` and a newline, with members in
 /// document order.

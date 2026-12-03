@@ -21,7 +21,8 @@
 //! read is the last and caps the pause before it, and cuts no read. Once `roles.json` counts as
 //! written, the run enters the abort path or ends with exit 0, and a panic in the steps enters the
 //! abort path with cause `exception`. A mark counts as written once its write returns with the mark
-//! standing; a panic between a mark's link and that return leaves the mark standing and uncounted.
+//! standing. A panic between a mark's link and that return leaves the mark uncounted; the mark then
+//! stands unless the write had already unlinked it after a failed sync.
 //! In the abort path a panic in a mark's write or in the status read and its line is caught and
 //! reported, and the path returns 1; a panic elsewhere in it reaches [`entry`], which exits 2 and
 //! names the marks the run counted. The panic's path needs the unwinding strategy, and the module
@@ -36,9 +37,12 @@
 //! of a call's wait and in each slice of a sleep. A failed mark write or a failed or panicking span
 //! keeps its own end and leaves the signal stored. A signal raised before `run` starts to make
 //! `injection/` ends the run with exit 2. A signal stored after the run's last read ahead of the
-//! `mkdir` of `injection/` waits to the end of the write of `roles.json` and raises there into the
-//! abort path, which a signal stored later in steps 3 to 7 also takes. The abort path and the write
-//! of the final `stopped.json` run unarmed, after a panic as well.
+//! `mkdir` of `injection/` waits through the `mkdir`, the lock and the write of `roles.json`. Where
+//! that write succeeds, the read at its end raises the signal into the abort path; where a step up
+//! to the write's end fails, the failure keeps its own end and the signal stays stored. A signal
+//! that a later armed read of steps 3 to 7 raises takes the abort path too. The last armed read of
+//! a run ends the observation, and a signal stored after that read stays stored. The abort path
+//! and the write of the final `stopped.json` run unarmed, after a panic as well.
 //!
 //! [`entry`] is each command's one path. The other public items, [`Controller::restore`] and
 //! [`Controller::seal`] included, are the steps the cases take alone: each assumes the state the
