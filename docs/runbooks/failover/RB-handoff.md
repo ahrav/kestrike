@@ -56,8 +56,11 @@
   `status.json` (`state` `Protected`).
 - **Expected invariant:** the record leaves room for two attempt bumps: `E + 2` at most `ATTEMPTS_MAX`.
 - **Timeout:** none.
-- **Deviation:** no standby, or the target's entry reads ended or unenrolled: the owner would resume `standby`;
-  wait for enrollment and stop.
+- **Deviation:** a shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach
+  this read did not show: stop here, before any later step of this guide, and escalate to `{escalation_owner}` with
+  the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+  On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
+  `standby`; wait for enrollment and stop.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -68,11 +71,9 @@
 - **Precondition:** step 1 on a fresh read. `{directory_lock}` is held from step 1's read of `{directory_file}`
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
-- **Single reach:** this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
+  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
 - **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
   `Command::Handoff { id, shard, generation, attempts }` through `ZoneLoop::command`
@@ -279,6 +280,9 @@
      for that handoff's release and start again at check 2.
   5. Under the lock, read the zone's shard records ([reading a store record](README.md#reading-a-store-record)) and
      record which name the host owner and which name it standby.
+     Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its reach is
+     unread, make no edit: release `{directory_lock}`, keep the records as evidence and escalate to
+     `{escalation_owner}`; such a shard has no standby to take its tenure.
 
   The order is part of the proof. A handoff by steps 1 and 2 holds `{directory_lock}` from step 1's read of
   `{directory_file}` until step 2's decision is recorded, so the reads under the lock see every handoff admitted on

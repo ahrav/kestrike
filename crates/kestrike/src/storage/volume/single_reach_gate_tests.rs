@@ -103,6 +103,35 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
 }
 
 #[test]
+fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    for record in [true, false] {
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, _control) = device_with(7, BUFFER);
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        let own = super::gate_fixture::own();
+        authority.pending_fence = Some(match record {
+            true => Fenced::assumed_record_for(own),
+            false => Fenced::assumed_for(own),
+        });
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        volume.authority_event(Event::Expire { now: u64::MAX });
+        let (_, _, expired) = volume.serving_window();
+        match record {
+            true => assert!(
+                expired.is_some_and(|at| at < u64::MAX),
+                "a pending record fence holds the expiry to the authority's sample: {expired:?}"
+            ),
+            false => assert_eq!(
+                expired,
+                Some(u64::MAX),
+                "control: a pending report fence steps the expiry verbatim"
+            ),
+        }
+    }
+}
+
+#[test]
 fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_withdraws_it_on_a_later_tenure()
  {
     use std::cell::Cell;
@@ -214,6 +243,28 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
             (Some(50), Some(50 + WINDOW), Some(30)),
             "a naming read kept from an earlier reading moves neither bound back"
         );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| crate::failover::serving::Event::Metadata {
+            token,
+            now,
+            kind: crate::failover::serving::MetadataKind::CheckpointRoot,
+        };
+        now.set(60);
+        assert!(
+            matches!(
+                volume.authority_event(root(55)),
+                crate::failover::serving::Outcome::Admitted(_)
+            ),
+            "premise: a root read inside the window is admitted"
+        );
+        now.set(40);
+        let regressed = volume.authority_event(root(57));
+        assert!(
+            !matches!(regressed, crate::failover::serving::Outcome::Admitted(_)),
+            "a root read dated by a regressed clock is judged at the authority's own sample: {regressed:?}"
+        );
+        now.set(70);
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
         replace(ShardRecord {
             attempts: naming.attempts + 1,
             ..naming
@@ -445,9 +496,24 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
+    let reported = |pair| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority
+    };
     let cases = [
         (pending(other_key), own),
         (pending(other_host), own),
+        (reported(other_key), own),
+        (reported(other_host), own),
+        (
+            pending_under_a_token_of(other_key, Fenced::assumed_for(other_key)),
+            own,
+        ),
+        (
+            pending_under_a_token_of(other_host, Fenced::assumed_for(other_host)),
+            own,
+        ),
         (ServingAuthority::fixture(), other_key),
         (ServingAuthority::fixture(), other_host),
         (
@@ -785,6 +851,11 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
         authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
+    let reported = |pair| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority
+    };
     let (not_holder, unsupported) = (GateRefusal::NotHolder, GateRefusal::Unsupported);
     let cases = [
         ("a pending value", pending(own), own, false, Ok(1)),
@@ -798,6 +869,13 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
         (
             "another pair's pending value",
             pending(foreign),
+            own,
+            false,
+            Err(not_holder),
+        ),
+        (
+            "another pair's pending value on the Report basis",
+            reported(foreign),
             own,
             false,
             Err(not_holder),

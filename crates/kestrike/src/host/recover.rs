@@ -45,7 +45,7 @@ use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_stan
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
@@ -58,7 +58,7 @@ use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
 use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,
 };
@@ -257,7 +257,31 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) disk: D,
     pub(super) arena: &'a BufferArena<P>,
     pub(super) lineage: bool,
-    pub(super) enrolled: Option<Read<ShardRecord>>,
+    pub(super) enrolled: Option<Enrollment>,
+}
+
+/// `Enrollment` carries the acknowledged shard write returned by a successful single-reach fresh or restart sequence.
+#[derive(Debug, Clone)]
+pub(crate) struct Enrollment(Enrolled);
+
+impl Enrollment {
+    /// The enrollment of a witness the store minted from an acknowledged write of the shard record.
+    pub(crate) fn of(enrolled: Enrolled) -> Self {
+        Self(enrolled)
+    }
+
+    pub(crate) fn read(&self) -> &Read<ShardRecord> {
+        self.0.read()
+    }
+
+    pub(crate) fn into_enrolled(self) -> Enrolled {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(Enrolled::planted(read))
+    }
 }
 
 impl<P: Platform, D> Tenure<'_, P, D> {
@@ -374,7 +398,12 @@ where
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
                     let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
-                    (enrolled(authority, &read), fencing, lineage, Some(read))
+                    (
+                        enrolled(authority, read.read()),
+                        fencing,
+                        lineage,
+                        Some(Enrollment::of(read)),
+                    )
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -384,7 +413,12 @@ where
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (enrolled(authority, &read), fencing, false, Some(read))
+                    (
+                        enrolled(authority, read.read()),
+                        fencing,
+                        false,
+                        Some(Enrollment::of(read)),
+                    )
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -870,21 +904,27 @@ impl Publisher<'_> {
     }
 }
 
-/// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
-/// the restart's lineage arm ([`Restarted::lineage`]).
-type Taken = (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>);
+/// The flag records whether the sequence used the restart's lineage arm ([`Restarted::lineage`]).
+type Taken = (ServingAuthority, Fencing, bool, Option<Enrollment>);
 
 fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
-    let record = read.value();
-    let label = match (record.reach, record.label) {
-        (Reach::Shared, _) => Labeled::Shared,
-        (_, None) => Labeled::Unlabeled,
-        (_, Some(label)) if label.state == LabelState::Pending => Labeled::Pending(label.id),
-        (_, Some(label)) => Labeled::Committed(label.id),
-    };
-    authority.labeled(label)
+    authority.labeled(labeled(read.value()))
 }
 
+/// The label state an open decides on for `record`: `Shared` for a record of shared reach, else the record's label.
+pub(crate) fn labeled(record: &ShardRecord) -> Labeled {
+    match (record.reach, record.label) {
+        (Reach::Shared, _) => Labeled::Shared,
+        (Reach::Instance | Reach::Attached, None) => Labeled::Unlabeled,
+        (Reach::Instance | Reach::Attached, Some(Label { state, id })) => match state {
+            LabelState::Pending => Labeled::Pending(id),
+            LabelState::Committed => Labeled::Committed(id),
+        },
+    }
+}
+
+/// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
+/// the restart's lineage arm ([`Restarted::lineage`]).
 fn serving(
     inputs: &Inputs,
     clock: Box<dyn ServingClock>,

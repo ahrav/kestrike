@@ -432,7 +432,7 @@ impl ServingAuthority {
         }
     }
 
-    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
+    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
     pub fn restarted(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
@@ -468,7 +468,6 @@ impl ServingAuthority {
         Self { label, ..self }
     }
 
-    #[cfg(test)]
     pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
         self.label
     }
@@ -1249,7 +1248,25 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// A machine that renews its window on shard-record reads takes its renewals through
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
-        self.authority_deadlines();
+        let faulted = self.authority_deadlines();
+        let own = self.authority.now;
+        let event = match event {
+            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
+                Event::Metadata {
+                    token,
+                    now: now.max(own),
+                    kind,
+                }
+            }
+            _ if !self.record_basis() => event,
+            Event::Refresh { at } => Event::Refresh { at: at.min(own) },
+            Event::Expire { now } => Event::Expire { now: now.min(own) },
+            Event::ReadFailed { sent_at } if sent_at > own => {
+                self.authority_apply(Event::ReadFailed { sent_at: own });
+                Event::Expire { now: own }
+            }
+            event => event,
+        };
         match event {
             Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
                 self.authority.machine.refresh_withhold(at)
@@ -1262,7 +1279,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority_deadlines();
         let a = &self.authority;
         let renews = a.machine.renews_on_reads();
-        let ahead = renews && naming.sent_at() > a.now;
+        let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
         if ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
@@ -1276,6 +1293,17 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     #[cfg(test)]
     pub(crate) fn withhold(&self) -> crate::failover::withhold::Withhold {
         *self.authority.machine.withhold()
+    }
+
+    /// A pending `Basis::Record` fence activates the `authority.now` timestamp checks before the machine crosses.
+    fn record_basis(&self) -> bool {
+        let a = &self.authority;
+        let pending = (a.pending_fence.as_ref()).map(super::fence::Fenced::basis);
+        match (a.machine.basis(), pending) {
+            (Some(basis), _) => basis == super::Basis::Record,
+            (None, Some(basis)) => basis == super::Basis::Record,
+            (None, None) => self.table.single_reach().is_some(),
+        }
     }
 
     /// A stored Report expires one serving window after submission, or at the first clock fault after it.

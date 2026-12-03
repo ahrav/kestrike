@@ -322,6 +322,7 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
     assert!(owner.coverage_mut().is_some(), "the coverage is installed");
@@ -364,6 +365,7 @@ fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
     inline(|| {
@@ -417,9 +419,16 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
                     *drawn = nonce;
                     Ok(())
                 };
-                start_up_with_nonce(&gate, tenure, attachment, endpoint, &mut budget, fill)
+                start_up_with_nonce(
+                    &gate,
+                    tenure,
+                    attachment,
+                    endpoint,
+                    (&mut budget, None),
+                    fill,
+                )
             }
-            None => start_up(&gate, tenure, attachment, endpoint, &mut budget),
+            None => start_up(&gate, tenure, attachment, endpoint, &mut budget, None),
         };
         let owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.boot_nonce()
@@ -626,6 +635,7 @@ fn driven(
                 attachment(&storage),
                 endpoint(&wire, &receive),
                 &mut budget,
+                None,
             );
             let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
             assert_eq!(
@@ -787,7 +797,7 @@ fn control_a_turn_that_formats_early_or_polls_past_the_end_differs_from_bring_up
 }
 
 /// Root slot A's root of encoding version `0x8003`, which a volume an earlier build formatted carries.
-const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empty-range.block");
+pub(crate) const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empty-range.block");
 
 /// Rewrites `media`, written under the warm fixtures' records layout, as a volume an earlier build formatted holds
 /// the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k` starts at
@@ -972,6 +982,33 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         short_of_live(&requested, foreign, target),
         Exit::Retire(other)
     );
+    let record = |report: crate::storage::AuthorityReport| crate::storage::AuthorityReport {
+        basis: Some(crate::storage::Basis::Record),
+        ..report
+    };
+    let fault = Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned());
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let standing = record(authority(state, 10, None));
+        assert_eq!(
+            short_of_live(&standing, foreign, target),
+            fault,
+            "{state:?}"
+        );
+        assert_eq!(short_of_live(&standing, unread, target), held, "{state:?}");
+    }
+    for state in [State::Withdrawn, State::Closed] {
+        let withdrawn = record(authority(state, 10, Some(Cause::Flipped)));
+        assert_eq!(
+            short_of_live(&withdrawn, foreign, target),
+            held,
+            "{state:?}"
+        );
+    }
+    assert_eq!(
+        short_of_live(&record(requested), foreign, target),
+        Exit::Retire(other),
+        "a withdrawal's flip request parks ahead of the single-reach fault"
+    );
 }
 
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves
@@ -1018,6 +1055,7 @@ fn entries_over_an_earlier_format(
             attachment(&volume_storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
@@ -1220,7 +1258,7 @@ fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
     };
     let time = Rc::new(Cell::new(0));
     let (end, mut owner, medium) = inline(|| {
-        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget)
+        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget, None)
             .unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_deferral_window(WINDOW);
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
@@ -1543,5 +1581,112 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         );
         assert!(resident_units(&volume_storage).is_empty());
         assert_eq!(bound_unit(&volume_storage, &object_key(1)), None);
+    }
+}
+
+/// `ebs_open_requests` returns the store requests of a blank-volume `ebs` open in issue order: first the recovery
+/// client's requests, then the requests of the bring-up's store handle, which `bring_up` receives when `handle` is
+/// true. A restart's volume is blank behind a fresh tenure whose Confirm reply was lost after its activation write.
+fn ebs_open_requests(restart: bool, handle: bool) -> Vec<(bool, crate::storage::store::Key)> {
+    use crate::failover::fresh::Refusals;
+    use crate::host::Rerun;
+    use crate::host::recover_tests::{ended, traced_recovery};
+    use crate::host::renewal::Renewal;
+    use crate::storage::device::sim::media;
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::{Arm, MemLog, Recorder};
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let blank = media(config_for(7).capacity);
+    let log = fresh_tests::Log::default();
+    let mut local = fresh_tests::records(&log);
+    let arena = arena_with(16, 9);
+    if restart {
+        let (disk, control) = host_over(&registry, &blank, fresh_own());
+        let driving = Driving::new(&control, []);
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass] {
+            store.schedule(arm);
+        }
+        store.schedule(Arm::Timeout { commit: true });
+        let fencer = fencer_of(disk, fresh_own(), &arena, &driving);
+        let (recovery, _) = traced_recovery(
+            Role::Fresh,
+            &store,
+            fencer,
+            (&mut local, &[], &mut Refusals::default()),
+        );
+        let (exit, device) = ended(recovery);
+        assert_eq!(exit, Exit::Rerun(Rerun::Unactivated), "premise");
+        drop(device);
+    }
+    let role = if restart { Role::Restart } else { Role::Fresh };
+    let (disk, control) = host_over(&registry, &blank, fresh_own());
+    let driving = Driving::new(&control, []);
+    let fencer = fencer_of(disk, fresh_own(), &arena, &driving);
+    let (recovery, mut requests) = traced_recovery(
+        role,
+        &store,
+        fencer,
+        (&mut local, &[], &mut Refusals::default()),
+    );
+    let acquired = tenure(recovery);
+    assert!(
+        acquired.enrolled.is_none(),
+        "{role:?}: a shared sequence enrolls nothing"
+    );
+    assert_eq!(
+        acquired.authority.label(),
+        crate::storage::Labeled::Shared,
+        "{role:?}"
+    );
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    let mut renewal = Renewal::new(&mut client);
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let owner = inline(|| {
+        bring_up(
+            &HostGate::qualified(),
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            handle.then_some(&mut renewal),
+            turns(&control),
+        )
+    })
+    .unwrap_or_else(|unbrought| panic!("{role:?}: the bring-up ended {:?}", unbrought.exit));
+    assert_eq!(
+        live(&owner),
+        (Readiness::Live, MetadataOutcome::Open),
+        "{role:?}"
+    );
+    assert!(
+        control.accepted(Operation::Write) > 0,
+        "{role:?}: the format's RESET writes"
+    );
+    drop(owner);
+    requests.extend(crate::host::wait_tests::keyed(&recorder));
+    requests
+}
+
+/// A shared first format and a shared restart on a blank volume, each brought up with a store handle, send the same
+/// sequence of store reads and writes as the corresponding open with `handle` set to `false`.
+#[test]
+fn an_ebs_first_format_and_a_blank_restart_send_the_baseline_s_store_requests_with_a_store_handle()
+{
+    for restart in [false, true] {
+        let baseline = ebs_open_requests(restart, false);
+        assert!(
+            baseline.iter().any(|(write, _)| *write),
+            "restart {restart}: premise: the recovery's bump is traced"
+        );
+        assert_eq!(
+            ebs_open_requests(restart, true),
+            baseline,
+            "restart {restart}: the handle adds no store request"
+        );
     }
 }

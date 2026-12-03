@@ -1678,6 +1678,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.bound_tokens()
     }
 
+    #[cfg(test)]
+    pub(crate) fn volume_mut(&mut self) -> &mut Volume<'s, 'a, P, D> {
+        &mut self.volume
+    }
+
     /// See `PutCore::track_validated`.
     #[cfg(test)]
     pub(crate) fn track_put_validation(&mut self) {
@@ -2022,9 +2027,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// both reads returned a value sets the owner's serving judgment, a returned read that contradicts the view clears
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
     /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
-    /// volume. If `own` differs from that volume, the observed cause takes precedence over the fallback
-    /// [`Cause::ActivationRecord`](crate::failover::serving::Cause::ActivationRecord), which leaves the flip request
-    /// state unchanged.
+    /// volume.
     pub fn observe_shard_view(
         &mut self,
         own: crate::failover::records::VolumeId,
@@ -2048,7 +2051,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let observed = self
             .ownership_view
             .observe(session, own, shard, volume, owner, now_us);
-        let unnamed = misbound.then_some(crate::failover::serving::Cause::ActivationRecord);
+        let unnamed = misbound.then_some(crate::failover::serving::Cause::HolderVolume);
         if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }
@@ -4502,6 +4505,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn volume_format_id(&self) -> Option<crate::storage::FormatId> {
         self.volume.format_id()
+    }
+
+    pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
+        self.volume.label()
     }
 
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.

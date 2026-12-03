@@ -50,6 +50,11 @@ impl std::fmt::Display for IdentityPart {
     }
 }
 
+pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
+    crate::storage::device::attaches_kind(binding.kind, binding.pci)
+        && recorded_identity(binding).is_ok()
+}
+
 /// Validates `binding` against [`IDENTITIES`] and takes the model from the
 /// matching row.
 ///

@@ -1,6 +1,7 @@
 //! Harness tests of the simulated device, driving the seam directly with buffers from a heap-backed arena.
 //! Byte and ownership oracles are the test's own: device and host patterns it wrote, and the offsets of the buffers it holds.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::super::ledger::EngineBudget;
@@ -2209,46 +2210,97 @@ fn disk_candidates_name_their_stage_ordinal_and_operation() {
 }
 
 #[test]
-fn a_write_held_at_the_owner_s_stop_never_lands_behind_the_next_attach() {
+fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() {
     let arena = arena();
-    let (mut disk, control) = modeled(23);
-    let media = control.shared_media();
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    let range = DeviceRange::new(u64::from(LEN), 4096).unwrap();
-    control.write_host(buffer.offset(), &[0x44; 4096]);
-    submit(&mut disk, Operation::Write, 1, range, &buffer).unwrap();
-    control.hold(token(1));
-    control.tick(4);
-    stop(&mut disk, &control);
     let at = LEN as usize;
-    let unwritten =
-        |media: &super::sim::Media| media.borrow()[at..at + 4096].iter().all(|b| *b == 0);
-    assert!(unwritten(&media), "premise: the held write had not landed");
-    let (mut next, next_control) = super::sim::sim_over(
+    let range = DeviceRange::new(u64::from(LEN), 4096).unwrap();
+    let next_config = || {
         config(
             24,
             Mode::Modeled {
                 backing_len: TWO_MIB,
             },
-        ),
-        std::rc::Rc::clone(&media),
-    );
-    control.release(token(1));
-    for _ in 0..2 {
+        )
+    };
+    for reset in [true, false] {
+        let (mut disk, control) = modeled(23);
+        control.write_device(at, &[0x11; 4096]);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        control.write_host(buffer.offset(), &[0x44; 4096]);
+        submit(&mut disk, Operation::Write, 1, range, &buffer).unwrap();
+        control.hold(token(1));
+        control.tick(4);
+        assert_eq!(
+            control.device(at, 4096),
+            [0x11; 4096],
+            "premise: the held write is still pending at the next attach"
+        );
+        let (mut next, next_control) = match reset {
+            true => control.reattach(next_config()),
+            false => super::sim::sim_over(next_config(), control.shared_media()),
+        };
+        let mut read_back = |raw: u64| {
+            let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+            submit(&mut next, Operation::Read, raw, range, &read).unwrap();
+            next_control.tick(1);
+            assert_eq!(
+                pick(&mut next, 1).0.len(),
+                1,
+                "the successor's read completes"
+            );
+            let bytes = next_control.host(read.offset(), 4096);
+            drop(read);
+            bytes
+        };
+        assert_eq!(
+            read_back(2),
+            [0x11; 4096],
+            "reset {reset}: the successor reads the preimage"
+        );
+        control.release(token(1));
         control.tick(8);
         next_control.tick(8);
-        let read = arena.acquire(PoolKind::ReadResponse).unwrap();
-        submit(&mut next, Operation::Read, 2, range, &read).unwrap();
-        next_control.tick(1);
-        assert_eq!(pick(&mut next, 1).0.len(), 1);
-        assert!(
-            unwritten(&media),
-            "a write held at the owner's stop never lands behind the next attach"
+        let landed = if reset { 0x11 } else { 0x44 };
+        assert_eq!(
+            read_back(3),
+            [landed; 4096],
+            "reset {reset}: the earlier owner's write lands only where the attach left its queue"
         );
-        drop(read);
+        stop(&mut next, &next_control);
+        drop(buffer);
+        drop((disk, control, next, next_control));
     }
-    stop(&mut next, &next_control);
-    drop(buffer);
-    drop((disk, control, next, next_control));
     assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_substitute_copies_into_the_medium_every_attached_device_reads() {
+    use super::sim::{media, sim_over, substitute};
+    let config = config(1, Mode::Direct);
+    let len = usize::try_from(config.capacity).unwrap();
+    let held = media(config.capacity);
+    let with = media(config.capacity);
+    with.borrow_mut().fill(0x5a);
+    let (_disk, control) = sim_over(config, Rc::clone(&held));
+    substitute(&held, &with, &[&control]);
+    assert!(control.device(0, len).iter().all(|&byte| byte == 0x5a));
+    substitute(&held, &held, &[]);
+    assert!(held.borrow().iter().all(|&byte| byte == 0x5a));
+}
+
+#[test]
+#[should_panic(expected = "every device over the substituted medium is named")]
+fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
+    use super::sim::{media, sim_over, substitute};
+    let config = config(1, Mode::Direct);
+    let held = media(config.capacity);
+    let (_disk, _control) = sim_over(config, Rc::clone(&held));
+    substitute(&held, &media(config.capacity), &[]);
+}
+
+#[test]
+#[should_panic(expected = "a substitute medium has the substituted medium's length")]
+fn a_shorter_substitute_is_refused_before_any_device_reads_it() {
+    use super::sim::{media, substitute};
+    substitute(&media(8192), &media(4096), &[]);
 }
