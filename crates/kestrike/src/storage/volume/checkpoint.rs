@@ -440,8 +440,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             None => self.metadata.delta_retry.0,
         };
+        let attached = Some(self.tenure_pair());
         // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
+        let mismatched = log.pending()
+            && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
         let mut fatal = failures > self.metadata.retries || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
