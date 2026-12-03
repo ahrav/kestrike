@@ -2742,7 +2742,11 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         });
         assert_eq!(
             steps,
-            [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+            [
+                RecordStep::Probe,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ],
             "a release of an absent hold probes first and runs no unlink"
         );
     }
@@ -2761,12 +2765,20 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     let absent = reached(|| assert_eq!(setup.lock.held(&own), Ok(false)));
     assert_eq!(
         absent,
-        [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+        [
+            RecordStep::Probe,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync
+        ],
         "an absent hold is read behind a directory sync"
     );
     local.hold(&own).unwrap();
     let standing = reached(|| assert_eq!(setup.lock.held(&own), Ok(true)));
-    assert!(standing.is_empty(), "{standing:?}");
+    assert_eq!(
+        standing,
+        [RecordStep::Probe],
+        "a hold that stands is read by its probe alone"
+    );
     assert_eq!(setup.lock.release_held(&own), Ok(()));
     let path = hold_path(&setup, &own);
     let planted = [0x5a; 64];
@@ -2794,10 +2806,25 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             let bytes = fs::read(&path).unwrap();
             if step == RecordStep::DirectoryOpen {
                 assert_eq!(bytes, planted, "a failed directory open runs no unlink");
-                assert_eq!(steps, [RecordStep::DirectoryOpen]);
+                assert_eq!(
+                    steps,
+                    [
+                        RecordStep::Probe,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::Probe
+                    ]
+                );
             } else if step == RecordStep::Unlink {
                 assert_eq!(bytes, planted, "a failed unlink's entry is not replaced");
-                assert_eq!(steps, [RecordStep::DirectoryOpen, RecordStep::Unlink]);
+                assert_eq!(
+                    steps,
+                    [
+                        RecordStep::Probe,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::Unlink,
+                        RecordStep::Probe
+                    ]
+                );
             } else {
                 assert_eq!(
                     LocalRecord::decode(&bytes),
@@ -2812,6 +2839,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(
                 again,
                 [
+                    RecordStep::Probe,
                     RecordStep::DirectoryOpen,
                     RecordStep::Unlink,
                     RecordStep::DirectorySync
@@ -2856,35 +2884,10 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     }
 }
 
-/// The observer revokes directory search permission the first time `step` is reached so the probe returns `EACCES`,
-/// then restores access so the exclusive create can run.
-fn probe_denied(state: &Path, probed: &Path, step: RecordStep) -> Box<dyn FnMut(RecordStep)> {
-    let (state, probed) = (state.to_owned(), probed.to_owned());
-    let mut armed = true;
-    Box::new(move |at| {
-        if at == step && armed {
-            armed = false;
-            fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
-        } else if at == RecordStep::Create {
-            assert_eq!(
-                fs::symlink_metadata(&probed).unwrap_err().kind(),
-                io::ErrorKind::PermissionDenied,
-                "the probe cannot say whether the name resolves"
-            );
-            fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-    })
-}
-
 #[test]
 fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hold_over() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::restart::LocalSource;
-    // Root can bypass the file permissions that make the probe fail.
-    // SAFETY: `geteuid` permits calls from any thread in any process state.
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -2899,13 +2902,22 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hol
         let planted = [0x5a; 64];
         fs::write(&path, planted).unwrap();
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            outcomes: vec![
+                (step, Scripted::Errno(libc::EIO)),
+                (RecordStep::Probe, Scripted::Pass),
+                (RecordStep::Probe, Scripted::Errno(libc::EACCES)),
+            ],
             reached: vec![],
-            observe: probe_denied(&setup.state, &path, step),
+            observe: Box::new(|_| {}),
         }));
         let released = setup.lock.release_held(&own);
-        let steps = SCRIPT.take().unwrap().reached;
-        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{step:?}: {:?}",
+            script.outcomes
+        );
+        let steps = script.reached;
         let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
         assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
         let write_back = steps.iter().position(|at| *at == RecordStep::Create);
@@ -2950,11 +2962,6 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
  {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::restart::LocalSource;
-    // Root can bypass the file permissions that make the probe fail.
-    // SAFETY: `geteuid` permits calls from any thread in any process state.
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -2985,16 +2992,19 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
         if left == encoded.len() {
             expected.insert(1, RecordStep::Write);
         }
-        let mut outcomes = vec![(RecordStep::DirectorySync, failed)];
+        let mut outcomes = vec![
+            (RecordStep::DirectorySync, failed),
+            (RecordStep::Probe, Scripted::Pass),
+            (RecordStep::Probe, Scripted::Errno(libc::EACCES)),
+        ];
         outcomes.extend(faults);
         SCRIPT.set(Some(Script {
             outcomes,
             reached: vec![],
-            observe: probe_denied(&setup.state, &path, RecordStep::DirectorySync),
+            observe: Box::new(|_| {}),
         }));
         let released = setup.lock.release_held(&own);
         let script = SCRIPT.take().unwrap();
-        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             script.outcomes.is_empty(),
             "{case}: a scripted fault was left: {:?}",
@@ -3028,6 +3038,7 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
         assert_eq!(
             again,
             [
+                RecordStep::Probe,
                 RecordStep::DirectoryOpen,
                 RecordStep::Unlink,
                 RecordStep::DirectorySync
@@ -3129,6 +3140,60 @@ fn the_fresh_records_refuse_a_hold_read_or_release_for_a_record_of_another_bindi
         Err(AdmissionError::Binding)
     );
     assert_eq!(hold_files(&setup), 1, "no refused release removed the hold");
+
+    let mut replaced = own.binding().clone();
+    replaced.attachment = "attach-replacement".into();
+    let attachment =
+        LocalRecord::fresh(replaced, own.pair().key, || Some(own.pair().exhid.bytes())).unwrap();
+    let incarnation = record();
+    assert_eq!(incarnation.binding(), own.binding());
+    assert_ne!(
+        incarnation.pair().key.incarnation(),
+        own.pair().key.incarnation()
+    );
+    let authority = setup.state.join("authority");
+    let stored = fs::read(&authority).unwrap();
+    for (case, foreign) in [
+        ("another attachment", attachment),
+        ("another key incarnation", incarnation),
+    ] {
+        fs::write(&authority, foreign.encode().unwrap()).unwrap();
+        let theirs = hold_path(&setup, &foreign);
+        fs::write(&theirs, [0x5a; 64]).unwrap();
+        assert_eq!(
+            setup.lock.held(&foreign),
+            Ok(true),
+            "{case}: the owner lock's gate admits the stored record, so each refusal is the fresh records' own"
+        );
+        assert_eq!(local.held(&foreign), Err(Local::Binding), "{case}");
+        assert_eq!(
+            LocalSource::release_held(&local, &foreign),
+            Err(AdmissionError::Binding),
+            "{case}: the restart's release"
+        );
+        assert_eq!(
+            local.release_hold(&foreign),
+            Err(AdmissionError::Binding),
+            "{case}: the fresh sequence's release"
+        );
+        assert_eq!(
+            local.hold(&foreign),
+            Err(AdmissionError::Binding),
+            "{case}: the fresh sequence's write"
+        );
+        assert_eq!(
+            fs::read(&theirs).unwrap(),
+            [0x5a; 64],
+            "{case}: the other hold keeps its bytes"
+        );
+        assert_eq!(setup.lock.release_held(&foreign), Ok(()), "{case}");
+        assert_eq!(
+            hold_files(&setup),
+            1,
+            "{case}: the fresh records' hold stays"
+        );
+    }
+    fs::write(&authority, stored).unwrap();
     assert_eq!(local.release_held(&own), Ok(()));
     assert_eq!(hold_files(&setup), 0);
 }
@@ -3251,7 +3316,8 @@ fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_st
                 .run(&mut client(&store), &setup.lock, &mut script)
                 .map(drop);
             let reached = SCRIPT.take().unwrap().reached;
-            let reached: Vec<_> = reached.into_iter().map(|reached| reached.0).collect();
+            let reached = reached.into_iter().map(|reached| reached.0);
+            let reached: Vec<_> = reached.filter(|at| *at != RecordStep::Probe).collect();
             let step = format!("{step:?} with errno {errno}");
             assert_eq!(
                 refused.map_err(|refused| refused.check),
@@ -3496,6 +3562,61 @@ fn the_owner_lock_s_gate_answers_by_the_stored_local_record_s_state() {
     assert_eq!(setup.lock.held(&own), Ok(true));
     assert_eq!(setup.lock.release_held(&own), Ok(()));
     assert_eq!(hold_files(&setup), 1);
+}
+
+/// `EACCES` leaves the hold's presence unknown: the read returns `Local::Unreadable`, and release preserves the hold
+/// state and returns `AdmissionError::DurableWrite`.
+#[test]
+fn a_hold_probe_that_fails_refuses_the_read_and_the_release_and_leaves_the_entry() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let mut local = owner_records(&setup);
+    let denied = || {
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::Probe, Scripted::Errno(libc::EACCES))],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+    };
+    let steps = || {
+        let reached = SCRIPT.take().unwrap().reached;
+        reached.into_iter().map(|at| at.0).collect::<Vec<_>>()
+    };
+    for stands in [false, true] {
+        if stands {
+            local.hold(&own).unwrap();
+        }
+        for through_the_lock in [false, true] {
+            let case = format!("stands: {stands}, through the lock: {through_the_lock}");
+            denied();
+            let read = match through_the_lock {
+                true => setup.lock.held(&own),
+                false => local.held(&own),
+            };
+            assert_eq!(
+                steps(),
+                [RecordStep::Probe],
+                "{case}: the read ends at its probe"
+            );
+            assert_eq!(read, Err(Local::Unreadable), "{case}");
+            denied();
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            assert_eq!(
+                steps(),
+                [RecordStep::Probe],
+                "{case}: the release ends at its probe, with no unlink and no write-back"
+            );
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{case}");
+            assert_eq!(hold_files(&setup), usize::from(stands), "{case}");
+            assert_eq!(setup.lock.held(&own), Ok(stands), "{case}");
+        }
+    }
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
 }
 
 /// A state directory that fails its check reads no hold: each source refuses `Unreadable`, and the single-reach

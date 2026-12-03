@@ -207,7 +207,10 @@ impl OwnerLock {
         self.check_authority_directory()
             .map_err(|_| crate::failover::restart::Local::Unreadable)?;
         let path = self.state_dir().join(hold_name(record));
-        let absent = match fs::symlink_metadata(&path) {
+        let probed = super::record_step::step(super::record_step::RecordStep::Probe, || {
+            fs::symlink_metadata(&path)
+        });
+        let absent = match probed {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Mappings::sync_directory_of(&path)
@@ -226,16 +229,18 @@ impl OwnerLock {
 
     /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        use super::record_step::{RecordStep, step};
         self.check_authority_directory()?;
         let name = hold_name(record);
         let path = self.state_dir().join(&name);
-        let removed = match fs::symlink_metadata(&path) {
+        let probe = || step(RecordStep::Probe, || fs::symlink_metadata(&path));
+        let removed = match probe() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Mappings::sync_directory_of(&path)
             }
             Err(error) => Err(error),
             Ok(_) => self.unlink_hold(&path).inspect_err(|_| {
-                let _ = match fs::symlink_metadata(&path) {
+                let _ = match probe() {
                     Ok(_) => Ok(()),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         self.write_record_file(&name, record)
