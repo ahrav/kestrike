@@ -5,9 +5,14 @@ Usage:
       --expect TEXT --carry PATH [PATH...] [--base REV] [--head REV]
       [--watchdog SECONDS] [--release] [--artifacts DIR] [--cargo PATH]
 
-The base defaults to the merge base of the head with `origin/main` and the
-head to `HEAD`. Each `--carry` path names a regular file from the repository
-root that the head holds; together they are the test files laid over the base.
+The base defaults to the merge base of the head with the remote-tracking ref
+`refs/remotes/origin/main` and the head to `HEAD`. Without `--base`, a clone
+in which Git reads no ref named exactly `refs/remotes/origin/main` is rejected
+input: one that holds no such ref, or holds one that is unreadable, malformed
+or a symbolic ref to an absent ref. Git reads the ref by that name, so on a
+file system that folds case a loose ref whose name differs in case alone
+answers. Each `--carry` path names a regular file from the repository root
+that the head holds; together they are the test files laid over the base.
 
 The command creates a detached worktree of the base under the resolved path of
 the temporary directory, `TMPDIR` when it is set and not empty and `/tmp`
@@ -136,8 +141,11 @@ group or all users can write, where such an entry could appear while the legs
 run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
-replaced; an invoking directory outside a Git checkout; an unknown revision; a
-default base with no merge base, which `--base` resolves; a base that is the
+replaced; an invoking directory outside a Git checkout; an unknown revision;
+without `--base`, a clone in which Git reads no ref named exactly
+`refs/remotes/origin/main`, a read of that ref that Git ends with a failure, a
+head with no merge base with the ref's commit, and a merge base that Git ends
+with another failure; a base that is the
 head or not its ancestor, since a receipt compares a commit with the history
 that fixed it; a carried path the head does not hold as a regular file; a head
 whose changes from the base all lie in carried paths or in base paths the
