@@ -262,23 +262,26 @@ fn regular_bytes(path: &Path) -> Option<Vec<u8>> {
 /// The readable sentinel distinguishes link rejection from a missing target.
 #[test]
 fn a_link_at_the_campaigns_or_the_receipts_name_is_read_as_no_file() {
-    let inputs = Inputs::of(row(&format!("{CARRIED}/2")));
-    let sentinel = inputs.path().join("sentinel");
-    create(&sentinel, b"{}");
-    assert_eq!(regular_bytes(&sentinel).as_deref(), Some(&b"{}"[..]));
+    let made = |files: &str| {
+        let row = json::parse_unique(&format!(r#"{{"run": false, "files": {files}}}"#))
+            .expect("the row parses");
+        Inputs::of(members(&row))
+    };
+    let plain = made(r#"{"campaign.json": "{}", "package.json": "{}"}"#);
+    assert_eq!(plain.campaign, Some(hexdigest(b"{}")));
+    let found = plain.outcome(0, b"", b"");
+    assert_eq!(found.written.as_deref(), Some("{}"));
+    let linked = made(
+        r#"{"sentinel": "{}", "campaign.json": {"link": "sentinel"},
+            "package.json": {"link": "sentinel"}}"#,
+    );
     for name in ["campaign.json", "package.json"] {
-        let link = inputs.path().join(name);
-        assert_eq!(regular_bytes(&link), None, "{name} is absent");
-        symlink("sentinel", &link).expect("the link is made");
-        assert_eq!(fs::read(&link).expect("the link reads"), b"{}");
+        let link = linked.path().join(name);
+        assert_eq!(fs::read(&link).expect("the link reads"), b"{}", "{name}");
         assert_eq!(regular_bytes(&link), None, "{name} is a link");
     }
-    assert_eq!(regular_bytes(inputs.path()), None, "a directory");
-    let linked = Inputs {
-        campaign: regular_bytes(&inputs.path().join("campaign.json"))
-            .map(|bytes| hexdigest(&bytes)),
-        scratch: inputs.scratch,
-    };
+    assert_eq!(regular_bytes(&linked.path().join("absent")), None);
+    assert_eq!(regular_bytes(linked.path()), None, "a directory");
     assert_eq!(linked.campaign, None);
     let found = linked.outcome(0, b"", b"");
     assert_eq!(found.written, None);
