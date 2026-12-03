@@ -31,7 +31,10 @@
 //! disposition's name, or null for none or several, in catalog order; `unrun`, the ids of the unrun
 //! rows in code point order; `sites`, the count of sites in the files read; `excluded`, the files
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
-//! code point order; and `credited`. `credited` is true exactly when both `refusals` and `unrun` are
+//! code point order; and `credited`. A seventh member, `stop`, stands between `excluded` and
+//! `credited` only when the crate's sources contain a construct that stops all file exclusions:
+//! one line with the first construct's place and name, and `excluded` is then empty. `credited`
+//! is true exactly when both `refusals` and `unrun` are
 //! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one.
 //!
 //! An unreadable or misshapen catalog, declaration, litmus list or obligation record, a kernel package
@@ -1357,7 +1360,9 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
 /// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a
 /// scoped file, a root file, a module file, a path holder or a model source whose tokens it reads and
-/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading. A kernel
+/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading of its
+/// tokens. The search for path holders reads each crate source's text with the line ends `read`
+/// returns. A kernel
 /// source that the token reader accepts and that holds a lone `\r` draws the same refusal; the token
 /// comparison reads a kernel source's `\r\n` as it stands and the include scan reads it as `\n`.
 ///
@@ -1657,6 +1662,9 @@ fn judged(
     );
     report.insert("sites", Value::Integer(Integer::from(count)));
     report.insert("excluded", strings(excluded.iter().map(String::as_str)));
+    if let Some(line) = scope.stop() {
+        report.insert("stop", Value::String(Text::from(line)));
+    }
     report.insert("credited", Value::Bool(credited));
     (Value::Object(report), code)
 }
