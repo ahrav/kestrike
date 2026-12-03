@@ -226,7 +226,7 @@ mod rings_tests;
 mod round_trip_tests;
 mod tool;
 #[cfg(test)]
-mod tool_tests;
+pub(crate) mod tool_tests;
 #[cfg(test)]
 mod uptime_tests;
 mod walk;
