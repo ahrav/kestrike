@@ -1321,6 +1321,16 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
     epoch.is_activated().then_some((read.generation, epoch))
 }
 
+/// What a tenure whose warm load ended refused reports of it: the refusal, the retention account when the load's
+/// stage recorded one, and the tenure's completed reads. The owner's entry and the final entry of a bring-up held on
+/// the refusal ([`VolumeEntry::held_load`]) both read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusedLoad {
+    pub refusal: LoadRefusal,
+    pub retention: Option<Retention>,
+    pub served: u64,
+}
+
 impl VolumeEntry {
     /// The entry of `volume` and `shard` with every other field absent or unavailable (NO-INVENTED-VALUES), for a
     /// producer that fills the fields it has a source for.
@@ -1400,6 +1410,31 @@ impl VolumeEntry {
             ..Self::unobserved(self.volume, self.shard)
         };
         activated && self.recovery.unknown_bump_hold() && *self == diagnostic
+    }
+
+    /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
+    /// at an activated epoch, phase `Held`, the exit label `held`, metadata `unloadable` with the load's refusal, a
+    /// served count of zero, the retention account when the load's stage recorded one, a recovery part other than
+    /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flag or
+    /// duration. Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
+    /// the record's tenure until a later write moves the record, and its served count is the first reading of that
+    /// tenure's series.
+    pub fn held_load(&self) -> bool {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let held = Self {
+            role: Some(RecordedRole::Owner),
+            tenure: self.tenure,
+            phase: Some(Phase::Held),
+            ended: Some(Ended::Held),
+            metadata: Some(Metadata::Unloadable),
+            load_refusal: self.load_refusal,
+            retention: self.retention,
+            recovery: self.recovery,
+            served: Some(0),
+            ..Self::unobserved(self.volume, self.shard)
+        };
+        let refused = self.load_refusal.is_some() && !self.recovery.unknown_bump_hold();
+        activated && refused && *self == held
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts

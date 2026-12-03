@@ -1152,8 +1152,8 @@ stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. The look tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
-`scripts/readiness.py`, which starts the tool for its rerun, and change
-nothing of the judgment: `--catalog CATALOG`
+`scripts/readiness.py` and the tool `readiness-admission`, each of which starts the tool for its
+rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
 `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`, a
@@ -1529,9 +1529,17 @@ it does not show that a guardrail's source still reports, so the owner
 qualifies each alarm to signal the loss of its source within
 `observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
-path writes `abort.json` and sends no call that changes an instance. The abort
-path starts once `roles.json` stands: a failure before that ends as a
+path attempts `abort.json` and sends no call that changes an instance; a write
+of `abort.json` that fails is named on standard error, and the run still
+exits 1. The abort
+path starts once `roles.json` counts as written, which is once its write
+returns with the mark standing: a failure of a run that has made
+`injection/`, before that, ends as a
 refusal, so the controller writes `abort.json` only beside `roles.json`. A
+failure the controller did not foresee between the mark's link and the return
+of its write leaves the mark uncounted, so that run ends with exit 2 and a
+refusal; where the mark's name is still linked, the refusal names
+`injection/` as possibly standing, with `roles.json` in it. A
 run that holds the lock of `injection/` then attempts to remove the directory
 again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
@@ -1604,8 +1612,13 @@ the judge refuses the evidence while that unsealed mark stands. `seal` also refu
 package other than the approval's, a package of kind other than `staging` (a
 simulation export seals its own files), a second seal, a held lock and a time
 before the run window's end, when a collection may still grow. A signal
-before the mark's write is held ends it with nothing written; one during the
-write waits for the write's end. `seal` checks for an existing mark and writes its own by
+raises in `seal` from the lock to the read of the signal record that ends its
+checks, ahead of the mark's write. That seal ends with exit 2 ahead of its
+mark's write, a `collected.json` that an earlier seal wrote keeps its bytes,
+and standard error holds
+`host-stop-controller: signal <name> before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were`.
+A signal that arrives after that read stays stored through the mark's write
+and the seal's end. `seal` checks for an existing mark and writes its own by
 the pathname `DIR/injection`, as `restore` does, and refuses in the same way
 once it holds the lock, before it reads a file: a run that holds the lock can
 remove its new, empty `injection/` between a seal's open of the directory and

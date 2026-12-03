@@ -521,12 +521,16 @@ release and its escalation.
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
   mismatch needs a new LISTED-SPARE observation and a new approval.
 - **Expected invariant:** the flip refuses `Stale` when the record moved, `Conflict` when the request is for no
-  active volume or the spare changed between the flip's own rounds, and `Retry` after its rounds; a later round's
+  active volume or the spare changed between the flip's own rounds, `ForeignVolume`, before any write of its
+  round, when the record of the spare or of the volume it displaces names another shard than the request's
+  (NAME-UNDER-NAMED-SHARD in `failover/reconcile.rs`), and `Retry` after its rounds; a later round's
   refusal can follow volume-record writes of earlier rounds. A `Past` result is no refusal: an earlier flip of the
   request committed; reread the shard record and go on to the retire.
 - **Timeout:** none.
 - **Deviation:** the record names no spare: stop and escalate to `{escalation_owner}` with the request, which
-  stands; this procedure provisions nothing. The flip committed and the retire failed or its outcome is unknown:
+  stands; this procedure provisions nothing. The flip refused `ForeignVolume`: the record of the spare or of the
+  active volume names another shard, the shard record is not flipped and no repeat changes that; stop and
+  escalate with both volume records. The flip committed and the retire failed or its outcome is unknown:
   reread the shard and volume records and run the retire alone, under the shard the displaced volume's record
   names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
