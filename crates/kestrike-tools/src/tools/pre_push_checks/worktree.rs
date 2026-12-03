@@ -4,7 +4,10 @@
 //! made with mode 0700 under `TMPDIR` when it is set and not empty, else under `/tmp`, and drawn again
 //! while a name is taken. On every way out of [`run_checks`] after the directory is made,
 //! `git worktree remove --force --force` runs once, the second `--force` removing a worktree that a killed
-//! `git worktree add` left locked, and then the directory is removed if it still stands. An add that ends
+//! `git worktree add` left locked, and then the directory is removed if it still stands. The one way out
+//! that keeps the worktree is a check whose SIGKILL or the wait behind it failed, or whose `cargo` had not
+//! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
+//! so [`cleared`] runs neither removal and prints the worktree's path. An add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
@@ -86,7 +89,7 @@ use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
-use super::cancel::{self, Unwaited};
+use super::cancel::{self, Lingering, Unwaited};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
 use super::{Exit, NAME, fail, say, shown};
@@ -161,11 +164,12 @@ const BASE_OPTION: &str = "--base";
 pub(super) mod tests;
 
 /// How the checks of a tip ended before their last one returned.
-enum Ended {
+pub(super) enum Ended {
     /// A signal was recorded; the field is the exit code.
     Cancelled(u8),
-    /// A signal was recorded and the running check could not be stopped or reaped:
-    /// `pre-push-checks: <message>` is printed once the worktree is removed, and the field is the exit code.
+    /// The running check could not be stopped, or its end was not seen within the bound of its wait:
+    /// `pre-push-checks: <message>` is printed, the worktree stays, and the first field is the exit
+    /// code, `128 + n` for a recorded signal and else 1.
     Unstopped(u8, String),
     /// A failed write to standard error; the field is the exit code.
     Stream(u8),
@@ -186,14 +190,17 @@ enum Ended {
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
 /// `top.join(TOOLS_TARGET)` before creating the worktree directory. If `row_lock` succeeds,
 /// `run_checks` retains the lock through the worktree cleanup attempt.
-/// `run_checks` releases the lock if `cancel::gone` returns true for every recorded group leader.
+/// `run_checks` releases the lock if `cancel::lingering` finds the group of every recorded leader gone.
 /// Otherwise, it drops its descriptor so that a process holding an inherited descriptor can keep
-/// the lock held.
+/// the lock held. A `cargo` that has not ended at the bound of [`cancel::kept`] is such a leader: the row
+/// ends with the recorded signal's code, its worktree stays, and the lock stays held while that `cargo`
+/// or a process it started holds the lock's descriptor.
 ///
 /// # Errors
 ///
 /// The exit code where the push ends here: `128 + n` for a recorded signal, after a line that names the
-/// running check where it could not be stopped or reaped, 120 for a failed write to
+/// running check and one that names its worktree where the check could not be stopped or its end was
+/// not seen, 1 after a line that names a leader whose reap failed, 120 for a failed write to
 /// standard error, 2 for a parent directory that [`checked`] refuses and for a
 /// `git worktree add` that exits nonzero or writes output that is not UTF-8, and 1
 /// where the directory cannot be made or removed, if starting or waiting for a check or for
@@ -228,15 +235,43 @@ pub(super) fn run_checks(
     let Unit {
         target, mut groups, ..
     } = unit;
-    let path = target.join(LOCK);
-    let left = cancel::lingering(&mut groups).map(|at| {
-        let (leader, locked) = groups.swap_remove(at);
+    let found = cancel::lingering(&mut groups);
+    let closed = closed(lock, &groups, found, &target.join(LOCK), tip);
+    settled(ran, closed)
+}
+
+/// `closed` ends the row's hold of `lock`, the lock file `path`, by what `found` says of `groups`. With
+/// every group gone the lock is unlocked. With a group that may still hold a process, `closed` drops
+/// the tool's descriptor with no unlock, so the lock stays held while a process of that group holds the
+/// descriptor it inherited, and names the group and the lock on standard error unless a signal is
+/// recorded.
+///
+/// # Errors
+///
+/// 1 after a line for each leader whose reap failed and for an unlock that failed, the exit code of a
+/// signal recorded by then, and 120 for a failed write of the group's line.
+pub(super) fn closed(
+    lock: Result<Held, String>,
+    groups: &[(Child, PathBuf)],
+    found: Lingering,
+    path: &Path,
+    tip: &Text,
+) -> Result<(), Exit> {
+    let mut unreaped = Ok(());
+    for (leader, error) in &found.unreaped {
+        unreaped = Err(fail(
+            &format!("{NAME}: the reap of the row's process {leader} failed: {error}"),
+            1,
+        ));
+    }
+    let left = found.left.map(|at| {
+        let (leader, locked) = &groups[at];
         (leader.id(), locked)
     });
     let closed = match (lock, left) {
         (Ok(held), None) => held
             .release()
-            .map_err(|error| fail(&format!("{NAME}: {}: {error}", shown(&path)), 1)),
+            .map_err(|error| fail(&format!("{NAME}: {}: {error}", shown(path)), 1)),
         (Ok(held), Some((group, locked))) => {
             drop(held);
             match cancel::check() {
@@ -245,14 +280,14 @@ pub(super) fn run_checks(
                      and the lock {} stays held while it or a process it started holds the lock's \
                      descriptor; a later push that builds into that directory waits for it",
                     short(tip),
-                    shown(&locked)
+                    shown(locked)
                 )),
                 Err(_) => Ok(()),
             }
         }
         (Err(_), _) => Ok(()),
     };
-    settled(ran, closed)
+    unreaped.and(closed)
 }
 
 pub(super) fn settled(
@@ -282,15 +317,46 @@ fn checks_at(
     unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Exit> {
     let ran = checks_in(environ, top, tree, tip, checks, base, unit);
-    let removed = remove(environ, tree);
-    let cleared = match fs::remove_dir_all(tree) {
+    cleared(
+        ran,
+        tree,
+        tip,
+        || remove(environ, tree),
+        || fs::remove_dir_all(tree),
+    )
+}
+
+/// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place.
+pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
+    format!(
+        "pre-push: {}: the worktree {tree} stays, since a process of the check may still run in it; \
+         once none does, remove it with git worktree remove --force --force {tree}",
+        short(tip),
+        tree = shown(tree)
+    )
+}
+
+/// `cleared` reads how the checks of `tip` ended before it removes their worktree `tree`: `remove`
+/// unregisters the worktree and `clear` removes its directory, in that order. Where the checks ended
+/// as [`Ended::Unstopped`], a process of the check may still run in the worktree, so `cleared` calls
+/// neither, prints the check's line and [`kept_line`], and returns the exit code.
+pub(super) fn cleared(
+    ran: Result<Vec<String>, Ended>,
+    tree: &Path,
+    tip: &Text,
+    remove: impl FnOnce() -> Result<bool, Exit>,
+    clear: impl FnOnce() -> io::Result<()>,
+) -> Result<Vec<String>, Exit> {
+    if let Err(Ended::Unstopped(code, message)) = &ran {
+        let _ = say(&format!("{NAME}: {message}"));
+        let _ = say(&kept_line(tree, tip));
+        return Err(*code);
+    }
+    let removed = remove();
+    let cleared = match clear() {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
-    if let Err(Ended::Unstopped(code, message)) = &ran {
-        let _ = say(&format!("{NAME}: {message}"));
-        return Err(*code);
-    }
     cancel::check()?;
     let unstarted = !removed?;
     let failures = match ran {
@@ -658,7 +724,7 @@ fn differs(ours: &Path, theirs: &Path) -> bool {
 }
 
 /// `ended` is how a run of `program` ended where [`cancel::wait`] gave no status.
-fn ended(program: &str, unwaited: Unwaited) -> Ended {
+pub(super) fn ended(program: &str, unwaited: Unwaited) -> Ended {
     match unwaited {
         Unwaited::Cancelled(code) => Ended::Cancelled(code),
         Unwaited::Unstopped(code, error) => Ended::Unstopped(code, format!("{program}: {error}")),

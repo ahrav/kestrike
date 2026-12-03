@@ -98,13 +98,13 @@ pub(super) enum Unheld {
 }
 
 /// The clock a wait reads and pauses on, so a test advances time itself.
-trait Clock {
+pub(super) trait Clock {
     /// The time since the wait's first attempt.
     fn elapsed(&self) -> Duration;
     fn pause(&mut self, span: Duration);
 }
 
-struct Monotonic(Instant);
+pub(super) struct Monotonic(pub(super) Instant);
 
 impl Clock for Monotonic {
     fn elapsed(&self) -> Duration {

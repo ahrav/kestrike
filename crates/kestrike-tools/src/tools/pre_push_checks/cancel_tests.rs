@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
@@ -6,7 +7,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{RECORD, Unwaited, gone, terminal, wait, waited};
+use super::super::lock::Clock;
+use super::{
+    FIRST_PAUSE, KILL_WAIT, LONGEST_PAUSE, RECORD, Unwaited, absent, kept_by, kill_group,
+    lingering_by, probed, state, terminal, wait, waited,
+};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -74,6 +79,11 @@ fn pair() -> (Child, Child) {
 /// `end` closes the leader's standard input and returns once the leader has exited, leaving it unreaped.
 fn end(leader: &mut Child) {
     drop(leader.stdin.take());
+    exited(leader);
+}
+
+/// `exited` returns once `leader` has ended, leaving it unreaped.
+fn exited(leader: &Child) {
     let pid = libc::id_t::from(leader.id());
     // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and `waitid` without `WNOHANG` returns
     // once the leader has exited.
@@ -698,8 +708,41 @@ fn answers(group: u32) -> bool {
     unsafe { libc::killpg(group, 0) == 0 }
 }
 
+/// A clock that advances by each pause it is asked for and sleeps through none; `pauses` collects them.
+struct Paced<'a> {
+    now: Duration,
+    pauses: &'a RefCell<Vec<Duration>>,
+}
+
+impl<'a> Paced<'a> {
+    fn new(pauses: &'a RefCell<Vec<Duration>>) -> Self {
+        Self {
+            now: Duration::ZERO,
+            pauses,
+        }
+    }
+}
+
+impl Clock for Paced<'_> {
+    fn elapsed(&self) -> Duration {
+        self.now
+    }
+
+    fn pause(&mut self, span: Duration) {
+        self.pauses.borrow_mut().push(span);
+        self.now += span;
+    }
+}
+
+/// `gone` reaps `leader` once it has ended and probes its group with the signal 0.
+fn gone(leader: &mut Child) -> bool {
+    probed(leader, Child::try_wait, absent).expect("the leader is reaped")
+}
+
 /// A leader that [`kept`] returned for is still this process's child, so its number names its
-/// group until [`gone`] reaps it.
+/// group until the group's probe reaps it. Behind the SIGKILL of a recorded signal the probe of the
+/// third arm reports the leader as running once and as ended at its next reading, which blocks until the
+/// killed leader has ended: `kept_by` returns behind that reading and not behind the one before it.
 #[test]
 fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
     let _serial = serial();
@@ -708,10 +751,31 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
     assert!(matches!(super::kept(&mut passed), Ok(true)));
     assert!(matches!(super::kept(&mut failed), Ok(false)));
     let mut running = leader("exec sleep 600");
+    let readings = Cell::new(0);
+    let pauses = RefCell::new(Vec::new());
+    let probe = |child: &Child| {
+        readings.set(readings.get() + 1);
+        if readings.get() <= 2 {
+            return Ok(None);
+        }
+        exited(child);
+        state(child)
+    };
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-    let cancelled = super::kept(&mut running);
+    let cancelled = kept_by(&mut running, probe, kill_group, || Paced::new(&pauses));
     RECORD.store(0, Ordering::SeqCst);
     assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
+    assert_eq!(
+        readings.get(),
+        3,
+        "one reading ahead of the kill, one that reports the killed leader as running and one \
+         that reports its end"
+    );
+    assert_eq!(
+        *pauses.borrow(),
+        [FIRST_PAUSE],
+        "one pause between the two readings behind the kill"
+    );
     for leader in [&mut passed, &mut failed, &mut running] {
         assert_eq!(waitable(leader), Ok(true));
         if cfg!(target_os = "linux") {
@@ -730,9 +794,12 @@ fn only_the_answer_that_no_such_group_exists_reads_as_a_group_that_is_gone() {
     let mut ended = leader("exit 0");
     end(&mut ended);
     let answer = |code: i32| move |_: libc::pid_t| Err(std::io::Error::from_raw_os_error(code));
-    assert!(!super::probed(&mut ended, answer(libc::EPERM)));
-    assert!(!super::probed(&mut ended, |_| Ok(())));
-    assert!(super::probed(&mut ended, answer(libc::ESRCH)));
+    let read = |ended: &mut Child, probe: &dyn Fn(libc::pid_t) -> std::io::Result<()>| {
+        probed(ended, Child::try_wait, probe).expect("the leader is reaped")
+    };
+    assert!(!read(&mut ended, &answer(libc::EPERM)));
+    assert!(!read(&mut ended, &|_| Ok(())));
+    assert!(read(&mut ended, &answer(libc::ESRCH)));
 }
 
 #[test]
@@ -1345,6 +1412,8 @@ fn a_signal_recorded_by_the_end_of_the_row_s_cleanup_outranks_each_saved_result(
     }
 }
 
+/// A group is probed once its leader is reaped, and the leaders are read in order up to the first whose
+/// group still holds a process: the leader behind it is reaped and its group gets no probe.
 #[test]
 fn the_first_group_that_still_holds_a_process_is_found_among_several() {
     let start = || {
@@ -1362,9 +1431,23 @@ fn the_first_group_that_still_holds_a_process_is_found_among_several() {
         leaders[at].0.kill().expect("the leader is killed");
         end(&mut leaders[at].0);
     }
-    let left = super::lingering(&mut leaders);
+    let groups = leaders
+        .each_ref()
+        .map(|(leader, _)| libc::pid_t::try_from(leader.id()).expect("a process id fits pid_t"));
+    let probes = RefCell::new(Vec::new());
+    let found = lingering_by(&mut leaders, Child::try_wait, |group| {
+        probes.borrow_mut().push(group);
+        absent(group)
+    });
     let waitable = |leader: &Child| super::ended(leader).map_err(|error| error.raw_os_error());
-    assert_eq!(left.map(|at| leaders[at].1), Some("running"));
+    assert_eq!(found.left.map(|at| leaders[at].1), Some("running"));
+    assert!(found.unreaped.is_empty(), "{:?}", found.unreaped);
+    let probes = probes.into_inner();
+    assert!(
+        !probes.is_empty() && probes.iter().all(|group| *group == groups[0]),
+        "the probes go to the group of the first leader, which was reaped, and to no group of a \
+         leader that still runs or stands behind it: {probes:?}"
+    );
     for at in [0, 2] {
         assert_eq!(
             waitable(&leaders[at].0),
@@ -1381,6 +1464,356 @@ fn the_first_group_that_still_holds_a_process_is_found_among_several() {
         gone(running),
         "the probe reaps the ended leader and finds its group gone"
     );
+}
+
+/// `sleeper` is a `sleep 600` with no stream of the test's own, to start in a process group.
+fn sleeper() -> Command {
+    let mut command = Command::new("sleep");
+    command
+        .arg("600")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+/// `ended_of` kills and reaps `child`, a child of the case's own.
+fn ended_of(mut child: Child) {
+    let _ = child.kill();
+    child.wait().expect("the case's child is reaped");
+}
+
+/// `taken` holds while another open file holds the lock of `path`.
+fn taken(path: &std::path::Path) -> bool {
+    let probe = std::fs::File::open(path).expect("the lock file opens");
+    match probe.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(error)) => panic!("{}: {error}", path.display()),
+    }
+}
+
+/// How a row's removals ran: the calls of the worktree's removal and of its directory's, and the result.
+type Cleared = (u32, u32, Result<Vec<String>, u8>);
+
+/// `cleared_after` hands [`cleared`] the end `unwaited` of a row's `cargo` and counts the two removals.
+///
+/// [`cleared`]: super::super::worktree::cleared
+fn cleared_after(tree: &std::path::Path, unwaited: Unwaited) -> Cleared {
+    use super::super::worktree::{cleared, ended};
+    let (removals, clears) = (Cell::new(0), Cell::new(0));
+    let result = cleared(
+        Err(ended("cargo", unwaited)),
+        tree,
+        &crate::text::Text::from("0123456789abcdef"),
+        || {
+            removals.set(removals.get() + 1);
+            Ok(true)
+        },
+        || {
+            clears.set(clears.get() + 1);
+            Ok(())
+        },
+    );
+    (removals.get(), clears.get(), result)
+}
+
+/// The arm whose probe never reports the leader's end stands for a `cargo` held in the kernel: the
+/// SIGKILL is sent, every reading and the reap report it as running, and a second child of the case
+/// holds the lock's descriptor as that `cargo` would. The row then ends as not stopped once the clock
+/// reads the bound, with the signal's code, with neither removal run, and with the lock left held.
+/// The control differs in the probe and the reap alone, which report what the kernel does: the row is
+/// cancelled, both removals run, and the lock is unlocked while the second child still holds its
+/// descriptor.
+#[test]
+fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_deadline() {
+    use super::super::lock;
+    use super::super::worktree::{closed, kept_line, settled};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("row-deadline");
+    let tip = crate::text::Text::from("0123456789abcdef");
+    let tree = scratch.0.join("tree");
+    let row = |ends: bool| {
+        let path = scratch
+            .0
+            .join(if ends { "ended.lock" } else { "held.lock" });
+        let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
+        let spawn = |held: &lock::Held| {
+            let mut command = sleeper();
+            command.process_group(0);
+            held.spawn(command).expect("the sleeper starts")
+        };
+        let (mut leader, holder) = (spawn(&held), spawn(&held));
+        let pauses = RefCell::new(Vec::new());
+        let probe = |child: &Child| if ends { state(child) } else { Ok(None) };
+        RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+        let unwaited = kept_by(&mut leader, probe, kill_group, || Paced::new(&pauses))
+            .expect_err("a recorded signal ends the wait");
+        let named = match &unwaited {
+            Unwaited::Cancelled(code) => format!("cancelled {code}"),
+            Unwaited::Unstopped(code, error) => {
+                format!("unstopped {code} {:?}: {error}", error.kind())
+            }
+            Unwaited::Failed(error) => format!("failed: {error}"),
+        };
+        let cleared = cleared_after(&tree, unwaited);
+        let mut groups = vec![(leader, path.clone())];
+        let reap = |leader: &mut Child| if ends { leader.try_wait() } else { Ok(None) };
+        let found = lingering_by(&mut groups, reap, absent);
+        let left = found.left;
+        let closed = closed(Ok(held), &groups, found, &path, &tip);
+        let settled = settled(cleared.2.clone(), closed);
+        RECORD.store(0, Ordering::SeqCst);
+        let locked = taken(&path);
+        ended_of(holder);
+        for (leader, _) in groups {
+            ended_of(leader);
+        }
+        (named, pauses.into_inner(), cleared, left, settled, locked)
+    };
+    let (named, pauses, cleared, left, settled, locked) = row(false);
+    assert!(
+        named.starts_with("unstopped 143 TimedOut: the process ")
+            && named.ends_with(" has not ended 10 seconds after its SIGKILL"),
+        "{named}"
+    );
+    assert_eq!(pauses.iter().sum::<Duration>(), KILL_WAIT);
+    assert!(
+        pauses.iter().all(|pause| *pause <= LONGEST_PAUSE),
+        "each pause is one of the row's schedule"
+    );
+    assert_eq!(cleared, (0, 0, Err(143)), "neither removal runs");
+    assert_eq!(left, Some(0), "the leader's group is not known gone");
+    assert_eq!(settled, Err(143), "the row ends with the signal's code");
+    assert!(
+        locked,
+        "the lock stays held by the descriptor that was kept"
+    );
+    let line = kept_line(&tree, &tip);
+    assert!(
+        line.starts_with("pre-push: 0123456789ab: the worktree ")
+            && line.matches(&tree.display().to_string()).count() == 2,
+        "{line}"
+    );
+    let (named, pauses, cleared, left, settled, locked) = row(true);
+    assert_eq!(named, "cancelled 143");
+    assert!(pauses.len() < 1000, "the killed leader ends: {pauses:?}");
+    assert_eq!(cleared, (1, 1, Err(143)), "both removals run");
+    assert_eq!(left, None);
+    assert_eq!(settled, Err(143));
+    assert!(!locked, "the lock is unlocked once the row's group is gone");
+}
+
+/// Each arm ends a row's `cargo` through `kept_by`: the group's SIGKILL fails, the poll behind the
+/// leader's SIGKILL fails, or the first probe fails with no signal recorded and the poll behind the stop
+/// fails too. The row is then not stopped and neither removal of its worktree runs. The control is a
+/// stop that succeeds, behind which both removals run.
+#[test]
+fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("row-unstopped");
+    let tree = scratch.0.join("tree");
+    let denied = |_: libc::pid_t| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    let invalid = || Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    let run = |recorded: bool, group_kill_fails: bool, failing_from: Option<u32>| {
+        let mut leader = leader("exec sleep 600");
+        let readings = Cell::new(0);
+        let probe = |child: &Child| {
+            readings.set(readings.get() + 1);
+            match failing_from {
+                Some(first) if readings.get() >= first => invalid(),
+                _ => state(child),
+            }
+        };
+        let pauses = RefCell::new(Vec::new());
+        let kill = |group| {
+            if group_kill_fails {
+                denied(group)
+            } else {
+                kill_group(group)
+            }
+        };
+        RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
+        let unwaited = kept_by(&mut leader, probe, kill, || Paced::new(&pauses))
+            .expect_err("the wait ends without a status");
+        RECORD.store(0, Ordering::SeqCst);
+        let named = match &unwaited {
+            Unwaited::Cancelled(code) => format!("cancelled {code}"),
+            Unwaited::Unstopped(code, error) => format!("unstopped {code}: {error}"),
+            Unwaited::Failed(error) => format!("failed: {error}"),
+        };
+        let cleared = cleared_after(&tree, unwaited);
+        ended_of(leader);
+        (named, cleared)
+    };
+    let (permission, argument) = (
+        std::io::Error::from_raw_os_error(libc::EPERM),
+        std::io::Error::from_raw_os_error(libc::EINVAL),
+    );
+    assert_eq!(
+        run(true, true, None),
+        (format!("unstopped 143: {permission}"), (0, 0, Err(143))),
+        "the group's kill fails"
+    );
+    assert_eq!(
+        run(true, false, Some(2)),
+        (format!("unstopped 143: {argument}"), (0, 0, Err(143))),
+        "the poll behind the kill fails"
+    );
+    assert_eq!(
+        run(false, false, Some(1)),
+        (
+            format!("unstopped 1: {argument}; the stop that followed failed: {argument}"),
+            (0, 0, Err(1))
+        ),
+        "the probe fails and then the poll behind the stop"
+    );
+    assert_eq!(
+        run(true, false, None),
+        ("cancelled 143".to_owned(), (1, 1, Err(143))),
+        "the stop succeeds"
+    );
+}
+
+/// A leader whose reap fails may no longer be this process's child: its group gets no probe, the lock is
+/// left held with no unlock, and the row's result names the failure with exit 1. The first arm fails the
+/// reap of the first leader, the second that of a leader behind a group that is gone; the control reaps
+/// both, finds both groups gone and unlocks.
+#[test]
+fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe() {
+    use super::super::lock;
+    use super::super::worktree::{closed, settled};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("row-unreaped");
+    let tip = crate::text::Text::from("0123456789abcdef");
+    let row = |failing: Option<usize>| {
+        let path = scratch.0.join(format!("{failing:?}.lock"));
+        let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
+        let mut holder = sleeper();
+        holder.process_group(0);
+        let holder = held.spawn(holder).expect("the holder starts");
+        let mut groups = vec![
+            (leader("exit 0"), path.clone()),
+            (leader("exit 0"), path.clone()),
+        ];
+        for (leader, _) in &mut groups {
+            end(leader);
+        }
+        let ids: Vec<u32> = groups.iter().map(|(leader, _)| leader.id()).collect();
+        let probes = RefCell::new(Vec::new());
+        let reap = |leader: &mut Child| {
+            if failing.is_some_and(|at| ids[at] == leader.id()) {
+                Err(std::io::Error::from_raw_os_error(libc::ECHILD))
+            } else {
+                leader.try_wait()
+            }
+        };
+        let found = lingering_by(&mut groups, reap, |group| {
+            probes
+                .borrow_mut()
+                .push(u32::try_from(group).expect("a group id is positive"));
+            absent(group)
+        });
+        let left = found.left;
+        let unreaped: Vec<(usize, Option<i32>)> = found
+            .unreaped
+            .iter()
+            .map(|(leader, error)| {
+                let at = ids.iter().position(|id| id == leader);
+                (
+                    at.expect("the leader is one of the row's"),
+                    error.raw_os_error(),
+                )
+            })
+            .collect();
+        let closed = closed(Ok(held), &groups, found, &path, &tip);
+        let settled = settled(Ok(vec!["a failed check".to_owned()]), closed);
+        let locked = taken(&path);
+        ended_of(holder);
+        let mut probed: Vec<usize> = probes
+            .into_inner()
+            .iter()
+            .filter_map(|group| ids.iter().position(|id| id == group))
+            .collect();
+        probed.dedup();
+        for (leader, _) in groups {
+            ended_of(leader);
+        }
+        (left, unreaped, probed, settled, locked)
+    };
+    let failed = Some(libc::ECHILD);
+    assert_eq!(
+        row(Some(0)),
+        (Some(0), vec![(0, failed)], vec![], Err(1), true),
+        "the first leader's reap fails"
+    );
+    assert_eq!(
+        row(Some(1)),
+        (Some(1), vec![(1, failed)], vec![0], Err(1), true),
+        "the second leader's reap fails"
+    );
+    assert_eq!(
+        row(None),
+        (
+            None,
+            vec![],
+            vec![0, 1],
+            Ok(vec!["a failed check".to_owned()]),
+            false
+        ),
+        "both leaders are reaped"
+    );
+}
+
+/// The leader has ended and a second child of the case stays in its group with the lock's descriptor.
+/// A signal recorded by the group's first probe leaves the probe to its end: the group is found with a
+/// process, the lock is left held with no unlock, and the row ends with the signal's code. The control
+/// records no signal and ends with the row's own result, the lock held as well.
+#[test]
+fn a_signal_recorded_while_the_group_probe_runs_ends_the_row_with_its_code() {
+    use super::super::lock;
+    use super::super::worktree::{closed, settled};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("row-probe-signal");
+    let tip = crate::text::Text::from("0123456789abcdef");
+    let failures = || vec!["a failed check".to_owned()];
+    let row = |recorded: bool| {
+        let path = scratch.0.join(format!("{recorded}.lock"));
+        let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
+        let mut first = Command::new("sh");
+        first
+            .args(["-c", "read line; exit 0"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut leader = held.spawn(first).expect("the leader starts");
+        let group = libc::pid_t::try_from(leader.id()).expect("a process id fits pid_t");
+        let mut member = sleeper();
+        member.process_group(group);
+        let member = held
+            .spawn(member)
+            .expect("the member joins the leader's group");
+        end(&mut leader);
+        let mut groups = vec![(leader, path.clone())];
+        let probes = Cell::new(0);
+        let found = lingering_by(&mut groups, Child::try_wait, |group| {
+            probes.set(probes.get() + 1);
+            if recorded {
+                RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+            }
+            absent(group)
+        });
+        let left = found.left;
+        let closed = closed(Ok(held), &groups, found, &path, &tip);
+        let settled = settled(Ok(failures()), closed);
+        RECORD.store(0, Ordering::SeqCst);
+        let locked = taken(&path);
+        ended_of(member);
+        (probes.get() > 0, left, settled, locked)
+    };
+    assert_eq!(row(true), (true, Some(0), Err(143), true));
+    assert_eq!(row(false), (true, Some(0), Ok(failures()), true));
 }
 
 #[test]

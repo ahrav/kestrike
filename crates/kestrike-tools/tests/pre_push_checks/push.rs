@@ -189,6 +189,8 @@ printf '%s %s %s\n' "${CARGO_BUILD_BUILD_DIR-unset}" "${CARGO_CACHE_RUSTC_INFO-u
 printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
 holds_lock >> "$STUB_LOG.lock"
+printf '%s\n' "$$" >> "$STUB_LOG.leaders"
+if [ -n "${STUB_LEAVE_AT-}" ] && [ "$(wc -l < "$STUB_LOG.leaders")" -ne "$STUB_LEAVE_AT" ]; then STUB_LEAVE=; fi
 if [ -n "${STUB_RELOCK-}" ]; then printf '# relocked\n' >> Cargo.lock && cat Cargo.lock > "$STUB_LOG.relocked"; fi
 for leave in ${STUB_LEAVE-}; do
   case "$leave" in
