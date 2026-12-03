@@ -235,7 +235,7 @@ class ReviewWorkflow(unittest.TestCase):
 
     @classmethod
     def block_after(cls, header):
-        """Return the indented block scalar that follows a `key: |` line."""
+        """Return the indented block that follows a header line, each line stripped."""
         start = next(i for i, line in enumerate(cls.lines) if line.strip() == header)
         indent = len(cls.lines[start]) - len(cls.lines[start].lstrip())
         body = []
@@ -490,11 +490,20 @@ class ReviewWorkflow(unittest.TestCase):
         self.assertNotIn('"', ",".join(self.rules + self.denied))
 
     def test_draft_close_and_retarget_cancel_a_running_review(self):
-        start = next(i for i, line in enumerate(self.lines) if line.strip() == "pull_request:")
-        types = self.lines[start + 1].strip()
-        self.assertTrue(types.startswith("types:"), types)
-        for event in ("converted_to_draft", "closed", "edited"):
-            self.assertIn(event, types)
+        # GitHub runs the workflow for a `pull_request` event of a listed activity type,
+        # less each event a key beside the list filters out: a `branches` key withholds
+        # every event of a pull request whose base it does not name. The event cases
+        # below read the job's `if` and the concurrency group, never the trigger, so the
+        # trigger is compared whole. A name missing from the list ends the reviews or the
+        # cancellations of its event, and a name added to it runs the workflow on an
+        # event no case models.
+        trigger = self.block_after("on:").strip()
+        types = re.fullmatch(r"pull_request:\ntypes: \[(.*)\]", trigger)
+        assert types is not None, trigger
+        self.assertEqual(
+            {name.strip() for name in types.group(1).split(",")},
+            {"opened", "synchronize", "ready_for_review", "reopened", "converted_to_draft", "closed", "edited"},
+        )
         self.assertIn(
             "github.event.action != 'closed' && "
             "(github.event.action != 'edited' || "
