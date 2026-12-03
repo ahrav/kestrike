@@ -2826,3 +2826,32 @@ fn a_record_of_another_split_and_the_same_total_keeps_no_bytes_and_is_no_intact_
     drop(ops);
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }
+
+#[test]
+fn two_checks_of_one_open_behind_a_cut_under_a_raised_generation_both_read_check_7() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    let (dropped, ()) = cycle.tenure(&mut rig, End::Dropped, |_| ());
+    assert_eq!(dropped.open, Opened::Warm);
+    state::remove(cycle.dir(), state::OWNER).unwrap();
+    let raised = first.generation.unwrap() + 2;
+    rig.generation = raised;
+    let path = cycle.dir().join(LEDGER);
+    let before = std::fs::read(&path).unwrap();
+    let (cold, (once, between, again)) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let call = call.unwrap();
+        let once = cycle.judged(Event::Cut, None, Some(&mut *call));
+        let between = std::fs::read(&path).unwrap();
+        let again = cycle.judged(Event::Cut, None, Some(&mut *call));
+        (once, between, again)
+    });
+    assert_eq!((cold.open, cold.generation), (Opened::Cold, Some(raised)));
+    assert_eq!(verdict(&once), (false, "check:7".to_owned()));
+    assert!(
+        between.starts_with(&before) && between.len() > before.len(),
+        "the first check appended its refills"
+    );
+    assert_eq!(verdict(&again), (false, "check:7".to_owned()));
+    assert_eq!(std::fs::read(&path).unwrap(), between);
+}
