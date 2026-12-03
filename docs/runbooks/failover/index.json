@@ -193,6 +193,21 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub fn fall_back",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "struct Presence",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn rooted",
+     "sha256": null
     }
    ],
    "alarms": [],

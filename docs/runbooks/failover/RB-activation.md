@@ -40,7 +40,7 @@ and approvals.
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations
   and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
   next incarnation reopens a client from the durable watermark (`host/exit.rs`, #268); a hold that no takeover or
-  fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none. The
+  fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none; [step 9](#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake) holds the conditions of a composition that drops. The
   supervisor's rate is the only bound on those reruns. Confirm two more rules that the code states for the
   supervisor and does not enforce:
   - STARTING-ORDER, an invariant of the host module: the supervisor runs one incarnation of a volume at a time,
@@ -297,7 +297,7 @@ and approvals.
 - **Effect:** READ-ONLY
 - **Precondition:** the change ships an owner process.
 - **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
-  `host/duties.rs`), with the builder calls behind it.
+  `host/duties.rs`), with the builder calls behind it, and each place of the change that calls the cold fallback.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
   `Duties::requesting`, and ends the tenure before it serves when `Duties::capturing` refuses the policy
   (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes checkpoints, and a tenure bound
@@ -319,14 +319,33 @@ and approvals.
     `roll` for as long as the flag reads true.
   - No request intake: a planned request changes nothing on the tenure (`admit_request`), so it starts neither
     the deploy gate's restart nor a transfer.
-- **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders.
+
+  Where a place of the change calls the cold fallback behind a held bring-up (`fall_back`, `host/fallback.rs`;
+  [RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)), the owner's composition drops a
+  named checkpoint. Confirm four conditions of such a composition that no code enforces:
+  - The order of builds: every store client that can hold a checkpoint as adopted (owners, standbys, former
+    owners that restart from their logs, the reconciler) and the retained rollback artifact run a build whose
+    watermark admits the cleared record before any composition drops ([RB-rollback](RB-rollback.md)).
+  - A store client keeps the checkpoint presence it last observed across its own restart. On this tree the
+    watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
+    that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
+  - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
+    deadline. On this tree the cold root reads a warm bootstrap makes ahead of its load carry none
+    (`storage/volume/metadata.rs`), so one read that never completes holds the warm open of a healthy device:
+    `TBD - BLOCKS EXECUTION`.
+  - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
+    `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
+    the two holds by construction: `TBD - BLOCKS EXECUTION`.
+- **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders,
+  and a composition that drops meets the four conditions.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the three builders, or lets a tenure serve after
-  `Duties::capturing` refused its policy: the gate stays closed.
+  `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
+  four conditions unmet: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its three builder calls and what it does with
-  `Uncaptured`.
+  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the four conditions.
 
 ### Step 10: A change of the report schema has a stated rollout
 

@@ -653,6 +653,8 @@ the fallback (the production gates stay closed), so a deployed owner holds as th
 The change that opens a gate for a composition that drops states the order of builds first: every store client
 that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops
 ([RB-rollback](RB-rollback.md)).
+[RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
+step 9 holds that change to this order and to the other conditions of a composition that drops.
 
 A build that introduces an incompatibility of cause `Limit`, one that is no numeric limit among them, reopens
 cold each device whose saved state it cannot take, so such a build is rolled out in steps, each sized by the
