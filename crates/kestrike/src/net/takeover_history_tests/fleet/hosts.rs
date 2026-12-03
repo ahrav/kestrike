@@ -3098,7 +3098,7 @@ fn drop_of<'d>(
         return None;
     };
     let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
-    (refused && matched).then_some(drop)
+    (refused && matched && drop.cause.counts()).then_some(drop)
 }
 
 pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {

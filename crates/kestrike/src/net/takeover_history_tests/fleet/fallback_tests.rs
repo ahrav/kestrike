@@ -650,6 +650,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         let step = crate::oracle::ownership::Step::Dropped {
             tenure: recorded.tenure,
             cut: world.cut_of(recorded.checkpoint),
+            cause: recorded.cause,
         };
         assert!(world.steps.borrow().list.contains(&step), "{step:?}");
         if matches!(then, Then::ArmKept) {
@@ -860,4 +861,218 @@ fn a_cold_sweep_of_a_dropped_cell_counts_an_object_the_cold_tenure_served() {
     );
     let accounted = ACCOUNTED.with(std::cell::Cell::get);
     assert!(accounted, "a tenure whose activation names a cut");
+}
+
+type Judgment = Result<(), crate::oracle::Verdict>;
+
+struct Cleared {
+    report: Report,
+    refusing: Tenure,
+    serving: Tenure,
+    steps: Vec<crate::oracle::ownership::Step>,
+    ownership: Judgment,
+    retention: Vec<(crate::oracle::LoadCause, Judgment)>,
+}
+
+fn clock_cleared() -> Cleared {
+    use super::super::Event;
+    use crate::oracle::LoadCause::{Clock, Limit, Saved};
+    let config = Config::cold_fallback(1, false);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut judged = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let fill = fleet.config.shape.objects + 1;
+        fleet.send(live, FAULTED, fill, Purpose::Sweep);
+        fleet.drain(live)?;
+        fleet.clock_clear = Some(FAULTED);
+        let serving = live[FAULTED].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.run_hosts(live, slots)?;
+        let world = &mut fleet.cells[FAULTED].world;
+        let mut retention = Vec::new();
+        for recorded in [Saved, Limit, Clock] {
+            for event in &mut world.events {
+                if let Event::Dropped { cause, .. } = event {
+                    *cause = recorded;
+                }
+            }
+            retention.push((recorded, world.judged_history().map(|_| ())));
+        }
+        let steps = world.steps.borrow().list.clone();
+        judged = Some((steps, world.ownership(), retention));
+        Ok(())
+    });
+    let report = ran.expect("a run that ends");
+    let (steps, ownership, retention) = judged.expect("a script that ran");
+    let shard = &report.shards[FAULTED];
+    assert_eq!(shard.blockers, ["Unloadable(Unrestorable)"]);
+    let records = versions(&report);
+    let stored = &report.evidence.shard_versions[FAULTED].1;
+    let at = (records.iter())
+        .position(|record| record.checkpoint.is_none())
+        .expect("a cleared version");
+    let (named, emptied) = (&records[at - 1], &records[at]);
+    assert_eq!(*emptied, hosts::emptied(named));
+    assert_eq!(stored[at], stored[at - 1] + 1);
+    let certified = named.ancestry.as_slice()[0];
+    assert!(certified.certified > certified.start);
+    let refusing = tenure_of(emptied);
+    assert_eq!(refusing, tenure_of(named));
+    let recorded = Dropped {
+        shard: shard.placement.shard,
+        tenure: refusing,
+        checkpoint: named.checkpoint.expect("the seeded checkpoint"),
+        version: stored[at],
+        cause: Clock,
+    };
+    assert_eq!(report.evidence.drops, [recorded]);
+    let serving = Tenure {
+        g: refusing.g,
+        a: refusing.a + 2,
+    };
+    let [warm, cold] = &shard.recoveries[..] else {
+        panic!("{:?}", shard.recoveries);
+    };
+    assert!(warm.tenure.a < refusing.a);
+    assert!(
+        warm.sweep
+            .is_some_and(|(eligible, served)| eligible > 0 && served == eligible)
+    );
+    assert_eq!(
+        (cold.tenure, cold.host, cold.sweep),
+        (serving, shard.owner, Some((0, 0)))
+    );
+    let owner = shard.owner;
+    assert!(shard.activated.contains(&(refusing, owner)));
+    assert!(shard.activated.contains(&(serving, owner)));
+    assert!(
+        records[at..]
+            .iter()
+            .all(|record| record.checkpoint.is_none())
+    );
+    assert!(report.evidence.settle[FAULTED].serving);
+    assert_eq!((report.takeovers, report.crashes), (0, 0));
+    Cleared {
+        report,
+        refusing,
+        serving,
+        steps,
+        ownership,
+        retention,
+    }
+}
+
+#[test]
+fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_checkpoint_rule() {
+    use crate::oracle::LoadCause::{Limit, Saved};
+    let checkpoint = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(checkpoint, hosts::CHECKPOINT);
+    let report = clock_cleared().report;
+    let failed = hosts::expected(&report);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == checkpoint),
+        "{failed:?}"
+    );
+    for cause in [Saved, Limit] {
+        let mut counted = report.clone();
+        counted.evidence.drops[0].cause = cause;
+        counted.verdicts = counted.judged();
+        let admitted = hosts::expected(&counted);
+        assert_eq!(
+            admitted,
+            Verdict::Unrun(hosts::SUFFIX_RESTORED),
+            "{cause:?}"
+        );
+    }
+}
+
+#[test]
+fn control_a_clear_committed_behind_a_load_refused_for_the_clock_loses_the_refusing_tenures_retained_set()
+ {
+    use crate::oracle::LoadCause::{Clock, Limit, Saved};
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let cleared = clock_cleared();
+    let judged = cleared.report.evidence.retention[FAULTED].judged;
+    assert_eq!(judged, Judged::Violated(lost));
+    let retained = super::oracles::retained(&cleared.report.evidence.retention);
+    assert_eq!(retained.rule(), Some(lost));
+    let rules: Vec<_> = (cleared.retention.iter())
+        .map(|(cause, judged)| {
+            let violated = judged.as_ref().err().and_then(|verdict| verdict.violated());
+            (*cause, violated.map(|(_, rule)| rule))
+        })
+        .collect();
+    assert_eq!(rules, [(Saved, None), (Limit, None), (Clock, Some(lost))]);
+    assert!(
+        cleared.retention[..2]
+            .iter()
+            .all(|(_, judged)| judged.is_ok())
+    );
+}
+
+#[test]
+fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_monitor_at_the_cold_recovery()
+ {
+    use crate::oracle::LoadCause::{Clock, Limit, Saved};
+    use crate::oracle::ownership::{O3, Step, judge};
+    let recovered =
+        "a successor recovered from a cut other than the one its volume last made durable";
+    assert_eq!(recovered, O3);
+    let cleared = clock_cleared();
+    let (refusing, serving) = (cleared.refusing, cleared.serving);
+    let drops = (cleared.steps.iter().enumerate()).filter_map(|(at, step)| match step {
+        Step::Dropped { tenure, cut, cause } => Some((at, (*tenure, *cause), *cut)),
+        _ => None,
+    });
+    let drops: Vec<_> = drops.collect();
+    let [(drop_at, by, cut)] = drops[..] else {
+        panic!("{:?}", cleared.steps);
+    };
+    assert_eq!(by, (refusing, Clock));
+    let durable = Some(cut);
+    let fenced = Step::Fenced {
+        tenure: refusing,
+        durable,
+    };
+    assert!(cleared.steps[..drop_at].contains(&fenced));
+    let refused = Step::Recovered {
+        tenure: refusing,
+        cut: durable,
+    };
+    assert!(cleared.steps[..drop_at].contains(&refused));
+    let cold = Step::Recovered {
+        tenure: serving,
+        cut: None,
+    };
+    let cold_at = (cleared.steps.iter()).position(|step| *step == cold);
+    let cold_at = cold_at.expect("the cold recovery's step");
+    assert!(drop_at < cold_at);
+    let cutless = Step::Fenced {
+        tenure: serving,
+        durable: None,
+    };
+    assert!(cleared.steps[drop_at..cold_at].contains(&cutless));
+    let Err(crate::oracle::Verdict::Violation(violation)) = &cleared.ownership else {
+        panic!("{:?}", cleared.ownership);
+    };
+    assert_eq!(
+        (violation.rule, violation.op.0 as usize),
+        (recovered, cold_at)
+    );
+    for cause in [Saved, Limit] {
+        let mut counted = cleared.steps.clone();
+        counted[drop_at] = Step::Dropped {
+            tenure: refusing,
+            cut,
+            cause,
+        };
+        assert_eq!(judge(&counted), Ok(()), "{cause:?}");
+    }
 }

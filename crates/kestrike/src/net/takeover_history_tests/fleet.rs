@@ -3390,6 +3390,37 @@ struct Due {
     n: u8,
 }
 
+/// When `fallback` is `Held(Cause)` and `planted` names a shard, `client` reads the shard record and calls
+/// `Client::drop_checkpoint` for `target` on the checkpoint that read names. The result is `Dropped` on success,
+/// `Refused` on a store error and `Kept` for a record that names no checkpoint. Every other input returns `fallback`
+/// unchanged.
+fn clear_behind_hold<S, L>(
+    fallback: crate::host::fallback::Fallback,
+    client: &mut crate::storage::store::Client<S, L>,
+    planted: Option<crate::net::ownership::Shard>,
+    target: crate::failover::retire::Target,
+) -> crate::host::fallback::Fallback
+where
+    S: Store,
+    L: crate::storage::store::WatermarkLog,
+{
+    use crate::host::fallback::{Fallback, Held};
+    let (Fallback::Held(Held::Cause), Some(shard)) = (&fallback, planted) else {
+        return fallback;
+    };
+    let read = match client.read::<ShardRecord>(Key::Shard(shard)) {
+        Ok(read) => read,
+        Err(error) => return Fallback::Refused(error),
+    };
+    let Some(named) = read.value().checkpoint else {
+        return Fallback::Kept;
+    };
+    match client.drop_checkpoint(&read, target, named) {
+        Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
+        Err(error) => Fallback::Refused(error),
+    }
+}
+
 struct Attempt {
     at: usize,
     member: usize,
@@ -3587,6 +3618,8 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
+    clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -3856,6 +3889,7 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             retaken: std::collections::BTreeMap::new(),
@@ -5025,12 +5059,15 @@ impl<'c> Fleet<'c> {
         let gate = crate::host::HostGate::qualified();
         let serving = live[at].as_mut().expect("the recovered tenure");
         let cause = serving.owner.recovery_report().warm.cause;
+        let target = serving.owner.tenure().target();
         let owner = &mut serving.owner;
         let before = self.cells[at].history(&self.store);
+        let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
         let fallback = match self.hosts.is_empty() {
             true => {
                 let mut client = crate::storage::store_tests::client(&self.store);
-                fall_back_owner(&gate, owner, exit, &mut client)
+                let fallback = fall_back_owner(&gate, owner, exit, &mut client);
+                clear_behind_hold(fallback, &mut client, planted, target)
             }
             false => {
                 let arm = self.faults.restart_arms.remove(&member);
@@ -5038,7 +5075,8 @@ impl<'c> Fleet<'c> {
                 self.faults
                     .restart_arms
                     .extend(arm.map(|arm| (member, arm)));
-                fall_back_owner(&gate, owner, exit, &mut client)
+                let fallback = fall_back_owner(&gate, owner, exit, &mut client);
+                clear_behind_hold(fallback, &mut client, planted, target)
             }
         };
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {

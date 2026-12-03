@@ -154,3 +154,10 @@ pub(crate) enum LoadCause {
     Limit,
     Clock,
 }
+
+impl LoadCause {
+    /// Returns whether a `Dropped` row with this cause counts as a drop of its cut.
+    pub(crate) const fn counts(self) -> bool {
+        matches!(self, Self::Saved | Self::Limit)
+    }
+}
