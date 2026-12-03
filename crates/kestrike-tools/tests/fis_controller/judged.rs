@@ -120,10 +120,13 @@ fn registry_check(fixture: &Fixture, profiles: &Value) -> Result<(), hardware_la
         .env("PATH", host_path());
     let (status, stdout, stderr) = spawn(command).wait(LIMIT);
     fs::remove_file(&document).expect("the profiles document is removed");
-    let reply = stdout
+    let line = stdout
         .strip_suffix('\n')
-        .filter(|line| status.success() && !line.contains('\n'))
-        .and_then(|line| json::parse_unique(line).ok());
+        .filter(|line| !line.contains('\n'));
+    let reply = match line {
+        Some(line) if status.success() => json::parse_unique(line).ok(),
+        _ => None,
+    };
     if let Some(Value::Object(reply)) = &reply {
         if reply.is_empty() {
             return Ok(());
@@ -143,6 +146,19 @@ fn parsed(path: &Path) -> Value {
 
 fn bytes(path: &Path) -> Vec<u8> {
     fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn read(path: &Text, what: &str) -> Result<(Vec<u8>, Text), Refusal> {
+    let name = path
+        .to_os()
+        .unwrap_or_else(|| panic!("the path {} encodes", path.repr()));
+    let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None)?;
+    let digest = Text::from(hexdigest(&data));
+    Ok((data, digest))
+}
+
+fn refused<T>(refusal: Refusal) -> T {
+    panic!("{}", refusal.sentence())
 }
 
 fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
@@ -180,23 +196,9 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
     };
     let registry: &Registry<'_> = &|profiles| registry_check(fixture, profiles);
     let mut hardware = Hardware::new(lane, registry);
-    let mut read = |path: &Text, what: &str| {
-        let Some(name) = path.to_os() else {
-            let named = format!("{what} {}", path.repr());
-            let sentence =
-                format!("{named} is unreadable: the path holds a surrogate that names no file");
-            return Err(Refusal::refused(Text::from(sentence.as_str())));
-        };
-        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None)?;
-        let digest = Text::from(hexdigest(&data));
-        Ok((data, digest))
-    };
     let mut files = Object::new();
     files.insert("episode", Value::String(Text::from_os(episode.as_os_str())));
-    files.insert("lane", lane_receipt.clone());
-    fn refused<T>(refusal: Refusal) -> T {
-        panic!("{}", refusal.sentence())
-    }
+    files.insert("lane", lane_receipt);
     let evidence = fis_episode(
         &context,
         &mut hardware,

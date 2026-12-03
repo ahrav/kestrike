@@ -63,6 +63,8 @@ pub struct OwningJudges<'a> {
 
 /// The hardware lane's side of a fault-injection judgment: the lane's profile judgment, its check
 /// of its registry rows, and the pinned manifest that the lane admitted, kept for later calls.
+/// Later calls read the kept manifest in place of their context's pinned bytes, so one `Hardware`
+/// serves the judgments of one [`Context`].
 pub struct Hardware<'a> {
     lane: &'a Lane<'a>,
     registry: &'a Registry<'a>,
