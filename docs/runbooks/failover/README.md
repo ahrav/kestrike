@@ -425,9 +425,9 @@ write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
 gated step that is the change that opens the production gate. Four of the six
 writes that take no gate take a volume and a shard from their caller as
 separate inputs: `retire`, `retire_spare`, `add_spare` and `create_shard`.
-`retire`, and `retire_spare` for a volume its shard record names in no role,
-write only where the volume's own record names that shard; `add_spare` and
-`create_shard` pair the two on their caller's word. For a step that
+`retire`, `retire_spare` for a volume its shard record names in no role, and
+`add_spare` write only where the volume's own record names that shard;
+`create_shard` pairs the two on its caller's word. For a step that
 drives one of the four it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
 or not it opens a gate.

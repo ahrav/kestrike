@@ -23,6 +23,7 @@ use crate::failover::report::{RecoveryCheck, RecoveryRefusal};
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::{self, Exit, HostGate, Recovery, Role};
 use crate::oracle::Tenure;
 use crate::storage::device::sim::{SimControl, sim_attached};
@@ -103,6 +104,26 @@ impl LocalRecords for OwnerLocal {
     }
 }
 
+impl HoldSource for OwnerLocal {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        Ok(false)
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+impl HoldRecords for OwnerLocal {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
 pub(super) enum Incarnation<'w> {
     Tenure(
         Box<host::Tenure<'w, TestPlatform, Reserving>>,
@@ -171,7 +192,7 @@ pub(super) fn incarnate<'w, S, L, R, K>(
 where
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: HoldSource + HoldRecords,
     K: ControlPlane,
 {
     incarnate_read(cell, round, grounds, client, sources).0
@@ -191,7 +212,7 @@ pub(super) fn incarnate_read<'w, S, L, R, K>(
 where
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: HoldSource + HoldRecords,
     K: ControlPlane,
 {
     let volume = cell.placement.volume;

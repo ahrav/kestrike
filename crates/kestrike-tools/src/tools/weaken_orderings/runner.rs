@@ -395,13 +395,18 @@ impl<'l> Runner<'l> {
     /// `model` is the name and the text of loom test `test`'s model source: the one the run remembers for
     /// `test`, or else the one its first lookup in this run finds, `None` where that lookup finds none.
     /// The lookup searches under the name [`lookup_name`] gives for `test`, and the cache keys each
-    /// result, `None` included, by the full name. The name is the path the compiler records for the file,
-    /// which a panic in it reports. Each module file is read where the lookup finds it under the copy.
+    /// result, `None` included, by the full name. The name is the model source's path as the lookup
+    /// joins it from the declarations it follows, which is the path the compiler records for the file
+    /// and a panic in it reports where the compiler builds the module from that file; the lookup
+    /// follows module declarations regardless of their `cfg` conditions. The lookup reads each module
+    /// file at the path it finds under the copy.
     ///
     /// # Errors
     ///
     /// `model` returns exit 2 when path validation finds a module file outside the copy before reading
-    /// it, or when the lookup reads a file that the token reader refuses or that holds a lone `\r`.
+    /// it, when the token reader refuses a module file whose declarations the lookup reads, or when a
+    /// file the lookup reads, the model source included, holds a lone `\r`. The lookup reads the model
+    /// source's tokens only where the test stands in an inline module of it.
     pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());
