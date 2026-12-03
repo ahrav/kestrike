@@ -31,11 +31,11 @@ static VALUES: std::sync::LazyLock<Object> = std::sync::LazyLock::new(|| {
 });
 
 pub(crate) struct Row {
-    name: &'static str,
-    used: &'static str,
-    case: Option<&'static str>,
+    pub(crate) name: &'static str,
+    pub(crate) used: &'static str,
+    pub(crate) case: Option<&'static str>,
     files: Option<&'static Object>,
-    args: &'static Object,
+    pub(crate) args: &'static Object,
     pair: Option<&'static str>,
     result: &'static Value,
     differs: Option<&'static Value>,
@@ -414,7 +414,7 @@ pub(crate) fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal
     }
 }
 
-fn expected(row: &Row) -> (&'static str, &'static Value) {
+pub(crate) fn expected(row: &Row) -> (&'static str, &'static Value) {
     outcome(row.differs.unwrap_or(row.result), row.name)
 }
 
@@ -466,7 +466,7 @@ fn holds(row: &Row, got: &Result<Value, Refusal>) {
 /// `opened` probes each `<unreadable>` document of `row` under the scratch tree: it returns `true` where
 /// one opens for reading, as under credentials that pass file modes, and panics on an error other than
 /// a denied permission.
-fn opened(row: &Row, planted: Option<&Planted>) -> bool {
+pub(crate) fn opened(row: &Row, planted: Option<&Planted>) -> bool {
     let unreadable = row
         .files
         .into_iter()
