@@ -1,5 +1,6 @@
-//! The hand cases read the committed catalog, runbooks and record, and take every word they compare
-//! from a hand row of `tables/gameday-rules.json`.
+//! The hand cases read the committed catalog through the reader's `member` cut, and the runbook
+//! README, the runbook index and the runbooks it names through `document`; the words they compare
+//! come from hand rows of `tables/gameday-rules.json` and from constants of `kestrike_tools::readiness`.
 
 #![cfg(target_os = "linux")]
 
@@ -9,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use kestrike_tools::gameday::CATALOG;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::readiness;
-use kestrike_tools::text;
+use kestrike_tools::text::{self, Text};
 use regex::{Captures, Regex};
 
-use crate::readiness_words::{Table, document, hand, hand_rows, table};
+use crate::readiness_words::{Region, Table, cut, document, hand, hand_rows, table};
 
 const SHAPE: &str =
     "the_committed_catalog_holds_gd_1_to_gd_14_each_with_mode_oracle_guardrail_and_restoration";
@@ -44,6 +45,17 @@ impl Rules {
 
     fn words(&self, case: &str, label: &str) -> Result<Vec<&str>, String> {
         texts_in(self.hand(case, label)?, &format!("the hand row {label}"))
+    }
+
+    fn distinct(&self, case: &str, label: &str) -> Result<Vec<&str>, String> {
+        let words = self.words(case, label)?;
+        let seen: BTreeSet<&str> = words.iter().copied().collect();
+        if words.is_empty() || seen.len() != words.len() || seen.contains("") {
+            return Err(format!(
+                "the hand row {label} holds no distinct texts that are not empty"
+            ));
+        }
+        Ok(words)
     }
 }
 
@@ -89,6 +101,18 @@ fn parsed(path: &str) -> Result<Value, String> {
     json::parse_unique(&text).map_err(|error| format!("{path}: {error}"))
 }
 
+fn member(path: &[&str]) -> Result<Value, String> {
+    let text = document(CATALOG).map_err(|error| format!("{CATALOG}: {error}"))?;
+    let steps = path.iter().map(|step| Value::String(Text::from(*step)));
+    let mut step = Object::new();
+    step.insert("member", Value::Array(steps.collect()));
+    match cut(&text, &Value::Array(vec![Value::Object(step)])) {
+        Ok(Region::Value(value)) => Ok(value),
+        Ok(Region::Text(text)) => Ok(Value::String(Text::from(text.as_str()))),
+        Err(error) => Err(format!("{CATALOG}: {error}")),
+    }
+}
+
 /// `Package::get` names the package's `id` in the error of a read that fails.
 struct Package<'a> {
     id: &'a str,
@@ -127,10 +151,7 @@ impl<'a> Package<'a> {
     }
 }
 
-fn packages(catalog: &Value) -> Result<Vec<Package<'_>>, String> {
-    let entries = object_in(catalog, "the catalog")?
-        .get("entries")
-        .ok_or("the catalog holds no entries")?;
+fn packages(entries: &Value) -> Result<Vec<Package<'_>>, String> {
     list_in(entries, "the catalog's entries")?
         .iter()
         .enumerate()
@@ -178,15 +199,21 @@ fn shape(rules: &Rules) -> Result<(), String> {
             readiness::HOST_STOPS
         ));
     }
-    let guards = rules.words(SHAPE, "guards")?;
+    let guards = rules.distinct(SHAPE, "guards")?;
     let automatic = rules.word(SHAPE, "automatic")?;
-    let catalog = parsed(CATALOG)?;
-    let packages = packages(&catalog)?;
+    if !readiness::RESTORATIONS.contains(&automatic) {
+        return Err(format!(
+            "the hand row automatic {automatic:?} is no RESTORATIONS name"
+        ));
+    }
+    let entries = member(&["entries"])?;
+    let packages = packages(&entries)?;
     for id in &stops {
         package(&packages, id)?;
     }
     for package in &packages {
         let id = package.id;
+        package.text(&["mode"])?;
         for path in [
             &["oracle", "reach"][..],
             &["oracle", "expected"],
@@ -242,13 +269,12 @@ fn shape(rules: &Rules) -> Result<(), String> {
             return Err(format!("{id}: no prerequisite holds {:?}", readiness::TBD));
         }
     }
-    let top = object_in(&catalog, "the catalog")?;
-    if !top.get("run_rule").is_some_and(readiness::filled) {
+    if !readiness::filled(&member(&["run_rule"])?) {
         return Err("the catalog's run_rule is not filled".to_owned());
     }
-    let budgets = top.get("budgets").ok_or("the catalog holds no budgets")?;
+    let budgets = member(&["budgets"])?;
     let mut units = Vec::new();
-    for (name, budget) in object_in(budgets, "the catalog's budgets")?.iter() {
+    for (name, budget) in object_in(&budgets, "the catalog's budgets")?.iter() {
         let name = name
             .to_str()
             .ok_or("a budget's name holds a lone surrogate")?;
@@ -276,18 +302,18 @@ fn abandon(rules: &Rules) -> Result<(), String> {
     let abort = rules.word(ABANDON, "abort")?;
     let sends = rules.word(ABANDON, "sends")?;
     let wave = format!("{}{}", rules.word(ABANDON, "wave")?, readiness::TBD);
-    let capabilities = rules.words(ABANDON, "capabilities")?;
+    let capabilities = rules.distinct(ABANDON, "capabilities")?;
     let ending = format!("{}{}", rules.word(ABANDON, "ending")?, readiness::TBD);
-    let catalog = parsed(CATALOG)?;
-    let mut abandoning = 0;
-    for package in packages(&catalog)? {
+    let entries = member(&["entries"])?;
+    let mut abandoning = Vec::new();
+    for package in packages(&entries)? {
         let id = package.id;
         let steps = package.text(&["restoration", "steps"])?;
         let after = steps.split_once(abort).map_or("", |(_, after)| after);
         if !after.contains(sends) {
             continue;
         }
-        abandoning += 1;
+        abandoning.push(id);
         let prerequisites = package.texts(&["prerequisites"])?;
         let blocked: Vec<&str> = prerequisites
             .into_iter()
@@ -310,9 +336,10 @@ fn abandon(rules: &Rules) -> Result<(), String> {
             }
         }
     }
-    if abandoning == 0 {
+    let named = rules.words(ABANDON, "abandoning")?;
+    if abandoning != named {
         return Err(format!(
-            "no package's abort sends {sends:?} behind {abort:?}"
+            "the packages whose abort sends {sends:?} are {abandoning:?}"
         ));
     }
     Ok(())
@@ -322,8 +349,8 @@ fn store(rules: &Rules) -> Result<(), String> {
     let id = rules.word(STORE, "id")?;
     let prefix = rules.word(STORE, "denied prefix")?;
     let denied = format!("{}{}", rules.word(STORE, "denied")?, readiness::TBD);
-    let catalog = parsed(CATALOG)?;
-    let packages = packages(&catalog)?;
+    let entries = member(&["entries"])?;
+    let packages = packages(&entries)?;
     let drill = package(&packages, id)?;
     let prerequisites = drill.texts(&["prerequisites"])?;
     let held: Vec<&str> = prerequisites
@@ -356,21 +383,34 @@ fn fire(rules: &Rules) -> Result<(), String> {
     if names.join(joiner) != met {
         return Err(format!("VERIFIED joined is {:?}", names.join(joiner)));
     }
-    let catalog = parsed(CATALOG)?;
-    counted(package(&packages(&catalog)?, id)?)
+    let entries = member(&["entries"])?;
+    let packages = packages(&entries)?;
+    let drill = package(&packages, id)?;
+    let prerequisites = drill.texts(&["prerequisites"])?;
+    let last = prerequisites.last().copied().unwrap_or_default();
+    if !last.contains(met) || !last.ends_with(readiness::TBD) {
+        return Err(format!(
+            "{id}: the last prerequisite {last:?} lacks {met:?} or the marker"
+        ));
+    }
+    if !drill.text(&["oracle", "expected"])?.contains(met) {
+        return Err(format!("{id}: oracle.expected lacks {met:?}"));
+    }
+    counted(drill)
 }
 
-/// `owed` reads each runbook's text from `runbooks`, so the unmarked copy and each respelling read the
-/// text that `reads` read once from the file.
+/// `owed` uses `runbooks` as keys into `texts`, so the unmarked copy and each respelling share one
+/// read of each file.
 #[derive(Clone)]
 struct Walk<'a> {
     id: &'a str,
-    runbooks: Vec<(String, String)>,
+    runbooks: Vec<&'a str>,
     prerequisites: Vec<&'a str>,
 }
 
 fn owed<'a>(
     walks: &[Walk<'a>],
+    texts: &BTreeMap<&str, String>,
     blocked: &BTreeSet<String>,
     read_tools: &str,
     spelled: &dyn Fn(&str) -> String,
@@ -378,7 +418,10 @@ fn owed<'a>(
     let mut found = Vec::new();
     for walk in walks {
         let mut links = BTreeSet::new();
-        for (file, text) in &walk.runbooks {
+        for file in &walk.runbooks {
+            let text = texts
+                .get(file)
+                .ok_or_else(|| format!("{}: {file}: the text was not read", walk.id))?;
             let cited = readiness::cited_anchors(&spelled(text))
                 .map_err(|refusal| format!("{}: {file}: {refusal}", walk.id))?;
             links.extend(cited);
@@ -428,10 +471,7 @@ fn anchor(title: &str) -> String {
         .chars()
         .filter(|each| matches!(each, 'a'..='z' | '0'..='9' | ' ' | '-'))
         .collect();
-    kept.split(' ')
-        .filter(|each| !each.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+    text::words(&kept).collect::<Vec<_>>().join("-")
 }
 
 fn blocked_anchors(readme: &str) -> BTreeSet<String> {
@@ -498,27 +538,42 @@ fn reads(rules: &Rules) -> Result<(), String> {
         .get("entries")
         .ok_or("the runbook index holds no entries")?;
     let mut files = BTreeMap::new();
-    for entry in list_in(index_entries, "the runbook index's entries")? {
-        let entry = object_in(entry, "an entry of the runbook index")?;
-        let member = |key: &str| {
-            let value = entry
-                .get(key)
-                .ok_or_else(|| format!("an index entry has no {key}"))?;
-            text_in(value, &format!("the {key} of an index entry"))
+    let mut unnamed = Vec::new();
+    let index_list = list_in(index_entries, "the runbook index's entries")?;
+    for (at, entry) in index_list.iter().enumerate() {
+        let entry = object_in(entry, &format!("index entry {at}"))?;
+        let field = |key: &str| match entry.get(key) {
+            Some(value) => text_in(value, &format!("the {key} of index entry {at}")),
+            None => Err(format!("index entry {at} has no {key}")),
         };
-        files.insert(member("id")?, member("file")?);
+        match field("id") {
+            Ok(id) => {
+                files.insert(id, field("file"));
+            }
+            Err(error) => unnamed.push(error),
+        }
     }
-    let catalog = parsed(CATALOG)?;
-    let mut walks = Vec::new();
-    for package in packages(&catalog)? {
+    let entries = member(&["entries"])?;
+    let (mut walks, mut texts) = (Vec::new(), BTreeMap::new());
+    for package in packages(&entries)? {
         let mut runbooks = Vec::new();
         for slug in package.texts(&["runbooks"])? {
-            let file = files
-                .get(slug)
-                .ok_or_else(|| format!("{}: the runbook {slug} has no index entry", package.id))?;
-            let text =
-                document(file).map_err(|error| format!("{}: {file}: {error}", package.id))?;
-            runbooks.push(((*file).to_owned(), text));
+            let file = match files.get(slug) {
+                Some(Ok(file)) => *file,
+                Some(Err(error)) => return Err(format!("{}: {slug}: {error}", package.id)),
+                None => {
+                    return Err(format!(
+                        "{}: the runbook {slug} has no index entry",
+                        package.id
+                    ));
+                }
+            };
+            if !texts.contains_key(file) {
+                let text =
+                    document(file).map_err(|error| format!("{}: {file}: {error}", package.id))?;
+                texts.insert(file, text);
+            }
+            runbooks.push(file);
         }
         walks.push(Walk {
             id: package.id,
@@ -526,9 +581,13 @@ fn reads(rules: &Rules) -> Result<(), String> {
             prerequisites: package.texts(&["prerequisites"])?,
         });
     }
+    let malformed = files.values().find_map(|file| file.as_ref().err());
+    if let Some(error) = unnamed.first().or(malformed) {
+        return Err(format!("the runbook index: {error}"));
+    }
     let plain = |text: &str| text.to_owned();
     same(
-        &owed(&walks, &blocked, read_tools, &plain)?,
+        &owed(&walks, &texts, &blocked, read_tools, &plain)?,
         &exempt,
         "the catalog",
     )?;
@@ -549,22 +608,26 @@ fn reads(rules: &Rules) -> Result<(), String> {
         .chain(exempt.iter().copied())
         .collect();
     same(
-        &owed(&unmarked, &blocked, read_tools, &plain)?,
+        &owed(&unmarked, &texts, &blocked, read_tools, &plain)?,
         &owing,
         "the unmarked catalog",
     )?;
-    for spelling in list_in(rules.hand(READS, "spellings")?, "the hand row spellings")? {
+    let spellings = list_in(rules.hand(READS, "spellings")?, "the hand row spellings")?;
+    if spellings.is_empty() {
+        return Err("the hand row spellings holds no spelling".to_owned());
+    }
+    for spelling in spellings {
         let [label, into_opens, into_closes] = texts_in(spelling, "a spelling")?[..] else {
             return Err("a spelling holds no three texts".to_owned());
         };
         let spelled = |text: &str| respelled(text, &link, (into_opens, into_closes));
         same(
-            &owed(&unmarked, &blocked, read_tools, &spelled)?,
+            &owed(&unmarked, &texts, &blocked, read_tools, &spelled)?,
             &owing,
             label,
         )?;
         same(
-            &owed(&walks, &blocked, read_tools, &spelled)?,
+            &owed(&walks, &texts, &blocked, read_tools, &spelled)?,
             &exempt,
             label,
         )?;
@@ -621,22 +684,26 @@ fn the_section_walk_ends_a_section_at_a_line_that_opens_with_a_hash() {
     let marker = readiness::TBD.replace(" - ", "\n  -\n  ");
     let tbd = readiness::TBD;
     let text = format!(
-        "intro\n### Reading A Host's Report (v2)\nsteps {marker}\n#tag {tbd}\n### Empty\n## Other\n\
+        "intro\n### Reading A Host's  Re-port (v2)\nsteps {marker}\n#tag {tbd}\n### Empty\n## Other\n\
          ### \nx {tbd}\n### Plain\nnothing\n### Last"
     );
     let body = format!("steps {marker}\n");
     assert_eq!(
         sections(&text),
         [
-            ("Reading A Host's Report (v2)", body.as_str()),
+            ("Reading A Host's  Re-port (v2)", body.as_str()),
             ("Empty", ""),
             ("Plain", "nothing\n")
         ]
     );
     assert_eq!(
         blocked_anchors(&text),
-        BTreeSet::from(["reading-a-hosts-report-v2".to_owned()])
+        BTreeSet::from(["reading-a-hosts-re-port-v2".to_owned()])
     );
+    let tail = format!("### Tail\nends {marker}");
+    let ends = format!("ends {marker}");
+    assert_eq!(sections(&tail), [("Tail", ends.as_str())]);
+    assert_eq!(blocked_anchors(&tail), BTreeSet::from(["tail".to_owned()]));
 }
 
 #[test]
