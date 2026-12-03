@@ -39,13 +39,17 @@ impl Drop for Scratch {
 }
 
 const SEED: u64 = 6;
-const KEYS: u64 = 12;
+pub(super) const KEYS: u64 = 12;
 
-fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &std::path::Path, shape: &Shape) -> Result<(), Cut> {
+pub(super) fn zero<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &std::path::Path,
+    shape: &Shape,
+) -> Result<(), Cut> {
     owner::zero(rig, dir, shape, &mut || Ok(()))
 }
 
-fn clean_stop<'a, R: CellRig<'a>>(
+pub(super) fn clean_stop<'a, R: CellRig<'a>>(
     rig: &mut R,
     tenure: Tenure<'_, 'a, R::Disk>,
 ) -> Result<OwnerFile, Cut> {
@@ -68,7 +72,7 @@ pub(crate) fn scripted<T>(
     (value, script.expect("the script this call set").reached)
 }
 
-fn put(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn put(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
@@ -80,7 +84,7 @@ fn put(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-fn private(dir: &std::path::Path) {
+pub(super) fn private(dir: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
 }
@@ -315,7 +319,7 @@ fn overlapped<'a>(
     together(rig, dir, tenure, (&shape(), requests))
 }
 
-fn drive<'a>(
+pub(super) fn drive<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
@@ -333,11 +337,11 @@ fn request(op: Op, key: u64) -> Request {
     }
 }
 
-fn all(op: Op) -> Vec<Request> {
+pub(super) fn all(op: Op) -> Vec<Request> {
     (0..KEYS).map(|key| request(op, key)).collect()
 }
 
-fn opened<'s, 'a>(
+pub(super) fn opened<'s, 'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     storages: &'s Storages,
