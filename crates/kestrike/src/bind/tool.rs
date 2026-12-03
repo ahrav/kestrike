@@ -103,13 +103,19 @@ pub(crate) struct Stopped {
     pub(crate) reaped: bool,
 }
 
-impl fmt::Display for Stopped {
+impl fmt::Display for Bound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let bound = match self.bound {
+        f.write_str(match self {
             Bound::Deadline => "passed its deadline",
             Bound::Stdout => "passed its standard-output bound",
             Bound::Stderr => "passed its standard-error bound",
-        };
+        })
+    }
+}
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bound = self.bound;
         let reap = if self.reaped {
             "killed and reaped"
         } else {
@@ -355,14 +361,14 @@ impl Running {
         };
         if !tool.settled() {
             if let Err(error) = tool.terminate() {
-                return error;
+                return unstopped(&tool, bound, &error);
             }
             if !tool.settled() {
                 let until = Instant::now() + LIMITS.cleanup;
                 let _ended = tool.exit(until);
             }
             if let Process::Unwaited(error) = &tool.process {
-                return again(error);
+                return unstopped(&tool, bound, error);
             }
         }
         Stopped {
@@ -372,6 +378,14 @@ impl Running {
         }
         .error()
     }
+}
+
+fn unstopped(tool: &Tool, bound: Bound, error: &io::Error) -> io::Error {
+    let pid = tool.child.id();
+    io::Error::new(
+        error.kind(),
+        format!("tool {pid} {bound}: {error}; its host effect is unknown"),
+    )
 }
 
 impl Drop for Running {

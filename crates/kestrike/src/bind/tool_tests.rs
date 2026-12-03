@@ -284,6 +284,15 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
     );
 }
 
+fn assert_unstopped(error: &std::io::Error, pid: u32, kind: ErrorKind) {
+    assert_eq!(error.kind(), kind, "{error}");
+    assert_eq!(stop_record(error), None, "{error}");
+    let text = error.to_string();
+    let refusal = format!("tool {pid} passed its standard-output bound: ");
+    assert!(text.starts_with(&refusal), "{text}");
+    assert!(text.ends_with("; its host effect is unknown"), "{text}");
+}
+
 fn stop_record(error: &std::io::Error) -> Option<Stopped> {
     error
         .get_ref()
@@ -758,8 +767,7 @@ fn a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_wi
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{error}");
-            assert_eq!(stop_record(&error), None, "{error}");
+            assert_unstopped(&error, pid, ErrorKind::PermissionDenied);
             assert_eq!(tool::acts(), REFUSED_SIGNAL, "the stop");
             await_state(pid, Some("sleep"), 'S');
             drop(stopping);
@@ -821,8 +829,7 @@ fn a_refused_confirming_wait_leaves_the_tool_unsettled_and_returns_its_error() {
             assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EPERM)], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{error}");
-            assert_eq!(stop_record(&error), None, "{error}");
+            assert_unstopped(&error, pid, ErrorKind::PermissionDenied);
             await_state(pid, Some("sleep"), 'S');
             drop(stopping);
             assert_eq!(
@@ -873,8 +880,7 @@ fn a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wai
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
-            assert_eq!(stop_record(&error), None, "{error}");
+            assert_unstopped(&error, pid, ErrorKind::InvalidInput);
             assert_eq!(
                 tool::acts(),
                 [BY_DESCRIPTOR, polled(By::Descriptor, EINVAL)],
