@@ -244,6 +244,28 @@ pub fn install_handlers() -> io::Result<()> {
     installed.and(unblocked)
 }
 
+/// `end_by_recorded` returns while [`INTERRUPT`] holds no signal. Otherwise it sets the first recorded
+/// signal to its default action, unblocks it in the calling thread and sends it to that thread, so the
+/// process ends by that signal; where the process outlives the send, it exits with 128 plus the
+/// signal's number.
+pub fn end_by_recorded() {
+    let Some(signal) = INTERRUPT.recorded() else {
+        return;
+    };
+    // SAFETY: `signal`, `sigaddset` and `raise` receive a recorded signal number of `SIGNALS`.
+    // `sigemptyset` initializes the local set before `sigaddset` adds the signal and `pthread_sigmask`
+    // reads the set.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::raise(signal);
+    }
+    std::process::exit(signal.saturating_add(128));
+}
+
 pub(crate) fn mask(how: libc::c_int, set: &libc::sigset_t) -> io::Result<()> {
     // SAFETY: `set` is an initialized signal set that outlives the call, and a null old set makes
     // `pthread_sigmask` write nothing back.

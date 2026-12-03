@@ -64,6 +64,12 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         return failed(&format!("{NAME}: SIGXFSZ cannot be caught: {error}\n"), 2);
     }
+    if let Err(error) = crate::process::install_handlers() {
+        return failed(
+            &format!("{NAME}: the signal handlers cannot be installed: {error}\n"),
+            2,
+        );
+    }
     let help = format!("{USAGE}\n\n{DESCRIPTION}");
     let reader = Reader::new(NAME, USAGE, &help, Prefixes::Select, &OPTIONS);
     let printed = match reader.parse(args) {
@@ -77,6 +83,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         Parsed::Help(help) => help,
         Parsed::Refused { code, text } => return failed(&text, code),
     };
+    crate::process::end_by_recorded();
     let Err(error) = emit(out, &printed) else {
         return 0;
     };

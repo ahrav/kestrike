@@ -5,8 +5,10 @@
 //! exclusively and sets the scratch and `build` directories to mode 0700 after creating each. Once the
 //! scratch directory exists, [`rerun`] attempts to remove it before every return, and a failed removal
 //! replaces the result with a fault. A signal that ends this process during the wait on the child
-//! leaves the scratch directory in place. The child's two output streams go to
-//! anonymous files, so the
+//! leaves the scratch directory in place. After the removal attempt, [`end_by_recorded`] ends the
+//! process by a signal that [`crate::process::INTERRUPT`] has recorded, so a caller that installs
+//! the handlers of [`crate::process::install_handlers`] ends by such a signal. The child's two
+//! output streams go to anonymous files, so the
 //! scratch directory holds `build`, `catalog.json`, `profiles.json` and what the child writes there.
 //! [`ended`] reads the results of a child that has already ended.
 
@@ -26,7 +28,7 @@ use crate::hit_gate::{Form, Refusal, read_file};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::is_hex;
 use crate::plants::files::strerror;
-use crate::process::{SIGCHLD_IGNORED, refuse_ignored_sigchld};
+use crate::process::{SIGCHLD_IGNORED, end_by_recorded, refuse_ignored_sigchld};
 use crate::python;
 use crate::recovery_packages;
 use crate::temp_dir::{TempDirError, make_temp_dir};
@@ -323,7 +325,9 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
         )),
     })?;
     let result = guarded(&scratch, || inside(request, program, words, &scratch));
-    match removed(&scratch) {
+    let removal = removed(&scratch);
+    end_by_recorded();
+    match removal {
         Ok(()) => result,
         Err(error) => Err(failed(
             "the directory ",

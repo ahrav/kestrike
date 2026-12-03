@@ -816,3 +816,83 @@ fn a_missing_option_is_the_readers_refusal_and_help_exits_0() {
     assert_eq!((control.code, control.err.as_str()), (Some(0), ""));
     assert!(top.log().is_some(), "the stand-in starts on the control");
 }
+
+/// `HOLDING` writes `$0.started`, then sleeps for 0.05 seconds up to 1,200 times while `$0.go` is
+/// absent, and exits 3 with no record written.
+const HOLDING: &str = ": > \"$0.started\"\n\
+                       i=0\n\
+                       while [ ! -e \"$0.go\" ] && [ \"$i\" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done\n\
+                       exit 3\n";
+
+/// `interrupted` starts the tool over `top` with [`HOLDING`] as its launcher, sends `signal` to the
+/// tool's process once `$0.started` stands, writes `$0.go`, and returns the signal that ended the
+/// tool, its standard output and the names under `<top>/target` that start with `readiness-rerun-`.
+fn interrupted(top: &Top, signal: i32) -> (Option<i32>, Vec<u8>, Vec<OsString>) {
+    use std::os::unix::process::ExitStatusExt;
+
+    let launcher = top.path("scripts/tool.sh");
+    fs::remove_file(&launcher).expect("the planted stand-in is removed");
+    put(&launcher, HOLDING.as_bytes());
+    let stated = top.stated("stated.json", &record("HELD", SEAL));
+    let out = top.path("interrupted.out");
+    let mut child = Command::new(BINARY)
+        .arg(&top.0)
+        .arg("readiness-admission")
+        .arg("--evidence")
+        .arg(top.path("evidence"))
+        .arg("--record")
+        .arg(&stated)
+        .args(["--seal", SEAL])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(File::create_new(&out).expect("the output file opens"))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the tool starts");
+    let started = top.path("scripts/tool.sh.started");
+    let deadline = Instant::now() + WITHIN;
+    while fs::symlink_metadata(&started).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "the stand-in starts within {WITHIN:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid = libc::pid_t::try_from(child.id()).expect("a process id");
+    // SAFETY: `kill` takes the id of `child`, which `try_wait` has not yet reaped, and a signal number.
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");
+    put(&top.path("scripts/tool.sh.go"), b"");
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the tool is waited on") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the tool ends within {WITHIN:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let left = fs::read_dir(top.path("target"))
+        .expect("the rerun's target is listed")
+        .map(|entry| entry.expect("an entry of the target").file_name())
+        .filter(|name| name.as_bytes().starts_with(b"readiness-rerun-"))
+        .collect();
+    (status.signal(), read(&out), left)
+}
+
+/// A SIGTERM sent while the stand-in launcher runs ends the tool by SIGTERM with nothing printed and no
+/// `readiness-rerun-` directory under `<top>/target`. The control sends SIGKILL, which ends the tool
+/// during the wait, so the control's `readiness-rerun-` directory remains.
+#[test]
+fn a_signal_during_the_rerun_ends_the_tool_behind_the_removal_of_its_scratch_directory() {
+    let written = record("HELD", SEAL);
+    let top = Top::new(&written, 0);
+    let (signal, out, left) = interrupted(&top, libc::SIGTERM);
+    assert_eq!(signal, Some(libc::SIGTERM));
+    assert_eq!(out, b"");
+    assert_eq!(left, Vec::<OsString>::new());
+    let control = Top::new(&written, 0);
+    let (signal, out, left) = interrupted(&control, libc::SIGKILL);
+    assert_eq!(signal, Some(libc::SIGKILL));
+    assert_eq!(out, b"");
+    assert_eq!(left.len(), 1, "the scratch directory stays: {left:?}");
+}
