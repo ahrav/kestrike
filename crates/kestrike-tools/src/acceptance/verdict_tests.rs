@@ -560,32 +560,34 @@ fn the_rows_hold_each_listed_case_and_each_kept_behavior() {
         .iter()
         .filter(|row| object(row).get("kept").is_some())
         .collect();
-    // Each listed key identifies the argument value that exercises the kept row's behavior.
     let inputs = [
-        ("lane_verdict/obligations-object", "obligations", r#"{"r1": 1}"#),
-        ("lane_verdict/obligations-text", "obligations", r#""xr1y""#),
-        ("lane_verdict/refused-number-record", "record", "1"),
-        ("lane_verdict/refusals-empty-object", "refusals", "{}"),
-        ("lane_verdict/refusals-empty-text", "refusals", r#""""#),
-        ("lane_verdict/blocked-array", "blocked", r#"["r9"]"#),
-        ("lane_verdict/blocked-text", "blocked", r#""xr9""#),
-        ("package_verdict/credited-text", "credited", r#""no""#),
-        ("package_verdict/open-text", "open", r#""ba""#),
-        ("package_verdict/open-object", "open", r#"{"k2": 1, "k1": 2}"#),
-        ("package_verdict/uncredited-reasons-text", "reasons", r#""yx""#),
-        ("comparison_read/no-columns-text-reasons", "reasons", r#""yx""#),
-        ("comparison_read/reasons-object", "reasons", r#"{"k2": 1, "k1": 2}"#),
-        ("comparison_read/withheld-as-text", "withheld", r#""ba""#),
-        ("comparison_read/withheld-as-object", "withheld", r#"{"k2": 1, "k1": 2}"#),
-        ("comparison_read/reasons-as-text", "reasons", r#""yx""#),
-        ("lane_verdict/blocked-array-of-three", "blocked", r#"["r9", "r0", "r8"]"#),
-        ("lane_verdict/blocked-array-unsorted", "blocked", r#"["r9", "r8", "r7", "r0"]"#),
+        r#"lane_verdict/obligations-object obligations {"r1": 1}"#,
+        r#"lane_verdict/obligations-text obligations "xr1y""#,
+        r#"lane_verdict/refused-number-record record 1"#,
+        r#"lane_verdict/refusals-empty-object refusals {}"#,
+        r#"lane_verdict/refusals-empty-text refusals """#,
+        r#"lane_verdict/blocked-array blocked ["r9"]"#,
+        r#"lane_verdict/blocked-text blocked "xr9""#,
+        r#"package_verdict/credited-text credited "no""#,
+        r#"package_verdict/open-text open "ba""#,
+        r#"package_verdict/open-object open {"k2": 1, "k1": 2}"#,
+        r#"package_verdict/uncredited-reasons-text reasons "yx""#,
+        r#"comparison_read/no-columns-text-reasons reasons "yx""#,
+        r#"comparison_read/reasons-object reasons {"k2": 1, "k1": 2}"#,
+        r#"comparison_read/withheld-as-text withheld "ba""#,
+        r#"comparison_read/withheld-as-object withheld {"k2": 1, "k1": 2}"#,
+        r#"comparison_read/reasons-as-text reasons "yx""#,
+        r#"lane_verdict/blocked-array-of-three blocked ["r9", "r0", "r8"]"#,
+        r#"lane_verdict/blocked-array-unsorted blocked ["r9", "r8", "r7", "r0"]"#,
     ];
     assert_eq!(kept.len(), inputs.len());
-    for (row, (wanted, key, input)) in kept.iter().zip(inputs) {
+    for (row, line) in kept.iter().zip(inputs) {
+        let mut parts = line.splitn(3, ' ');
+        let (wanted, key) = (parts.next().expect("a name"), parts.next().expect("a key"));
+        let input = json::parse_unique(parts.next().expect("a value")).expect("JSON");
         assert_eq!(name(row), wanted);
-        let input = json::parse_unique(input).expect("JSON");
-        assert_eq!(nested(field(row, "arguments"), key), Some(&input), "{wanted}");
+        let held = nested(field(row, "arguments"), key);
+        assert_eq!(held, Some(&input), "{wanted}");
     }
     for row in [
         "lane_verdict/absent-id",
