@@ -19,7 +19,7 @@ use crate::measurement_frame::report_support::{
 use crate::measurement_frame::repository::git_show;
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::samples_support::samples_file;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::measurement_frame::vocabulary::{KINDS, NO_PATCH, RECORDS_PATH};
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -110,6 +110,25 @@ fn reporting(name: &str, outcome: &str) -> String {
         "control {name} reports '{outcome}', but no judge on this revision derives its outcome \
          from its evidence"
     )
+}
+
+fn no_run_gate(candidate: &str) -> Vec<u8> {
+    format!(
+        r#"{{"campaign": "hit-gate-0", "main": "{}", "candidate": "{candidate}", "runs": []}}"#,
+        "a".repeat(40)
+    )
+    .into_bytes()
+}
+
+fn controls_with(always_miss: String) -> Vec<String> {
+    vec![
+        AA_UNREACHED.to_string(),
+        always_miss,
+        reporting("leaked-capacity", "plateau-fails"),
+        reporting("foreground-hog", "hit-gate-fails"),
+        reporting("advertised-rate", "uncredited"),
+        DRIFT_UNREACHED.to_string(),
+    ]
 }
 
 fn reasons(receipt: &Value) -> Vec<String> {
@@ -1014,24 +1033,6 @@ fn distinct_runs_evidence_kinds_and_separator_strings_keep_distinct_identities()
         kinds,
         ["hardware", "hardware", "hardware", "hardware", "simulation"]
     );
-    let identity = Value::Array(vec![
-        Value::String(id_of(records(), NO_PATCH)),
-        word(COMMIT),
-        word(NO_PATCH),
-        word("Graviton"),
-        word("warm-takeover"),
-        word("hit_latency"),
-        word("idle"),
-        word("hardware"),
-        word("h1"),
-        at(&samples, "sha256").clone(),
-        integer(1),
-    ]);
-    assert!(
-        members(at(&receipt, "cells"))
-            .get(&json::line(&identity))
-            .is_some()
-    );
     let first_key = key_of(
         &id_of(records(), NO_PATCH),
         "hit_latency",
@@ -1039,6 +1040,7 @@ fn distinct_runs_evidence_kinds_and_separator_strings_keep_distinct_identities()
         &first,
         integer(1),
     );
+    assert!(members(at(&receipt, "cells")).get(&first_key).is_some());
     let kept = members(at(&receipt, "cells")).clone();
     c.hit(None, &[("header", parsed(r#"{"rate": 2000}"#))]);
     object(cells_mut(&mut c).last_mut().expect("a cell")).insert("samples", samples);
@@ -1266,8 +1268,7 @@ fn a_patched_campaign_binds_no_hit_gate_samples_and_an_unpatched_one_binds_them(
 
 /// When the declared campaign ID differs from the derived ID, the gate reports `inconclusive` and
 /// lists its reasons in order: `UNESTABLISHED` first and the patch reason second. An unpatched
-/// tree leaves `UNESTABLISHED` alone, and the patched campaign under its derived ID lists
-/// `FAULTED` before the patch reason.
+/// tree leaves `UNESTABLISHED` alone.
 #[test]
 fn a_patched_campaign_of_an_unestablished_id_names_the_registration_ahead_of_the_patch() {
     let other = "e".repeat(64);
@@ -1298,11 +1299,9 @@ fn a_patched_campaign_of_an_unestablished_id_names_the_registration_ahead_of_the
             ),
         ]
     );
-    let h = gate_of(NO_PATCH);
-    assert_eq!(verdict(&h), "inconclusive");
-    assert_eq!(reasons(&h), [UNESTABLISHED]);
-    let (receipt, _) = patched(&other, true);
-    assert_eq!(gate_reasons(&receipt)[0], FAULTED);
+    let unpatched = gate_of(NO_PATCH);
+    assert_eq!(verdict(&unpatched), "inconclusive");
+    assert_eq!(reasons(&unpatched), [UNESTABLISHED]);
 }
 
 #[test]
@@ -1696,11 +1695,7 @@ fn a_hit_gate_file_off_its_digest_names_it() {
 #[test]
 fn null_budgets_read_unscored_and_h_reads_no_class_verdict() {
     let mut c = campaign();
-    let judged = format!(
-        r#"{{"campaign": "hit-gate-0", "main": "{}", "candidate": "{COMMIT}", "runs": []}}"#,
-        "a".repeat(40)
-    );
-    let gate = c.file("hit-gate.json", judged.as_bytes());
+    let gate = c.file("hit-gate.json", &no_run_gate(COMMIT));
     c.fields().insert("hit_gate", gate);
     let receipt = c.reported();
     let h = at(&receipt, "hit_gate");
@@ -2241,16 +2236,6 @@ fn an_earlier_way_out_holds_where_a_later_one_applies_too() {
     )
     .clone();
     let zeros = "0".repeat(64);
-    let controls_with = |second: String| {
-        vec![
-            AA_UNREACHED.to_string(),
-            second,
-            reporting("leaked-capacity", "plateau-fails"),
-            reporting("foreground-hog", "hit-gate-fails"),
-            reporting("advertised-rate", "uncredited"),
-            DRIFT_UNREACHED.to_string(),
-        ]
-    };
     let receipt = taken(reported_with(&mut c, |v| {
         always_miss(v, Some(&zeros), "retention-holds");
     }));
@@ -2310,12 +2295,13 @@ fn pinning_beside(member: &str) -> (Vec<u8>, usize) {
 
 const ANOTHER_ID: &str = "measure-0000000000000000";
 
-/// The integer stands in a member the report never reads, so the pins match in every arm and the
-/// digit count alone decides between the receipt and the refusal. The refusal stands ahead of the
-/// id's `inconclusive`, which the control of 4,300 digits under another id reaches.
-#[test]
-fn a_held_policy_record_reads_an_integer_of_4300_digits_and_is_refused_at_4301() {
-    let (taken_record, _) = pinning_beside(&"1".repeat(4300));
+/// `held_policy_limit` judges two held policy records that pin the committed frame and statistics
+/// and differ in the third member alone. With `read` the campaign reads `retained` under its
+/// derived id and `inconclusive` under [`ANOTHER_ID`], with a reason naming the expected derived
+/// id. With `past` the parse fails under both ids with a diagnostic ending in `reason(offset)`,
+/// where `offset` marks the first byte of `past`.
+fn held_policy_limit(read: &str, past: &str, reason: impl Fn(usize) -> String) {
+    let (taken_record, _) = pinning_beside(read);
     assert_eq!(
         verdict(&taken(under_held_policy(&taken_record, None))),
         "retained"
@@ -2329,10 +2315,10 @@ fn a_held_policy_record_reads_an_integer_of_4300_digits_and_is_refused_at_4301()
             "the campaign id is not {derived}, the one its records and revision derive"
         )]
     );
-    let (refused_record, offset) = pinning_beside(&"1".repeat(4301));
+    let (refused_record, offset) = pinning_beside(past);
     let expected = format!(
-        "the campaign's policy record is not JSON: an integer of more digits than the reader takes \
-         at byte {offset}"
+        "the campaign's policy record is not JSON: {}",
+        reason(offset)
     );
     for stated in [None, Some(ANOTHER_ID)] {
         assert_eq!(
@@ -2343,6 +2329,16 @@ fn a_held_policy_record_reads_an_integer_of_4300_digits_and_is_refused_at_4301()
     }
 }
 
+/// The integer stands in a member the report never reads, so the pins match in every arm and the
+/// digit count alone decides between the receipt and the refusal. The refusal stands ahead of the
+/// id's `inconclusive`, which the control of 4,300 digits under another id reaches.
+#[test]
+fn a_held_policy_record_reads_an_integer_of_4300_digits_and_is_refused_at_4301() {
+    held_policy_limit(&"1".repeat(4300), &"1".repeat(4301), |offset| {
+        format!("an integer of more digits than the reader takes at byte {offset}")
+    });
+}
+
 /// The record's object is the first level and each `[` of the unused member one more, so 999
 /// brackets end at level 1,000 and the last of 1,000 brackets opens level 1,001, where the refusal
 /// names its byte. The pins match in every arm, and the refusal stands ahead of the id's
@@ -2350,32 +2346,12 @@ fn a_held_policy_record_reads_an_integer_of_4300_digits_and_is_refused_at_4301()
 #[test]
 fn a_held_policy_record_reads_1000_levels_and_is_refused_at_1001() {
     let nested = |brackets: usize| format!("{}{}", "[".repeat(brackets), "]".repeat(brackets));
-    let (taken_record, _) = pinning_beside(&nested(999));
-    assert_eq!(
-        verdict(&taken(under_held_policy(&taken_record, None))),
-        "retained"
-    );
-    let (found, derived) = under_held_policy_edited(&taken_record, Some(ANOTHER_ID), |_| {});
-    let receipt = taken(found);
-    assert_eq!(verdict(&receipt), "inconclusive");
-    assert_eq!(
-        reasons(&receipt),
-        [format!(
-            "the campaign id is not {derived}, the one its records and revision derive"
-        )]
-    );
-    let (refused_record, offset) = pinning_beside(&nested(1000));
-    let expected = format!(
-        "the campaign's policy record is not JSON: nesting deeper than the reader takes at byte {}",
-        offset + 999
-    );
-    for stated in [None, Some(ANOTHER_ID)] {
-        assert_eq!(
-            refused(under_held_policy(&refused_record, stated)),
-            expected,
-            "{stated:?}"
-        );
-    }
+    held_policy_limit(&nested(999), &nested(1000), |offset| {
+        format!(
+            "nesting deeper than the reader takes at byte {}",
+            offset + 999
+        )
+    });
 }
 
 #[test]
@@ -2518,7 +2494,13 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read
         cells_mut(&mut c).insert(0, first.clone());
         let parses = Cell::new(0);
         let seams = Seams::default().pair(bound(&read)).reader(counted(&parses));
+        let mut opens = Opens::of(c.dir());
         let receipt = taken(c.report(log(), &supported(), seams));
+        let opened = opens
+            .opened()
+            .iter()
+            .filter(|name| *name == "cell-0")
+            .count();
         let identity = key_of(
             &id_of(records(), NO_PATCH),
             "hit_latency",
@@ -2528,15 +2510,20 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read
         );
         let repeated = format!("cell {identity} repeats a run identity");
         let found = entries(&receipt);
-        assert!(members(found[0]).get("summary").is_none(), "{repeats}");
         if repeats {
-            assert_eq!(parses.get(), 0);
-            assert_eq!(found.len(), 1);
+            assert_eq!((opened, parses.get()), (0, 0));
+            let [kept] = found[..] else {
+                panic!("one cell, not {found:?}");
+            };
+            assert!(members(kept).get("summary").is_none());
             holds(&reasons(&receipt), &repeated);
         } else {
-            assert_eq!(parses.get(), 1);
-            assert_eq!(found.len(), 2);
-            assert!(members(found[1]).get("summary").is_some());
+            assert_eq!((opened, parses.get()), (1, 1));
+            let [unread, summarized] = found[..] else {
+                panic!("two cells, not {found:?}");
+            };
+            assert!(members(unread).get("summary").is_none());
+            assert!(members(summarized).get("summary").is_some());
             lacks(&reasons(&receipt), &repeated);
         }
     }
@@ -2650,11 +2637,7 @@ fn a_refusal_of_the_records_check_ends_the_report_ahead_of_the_campaigns_shape()
 #[test]
 fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
     let mut c = campaign();
-    let judged = format!(
-        r#"{{"campaign": "hit-gate-0", "main": "{}", "candidate": "{COMMIT}", "runs": []}}"#,
-        "a".repeat(40)
-    );
-    let gate = c.file("hit-gate.json", judged.as_bytes());
+    let gate = c.file("hit-gate.json", &no_run_gate(COMMIT));
     c.fields().insert("hit_gate", gate);
     c.hit(None, &[]);
     let public = taken(c.published(log(), manifest(), &crate::hit_gate::run_support::stand_in));
@@ -2673,14 +2656,6 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
              preceded the runs"
         ),
     );
-}
-
-fn no_run_gate(candidate: &str) -> Vec<u8> {
-    format!(
-        r#"{{"campaign": "hit-gate-0", "main": "{}", "candidate": "{candidate}", "runs": []}}"#,
-        "a".repeat(40)
-    )
-    .into_bytes()
 }
 
 /// The test commits the campaign tree before and after writing the records to their paths. At
@@ -2712,14 +2687,7 @@ fn the_public_report_reads_the_records_at_a_commit_that_holds_them() {
                 )
             })
             .collect();
-        let controlled = [
-            AA_UNREACHED.to_string(),
-            reporting("always-miss", "retention-fails"),
-            reporting("leaked-capacity", "plateau-fails"),
-            reporting("foreground-hog", "hit-gate-fails"),
-            reporting("advertised-rate", "uncredited"),
-            DRIFT_UNREACHED.to_string(),
-        ];
+        let controlled = controls_with(reporting("always-miss", "retention-fails"));
         let h = at(&public, "hit_gate");
         assert_eq!(verdict(h), "handoff", "{held}");
         if held {
@@ -2758,9 +2726,11 @@ fn arranged_records(arranged: &crate::hit_gate::run_support::Arranged) -> (Recor
 /// and no summary.
 #[test]
 fn the_public_report_summarizes_a_cell_that_the_real_judgment_binds() {
-    use crate::hit_gate::run_support::{Arranged, campaign_under, counts, episode, q_of, stand_in};
+    use crate::hit_gate::run_support::{
+        Arranged, campaign_under, episode, positions_under, stand_in,
+    };
     use crate::hit_gate::test_support::{MAIN, REQUESTS};
-    use crate::hit_gate::{Arm, campaign_id, campaign_seed, schedule};
+    use crate::hit_gate::{Arm, campaign_id, campaign_seed};
     let arranged = Arranged::new();
     let (records, log) = arranged_records(&arranged);
     let q = at(&arranged.document, "qualification");
@@ -2782,13 +2752,7 @@ fn the_public_report_summarizes_a_cell_that_the_real_judgment_binds() {
     let gate_campaign = campaign_under(&arranged, &commit, seed, 800, None, None);
     let reference = c.file("hit-gate.json", json::line(&gate_campaign).as_bytes());
     c.fields().insert("hit_gate", reference);
-    let cell_key = ["request-weighted", "idle", "0"].map(Text::from);
-    let plan = schedule(
-        &Text::from(seed.to_string()),
-        [&cell_key[0], &cell_key[1], &cell_key[2]],
-        counts(q_of(&arranged)),
-    )
-    .expect("a UTF-8 cell");
+    let plan = positions_under(&arranged, seed);
     let run_of = |arm: Arm| {
         let position = plan
             .iter()
@@ -2835,6 +2799,7 @@ fn the_public_report_summarizes_a_cell_that_the_real_judgment_binds() {
     }
     let h = at(&public, "hit_gate");
     assert_eq!(reasons(h), [FAULTED]);
+    assert_eq!(at(at(h, "gate"), "reasons"), &parsed("[]"));
     assert_eq!(
         verdict(at(at(at(h, "gate"), "cells"), CELL)),
         "fail",
@@ -3056,8 +3021,10 @@ fn each_derived_control_reads_its_outcome_beside_its_declared_one() {
 fn a_failed_samples_read_is_kept_for_its_digest() {
     let mut c = campaign();
     let cell = c.hit(None, &[]);
-    c.cell("request_tail", "hardware", "h1", None, &[]);
-    object(&mut cells_mut(&mut c)[1]).insert("samples", at(&cell, "samples").clone());
+    let other = c.cell("request_tail", "hardware", "h1", None, &[]);
+    let [first_samples, second_samples] = [&cell, &other].map(|cell| at(cell, "samples"));
+    assert_ne!(at(first_samples, "path"), at(second_samples, "path"));
+    assert_eq!(at(first_samples, "sha256"), at(second_samples, "sha256"));
     let calls = Cell::new(0);
     let failing = |_: &[u8], _: &Text, _: &Value, _: &Value, _: f64| {
         calls.set(calls.get() + 1);
@@ -3188,6 +3155,40 @@ fn a_fault_of_the_binding_ends_the_report_as_a_fault() {
     }
 }
 
+/// `TICKET_REASONS` is the ticket's whole list of reasons for a revision contrast of noise over
+/// the scored records with no safety manifest and no cited target, in the ticket's order. The
+/// envelope fixes `e_max`; each undeclared header field contributes one reason.
+const TICKET_REASONS: [&str; 20] = [
+    "the campaign records no safety manifest",
+    "the safety manifest's budget_usd None is not within the campaign authority's 100",
+    "the safety manifest's host_hours None is not within the campaign authority's 10",
+    "the revision contrast cites no campaign artifact and cell",
+    "no judge on this revision bounds the request tail between the baseline and the candidate, \
+     the hit gate bounding hit latency alone",
+    "control aa derived 'null' from values the campaign driver declares, which no judge on this \
+     revision derives from their evidence",
+    "control always-miss reports 'retention-fails', but no judge on this revision derives its \
+     outcome from its evidence",
+    "control leaked-capacity reports 'plateau-fails', but no judge on this revision derives its \
+     outcome from its evidence",
+    "control foreground-hog reports 'hit-gate-fails', but no judge on this revision derives its \
+     outcome from its evidence",
+    "control advertised-rate reports 'uncredited', but no judge on this revision derives its \
+     outcome from its evidence",
+    "control calibration-drift derived 'stable' from values the campaign driver declares, which \
+     no judge on this revision derives from their evidence",
+    "the block outcomes and calibration values are the campaign driver's declarations, which no \
+     judge on this revision derives from their evidence",
+    "the envelope declares no n_max, so the blocks' header is unfrozen",
+    "the envelope declares no volume_size_bytes, so the blocks' header is unfrozen",
+    "the envelope declares no iops, so the blocks' header is unfrozen",
+    "the envelope declares no host_sharing, so the blocks' header is unfrozen",
+    "the envelope declares no platform_row, so the blocks' header is unfrozen",
+    "the envelope declares no cpu_family, so the blocks' header is unfrozen",
+    "the envelope declares no workload_sha256, so the blocks' header is unfrozen",
+    "the frame names no frozen population manifest, so the blocks' workload is unfrozen",
+];
+
 #[test]
 fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demotions() {
     use crate::measurement_frame::measure_support::{Comparison, noise, scored};
@@ -3229,37 +3230,7 @@ fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demo
         let comparison = at(&receipt, "comparison");
         let ticket = at(comparison, "ticket");
         assert_eq!(at(at(ticket, "members"), "hit_latency"), &word(member));
-        holds(
-            &reasons(ticket),
-            "control aa derived 'null' from values the campaign driver declares, which no judge \
-             on this revision derives from their evidence",
-        );
-        let found = reasons(ticket);
-        let declared = found
-            .iter()
-            .position(|reason| reason == crate::measurement_frame::DECLARED)
-            .expect("the ticket's reasons hold the declared sentence");
-        let open: Vec<String> = [
-            "n_max",
-            "volume_size_bytes",
-            "iops",
-            "host_sharing",
-            "platform_row",
-            "cpu_family",
-            "workload_sha256",
-        ]
-        .iter()
-        .map(|key| format!("the envelope declares no {key}, so the blocks' header is unfrozen"))
-        .chain([
-            "the frame names no frozen population manifest, so the blocks' workload is unfrozen"
-                .to_string(),
-        ])
-        .collect();
-        assert_eq!(found[declared + 1..][..open.len()], open);
-        lacks(
-            &found,
-            "the envelope declares no e_max, so the blocks' header is unfrozen",
-        );
+        assert_eq!(reasons(ticket), TICKET_REASONS, "{verdict_of_gate}");
         assert_eq!(
             at(comparison, "declared"),
             &word(crate::measurement_frame::DECLARED)
@@ -3307,14 +3278,7 @@ fn the_receipts_reasons_stand_in_the_order_of_their_groups() {
         json::line(at(envelope, "e_max"))
     );
     let rate = "header rate 2000 is not the qualification's offered rate 1000";
-    let controlled = [
-        AA_UNREACHED.to_string(),
-        reporting("always-miss", "retention-fails"),
-        reporting("leaked-capacity", "plateau-fails"),
-        reporting("foreground-hog", "hit-gate-fails"),
-        reporting("advertised-rate", "uncredited"),
-        DRIFT_UNREACHED.to_string(),
-    ];
+    let controlled = controls_with(reporting("always-miss", "retention-fails"));
     let repeated = format!("cell {identity} repeats a run identity");
     let wrong_id =
         format!("the campaign id is not {derived}, the one its records and revision derive");

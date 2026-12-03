@@ -85,7 +85,7 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
 /// (default: 600 seconds; a limit past what `Instant`
 /// holds sets no deadline), and the byte limit of each blob [`git_show`] reads and of each source
-/// file of the working tree that [`check`] reads. `report` waits with
+/// file and each Cargo manifest of the working tree that [`check`] reads. `report` waits with
 /// no bound to reap a child killed at its limit, and the Git children of [`git_show`] run with no
 /// time limit, so the
 /// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
@@ -104,7 +104,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 ///
 /// `report` returns the faults of its callees, with two exceptions: a fault of [`per_request`]
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
-/// admits a gate cell's runs, a fault of `lane` among them, becomes that gate cell's reason in
+/// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
+/// fault of `lane` among them, becomes that gate cell's reason in
 /// `hit_gate.gate.cells`. `report` faults where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in

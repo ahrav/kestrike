@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::binding::hit_gate;
-use super::binding::tests::{COMMIT, file, host};
+use super::binding::tests::{COMMIT, file, host, hosts};
 use super::campaign::campaign_id;
 use super::frame_support::{Tree, written};
 use super::records::{RecordKind, Records, canonical, pin};
@@ -16,8 +16,9 @@ use super::report::{Binding, Held, Judges, Reader, report_by};
 use super::samples::per_request;
 use super::samples_support::samples_file;
 use super::test_support::members;
-use super::tracked_tree::commit;
+use super::tracked_tree::{environ, git, started};
 use super::vocabulary::{CONTROLS, NO_PATCH, RECORDS_PATH};
+use crate::environ::set;
 use crate::hit_gate::run_support::{IDS, JUDGE, stand_in};
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, MANIFEST, Refusal, read_document};
@@ -49,8 +50,9 @@ pub(crate) const CAMPAIGN_SHA256: &str =
 pub(crate) const GATE_JUDGE: &str =
     "9999999999999999999999999999999999999999999999999999999999999999";
 
-/// `UNBOUND` holds the two reasons a cell takes once its samples reach the reader through a bound
-/// run on its own stratum and host, in the receipt's order.
+/// `UNBOUND` holds the two reasons a cell takes where the bound run of its samples digest matches
+/// its stratum and host, in the receipt's order. The cell takes them whether its samples then
+/// resolve, are summarized, or are served from the report's cache.
 pub(crate) const UNBOUND: [&str; 2] = [
     "no hit-gate run binds a recovery class, so the cell's class is the campaign's statement",
     "the hit gate's run identity records no platform row or CPU identity, so the cell's are the \
@@ -261,8 +263,7 @@ impl Campaign {
         revision.insert("patch_sha256", word(NO_PATCH));
         value.insert("revision", Value::Object(revision));
         value.insert("header", header);
-        let hosts = vec![host(dir, "ref", true), host(dir, "h1", false)];
-        value.insert("hosts", Value::Array(hosts));
+        value.insert("hosts", Value::Array(hosts(dir)));
         let mut controls = Object::new();
         for (name, expected) in CONTROLS {
             let mut control = Object::new();
@@ -285,8 +286,33 @@ impl Campaign {
         &self.scratch.0
     }
 
+    /// `commit` stages tracked changes and new unignored files in the campaign's tree, commits
+    /// them and returns the commit's id. Git hashes the tree, parent, author and committer
+    /// metadata, and message. Fixing the metadata and message makes the commit ID and derived gate
+    /// seed repeatable for the same tree and parent.
     pub(crate) fn commit(&self) -> String {
-        commit(self.tree.root(), "the tree")
+        let root = self.tree.root();
+        git(root, &["add", "--all"]);
+        let mut dated = environ();
+        for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
+            set(&mut dated, name, "2000-01-01T00:00:00+00:00".into());
+        }
+        let output = started(root, &dated)
+            .args(["-c", "user.name=case", "-c", "user.email=case@example.com"])
+            .args(["commit", "--quiet", "--no-verify", "--allow-empty"])
+            .args(["-m", "the tree"])
+            .output()
+            .expect("git starts");
+        assert!(
+            output.status.success(),
+            "git commit: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let head = git(root, &["rev-parse", "HEAD"]).stdout;
+        String::from_utf8(head)
+            .expect("an id is UTF-8")
+            .trim()
+            .to_owned()
     }
 
     /// `commit_records` creates exclusively, at each record path of the campaign's tree, the file

@@ -498,24 +498,30 @@ pub(crate) static IDS: LazyLock<ObligationIds> = LazyLock::new(ids);
 pub(crate) static WEIGHTS: LazyLock<Vec<u64>> =
     LazyLock::new(|| weights(at(&document(), "qualification")));
 
-pub(crate) type Bodies = Mutex<HashMap<(u64, u64, u64), Arc<String>>>;
+pub(crate) type Bodies = Mutex<HashMap<(u64, u64), Arc<String>>>;
 
 pub(crate) static BODIES: LazyLock<Bodies> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) const JUDGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 pub(crate) fn rows(latency: u64, shift: u64) -> Arc<String> {
-    rows_under(SEED, latency, shift)
-}
-
-fn rows_under(seed: u64, latency: u64, shift: u64) -> Arc<String> {
     let mut bodies = BODIES
         .lock()
         .expect("the bodies' lock is held by no panicked case");
     bodies
-        .entry((seed, latency, shift))
-        .or_insert_with(|| Arc::new(body_under(seed, &WEIGHTS, latency, shift)))
+        .entry((latency, shift))
+        .or_insert_with(|| Arc::new(body(&WEIGHTS, latency, shift)))
         .clone()
+}
+
+/// `rows_under` shares the cached bodies of [`SEED`] and builds a body of any other seed for its
+/// one caller.
+fn rows_under(seed: u64, latency: u64, shift: u64) -> Arc<String> {
+    if seed == SEED {
+        rows(latency, shift)
+    } else {
+        Arc::new(body_under(seed, &WEIGHTS, latency, shift))
+    }
 }
 
 pub(crate) fn judged_by(arranged: &Arranged, campaign: &Value) -> Result<Value, Refusal> {
@@ -553,7 +559,7 @@ pub(crate) fn positions(arranged: &Arranged) -> Vec<crate::hit_gate::Position> {
     positions_under(arranged, SEED)
 }
 
-fn positions_under(arranged: &Arranged, seed: u64) -> Vec<crate::hit_gate::Position> {
+pub(crate) fn positions_under(arranged: &Arranged, seed: u64) -> Vec<crate::hit_gate::Position> {
     let share = Text::from(CELL.2.to_string());
     let cell = [&Text::from(CELL.0), &Text::from(CELL.1), &share];
     schedule(&Text::from(seed.to_string()), cell, counts(q_of(arranged))).expect("a UTF-8 key")
@@ -644,12 +650,21 @@ pub(crate) fn campaign_of(runs: Vec<Value>) -> Value {
     campaign_named(runs, CAMPAIGN, CANDIDATE)
 }
 
+/// `campaign_named` returns a campaign object containing `runs`. Its safety manifest carries `id` in
+/// its dedicated tag and in each created resource's campaign tag.
 fn campaign_named(runs: Vec<Value>, id: &str, candidate: &str) -> Value {
+    let mut safety = SAFETY.clone();
+    as_object_mut(at_mut(&mut safety, "tag")).insert("value", text(id));
+    if let Value::Array(resources) = at_mut(&mut safety, "resources") {
+        for resource in resources {
+            as_object_mut(at_mut(resource, "tags")).insert("kestrike-campaign", text(id));
+        }
+    }
     let mut campaign = Object::new();
     campaign.insert("campaign", text(id));
     campaign.insert("main", text(MAIN));
     campaign.insert("candidate", text(candidate));
-    campaign.insert("safety", SAFETY.clone());
+    campaign.insert("safety", safety);
     campaign.insert("runs", Value::Array(runs));
     Value::Object(campaign)
 }
