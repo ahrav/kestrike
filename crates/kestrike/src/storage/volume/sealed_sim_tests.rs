@@ -1561,6 +1561,7 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
 
 #[test]
 fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_block() {
+    use super::super::budget::WorkBudget;
     use super::super::volume_fixture::Device;
     use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
     use crate::failover::records::Suffix;
@@ -1606,7 +1607,14 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                     Ok(true),
                     "premise: a block is pending before the first drain"
                 );
+                let mut budget = WorkBudget::new(1 << 20);
+                let removed = storage.invalidate(&key(1), 4, &mut budget);
+                assert!(
+                    removed.is_ok_and(|invalidated| invalidated.removed.is_some()),
+                    "premise: the removal's record enters the open block behind the sealed one"
+                );
             }
+            let before = storage.with_suffix(|log| (log.pending(), log.queued(), log.head()));
             for _ in 0..16 {
                 tick(&mut dev.volume, &dev.control);
             }
@@ -1634,10 +1642,16 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                 let kept =
                     storage.with_suffix(|log| (log.pending(), log.queued().0, log.queued().1 > 0));
                 if sealed {
+                    assert!(
+                        before
+                            .as_ref()
+                            .is_ok_and(|&(_, (blocks, open), _)| blocks == 2 && open > 0),
+                        "premise: a sealed block and an open block with bytes, {before:?}"
+                    );
                     assert_eq!(
-                        kept.map(|kept| (kept.0, kept.1)),
-                        Ok((true, 1)),
-                        "{area:?} {pair:?}: the sealed block stays pending"
+                        storage.with_suffix(|log| (log.pending(), log.queued(), log.head())),
+                        before,
+                        "{area:?} {pair:?}: the sealed block stays pending and the open block stays unsealed"
                     );
                 } else {
                     assert_eq!(
