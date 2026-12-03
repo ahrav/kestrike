@@ -2,7 +2,8 @@
 //! script's self-test made, or one new judgment beside its control, each as steps over the passing
 //! arguments, the stand-in judges' results, the calls the judges received and the outcome the
 //! script's `judge` returned. Every judgment runs over the runbooks' scratch tree, whose root is the
-//! context's root, with the stand-ins for Cargo, the lister and the Python command.
+//! context's root, with the stand-ins for Cargo, the lister and the Python command. A case that
+//! builds a judgment of its own beside a row states that judgment's outcome in its assertions.
 
 use std::fs;
 use std::path::Path;
@@ -1205,58 +1206,85 @@ fn each_new_row_gives_another_outcome_than_its_control() {
     assert_eq!(controlled, 60);
 }
 
-/// `differing_inputs` names each key of `mine` whose value differs in `theirs`, and under
-/// `record`, `inputs` and `results` each differing member as `key.name`. A result on one side
-/// alone is a call that ran on that side alone, a second read of `[]` is one the judgment did not
-/// reach, and a result's `read` follows the order of the calls, so none of the three counts.
+fn names_of_either<'a>(one: &'a Object, two: &'a Object) -> Vec<&'a Text> {
+    let mut names: Vec<&Text> = one.iter().map(|(name, _)| name).collect();
+    names.extend(
+        two.iter()
+            .map(|(name, _)| name)
+            .filter(|name| one.get_text(name).is_none()),
+    );
+    names
+}
+
+/// `differing_inputs` names each key of either side whose value differs on the other, and under
+/// `record`, `inputs` and `results` each differing member as `key.name`. It names each differing
+/// pin as `record.pins.name` and each differing pinned file as `context.files.name`. A member that
+/// one side lacks differs from every value the other side holds for it, null included. A result
+/// on one side alone is a call that ran on that side alone, a second read of `[]` is one the
+/// judgment did not reach, and a result's `read` follows the order of the calls, so none of the
+/// three counts.
 fn differing_inputs(mine: &Object, theirs: &Object) -> Vec<String> {
     let mut found = Vec::new();
-    let null = Value::Null;
-    for (key, value) in mine.iter() {
-        let other = theirs.get_text(key).unwrap_or(&null);
-        if ["record", "inputs", "results"]
+    let line = |value: Option<&Value>| value.map(json::line);
+    let unreached = |value: Option<&Value>| value == Some(&Value::Array(Vec::new()));
+    for key in names_of_either(mine, theirs) {
+        let (value, other) = (mine.get_text(key), theirs.get_text(key));
+        let by_member = ["record", "inputs", "results", "context.files"]
             .iter()
-            .any(|name| *key == *name)
-        {
-            let (one, two) = (members(value), members(other));
-            let mut names: Vec<&Text> = one.iter().map(|(name, _)| name).collect();
-            names.extend(
-                two.iter()
-                    .map(|(name, _)| name)
-                    .filter(|n| one.get_text(n).is_none()),
-            );
-            for name in names {
-                let (a, b) = (one.get_text(name), two.get_text(name));
-                let shown = |v: Option<&Value>| {
-                    let mut v = v.cloned().unwrap_or(Value::Null);
-                    if *key == "results"
-                        && let Value::Object(result) = &mut v
-                    {
+            .any(|name| *key == *name);
+        let (Some(Value::Object(one)), Some(Value::Object(two)), true) = (value, other, by_member)
+        else {
+            let skipped = *key == "again" && (unreached(value) || unreached(other));
+            if !skipped && line(value) != line(other) {
+                found.push(key.to_string());
+            }
+            continue;
+        };
+        for name in names_of_either(one, two) {
+            let (a, b) = (one.get_text(name), two.get_text(name));
+            if *key == "results" {
+                let shown = |v: &Value| {
+                    let mut v = v.clone();
+                    if let Value::Object(result) = &mut v {
                         result.remove("read");
                     }
                     json::line(&v)
                 };
-                let ran_once = *key == "results" && (a.is_none() || b.is_none());
-                if !ran_once && shown(a) != shown(b) {
+                if let (Some(a), Some(b)) = (a, b)
+                    && shown(a) != shown(b)
+                {
                     found.push(format!("{key}.{name}"));
                 }
+            } else if *key == "record"
+                && *name == "pins"
+                && let (Some(Value::Object(a)), Some(Value::Object(b))) = (a, b)
+            {
+                for pin in names_of_either(a, b) {
+                    if line(a.get_text(pin)) != line(b.get_text(pin)) {
+                        found.push(format!("{key}.{name}.{pin}"));
+                    }
+                }
+            } else if line(a) != line(b) {
+                found.push(format!("{key}.{name}"));
             }
-        } else if *key == "again"
-            && (*value == Value::Array(Vec::new()) || *other == Value::Array(Vec::new()))
-        {
-            continue;
-        } else if json::line(value) != json::line(other) {
-            found.push(key.to_string());
         }
     }
     found
 }
 
-/// A pinned file changes with its pin in the record, so `record.pins` and `context.files` count as
-/// one input.
+/// A pinned file changes with its pin in the record, so the pin `record.pins.name` and the file
+/// `context.files.name` of one name count as one input. Two changed pins are two inputs, and so
+/// are a pin and the file of another name.
 fn one_input(differing: &[String]) -> bool {
-    matches!(differing, [_])
-        || matches!(differing, [one, other] if one == "record.pins" && other == "context.files")
+    let paired = |pin: &String, file: &String| {
+        pin.strip_prefix("record.pins.")
+            .is_some_and(|name| file.strip_prefix("context.files.") == Some(name))
+    };
+    match differing {
+        [_] => true,
+        [one, other] => paired(one, other) || paired(other, one),
+        _ => false,
+    }
 }
 
 #[test]
@@ -1279,6 +1307,83 @@ fn the_one_input_check_counts_two_changed_members_as_two() {
         r#"{"inputs": {"a": 1, "b": 2}, "results": {"x": {"value": 0}, "y": {"value": 0}}, "again": []}"#,
     );
     assert!(!one_input(&two_results), "{two_results:?}");
+}
+
+fn differing_between(mine: &str, theirs: &str) -> Vec<String> {
+    differing_inputs(members(&parsed(mine)), members(&parsed(theirs)))
+}
+
+/// A member that one side lacks and the other holds as null is a differing input, under `inputs`
+/// and among the arguments' own keys, whichever side lacks it: alone it is the one input, and
+/// beside one changed member it makes two.
+#[test]
+fn the_one_input_check_tells_an_absent_member_from_a_null() {
+    let base = r#"{"inputs": {"a": 1, "b": 2}, "docs": null}"#;
+    let alone = r#"{"inputs": {"a": 1, "b": 2, "c": null}, "docs": null}"#;
+    assert_eq!(differing_between(alone, base), ["inputs.c"]);
+    assert_eq!(differing_between(base, alone), ["inputs.c"]);
+    assert_eq!(differing_between(base, base), Vec::<String>::new());
+    let beside = r#"{"inputs": {"a": 1, "b": 3, "c": null}, "docs": null}"#;
+    for two in [
+        differing_between(beside, base),
+        differing_between(base, beside),
+    ] {
+        assert_eq!(two, ["inputs.b", "inputs.c"]);
+        assert!(!one_input(&two));
+    }
+    let keyless = r#"{"inputs": {"a": 1, "b": 2}}"#;
+    assert_eq!(differing_between(keyless, base), ["docs"]);
+    assert_eq!(differing_between(base, keyless), ["docs"]);
+    let changed = r#"{"inputs": {"a": 0, "b": 2}}"#;
+    for two in [
+        differing_between(changed, base),
+        differing_between(base, changed),
+    ] {
+        assert_eq!(two, ["inputs.a", "docs"]);
+        assert!(!one_input(&two));
+    }
+}
+
+/// Each changed pin and each changed pinned file is named on its own. A pin with the file of its
+/// name is one input; two pins with their files, a pin with the file of another name, and two
+/// pins are each more than one.
+#[test]
+fn the_one_input_check_counts_each_changed_pin() {
+    let world = |p: &str, q: &str, file_p: &str, file_q: &str| {
+        format!(
+            r#"{{"record": {{"pins": {{"p": {p}, "q": {q}}}, "gates": 0}}, "context.files": {{"p": {file_p}, "q": {file_q}}}}}"#
+        )
+    };
+    let base = world("\"1\"", "\"2\"", "\"x\"", "\"y\"");
+    let differing = |p: &str, q: &str, file_p: &str, file_q: &str| {
+        differing_between(&world(p, q, file_p, file_q), &base)
+    };
+    let one = differing("\"9\"", "\"2\"", "\"z\"", "\"y\"");
+    assert_eq!(one, ["record.pins.p", "context.files.p"]);
+    assert!(one_input(&one));
+    let reversed: Vec<String> = one.iter().rev().cloned().collect();
+    assert!(one_input(&reversed));
+    let pin = differing("null", "\"2\"", "\"x\"", "\"y\"");
+    assert_eq!(pin, ["record.pins.p"]);
+    assert!(one_input(&pin));
+    let file = differing("\"1\"", "\"2\"", "\"x\"", "null");
+    assert_eq!(file, ["context.files.q"]);
+    assert!(one_input(&file));
+    let both = differing("\"9\"", "\"8\"", "\"z\"", "\"w\"");
+    let names = [
+        "record.pins.p",
+        "record.pins.q",
+        "context.files.p",
+        "context.files.q",
+    ];
+    assert_eq!(both, names);
+    assert!(!one_input(&both));
+    let crossed = differing("\"9\"", "\"2\"", "\"x\"", "\"w\"");
+    assert_eq!(crossed, ["record.pins.p", "context.files.q"]);
+    assert!(!one_input(&crossed));
+    let pins = differing("\"9\"", "\"8\"", "\"x\"", "\"y\"");
+    assert_eq!(pins, ["record.pins.p", "record.pins.q"]);
+    assert!(!one_input(&pins));
 }
 
 /// `arguments` gives the members of a row's first judgment that its control can share: the
@@ -1960,6 +2065,35 @@ fn the_rows_reader_refuses_a_companion_of_other_bytes_or_no_commit() {
 }
 
 #[test]
+fn the_rows_reader_holds_a_digest_of_full_length_to_the_lowercase_hex_alphabet() {
+    let cycled = |alphabet: &str| alphabet.chars().cycle().take(64).collect::<String>();
+    for key in ["judge_sha256", "tree_action_sha256"] {
+        let value = json::line(head_text(&DOCUMENT, key).expect("a digest"));
+        let read = |digest: &str| {
+            assert_eq!(digest.len(), 64);
+            let rows = replaced_once(
+                ROWS,
+                &format!("\"{key}\": {value}"),
+                &format!("\"{key}\": \"{digest}\""),
+            );
+            admitted(&rows, CHECK, RUNBOOK_ROWS).map(|_| ())
+        };
+        for inside in [cycled("abcdef"), cycled("0123456789abcdef")] {
+            assert_eq!(read(&inside), Ok(()), "{key} {inside}");
+        }
+        let wanted = format!("the rows file names no {key}");
+        for outside in [
+            cycled("g"),
+            format!("{}g", "f".repeat(63)),
+            format!("g{}", "f".repeat(63)),
+            cycled("ABCDEF"),
+        ] {
+            assert_eq!(read(&outside), Err(wanted.clone()), "{key} {outside}");
+        }
+    }
+}
+
+#[test]
 fn first_difference_names_the_path_where_two_values_differ() {
     let one = parsed(r#"{"a": [1, {"b": "x"}], "c": null}"#);
     assert_eq!(first_difference(&one, &one.clone(), ""), None);
@@ -2026,15 +2160,18 @@ fn an_error_of_the_second_read_is_judge_s_error() {
 }
 
 /// The two reads compare as Python compares two dicts of decoded JSON, whose `NaN` members are one
-/// object: a `NaN` under one name in both reads gives the receipt, and a further changed digest
-/// gives the refusal naming both names, since each name's digests compare by `!=`.
+/// object: a `NaN` under one name in both reads gives the receipt, whose `owning_judges_sha256`
+/// holds that `NaN` under its name, and a further changed digest gives the refusal naming both
+/// names, since each name's digests compare by `!=`. A `NaN` in either read against a hex text in
+/// the other gives the refusal naming that judge.
 #[test]
 fn a_nan_digest_in_both_reads_gives_the_receipt() {
     let judgment = judgment_of(PASSING_ROW);
     let full = full(judgment, None);
     let results = members(full.get("results").expect("results")).clone();
     let planted = planted();
-    let mut owning = members(passing("owning")).clone();
+    let hex = members(passing("owning")).clone();
+    let mut owning = hex.clone();
     owning.insert("select-tests.py", Value::Float(f64::NAN));
     let mut nan = judgment.clone();
     nan.insert("owning", Value::Object(owning.clone()));
@@ -2042,19 +2179,116 @@ fn a_nan_digest_in_both_reads_gives_the_receipt() {
     let got = ran_with(&nan, &full, &planted, &mut judges, &mut || {
         Ok(owning.clone())
     });
-    assert!(got.is_ok(), "{got:?}");
+    let receipt = got.expect("a receipt");
+    let read = at(&receipt, &["owning_judges_sha256"]);
+    let mut expected = owning.clone();
+    expected.insert("gameday-judge", Value::Null);
+    assert_eq!(json::line(read), json::line(&Value::Object(expected)));
+    let digest = at(read, &["select-tests.py"]);
+    assert!(
+        matches!(digest, Value::Float(digest) if digest.is_nan()),
+        "{digest:?}"
+    );
     let mut changed = owning.clone();
     changed.insert("acceptance.py", word(&"0".repeat(64)));
-    let mut judges = StandIn::new(results);
+    let mut judges = StandIn::new(results.clone());
     let got = ran_with(&nan, &full, &planted, &mut judges, &mut || {
         Ok(changed.clone())
     });
     let sentence = "owning judges ['acceptance.py', 'select-tests.py'] changed while the judge ran";
     assert_eq!(got, Err(Refusal::refused(Text::from(sentence))));
+    let sentence = "owning judges ['select-tests.py'] changed while the judge ran";
+    for (first, second) in [(&owning, &hex), (&hex, &owning)] {
+        let mut one = judgment.clone();
+        one.insert("owning", Value::Object(first.clone()));
+        let mut judges = StandIn::new(results.clone());
+        let got = ran_with(&one, &full, &planted, &mut judges, &mut || {
+            Ok(second.clone())
+        });
+        assert_eq!(got, Err(Refusal::refused(Text::from(sentence))));
+    }
+}
+
+/// `renamed` replaces the name `from` with `to` and preserves the order of the names.
+fn renamed(owning: &Object, from: &str, to: &str) -> Object {
+    let mut found = Object::new();
+    for (name, digest) in owning.iter() {
+        let name = if *name == from {
+            Text::from(to)
+        } else {
+            name.clone()
+        };
+        found.insert(name, digest.clone());
+    }
+    assert_eq!(found.len(), owning.len(), "{to} is a new name");
+    found
+}
+
+/// A same-length second read with one name replaced faults on the name it lacks: the two maps
+/// compare by their names, and the refusal's list reads each name of the first read in the
+/// second.
+#[test]
+fn a_second_read_of_the_same_length_under_another_name_faults_on_the_name_it_lacks() {
+    let judgment = judgment_of(PASSING_ROW);
+    let full = full(judgment, None);
+    let results = members(full.get("results").expect("results")).clone();
+    let planted = planted();
+    let owning = members(passing("owning")).clone();
+    let other = renamed(&owning, "hit-gate.py", "other.py");
+    let mut judges = StandIn::new(results.clone());
+    let got = ran_with(judgment, &full, &planted, &mut judges, &mut || {
+        Ok(other.clone())
+    });
+    let sentence = "the second read names no owning judge 'hit-gate.py'";
+    assert_eq!(got, Err(Refusal::fault(Text::from(sentence))));
+    let mut judges = StandIn::new(results);
+    let got = ran_with(judgment, &full, &planted, &mut judges, &mut || {
+        Ok(owning.clone())
+    });
+    assert!(got.is_ok(), "{got:?}");
+}
+
+/// The two reads compare by value across the kinds of number: the integer 1 in the first read and
+/// the float 1.0 in the second under one name give the receipt, which holds the second read's
+/// float, and the integer 2 in the second read gives the refusal naming that judge.
+#[test]
+fn a_digest_equal_across_two_kinds_of_number_gives_the_receipt_with_the_second_read_s_value() {
+    let judgment = judgment_of(PASSING_ROW);
+    let full = full(judgment, None);
+    let results = members(full.get("results").expect("results")).clone();
+    let planted = planted();
+    let with = |digest: &str| {
+        let mut owning = members(passing("owning")).clone();
+        owning.insert("hit-gate.py", parsed(digest));
+        owning
+    };
+    let (integer, float, other) = (with("1"), with("1.0"), with("2"));
+    assert!(matches!(
+        integer.get("hit-gate.py"),
+        Some(Value::Integer(_))
+    ));
+    assert!(matches!(float.get("hit-gate.py"), Some(Value::Float(_))));
+    let mut first = judgment.clone();
+    first.insert("owning", Value::Object(integer));
+    let mut judges = StandIn::new(results.clone());
+    let got = ran_with(&first, &full, &planted, &mut judges, &mut || {
+        Ok(float.clone())
+    });
+    let receipt = got.expect("a receipt");
+    let digest = at(&receipt, &["owning_judges_sha256", "hit-gate.py"]);
+    assert!(matches!(digest, Value::Float(_)), "{digest:?}");
+    assert_eq!(json::line(digest), "1.0");
+    let mut judges = StandIn::new(results);
+    let got = ran_with(&first, &full, &planted, &mut judges, &mut || {
+        Ok(other.clone())
+    });
+    let sentence = "owning judges ['hit-gate.py'] changed while the judge ran";
+    assert_eq!(got, Err(Refusal::refused(Text::from(sentence))));
 }
 
 /// The row's `owners` omit GD-14, so its items grade UNVERIFIED and unjudged; adding GD-14 to
-/// `confirms` alone makes `judge` fault ahead of every call.
+/// `confirms` alone makes `judge` fault before any judge call, even when `confirms` names only
+/// GD-14 and `owners` names only GD-2.
 #[test]
 fn a_confirming_function_of_a_package_no_judge_owns_faults() {
     let name =
@@ -2085,6 +2319,24 @@ fn a_confirming_function_of_a_package_no_judge_owns_faults() {
     let sentence = "the confirming function of 'GD-14' names a package of no owning judge";
     assert_eq!(got, Err(Refusal::fault(Text::from(sentence))));
     assert!(judges.calls().is_empty());
+    let owners = pairs(at(judgment.get("tables").expect("tables"), &["owners"]));
+    assert_eq!(owners, [("GD-2".to_owned(), "gameday-judge".to_owned())]);
+    let mut tables = members(judgment.get("tables").expect("tables")).clone();
+    tables.insert("confirms", parsed(r#"[["GD-14", "neither"]]"#));
+    let mut swapped = judgment.clone();
+    swapped.insert("tables", Value::Object(tables));
+    let results = members(full.get("results").expect("results")).clone();
+    let mut judges = StandIn::new(results);
+    let owning = members(passing("owning")).clone();
+    let mut reads = 0;
+    let got = ran_with(&swapped, &full, &planted, &mut judges, &mut || {
+        reads += 1;
+        Ok(owning.clone())
+    });
+    let got = got.map(|_| "a receipt");
+    assert_eq!(got, Err(Refusal::fault(Text::from(sentence))));
+    assert_eq!(reads, 0);
+    assert!(judges.calls().is_empty());
 }
 
 #[test]
@@ -2109,7 +2361,7 @@ fn the_first_call_s_refusal_holds_no_read_from_before_the_judgment() {
 }
 
 fn panicking(_: &Value) -> Result<Value, Refusal> {
-    panic!("the projection runs on false evidence")
+    panic!("the projection runs on evidence that takes none")
 }
 
 #[test]
@@ -2127,11 +2379,18 @@ fn evidence_that_reads_as_false_is_null_and_other_evidence_takes_its_projection(
         refused(r#"{"missing": null, "read": {"a": "b"}}"#),
         Ok(parsed(r#"{"refused": null, "read": {"a": "b"}}"#))
     );
+    assert_eq!(
+        refused(r#"{"missing": "gone", "read": null}"#),
+        Ok(parsed(r#"{"refused": "gone", "read": null}"#))
+    );
     let local = word("borrowed");
     let borrowing = |v: &Value| Ok(Value::Array(vec![local.clone(), v.clone()]));
     for shown in [
         r#"["x"]"#,
         r#"["x", "y"]"#,
+        r#"["a missing one"]"#,
+        r#"["x", "missing one"]"#,
+        r#"[["missing"]]"#,
         r#""text""#,
         r#"{"identity": 1}"#,
     ] {
@@ -2146,21 +2405,25 @@ fn evidence_that_reads_as_false_is_null_and_other_evidence_takes_its_projection(
         evidence_identity(&parsed(r#"{"identity": 7}"#), None),
         Ok(parsed("7"))
     );
-    for fault in [
-        "1",
-        "true",
-        "2.5",
-        r#"["missing"]"#,
-        r#"["x", "missing"]"#,
-        r#"["missing", "x"]"#,
-        r#""a missing one""#,
+    let number = "the evidence is a number or a boolean";
+    let list = "the evidence is a list that holds missing";
+    let text = "the evidence is a text that holds missing";
+    for (fault, sentence) in [
+        ("1", number),
+        ("true", number),
+        ("2.5", number),
+        (r#"["missing"]"#, list),
+        (r#"["x", "missing"]"#, list),
+        (r#"["missing", "x"]"#, list),
+        (r#""a missing one""#, text),
     ] {
-        let got = evidence_identity(&parsed(fault), Some(&borrowing));
-        assert_eq!(got.map_err(|e| e.kind()), Err(Kind::Fault), "{fault}");
+        let got = evidence_identity(&parsed(fault), Some(&panicking));
+        assert_eq!(got, Err(Refusal::fault(Text::from(sentence))), "{fault}");
     }
     for fault in [r#"["x"]"#, r#""text""#] {
         let got = evidence_identity(&parsed(fault), None);
-        assert_eq!(got.map_err(|e| e.kind()), Err(Kind::Fault), "{fault}");
+        let sentence = Text::from("the evidence is no object");
+        assert_eq!(got, Err(Refusal::fault(sentence)), "{fault}");
     }
 }
 
@@ -2262,6 +2525,50 @@ fn a_rerun_member_of_gd_2_s_result_gives_way_to_a_separate_rerun_with_another_im
     assert_eq!(calls[at + 1], "rerun \"ev-GD-2\"");
 }
 
+/// GD-2's items grade by the separate rerun's record. Where the rerun inside GD-2's result and the
+/// separate rerun both hold the stated record, the items grade VERIFIED. Where the separate rerun
+/// alone holds a DISPROVEN verdict, the items grade FAILED because that verdict differs from the
+/// stated record's HELD, and the receipt still shows the separate rerun's identity and image.
+#[test]
+fn a_separate_rerun_of_another_record_grades_gd_2_over_the_rerun_its_result_holds() {
+    let name = "a GD-2 result that holds a rerun with another image";
+    let judgment = judgment_of(name);
+    let planted = planted();
+    let control = replayed(row(name), &planted);
+    for id in GD2_ITEMS {
+        assert_eq!(grade(receipt(&control[0]), id), &word("VERIFIED"), "{id}");
+    }
+    let mut full = full(judgment, None);
+    let results = full.get_mut("results").expect("results");
+    let stated = at(results, &["gd-GD-2", "value", "record"]).clone();
+    assert_eq!(at(results, &["ev-GD-2", "value", "record"]), &stated);
+    let disproven = parsed(r#"[["set", ["ev-GD-2", "value", "record", "verdict"], "DISPROVEN"]]"#);
+    apply(results, &disproven);
+    let inner = at(results, &["gd-GD-2", "value", "rerun", "record"]);
+    assert_eq!(inner, &stated);
+    let mut judges = StandIn::new(members(results).clone());
+    let got = ran(judgment, &full, &planted, &mut judges);
+    assert_eq!(judges.calls(), items(judgment.get("calls").expect("calls")));
+    let got = got.expect("a receipt");
+    let reason = "the record states COMPLETED HELD and the game-day judge's rerun over the evidence \
+                  reads COMPLETED DISPROVEN: the record differs from the rerun's in ['verdict'] and is \
+                  refused";
+    for id in GD2_ITEMS {
+        assert_eq!(at(&got, &["items", id, "grade"]), &word("FAILED"), "{id}");
+        assert_eq!(at(&got, &["items", id, "reason"]), &word(reason), "{id}");
+    }
+    let shown = ["evidence", "gamedays", "GD-2", "rerun"];
+    let rerun = format!(
+        r#"{{"seal_sha256": "{}", "run_status": "COMPLETED", "verdict": "HELD"}}"#,
+        "d".repeat(64)
+    );
+    assert_eq!(at(&got, &shown), &parsed(&rerun));
+    assert_eq!(
+        at(&got, &["owning_judges_sha256", "gameday-judge"]),
+        &word(&"f".repeat(64))
+    );
+}
+
 fn gameday_items(package: &str) -> Vec<Value> {
     let record = members(BASES.get("record").expect("a record"));
     let source = word(&format!("gameday:{package}"));
@@ -2314,6 +2621,55 @@ fn a_deferred_gate_s_reason_comes_from_the_caller_s_table() {
     let judgment = judgment_of(name);
     assert!(items(judgment.get("calls").expect("calls")).is_empty());
     assert_eq!(judgment.get("again"), Some(&Value::Array(Vec::new())));
+}
+
+/// With the first deferred gate left unlifted, `judge` refuses the lift of the second pair's gate.
+/// Under the first pair alone, the same record gives the receipt, whose `gates` hold the first
+/// pair's reason.
+#[test]
+fn the_second_deferred_pair_reaches_the_whole_check() {
+    let named = judgment_of("a deferred gate the caller names with its own reason");
+    let tables = named.get("tables").expect("tables");
+    let gates: Vec<String> = pairs(at(tables, &["deferred"]))
+        .into_iter()
+        .map(|(gate, _)| gate)
+        .collect();
+    assert_eq!(gates, ["hardware-multi-shard", "fis-multi-attach"]);
+    let judgment = judgment_of(PASSING_ROW);
+    let mut full = full(judgment, None);
+    let unlifted = parsed(r#"[["set", ["gates", "hardware-multi-shard", "lifted"], false]]"#);
+    apply(full.get_mut("record").expect("a record"), &unlifted);
+    let results = members(full.get("results").expect("results")).clone();
+    let planted = planted();
+    let mut both = judgment.clone();
+    both.insert("tables", tables.clone());
+    let mut judges = StandIn::new(results.clone());
+    let owning = members(passing("owning")).clone();
+    let mut reads = 0;
+    let got = ran_with(&both, &full, &planted, &mut judges, &mut || {
+        reads += 1;
+        Ok(owning.clone())
+    });
+    let got = got.map(|_| "a receipt");
+    let sentence = "malformed readiness record: gate fis-multi-attach is lifted while the caller \
+                    defers this gate for one judgment";
+    assert_eq!(got, Err(Refusal::refused(Text::from(sentence))));
+    assert_eq!(reads, 0);
+    assert!(judges.calls().is_empty());
+    let mut first = members(tables).clone();
+    let pair = items(at(tables, &["deferred"]))[0].clone();
+    first.insert("deferred", Value::Array(vec![pair]));
+    let mut one = judgment.clone();
+    one.insert("tables", Value::Object(first));
+    let got = ran(&one, &full, &planted, &mut StandIn::new(results));
+    let gates = members(at(got.as_ref().expect("a receipt"), &["gates"]));
+    assert_eq!(
+        gates.get("hardware-multi-shard"),
+        Some(&parsed(
+            r#"["the caller defers this gate for one judgment"]"#
+        ))
+    );
+    assert_eq!(gates.get("fis-multi-attach"), None);
 }
 
 /// A GD-2 rerun that is a nonempty list faults where the packages project it, ahead of the second

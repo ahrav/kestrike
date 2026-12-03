@@ -38,7 +38,9 @@ pub struct Caller<'a> {
     pub owning: &'a Object,
     /// [`judge`] calls `again` at most once, behind the grades and the packages' projection and
     /// ahead of the receipt's members; an error at an earlier step returns before that call.
-    /// `again` returns each owning judge's name with its digest as read at the call.
+    /// `again` returns each owning judge's name with its digest as read at the call. [`judge`]
+    /// compares that map with `owning` as the members of decoded JSON compare: in any order of
+    /// the names, with a `NaN` under one name in both maps the same.
     pub again: &'a mut dyn FnMut() -> Result<Object, Refusal>,
     /// The root of `sources` is the root of the context [`judge`] takes.
     pub sources: &'a mut Sources,
@@ -241,6 +243,11 @@ fn path_or_value(
     Ok(called(judges, |judges| call(judges, path)))
 }
 
+/// `same_map` compares the two reads as two dicts of decoded JSON compare. A name is a text, and
+/// two names are equal when their code points match. A digest is any JSON value and compares by
+/// [`python::same`], the equality of the members of two containers, under which a `NaN` in both
+/// reads is the same. [`changed_names`] compares by [`python::equal`], which holds two `NaN`
+/// unequal.
 fn same_map(owning: &Object, again: &Object) -> bool {
     owning.len() == again.len()
         && owning.iter().all(|(name, digest)| {
@@ -360,7 +367,10 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// within [`json::MAX_DEPTH`] less three, so a result that wraps a parsed file under one object
 /// holds that file within [`json::MAX_DEPTH`] less four. `ev` holds the acceptance record one
 /// level below its top and each judge's result up to three levels below, and the graders recurse
-/// over `ev`.
+/// over `ev`. `caller.owning` and the map `caller.again` returns nest within
+/// [`json::MAX_DEPTH`] less one: the receipt holds the second read's map one level below its top,
+/// and the first read is the same as the second wherever `judge` returns the receipt. `judge`
+/// compares the two maps on the heap.
 ///
 /// # Errors
 ///
