@@ -275,19 +275,10 @@ fn a_sealed_cold_bootstrap_charges_every_piece_of_a_slot_b_above_the_cap_to_the_
 
 #[test]
 fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_whole_slot_b_fold() {
-    const INTERVAL: u64 = 10;
-    const DRAIN: u64 = INTERVAL / 2;
-    const UNIT: u32 = 16_384;
-    let tight = HostShare {
-        bytes: 2 * PIECE,
-        interval: INTERVAL,
-        owners: 1,
-    };
+    const DRAIN: u64 = TIGHT.interval / 2;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let run = || -> Result<(), String> {
-        let store = planted(0, &wide_root(UNIT, false, Slot::A));
-        lay(&store, u64::from(UNIT), &wide_root(UNIT, false, Slot::B));
-        let paced = polled(&store, tight);
+        let paced = polled(&whole_pair(), TIGHT);
         let reads = [pieces(UNIT, 0), pieces(UNIT, u64::from(UNIT))].concat();
         if (paced.outcome, paced.starts()) != (MetadataOutcome::FormatMismatch, reads) {
             return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
@@ -396,20 +387,23 @@ const DEEP: HostShare = HostShare {
     owners: 1,
 };
 
+/// A sealed cold bootstrap reads a root that records this unit in four pieces of `PIECE` bytes.
+const UNIT: u32 = 16_384;
+
+fn whole_pair() -> Media {
+    let store = planted(0, &wide_root(UNIT, false, Slot::A));
+    lay(&store, u64::from(UNIT), &wide_root(UNIT, false, Slot::B));
+    store
+}
+
 /// `continuation_refused` returns the clean run, the run with one queue-full refusal of slot B's second piece, and the
 /// refused read's index.
 fn continuation_refused(share: HostShare) -> (Polled, Polled, usize) {
-    const UNIT: u32 = 16_384;
-    let store = || {
-        let store = planted(0, &wide_root(UNIT, false, Slot::A));
-        lay(&store, u64::from(UNIT), &wide_root(UNIT, false, Slot::B));
-        store
-    };
     let reads = [pieces(UNIT, 0), pieces(UNIT, u64::from(UNIT))].concat();
     let nth = pieces(UNIT, 0).len() + 1;
     assert_eq!(reads[nth], 20_480);
-    let clean = polled(&store(), share);
-    let refused = polled_refusing(&store(), share, Some(nth));
+    let clean = polled(&whole_pair(), share);
+    let refused = polled_refusing(&whole_pair(), share, Some(nth));
     assert_eq!(
         (clean.outcome, clean.starts(), clean.refused),
         (MetadataOutcome::FormatMismatch, reads.clone(), 0),
