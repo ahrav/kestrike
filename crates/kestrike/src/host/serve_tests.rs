@@ -70,26 +70,30 @@ pub(crate) fn warm_volume_holding(
     damaged: bool,
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
 ) -> (Shared, Media, u32) {
-    warm_volume_encoded((certified, end), records, |session, lsn, records| {
-        let mut block = suffix_block(session, lsn, records);
-        if damaged {
+    let encode: Encode = if damaged {
+        |session, lsn, records| {
+            let mut block = suffix_block(session, lsn, records);
             block.iter_mut().for_each(|byte| *byte = !*byte);
+            block
         }
-        block
-    })
+    } else {
+        suffix_block
+    };
+    warm_volume_encoded((certified, end), records, &[encode])
 }
 
-pub(crate) fn warm_volume_from(
-    certified: u64,
-    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
-) -> (Shared, Media, u32) {
-    warm_volume_encoded((certified, 1), |replace, _| vec![replace], encode)
+/// Encodes a suffix block from its session, its LSN and the records it stores.
+pub(crate) type Encode = fn(u64, u64, &[SuffixRecord]) -> Vec<u8>;
+
+pub(crate) fn warm_volume_from(certified: u64, blocks: &[Encode]) -> (Shared, Media, u32) {
+    let end = u64::try_from(blocks.len()).expect("a block count");
+    warm_volume_encoded((certified, end), |replace, _| vec![replace], blocks)
 }
 
 fn warm_volume_encoded(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
-    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
+    blocks: &[Encode],
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
@@ -106,9 +110,11 @@ fn warm_volume_encoded(
     }];
     let records = records(replace, &a.entries);
     let store = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let block = encode(before, lap, &records);
-    let at = block_unit(lap) as usize * IO_UNIT;
-    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    for (lsn, encode) in (lap..).zip(blocks) {
+        let block = encode(before, lsn, &records);
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    }
     (store, a.media, new_unit)
 }
 
@@ -948,7 +954,7 @@ fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request()
 #[test]
 fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     use crate::failover::report::tests::authority;
-    use crate::failover::serving::{Cause, Deposing, State};
+    use crate::failover::serving::{Cause, State};
     let (store, _) = warm_volume();
     let target = Target::of(&shard_now(&store));
     let foreign = MetadataOutcome::ForeignFormat {
@@ -956,18 +962,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         version: 0x8003,
     };
     let held = Exit::Held { recovery: target };
-    let causes = [
-        Cause::Flipped,
-        Cause::LaterTenure,
-        Cause::NewerFence { page: 0, fence: 9 },
-        Cause::Status(Deposing::Conflict),
-        Cause::Status(Deposing::PreemptAborted),
-        Cause::RecordedHolder,
-        Cause::Unheld,
-        Cause::Unverified,
-        Cause::Planned,
-    ];
-    for cause in causes {
+    for cause in withdrawals() {
         for state in [State::Withdrawn, State::Closed] {
             let withdrawn = authority(state, 10, Some(cause));
             assert_eq!(
@@ -1029,6 +1024,54 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         Exit::Retire(other),
         "a withdrawal's flip request parks ahead of the single-reach fault"
     );
+}
+
+fn withdrawals() -> [crate::failover::serving::Cause; 9] {
+    use crate::failover::serving::{Cause, Deposing};
+    [
+        Cause::Flipped,
+        Cause::LaterTenure,
+        Cause::NewerFence { page: 0, fence: 9 },
+        Cause::Status(Deposing::Conflict),
+        Cause::Status(Deposing::PreemptAborted),
+        Cause::RecordedHolder,
+        Cause::Unheld,
+        Cause::Unverified,
+        Cause::Planned,
+    ]
+}
+
+/// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A: it parks
+/// `Retire` at the tenure's `(g, owner, E)` under each standing state, and holds at that tenure under every withdrawal
+/// with no flip request and under a closed authority.
+#[test]
+fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() {
+    use crate::failover::report::tests::authority;
+    use crate::failover::serving::State;
+    let (store, _) = warm_volume();
+    let target = Target::of(&shard_now(&store));
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: crate::storage::Slot::B,
+        version: 0x8003,
+    };
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let standing = authority(state, 10, None);
+        assert_eq!(
+            short_of_live(&standing, foreign, target),
+            Exit::Retire(target),
+            "{state:?}"
+        );
+    }
+    for cause in withdrawals() {
+        for state in [State::Withdrawn, State::Closed] {
+            let withdrawn = authority(state, 10, Some(cause));
+            assert_eq!(
+                short_of_live(&withdrawn, foreign, target),
+                Exit::Held { recovery: target },
+                "{cause:?} {state:?}"
+            );
+        }
+    }
 }
 
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves

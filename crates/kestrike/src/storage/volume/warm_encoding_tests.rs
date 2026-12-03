@@ -29,6 +29,7 @@ use super::sealed_sim_tests::{CANDIDATES, beside_valid, wide_root};
 const COUNT: u8 = 4;
 const REMOVED: u8 = 2;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
+const POLLS_BEHIND_REFUSAL: usize = 16;
 
 fn content(n: u8) -> Vec<u8> {
     [&object_key(n)[..4], &[n; 40][..]].concat()
@@ -260,6 +261,9 @@ fn recovered_by(case: Case) -> Seen {
         let cold_root = volume.recovery_report().warm.cold_root;
         let readiness = volume.readiness();
         let reads = root_reads(&control);
+        if warm != MetadataOutcome::Open {
+            (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
+        }
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
@@ -324,11 +328,11 @@ fn root_reads_of(area: BlockWrite) -> Vec<(u64, u32)> {
 }
 
 fn held_with_nothing_written(seen: &Seen, refusal: LoadRefusal, case: &str) {
-    assert_eq!(
-        seen.warm,
-        MetadataOutcome::Unloadable(refusal),
-        "{case}: {seen:?}"
-    );
+    refused_with_nothing_written(seen, MetadataOutcome::Unloadable(refusal), case);
+}
+
+fn refused_with_nothing_written(seen: &Seen, outcome: MetadataOutcome, case: &str) {
+    assert_eq!(seen.warm, outcome, "{case}: {seen:?}");
     assert_eq!(seen.readiness, State::Withheld, "{case}: {seen:?}");
     assert_eq!(seen.found, 0, "{case}: the refused load installs nothing");
     assert_eq!(
@@ -461,23 +465,14 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
         });
         let case = format!("objects {objects}, insert {insert}");
         assert_eq!(seen.written.roots, [0x8005; 2], "{case}: sealed roots");
+        let foreign = MetadataOutcome::ForeignFormat {
+            slot: Slot::A,
+            version: 0x8005,
+        };
+        refused_with_nothing_written(&seen, foreign, &case);
         assert_eq!(
-            seen.warm,
-            MetadataOutcome::ForeignFormat {
-                slot: Slot::A,
-                version: 0x8005
-            },
-            "{case}: {seen:?}"
-        );
-        assert_eq!(seen.readiness, State::Withheld, "{case}: {seen:?}");
-        assert_eq!(seen.found, 0, "{case}: the refused attach installs nothing");
-        assert_eq!(
-            seen.wrote, [0u64; 0],
-            "{case}: the refused attach writes nothing"
-        );
-        assert!(
-            seen.record_kept,
-            "{case}: the shard record and the media are unchanged"
+            seen.forced_cold, foreign,
+            "{case}: a later tenure's cold attach reads the sealed roots as the same foreign format"
         );
     }
 }
@@ -602,14 +597,19 @@ fn a_block_of_the_other_encoding_above_a_hole_at_the_certified_end_refuses_as_th
 fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_checkpoint_named() {
     use crate::failover::restart::tests::shard_now;
     use crate::host::Exit;
-    use crate::host::serve::tests::{restart_over, warm_volume_from};
+    use crate::host::serve::tests::{Encode, restart_over, warm_volume_from};
     use crate::storage::warm_sim::{sealed_suffix_block, suffix_block};
-    for reader in [BlockWrite::Atomic, BlockWrite::Sealed] {
+    let (atomic, sealed): (Encode, Encode) = (suffix_block, sealed_suffix_block);
+    let arms = [
+        (BlockWrite::Atomic, &[atomic, sealed][..]),
+        (BlockWrite::Atomic, &[sealed][..]),
+        (BlockWrite::Sealed, &[sealed, atomic][..]),
+        (BlockWrite::Sealed, &[atomic][..]),
+    ];
+    for (reader, blocks) in arms {
+        let case = format!("{reader:?}, {} suffix blocks", blocks.len());
         let _facts = (reader == BlockWrite::Sealed).then(|| OneBlock::hold(reader));
-        let (store, media, _) = match reader {
-            BlockWrite::Atomic => warm_volume_from(0, sealed_suffix_block),
-            BlockWrite::Sealed => warm_volume_from(0, suffix_block),
-        };
+        let (store, media, _) = warm_volume_from(0, blocks);
         let roots = [0, IO_UNIT].map(|at| {
             let version = media.borrow()[at + 8..at + 10].try_into().unwrap();
             u16::from_le_bytes(version)
@@ -618,10 +618,10 @@ fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_
             BlockWrite::Atomic => 0x8004,
             BlockWrite::Sealed => 0x8005,
         };
-        assert_eq!(roots, [written; 2], "{reader:?}: the tenure's own roots");
+        assert_eq!(roots, [written; 2], "{case}: the tenure's own roots");
         let recorded = shard_now(&store);
         let named = recorded.checkpoint;
-        assert!(named.is_some(), "{reader:?}: the record names a checkpoint");
+        assert!(named.is_some(), "{case}: the record names a checkpoint");
         let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
         let committed = commits();
         let before = media.borrow().clone();
@@ -629,14 +629,11 @@ fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_
         assert_eq!(
             outcome,
             Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
-            "{reader:?}"
+            "{case}"
         );
-        assert_eq!(exit, Exit::Held { recovery: target }, "{reader:?}");
-        assert_eq!(writes, 0, "{reader:?}: the attach writes nothing");
-        assert!(
-            *media.borrow() == before,
-            "{reader:?}: the media is unchanged"
-        );
+        assert_eq!(exit, Exit::Held { recovery: target }, "{case}");
+        assert_eq!(writes, 0, "{case}: the attach writes nothing");
+        assert!(*media.borrow() == before, "{case}: the media is unchanged");
         let bumped = ShardRecord {
             attempts: recorded.attempts + 1,
             ..recorded
@@ -644,12 +641,12 @@ fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_
         assert_eq!(
             shard_now(&store),
             bumped,
-            "{reader:?}: the record holds the restart's bump and the same named checkpoint"
+            "{case}: the record holds the restart's bump and the same named checkpoint"
         );
         assert_eq!(
             commits(),
             committed + 1,
-            "{reader:?}: the restart's bump is the shard record's one commit"
+            "{case}: the restart's bump is the shard record's one commit"
         );
     }
 }
