@@ -495,7 +495,8 @@ fn push_range_refuses_a_range_that_reaches_past_the_texts_end() {
 #[test]
 #[should_panic]
 fn push_range_refuses_a_range_that_starts_behind_its_own_end() {
-    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), 3..1);
+    let reversed = std::ops::Range { start: 3, end: 1 };
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), reversed);
 }
 
 fn lines_of(codes: &[u32]) -> Vec<Vec<u32>> {
@@ -554,8 +555,9 @@ fn the_line_ranges_hold_the_lines_of_every_text_of_up_to_four_code_points() {
 #[test]
 fn each_line_range_stands_at_its_own_offsets() {
     let ranges = |codes: &[u32]| text(codes).line_ranges().collect::<Vec<_>>();
-    assert_eq!(ranges(&[0xa]), [0..0]);
-    assert_eq!(ranges(&[0xd, 0xa]), [0..0]);
+    let empty = |at: usize| at..at;
+    assert_eq!(ranges(&[0xa]), [empty(0)]);
+    assert_eq!(ranges(&[0xd, 0xa]), [empty(0)]);
     assert_eq!(ranges(&[0xa, 0xa]), [0..0, 1..1]);
     assert_eq!(ranges(&[0x61, 0xa, 0xa]), [0..1, 2..2]);
     assert_eq!(
