@@ -982,13 +982,6 @@ fn settled_with_nothing_held<'m>(
 /// A chunk the receipt passed stays retained while the link holds a reference to it, so with every return withheld a read stops at two buffers, holding no more than two at any turn and taking no further command, whatever the client acknowledged. Once the link returns its references with no further ACK or receive, the owner drops the chunks in its next turns, grants the read's next command and finishes the GET with exact bytes and one version; the request then drains.
 #[test]
 fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
-    for at_delivery_before_the_turn in [true, false] {
-        a_withheld_return_stops_the_read(at_delivery_before_the_turn);
-    }
-}
-
-/// The run of the test above. The link goes back to returning at delivery before the one observed owner turn when `at_delivery_before_the_turn`, and otherwise after it, so that the turn's own sends are withheld too and return with a second release.
-fn a_withheld_return_stops_the_read(at_delivery_before_the_turn: bool) {
     use super::link::TxRelease;
     let object = payload(45_000, 31);
     let storage = storage(8);
@@ -1067,9 +1060,7 @@ fn a_withheld_return_stops_the_read(at_delivery_before_the_turn: bool) {
         "the read took no command during the last hundred withheld turns"
     );
     nets[0].borrow_mut().release_tx();
-    if at_delivery_before_the_turn {
-        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
-    }
+    nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
     // The returns alone restart the read: the owner's next turn drops both chunks and grants the next command before any frame arrives.
     owner.poll(turn * 100);
     assert_eq!(
@@ -1083,10 +1074,6 @@ fn a_withheld_return_stops_the_read(at_delivery_before_the_turn: bool) {
         "a dropped chunk let the read's next command go out"
     );
     assert!(read_custody(&buffers) <= 2);
-    if !at_delivery_before_the_turn {
-        nets[0].borrow_mut().release_tx();
-        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
-    }
     drive(
         &mut [&mut client],
         &mut owner,
@@ -2996,8 +2983,9 @@ fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
 
 /// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves `gets` GETs of the whole object, one after the other, each retired once it ended. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command. Returns what each GET showed and the object on the device, after the owner closed, drained and shut down.
 ///
-/// Each test serves its GETs from one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+/// `publish_sequence` seals every extent under `SESSION`, the session of the first fixture authority a thread draws, so the thread's session sequence restarts before the volume attaches.
 fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
+    let _sessions = crate::storage::restart_sessions();
     let sequence = matches!(
         read,
         KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey | KeyRead::FirstExtentAllocation

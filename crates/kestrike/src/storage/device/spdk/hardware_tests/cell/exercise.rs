@@ -10,8 +10,8 @@ use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
-use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, Peer, admitted, follows, unjudged};
+use super::pattern::{Act, DEFAULT_KEYS, Pattern};
+use super::rules::{Answer, Case, Event, Opening, Peer, admitted};
 use super::state;
 
 pub(crate) const USAGE: &str = "\
@@ -24,7 +24,8 @@ pattern and the ledger; stop ends the unit, releases the device and prints RELEA
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
-whose session is below the ledger's last row's gets no refill, and check judges the ledger as read.
+whose session is below the ledger's last row's gets no refill, and check judges the ledger as read: replace
+then reads check:4 and cut check:7.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end.
@@ -43,7 +44,9 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
-  KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset
+  KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset. The owner lays out
+                             twice the count, and a count whose layout prefix reaches KESTRIKE_CELL_BYTES
+                             is refused
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
@@ -72,19 +75,25 @@ end failed, and 2 where it ended none and no custody mark holds it at 1. While a
 runs, stop ends the cycle's units
 and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
 nothing. stop exits 1 otherwise.
-check exits 0 where it printed RESULT, whether its ok reads true or false: a rule that fails stands in RESULT's
-reason_code and leaves the exit at 0. Behind inputs it took, check exits 1 where it printed no RESULT: the
-last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
-or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
-reaches the limit; the owner answers another run or cycle, answers an accepted open under another session than
-its open record's, acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's
-lines are not the pattern's; a ledger append fails; or standard output refuses RESULT or CLOCK.
-A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
-records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
-reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
-refill_s, from the start's reading to check's, are null where check or a reading they subtract was under another
-boot than check's or outside the host's time namespace, or where a reading carries no such statement. A kernel
-with no time namespaces counts as the host's.";
+check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
+fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
+unless standard output took RESULT and refused CLOCK: the last start's owner has ended or its end record is
+unreadable; behind a refused open, the socket's probe fails or an owner listens and the connect fails; no owner
+answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
+answers an accepted open under another session than its open record's, refuses or fails the read of a key,
+acknowledges a read or answers a refill with anything but an acknowledgment; the ledger fails a check of its
+history that an empty ledger passes (its lines are not the pattern's, its sessions fall as its sequence rises,
+or a line names a session no tenure activated); a ledger append fails; or standard output refuses RESULT or
+CLOCK.
+first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
+cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
+hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
+through the hit that reads its key again. Each span is null unless all of these hold: the open is warm or a
+cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
+one boot (start records its boot id and whether it read its clock in the host's time namespace, the owner states
+the same of the reading in each hit reply, and check tests its own); the first counted hit carries a reading
+that is at or before check's reading at its receipt; and, for refill_s, every key whose last ledger line is a
+fill answers a counted hit. A kernel with no time namespaces counts as the host's.";
 
 #[cfg(test)]
 thread_local! {
@@ -206,11 +215,22 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let serial = identity_serial(dir, base)?;
     match super::binding::recorded_serial(dir)? {
+        None if !formed(&serial) => {
+            return Err(
+                "the identity record's serial is empty or holds a byte outside A-Z a-z 0-9 -"
+                    .to_owned(),
+            );
+        }
         None => {}
         Some(recorded) if recorded == serial => {}
         Some(_) => return Err("the mappings record names another device".to_owned()),
     }
     Ok(serial)
+}
+
+fn formed(serial: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    !serial.is_empty() && serial.bytes().all(word)
 }
 
 pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
@@ -411,7 +431,7 @@ pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bo
 ///
 /// # Errors
 ///
-/// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `uts` entry is `NotFound`.
+/// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `time` entry and no `uts` entry is `NotFound`.
 pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
     use std::io::ErrorKind;
     use std::os::unix::fs::MetadataExt;
@@ -500,7 +520,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(cut.behind(stop(rig, tenure)));
         }
     };
-    let (drained, checkpoint) = match Local::new(rig, &mut tenure, seed, &shape.classes) {
+    let served = match Local::new(rig, &mut tenure, seed, &shape.classes) {
         None => {
             drop(server);
             return Err(Cut::new("reader").behind(stop(rig, tenure)));
@@ -523,9 +543,10 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                     server.ended(outcome, verified, stamp);
                 }
             };
-            while !requested() {
+            let mut listening = Ok(());
+            while listening.is_ok() && !requested() {
                 turn(&mut ops, &mut server, &mut clock);
-                server.turn(&mut ops);
+                listening = server.turn(&mut ops);
             }
             let seen = clock();
             let end = |us_per_limit_s: u64| {
@@ -534,24 +555,36 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             };
             let deadline = end(DRAIN_US_PER_LIMIT_S);
             let drained = loop {
-                if ops.in_flight() == 0 {
-                    break true;
+                if listening.is_err() {
+                    break Ok(());
                 }
                 if !deadline
                     .zip(clock())
                     .is_some_and(|(deadline, now)| now < deadline)
                 {
-                    break false;
+                    break Err(match ops.in_flight() {
+                        0 => "the drain's deadline passed or is unknown",
+                        _ => "an operation stayed in flight",
+                    });
+                }
+                if ops.in_flight() == 0 {
+                    break Ok(());
                 }
                 turn(&mut ops, &mut server, &mut clock);
             };
-            (drained, end(CHECKPOINT_US_PER_LIMIT_S))
+            listening.map(|()| (drained, end(CHECKPOINT_US_PER_LIMIT_S)))
         }
     };
     drop(server);
-    if !drained {
-        let cut = Cut::new("an operation stayed in flight");
-        return Err(cut.behind(stop(rig, tenure)));
+    let (drained, checkpoint) = match served {
+        Ok(served) => served,
+        Err(error) => {
+            let cut = Cut::new(format!("socket {:?}", error.kind()));
+            return Err(cut.behind(stop(rig, tenure)));
+        }
+    };
+    if let Err(undrained) = drained {
+        return Err(Cut::new(undrained).behind(stop(rig, tenure)));
     }
     clean_stop(rig, tenure, &mut || match (checkpoint, clock()) {
         (None, _) => Err(Cut::new("the checkpoint's deadline is unknown")),
@@ -587,7 +620,7 @@ pub(crate) fn fill(
     (header, session): (&Header, u64),
     pattern: &Pattern,
 ) -> Result<(), String> {
-    fill_through(call, &mut blank_book(dir, header)?, (pattern, session))
+    filled(call, &mut blank_book(dir, header)?, session, pattern)
 }
 
 pub(crate) fn blank_book(dir: &Path, header: &Header) -> Result<Book, String> {
@@ -598,12 +631,14 @@ pub(crate) fn blank_book(dir: &Path, header: &Header) -> Result<Book, String> {
     }
 }
 
-pub(crate) fn fill_through(
+pub(super) fn filled(
     call: &mut dyn Call,
     book: &mut Book,
-    (pattern, session): (&Pattern, u64),
+    session: u64,
+    pattern: &Pattern,
 ) -> Result<(), String> {
     for act in pattern.acts() {
+        book.room(act.op, act.key, act.version, session)?;
         let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
         if reply.replied != Replied::Acked {
             return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
@@ -633,7 +668,15 @@ pub(crate) fn successor_pattern(
     };
     let base = ledger.lines.first().map_or(base, |line| line.version);
     let theirs = pattern.clone().starting_at(base)?;
-    let next = unjudged(&theirs, ledger).map(|key| theirs.issued(key));
+    let mut acts = theirs.steps().peekable();
+    for line in &ledger.lines {
+        let written =
+            |act: &Act| (act.op, act.key, act.version) == (line.op, line.key, line.version);
+        if acts.next_if(written).is_none() {
+            break;
+        }
+    }
+    let next = acts.next().map(|act| act.version);
     let highest = (ledger.lines.iter().map(|line| line.version))
         .chain(next)
         .max();
@@ -677,9 +720,6 @@ pub(crate) fn check(
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<Value, String> {
     let (pattern, open) = (scene.pattern, scene.open);
-    if !follows(pattern, &ledger) {
-        return Err("the ledger's lines are not the pattern's".to_owned());
-    }
     let history = Case {
         pattern,
         ledger: &ledger,
@@ -715,11 +755,19 @@ pub(crate) fn check(
                     version,
                     bytes,
                     at_us,
-                } => Answer::hit(pattern, key, version, &bytes, at_us),
+                } => {
+                    let at_us = at_us.filter(|at| received.is_some_and(|received| *at <= received));
+                    Answer::hit(pattern, key, version, &bytes, at_us)
+                }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
-                Replied::Refused | Replied::Error => Answer::Other,
+                Replied::Refused | Replied::Error => {
+                    return Err(format!(
+                        "the owner answered {:?} to the read of key {key}",
+                        reply.replied
+                    ));
+                }
             };
             if let Some(at_us) = timed_hit(&answer, fills[key as usize]) {
                 first_us.get_or_insert(at_us);
@@ -730,13 +778,16 @@ pub(crate) fn check(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
-        let tail = |ledger: &Ledger| ledger.lines.last().map(|line| line.session);
-        let refills = admitted && (open.session).is_some_and(|own| rises(tail(&ledger), own));
+        let tail = ledger.lines.last().map(|line| line.session);
+        let own = (open.session).filter(|own| admitted && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
-            .filter(|&key| refills && answers[key as usize] == Answer::Miss)
+            .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         for &(key, version) in &missed {
+            if let Some(own) = own {
+                book.room(Op::Fill, key, version, own)?;
+            }
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
             if reply.replied != Replied::Acked {
                 return Err(format!(
@@ -745,9 +796,6 @@ pub(crate) fn check(
                 ));
             }
             pinned(open.session, &reply)?;
-            if !rises(tail(&ledger), reply.session) {
-                return Err("the refill's session is below the ledger's last row's".to_owned());
-            }
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }

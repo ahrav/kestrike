@@ -157,6 +157,8 @@ pub(crate) fn lock_refusal(error: TryLockError) -> String {
 pub(crate) struct Book {
     file: File,
     next: u64,
+    /// `last` is the session of the ledger's last row, which bounds the next row's session from below.
+    last: Option<u64>,
     keys: u64,
     len: u64,
     failed: bool,
@@ -167,6 +169,7 @@ impl Book {
         Self {
             file,
             next: 0,
+            last: None,
             keys,
             len,
             failed: false,
@@ -272,6 +275,7 @@ impl Book {
         state::sync_directory(dir).map_err(failed)?;
         let mut book = Self::over(file, ledger.header.keys, whole as u64);
         book.next = ledger.lines.len() as u64;
+        book.last = ledger.lines.last().map(|line| line.session);
         Ok(Some((ledger, book)))
     }
 
@@ -279,7 +283,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `append` rejects `Op::Get`, lines that fail `admissible`, and rows that would exceed `MAX_LEDGER` before writing. A write or sync failure cuts the file back to its last synced length, syncs it, and returns the I/O error kind; where the cut or its sync fails, the error says that the unsynced line may stand. Every later `append` on the same book fails before writing.
+    /// `append` rejects `Op::Get`, lines that fail `admissible`, a session below the last row's, and rows that would exceed `MAX_LEDGER` before writing. A write or sync failure cuts the file back to its last synced length, syncs it, and returns the I/O error kind; where the cut or its sync fails, the error says that the unsynced line may stand. Every later `append` on the same book fails before writing.
     pub(crate) fn append(
         &mut self,
         op: Op,
@@ -287,26 +291,7 @@ impl Book {
         version: u64,
         session: u64,
     ) -> Result<Line, String> {
-        if self.failed {
-            return Err("the ledger's earlier write or sync failed".to_owned());
-        }
-        if op == Op::Get {
-            return Err("the ledger holds no line for a read".to_owned());
-        }
-        let line = Line {
-            seq: self.next,
-            op,
-            key,
-            version,
-            session,
-        };
-        if !admissible(&line, self.keys) {
-            return Err("the ledger holds no line of that key, version or session".to_owned());
-        }
-        let row = serde_json::to_string(&line).map_err(|error| error.to_string())? + "\n";
-        let len = (self.len.checked_add(row.len() as u64))
-            .filter(|len| *len <= MAX_LEDGER)
-            .ok_or("the line would take the ledger past its size")?;
+        let (line, row, len) = self.row(op, key, version, session)?;
         let written =
             (self.file.write_all_at(row.as_bytes(), self.len)).and_then(|()| synced(&self.file));
         if let Err(error) = written {
@@ -326,8 +311,51 @@ impl Book {
             });
         }
         self.next += 1;
+        self.last = Some(session);
         self.len = len;
         Ok(line)
+    }
+
+    /// # Errors
+    ///
+    /// `room` preserves the ledger and returns the same pre-write error as `append` for the same row.
+    pub(crate) fn room(&self, op: Op, key: u64, version: u64, session: u64) -> Result<(), String> {
+        self.row(op, key, version, session).map(drop)
+    }
+
+    fn row(
+        &self,
+        op: Op,
+        key: u64,
+        version: u64,
+        session: u64,
+    ) -> Result<(Line, String, u64), String> {
+        if self.failed {
+            return Err("the ledger's earlier write or sync failed".to_owned());
+        }
+        if op == Op::Get {
+            return Err("the ledger holds no line for a read".to_owned());
+        }
+        let line = Line {
+            seq: self.next,
+            op,
+            key,
+            version,
+            session,
+        };
+        if !admissible(&line, self.keys) {
+            return Err("the ledger holds no line of that key, version or session".to_owned());
+        }
+        if self.last.is_some_and(|last| session < last) {
+            return Err(
+                "the ledger holds no line under a session below its last line's".to_owned(),
+            );
+        }
+        let row = serde_json::to_string(&line).map_err(|error| error.to_string())? + "\n";
+        let len = (self.len.checked_add(row.len() as u64))
+            .filter(|len| *len <= MAX_LEDGER)
+            .ok_or("the line would take the ledger past its size")?;
+        Ok((line, row, len))
     }
 }
 

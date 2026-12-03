@@ -2480,7 +2480,7 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
     let mut asked = Missing(Arc::clone(&reads));
     let owner = std::thread::spawn(move || {
         while !ended.load(Ordering::Relaxed) {
-            server.turn(&mut asked);
+            server.turn(&mut asked).unwrap();
             std::thread::yield_now();
         }
     });

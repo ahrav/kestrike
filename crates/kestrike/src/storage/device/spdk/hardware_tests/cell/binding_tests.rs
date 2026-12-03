@@ -1724,6 +1724,27 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         std::fs::write(&path, format_3.replace(&listed, modules)).unwrap();
         assert_eq!(read(), Ok(Some(SERIAL.to_owned())), "{modules}");
     }
+    let base = super::exercise_tests::base(state);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    super::state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let held = || super::exercise::serial_held(state, &base);
+    std::fs::write(&path, &format_3).unwrap();
+    assert_eq!(held().as_deref(), Ok(SERIAL));
+    for text in [
+        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
+        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
+        format_3.replace(&listed, &format!("wc.modules={module};\n")),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let refused = held();
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("the mappings record of format 3")),
+            "{text}: {refused:?}"
+        );
+    }
     let broken = [
         format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
         format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),

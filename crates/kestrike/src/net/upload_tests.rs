@@ -5697,6 +5697,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     puts_beyond_the_request_slots_are_refused,
     refused_lost_and_reordered_sends_still_publish_the_exact_bytes,
     steady_state_upload_calls_allocate_nothing,
+    the_same_upload_with_the_owner_open_publishes_and_retires_with_no_abandon,
 );
 
 /// An upload core over `requests`' table that resends every `retry_us`, at most `attempts` times.

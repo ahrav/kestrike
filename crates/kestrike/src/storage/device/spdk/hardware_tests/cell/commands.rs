@@ -8,9 +8,9 @@ use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, fill_through,
-    identity_serial, in_host_time, last_start, open_record, opening, record_name, serial_held,
-    serve, start_reading, start_record, started, successor_pattern, tenure_record,
+    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
+    in_host_time, last_start, open_record, opening, record_name, serial_held, serve, start_reading,
+    start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
@@ -1434,7 +1434,7 @@ pub(crate) fn filled<C: Call>(
                 .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
         }
         let session = opening.session.ok_or("the open record names no session")?;
-        fill_through(&mut call, &mut book, (&pattern, session))
+        super::exercise::filled(&mut call, &mut book, session, &pattern)
     });
     match filled {
         Ok(()) => 0,
