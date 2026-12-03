@@ -1323,7 +1323,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// the final lifecycle line, which names the remaining logical records
     /// and physical commands. A fill that `pause()` marked stays open until
     /// its write terminals arrive or `patience` passes; a failed or
-    /// unfinished write triggers [`SoakFailure::Fill`].
+    /// unfinished write triggers [`SoakFailure::Fill`]. On the record basis
+    /// an unmarked fill whose device write failed triggers
+    /// [`SoakFailure::Fill`] before its abort.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
@@ -1336,6 +1338,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let _ = self.release(self.leases.len());
         if let Some(filling) = self.filling.take_if(|filling| !filling.paused) {
+            if self.volume.window_basis() == Some(crate::storage::Basis::Record)
+                && filling.fill.terminal_failed(&self.volume)
+            {
+                self.fail(SoakFailure::Fill { key: filling.key });
+            }
             filling.fill.abort();
             self.aborted_fill = true;
         }

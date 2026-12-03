@@ -3130,6 +3130,44 @@ fn a_marked_fill_whose_writes_complete_in_the_close_s_polls_is_aborted_and_never
 }
 
 #[test]
+fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_the_close() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-unmarked-close");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.hold(token);
+        control.fault(token, failed_write(-5));
+        control.release(token);
+        let failed = |soak: &SimSoak<'_, '_>| {
+            let fill = soak.filling.as_ref().expect("premise: the fill stays open");
+            assert!(!fill.paused, "premise: no pause marked the fill");
+            fill.fill.terminal_failed(&soak.volume)
+        };
+        assert!(!failed(&scene.soak), "premise: the write is outstanding");
+        scene.step();
+        assert!(
+            failed(&scene.soak),
+            "premise: the turn's poll applied the failed terminal"
+        );
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        assert_eq!(scene.soak.failure(), None, "premise: no turn read the mark");
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
 fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
     let (storage, arena) = fixture();
     let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
