@@ -47,6 +47,9 @@ pub(crate) fn format<P: Platform, D: Disk>(
         Ok(id) => FormatId(id),
         Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
     };
+    if !window_open(volume) {
+        return Ok(());
+    }
     records
         .write_label(volume.tenure(), id, LabelState::Pending)
         .map_err(|error| self::records(&error))?;
@@ -124,8 +127,9 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     match labeled(volume, records)? {
         None => {}
         Some((Own::Matched, records)) => {
-            if !commit(volume, records)? {
-                return Ok(Some(false));
+            match commit(volume, records)? {
+                Some(true) => {}
+                ended => return Ok(ended),
             }
             #[cfg(test)]
             AT_COMMIT.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
@@ -191,22 +195,25 @@ fn unlabeled<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> Result<(), 
 fn commit<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
-) -> Result<bool, SoakFailure> {
+) -> Result<Option<bool>, SoakFailure> {
     if volume.readiness() != Readiness::Loaded {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let pending = records
         .enrolled()
         .and_then(|read| read.value().label)
         .filter(|label| label.state == LabelState::Pending);
     let Some(Label { id, .. }) = pending else {
-        return Ok(true);
+        return Ok(Some(true));
     };
     if volume.format_id() != Some(id) {
         return Err(SoakFailure::Label);
     }
+    if !window_open(volume) {
+        return Ok(None);
+    }
     records
         .write_label(volume.tenure(), id, LabelState::Committed)
-        .map(|()| true)
+        .map(|()| Some(true))
         .map_err(|error| self::records(&error))
 }
