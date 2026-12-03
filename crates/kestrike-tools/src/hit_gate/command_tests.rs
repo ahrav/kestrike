@@ -1,15 +1,17 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions, Permissions};
-use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
+    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, run, usage,
+    verdict_exit,
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::hit_gate::run_support::{
@@ -1327,6 +1329,34 @@ fn a_scheduled_campaign_reaches_the_real_lane_through_the_entry() {
     );
 }
 
+/// The schedule's first run targets main. Receipts naming the candidate satisfy every real-lane rule
+/// except the revision check, which leaves the run uncredited. The control's receipts name main and
+/// pass the lane; the episode check rejects them because they belong to another episode.
+#[test]
+fn receipts_of_another_revision_are_uncredited_through_the_entry() {
+    let named = held("a scheduled campaign whose first run's receipts name the candidate");
+    let reason = format!("is uncredited: the receipts name revision ['{CANDIDATE}'], not {MAIN}");
+    assert_eq!(named.exit, 1);
+    assert!(named.out.contains(&reason), "{}", named.out);
+    let control = held("a scheduled campaign whose first run's receipts name main");
+    assert_eq!(control.exit, 1);
+    assert!(
+        control.out.contains("-r0 ran in another episode") && !control.out.contains("uncredited"),
+        "{}",
+        control.out
+    );
+}
+
+/// The script's refusal holds the missing key's name alone; the entry's sentence names the member.
+#[test]
+fn a_manifest_without_a_qualification_has_no_schedule() {
+    held_to(
+        "schedule over a manifest without a qualification",
+        "refused: ",
+        "hit-gate: refused: manifest.qualification is missing\n",
+    );
+}
+
 #[test]
 fn a_receipt_written_to_its_output_writes_nothing_to_standard_output() {
     let name = "a receipt over an earlier one under the mask 022";
@@ -1372,7 +1402,9 @@ fn bare_names_are_read_and_written_in_the_working_directory() {
 fn an_output_of_the_end_marker_prints_the_receipt() {
     for (name, file) in [
         ("an output of the end marker", None),
+        ("an output of the end marker behind a path", None),
         ("an output of a plain name", Some("receipt.json")),
+        ("an output of the end marker and a slash", Some("--")),
     ] {
         let row = row(name);
         assert_eq!(*at(row, "cwd"), Value::Bool(true), "{name}");
@@ -1441,4 +1473,112 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
         2
     );
     assert!(out.is_empty());
+}
+
+const ROLE: &str = "KESTRIKE_HIT_GATE_ROLE";
+const FULL: &str = "a receipt on a standard output that refuses the write";
+
+fn role_args(role: &str) -> [String; 3] {
+    [
+        "--exact".to_owned(),
+        format!("hit_gate::command::tests::{role}"),
+        "--test-threads=1".to_owned(),
+    ]
+}
+
+fn placed(stream: BorrowedFd<'_>, slot: libc::c_int) {
+    // SAFETY: `dup2` takes two descriptors and touches no memory of the caller.
+    let put = unsafe { libc::dup2(stream.as_raw_fd(), slot) };
+    assert_eq!(put, slot, "{}", io::Error::last_os_error());
+}
+
+/// The row records one script invocation with standard output on `/dev/full`. The script exits with
+/// status 1 and leaves standard error empty. The receipt is longer than `/dev/full`'s block size and
+/// shorter than 8,192 bytes. `run`, in a process of its own with descriptor 1 on `/dev/full`, returns
+/// 120 and names the failed write on descriptor 2.
+#[test]
+fn a_receipt_on_a_standard_output_that_refuses_the_write_exits_120() {
+    let row = row(FULL);
+    assert_eq!(*at(row, "refusing"), text("/dev/full"));
+    assert_eq!(*at(row, "differs"), text("f"));
+    assert_eq!(
+        recorded_ran(row),
+        Ran {
+            exit: 1,
+            out: String::new(),
+            err: String::new(),
+        }
+    );
+    let (_arranged, printed) = arranged_ran(row);
+    let block = fs::metadata("/dev/full")
+        .expect("the full device's status reads")
+        .blksize();
+    let length = u64::try_from(printed.out.len()).expect("a length fits a u64");
+    assert!(
+        printed.exit == 1 && block < length && length < 8192,
+        "{block} {length}"
+    );
+    let scratch = scratch("hit-gate-role");
+    let mut role = Command::new(std::env::current_exe().expect("the test executable is named"));
+    role.args(role_args("role_on_a_full_standard_output"))
+        .env(ROLE, &scratch.0);
+    let output = crate::restart::bounded(role, Duration::from_secs(120));
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+        "120 true\nhit-gate: standard output: No space left on device (os error 28)\n"
+    );
+}
+
+/// The role sets the row's umask, puts `/dev/full` on descriptor 1 and a scratch file on descriptor 2,
+/// calls `run` with the row's arguments, then restores standard output and standard error. The result
+/// file contains the exit, whether the row's scratch tree is the recorded one, and the bytes
+/// descriptor 2 took.
+#[test]
+fn role_on_a_full_standard_output() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != role_args("role_on_a_full_standard_output") {
+        return;
+    }
+    let Some(scratch) = std::env::var_os(ROLE).map(PathBuf::from) else {
+        return;
+    };
+    let row = row(FULL);
+    // SAFETY: `umask` takes no pointer, and this process runs this case alone on one test thread.
+    unsafe { libc::umask(mask_of(row)) };
+    let arranged = Arranged::of(row);
+    let full = OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens for writing");
+    let mut err = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(scratch.join("err"))
+        .expect("the file for descriptor 2 is made");
+    let kept = [io::stdout().as_fd(), io::stderr().as_fd()].map(|stream| {
+        stream
+            .try_clone_to_owned()
+            .expect("the descriptor duplicates")
+    });
+    placed(full.as_fd(), 1);
+    placed(err.as_fd(), 2);
+    let exit = run(&scratch, &arranged.args);
+    placed(kept[0].as_fd(), 1);
+    placed(kept[1].as_fd(), 2);
+    let mut written = String::new();
+    err.rewind().expect("the file seeks");
+    err.read_to_string(&mut written).expect("the file reads");
+    let same = arranged.after() == recorded_after(row);
+    file(
+        &scratch.join("result"),
+        format!("{exit} {same}\n{written}").as_bytes(),
+    );
 }
