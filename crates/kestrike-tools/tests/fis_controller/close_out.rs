@@ -1334,6 +1334,32 @@ fn a_panic_in_the_run_or_in_cleanup_is_held_as_a_step_s_failure_and_the_close_ou
 }
 
 #[test]
+fn two_finite_profile_seconds_whose_sum_is_infinite_pass_out_behind_cleanup_with_no_receipt() {
+    for (seconds, infinite) in [("1e308", true), ("-1e308", true), ("1.0", false)] {
+        let mut scene = Scene::new("close-infinite-bound", LATENCY);
+        scene.profile_set("ready_seconds", seconds);
+        scene.profile_set("duration_seconds", seconds);
+        let files = &kestrike_tools::host_stop::Disk;
+        let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+        if infinite {
+            assert_eq!(
+                closed.result.as_ref().err(),
+                Some(&Stopped::Bound(
+                    kestrike_tools::fis_controller::Error::Overflow
+                )),
+                "{seconds}"
+            );
+            assert!(closed.receipt.is_none() && closed.marker.is_none(), "{seconds}");
+            assert!(closed.out.is_empty() && closed.err.is_empty(), "{seconds}");
+            assert_eq!(scene.plane.starts.log.len(), 0, "{seconds}: no case starts");
+        } else {
+            assert!(closed.result.is_ok(), "{closed:?}");
+            assert!(closed.receipt.is_some(), "the finite bound writes a receipt");
+        }
+    }
+}
+
+#[test]
 fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
     let mut scene = Scene::new("close-bound", LATENCY);
     scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));
