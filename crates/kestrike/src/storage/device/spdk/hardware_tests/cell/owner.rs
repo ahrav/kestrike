@@ -285,8 +285,8 @@ impl Shape {
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-        // A warm load reads windows of up to one maintenance buffer, and the attach requires the recovery limits to
-        // hold one window's input and output.
+        // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
+        // requires the recovery limits to hold one window's input and output.
         let recovery = &mut volume.recovery;
         let window =
             (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
