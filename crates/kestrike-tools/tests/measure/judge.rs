@@ -1228,7 +1228,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             "--x",
         ],
     ];
-    let faults = [
+    let faults: [&str; 12] = [
         "--devices is missing",
         "--shape is missing",
         "--workload is missing",
@@ -1242,6 +1242,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
         "unknown argument \"--targets\"",
         "\"--output\" takes a value",
     ];
+    assert_eq!(printed.len() + judged.len(), faults.len());
     let runs = printed.iter().map(|args| (*args, tool(args)));
     let runs = runs.chain(judged.iter().map(|args| (*args, judge(args))));
     for ((args, run), fault) in runs.zip(faults) {

@@ -3419,11 +3419,12 @@ fn each_job_at_a_shape_holds_its_section_s_block_and_depth_its_device_and_both_d
             11 + usize::from(first) + if timed { 3 } else { 0 } + usize::from(!depth.is_empty());
         assert_eq!(options.len(), keys + random.len(), "{name}: {options:?}");
     }
-    let wide = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 32768")]);
-    for (block, generators) in [("8192", 2), ("16384", 0)] {
-        let text = shape_job_file(&wide, &shape_of("8192", block), &devices()).expect("derives");
+    for (gib, generators) in [("4294967295", 0), ("4294967296", 2)] {
+        let wide = workload_with(&[("\"volume_gib\": 1", &format!("\"volume_gib\": {gib}"))]);
+        let shape = shape_of("8192", "1073741824");
+        let text = shape_job_file(&wide, &shape, &devices()).expect("derives");
         let found = text.matches("random_generator=tausworthe64\n").count();
-        assert_eq!(found, generators, "{block}");
+        assert_eq!(found, generators, "{gib}");
     }
     let one = Devices::read(b"/dev/one\n").expect("one name reads");
     let one = sections(&shape_job_file(&made(), &shape(), &one).expect("derives"));
@@ -3490,6 +3491,17 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
     assert_eq!(
         (read.value(), read.low(), read.high()),
         (84849805, 84254720, 84849805)
+    );
+    let mut wide = SHAPED.to_owned();
+    for job in ["read-rate-0", "read-rate-1"] {
+        wide = member(&wide, job, "read", "bw_min", 42000);
+        wide = member(&wide, job, "read", "bw_max", 42000);
+    }
+    let judged = shape_judge(&made(), &shape(), &devices(), wide.as_bytes()).expect("judged");
+    let read = &judged.lines()[0];
+    assert_eq!(
+        (read.value(), read.low(), read.high()),
+        (84849805, 84849805, 86016000)
     );
     let one = shape_judge(&made(), &shape(), &devices(), SHAPED.as_bytes()).expect("judged");
     assert_eq!(one, verdict);
