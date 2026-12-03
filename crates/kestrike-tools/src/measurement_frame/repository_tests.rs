@@ -316,32 +316,44 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
         &hooks.join("post-index-change"),
         &format!("#!/bin/sh\necho planted-hook >> {}\n", shell_word(&log)),
     );
+    let home = outside.0.join("home");
+    fs::create_dir_all(home.join("git")).expect("the configuration directory is made");
+    fs::write(home.join("git/ignore"), "kept.rs\n").expect("the ignore file is written");
     let mut inherited = environ();
     for (name, value) in [
-        ("GIT_CONFIG_COUNT", OsString::from("1")),
-        ("GIT_CONFIG_KEY_0", OsString::from("core.hooksPath")),
-        ("GIT_CONFIG_VALUE_0", hooks.clone().into_os_string()),
+        ("XDG_CONFIG_HOME", home.clone().into_os_string()),
+        ("GIT_CONFIG_COUNT", OsString::from("2")),
+        ("GIT_CONFIG_KEY_1", OsString::from("core.hooksPath")),
+        ("GIT_CONFIG_VALUE_1", hooks.clone().into_os_string()),
     ] {
         crate::environ::set(&mut inherited, name, value);
     }
     let mut quoted = environ();
+    crate::environ::set(&mut quoted, "XDG_CONFIG_HOME", home.into_os_string());
     let parameter = shell_word(format!("core.hooksPath={}", hooks.display()));
     crate::environ::set(&mut quoted, "GIT_CONFIG_PARAMETERS", parameter.into());
     let files: [(&str, &[u8]); 1] = [("kept.rs", b"one\n")];
+    let kept = BTreeSet::from([Text::from("kept.rs")]);
     for (form, inherited) in [("counted", inherited), ("quoted", quoted)] {
         let planted = repository_in("hooked-tree", &files, &isolated(inherited.clone()));
         let listed = tracked(&mut sources(&planted.0)).expect("the checkout is listed");
-        assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("kept.rs")]));
+        assert_eq!(names(&listed, ""), kept, "{form}");
         assert_eq!(
             starts(&log),
             Vec::<String>::new(),
             "{form}: the isolated environment names no hooks path"
         );
-        let _control = repository_in("hooked-control", &files, &inherited);
+        let control = repository_in("hooked-control", &files, &inherited);
         let ran = starts(&log);
         assert!(
             !ran.is_empty() && ran.iter().all(|line| line == "planted-hook"),
             "{form}: the planted hook runs where the environment keeps its variables: {ran:?}"
+        );
+        let listed = tracked(&mut sources(&control.0)).expect("the control is listed");
+        assert_eq!(
+            names(&listed, ""),
+            kept,
+            "{form}: the control keeps the fixture's excludes file beside its hooks path"
         );
         fs::remove_file(&log).expect("the log is emptied");
     }
