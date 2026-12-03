@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{Constants, anchored, constant, declared};
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::Sources;
@@ -118,9 +119,7 @@ fn written(path: &Path, bytes: &[u8]) -> fs::File {
 }
 
 fn oversized(path: &Path) {
-    written(path, b"")
-        .set_len(READ_LIMIT + 1)
-        .expect("the file takes its length");
+    sparse(&written(path, b""), READ_LIMIT + 1);
 }
 
 fn replied(rows: &Path, root: &Path, path: &str, reply: &str) {

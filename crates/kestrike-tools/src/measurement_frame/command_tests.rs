@@ -37,7 +37,7 @@ use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, items, members};
+use crate::measurement_frame::test_support::{Opens, items, members, shell_word};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
@@ -357,19 +357,12 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         .expect("git stands on the PATH");
     let wrapper = |name: &str, target: &Path| {
         let at = bin.join(name);
-        for quoted in [log.as_path(), at.as_path(), target] {
-            assert!(
-                !quoted.to_string_lossy().contains('\''),
-                "{} needs no quote",
-                quoted.display()
-            );
-        }
         script(
             &at,
             &format!(
-                "#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                target.display()
+                "#!/bin/sh\necho {name} >> {}\nexec {} \"$@\"\n",
+                shell_word(&log),
+                shell_word(target)
             ),
         );
         at

@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::json::{self, Object, Value};
+use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("recorded.json")).expect("the recorded document is JSON")
@@ -38,6 +39,53 @@ pub(crate) fn items(value: &Value) -> &[Value] {
         Value::Array(items) => items,
         other => panic!("an array, not {other:?}"),
     }
+}
+
+/// `shell_word` returns `text` as one word of shell text: `text` between apostrophes, with each
+/// apostrophe of `text` written as `'\''`, which closes the quoted segment, adds an escaped
+/// apostrophe and opens the next segment. Between apostrophes the shell reads every character as
+/// itself, so shell metacharacters in NUL-free `text` remain literal.
+///
+/// # Panics
+///
+/// `shell_word` panics where `text` is not UTF-8.
+pub(crate) fn shell_word(text: impl AsRef<OsStr>) -> String {
+    let text = text
+        .as_ref()
+        .to_str()
+        .expect("a stand-in's script is UTF-8");
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// `printed` returns the shell command that writes `line` and a line feed to standard output:
+/// `printf '%s\n'` with `line` as one [`shell_word`]. The `%s` conversion copies its argument, so
+/// a backslash in `line` reaches the output as it stands.
+pub(crate) fn printed(line: &str) -> String {
+    format!("printf '%s\\n' {}", shell_word(line))
+}
+
+/// `record` returns one build message as [`json::text`] writes it: an object whose `reason` is
+/// `reason`, whose `target` holds the `name` `target`, and whose `executable` is `executable`.
+/// [`json::text`] escapes a quotation mark, a backslash and every code point outside ASCII, so the
+/// message is one line of ASCII for each path, also where [`Text::splitlines`] would split the
+/// path's own characters.
+pub(crate) fn record(reason: &str, target: &str, executable: &Path) -> String {
+    let mut named = Object::new();
+    named.insert("name", Value::String(Text::from(target)));
+    let mut message = Object::new();
+    message.insert("reason", Value::String(Text::from(reason)));
+    message.insert("target", Value::Object(named));
+    message.insert(
+        "executable",
+        Value::String(Text::from_os(executable.as_os_str())),
+    );
+    json::text(&Value::Object(message))
+}
+
+/// `artifact` is the [`record`] with the reason `compiler-artifact` and the target
+/// `source-anchors`: the message that names `executable` as the lister.
+pub(crate) fn artifact(executable: &Path) -> String {
+    record("compiler-artifact", "source-anchors", executable)
 }
 
 /// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue

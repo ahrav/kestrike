@@ -1,11 +1,13 @@
 //! Repository-read tests use scratch Git repositories whose Git children run in an environment built
 //! by [`isolated`], and stand-ins for Cargo and the lister that log each start.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use super::Sources;
+use super::test_support::{artifact, printed, shell_word};
 use crate::environ::{Environ, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
@@ -15,12 +17,48 @@ pub(crate) fn environ() -> Environ {
     isolated(std::env::vars_os().collect())
 }
 
+/// The process that made the scratch directory of [`no_ignores`], the directory and the empty file
+/// in it.
+static NO_IGNORES: OnceLock<(u32, PathBuf, PathBuf)> = OnceLock::new();
+
+/// `no_ignores` returns the path of an empty file in a scratch directory that this process makes at
+/// the first call and removes when it exits through `exit`. A process that ends another way leaves
+/// the directory.
+fn no_ignores() -> &'static Path {
+    let (_, _, file) = NO_IGNORES.get_or_init(|| {
+        let scratch = Scratch::new("no-ignores");
+        let directory = scratch.0.clone();
+        std::mem::forget(scratch);
+        let file = directory.join("ignore");
+        File::create_new(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        // SAFETY: `remove_no_ignores` is an `extern "C"` function that takes no argument, returns
+        // nothing and does not unwind.
+        let registered = unsafe { libc::atexit(remove_no_ignores) };
+        assert_eq!(registered, 0, "the removal is registered for the exit");
+        (std::process::id(), directory, file)
+    });
+    file
+}
+
+/// `remove_no_ignores` removes the scratch directory of [`no_ignores`] in the process that made
+/// it. A forked child that exits holds the same value under another process id and removes nothing.
+extern "C" fn remove_no_ignores() {
+    if let Some((owner, directory, _)) = NO_IGNORES.get()
+        && *owner == std::process::id()
+    {
+        let _ = fs::remove_dir_all(directory);
+    }
+}
+
 /// `isolated` builds the fixture child environment from `environ`. It drops every variable whose
 /// name starts with `GIT_`, so the starter's repository selection, configuration variables and hooks
 /// path stay out. It also removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__`, which affect how
 /// Python locates the interpreter. It then bypasses the user's and the system's Git configuration,
-/// bounds repository discovery at the scratch root, gives `git init` an empty template to prevent
-/// template hooks from entering the fixture, and sets the C locale.
+/// names the empty file of [`no_ignores`] as `core.excludesFile` through Git's configuration
+/// variables, bounds repository discovery at the scratch root, gives `git init` an empty template to
+/// prevent template hooks from entering the fixture, and sets the C locale. Git reads the ignore
+/// file under `XDG_CONFIG_HOME` or `HOME` only where no configuration names an excludes file, so a
+/// Git child in this environment ignores a path by the tree's own ignore files alone.
 pub(crate) fn isolated(mut environ: Environ) -> Environ {
     environ.retain(|(name, _)| {
         !name.as_encoded_bytes().starts_with(b"GIT_")
@@ -29,6 +67,9 @@ pub(crate) fn isolated(mut environ: Environ) -> Environ {
     });
     set(&mut environ, "GIT_CONFIG_GLOBAL", "/dev/null".into());
     set(&mut environ, "GIT_CONFIG_NOSYSTEM", "1".into());
+    set(&mut environ, "GIT_CONFIG_COUNT", "1".into());
+    set(&mut environ, "GIT_CONFIG_KEY_0", "core.excludesFile".into());
+    set(&mut environ, "GIT_CONFIG_VALUE_0", no_ignores().into());
     let scratch_root = std::env::temp_dir()
         .canonicalize()
         .expect("the temporary directory resolves");
@@ -139,26 +180,22 @@ pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     let log = directory.join("starts.log");
     let places = directory.join("places.log");
     let lister_environ = directory.join("lister.environ");
-    let shown = lister.to_str().expect("a scratch path is UTF-8");
-    assert!(
-        !shown.contains(['"', '\\', '\'']),
-        "the lister's path needs no escape"
-    );
     script(
         &cargo,
         &format!(
-            "#!/bin/sh\necho cargo >> '{}'\n/usr/bin/pwd -P >> '{}'\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n",
-            log.display(),
-            places.display()
+            "#!/bin/sh\necho cargo >> {}\n/usr/bin/pwd -P >> {}\n{}\n",
+            shell_word(&log),
+            shell_word(&places),
+            printed(&artifact(&lister))
         ),
     );
     script(
         &lister,
         &format!(
-            "#!/bin/sh\necho lister >> '{}'\n/usr/bin/pwd -P >> '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
-            log.display(),
-            places.display(),
-            lister_environ.display()
+            "#!/bin/sh\necho lister >> {}\n/usr/bin/pwd -P >> {}\n/usr/bin/cat /proc/$$/environ > {}\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+            shell_word(&log),
+            shell_word(&places),
+            shell_word(&lister_environ)
         ),
     );
     StandIns {
@@ -177,3 +214,7 @@ pub(crate) fn starts(log: &Path) -> Vec<String> {
         Err(error) => panic!("{}: {error}", log.display()),
     }
 }
+
+#[cfg(test)]
+#[path = "tracked_tree_tests.rs"]
+mod tests;

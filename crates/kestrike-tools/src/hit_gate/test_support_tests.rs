@@ -2,9 +2,14 @@
 //! `filled` sets and for the constants. The committed manifest supplies the expected values for all
 //! remaining fields.
 
-use super::{CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, filled};
+use std::fs::{self, File};
+use std::process::{Command, Stdio};
+
+use super::{CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, filled, sparse};
 use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+use crate::restart::{Start, started_again};
 
 /// The `/`-joined path of each member `filled` sets, with its value as `json.dumps` writes it.
 #[rustfmt::skip]
@@ -61,4 +66,55 @@ fn the_support_holds_the_self_tests_values() {
         u64::from_str_radix(&hashed[..16], 16).expect("hex digits")
     );
     assert_eq!(CAMPAIGN, format!("hit-gate-{SEED:016x}"));
+}
+
+const SPARSE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_SPARSE_CHILD";
+const SPARSE_CASE: &str =
+    "sparse_fails_its_case_where_the_soft_file_size_limit_is_below_the_length";
+
+/// The soft file-size limit is process-wide, so the case runs again in a child that `/bin/sh`
+/// starts after `ulimit -S -f 8`, which bounds a file at 4096 or 8192 bytes by the shell's block.
+/// There `sparse` gives a file 512 bytes and panics for a megabyte before it extends the second
+/// file: the child's case fails with exit code 101, where SIGXFSZ would end the child by a signal.
+#[test]
+fn sparse_fails_its_case_where_the_soft_file_size_limit_is_below_the_length() {
+    if started_again(SPARSE_CHILD).is_some() {
+        sparse(&File::create_new("under").expect("the file is made"), 512);
+        sparse(
+            &File::create_new("past").expect("the file is made"),
+            1 << 20,
+        );
+        return;
+    }
+    let scratch = Scratch::new("sparse-limit");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("ulimit -S -f 8 && exec \"$0\" --exact --test-threads=1 \"$1\"")
+        .arg(std::env::current_exe().expect("the test executable resolves"))
+        .arg(format!("hit_gate::test_support::tests::{SPARSE_CASE}"))
+        .current_dir(&scratch.0)
+        .stdin(Stdio::null());
+    let start = Start::of(&mut command, SPARSE_CHILD);
+    let output = command.output().expect("the child runs");
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(101), "{shown}");
+    assert!(
+        shown.contains("soft file-size limit (RLIMIT_FSIZE) admits a file of 1048576 bytes"),
+        "{shown}"
+    );
+    start.expect_taken();
+    let length = |name: &str| fs::metadata(scratch.0.join(name)).map(|status| status.len());
+    assert_eq!(length("under").expect("the first file stands"), 512);
+    assert_eq!(length("past").expect("the second file stands"), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sparse_child_case_runs_only_with_the_token_of_its_start() {
+    crate::restart::runs_its_own_rows(module_path!(), SPARSE_CASE, SPARSE_CHILD, &[], 1);
 }

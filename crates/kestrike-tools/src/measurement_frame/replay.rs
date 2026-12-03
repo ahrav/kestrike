@@ -1,8 +1,10 @@
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::test_support::{artifact, shell_word};
 use crate::fixtures::tests::script;
 use crate::json::{self, Object, Value};
 
@@ -45,7 +47,10 @@ fn on_path(program: &str) -> bool {
 }
 
 /// `replay` returns the path to a `cargo` stand-in that emits one `compiler-artifact` line with the
-/// replaying lister's path in its `executable` field.
+/// replaying lister's path in its `executable` field. `replay` writes that line to
+/// `cargo/artifact.json` under `directory`, and the stand-in prints the file's first line with the
+/// shell's own `read` and `printf`. The script names the file by its whole path as one shell word,
+/// so a copy or a link of the script prints the same line.
 ///
 /// # Panics
 ///
@@ -81,16 +86,20 @@ pub(crate) fn replay(directory: &Path) -> PathBuf {
         }
     }
     let cargo = tools.join("cargo");
-    let shown = lister.to_str().expect("a scratch path is UTF-8");
-    assert!(
-        !shown.contains(['"', '\\', '\'']),
-        "the lister's path needs no escape"
-    );
+    let record = tools.join("artifact.json");
+    File::create_new(&record)
+        .and_then(|mut file| writeln!(file, "{}", artifact(&lister)))
+        .unwrap_or_else(|error| panic!("{}: {error}", record.display()));
     script(
         &cargo,
         &format!(
-            "#!/bin/sh\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n"
+            "#!/bin/sh\nIFS= read -r record < {} || exit 2\nprintf '%s\\n' \"$record\"\n",
+            shell_word(&record)
         ),
     );
     cargo
 }
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod tests;

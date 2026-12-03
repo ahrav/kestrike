@@ -10,6 +10,7 @@ use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
+use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{
     commit, environ, git, isolated, refused, repository, repository_in, sources, started, starts,
 };
@@ -311,11 +312,9 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
     let outside = Scratch::new("hooked");
     let (hooks, log) = (outside.0.join("hooks"), outside.0.join("ran.log"));
     fs::create_dir(&hooks).expect("the hooks directory is made");
-    let shown = log.to_str().expect("a scratch path is UTF-8");
-    assert!(!shown.contains('\''), "{shown} is quoted whole");
     script(
         &hooks.join("post-index-change"),
-        &format!("#!/bin/sh\necho planted-hook >> '{shown}'\n"),
+        &format!("#!/bin/sh\necho planted-hook >> {}\n", shell_word(&log)),
     );
     let mut inherited = environ();
     for (name, value) in [
@@ -423,14 +422,15 @@ fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
     .expect("the path of Git is UTF-8");
     let real = real.trim();
     assert!(
-        real.starts_with('/') && !real.contains('\''),
-        "Git is found by a whole path that needs no escape: {real}"
+        real.starts_with('/'),
+        "Git is found by a whole path: {real}"
     );
     script(
         &directory.join("git"),
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n{answers}\nesac\nexec '{real}' \"$@\"\n",
-            log.display()
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n{answers}\nesac\nexec {} \"$@\"\n",
+            shell_word(log),
+            shell_word(real)
         ),
     );
     let mut environ = environ();
@@ -967,12 +967,11 @@ fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_direct
     assert!(!unmade.exists(), "{} names no file", unmade.display());
     script(&broken.join("git"), &format!("#!{}\n", unmade.display()));
     let places = bench.0.join("places");
-    let shown = places.to_str().expect("a scratch path is UTF-8");
-    assert!(!shown.contains('\''), "{shown} is quoted whole");
     script(
         &working.join("git"),
         &format!(
-            "#!/bin/sh\n/usr/bin/pwd -P >> '{shown}'\nprintf 'from-the-second-entry.rs\\000'\n"
+            "#!/bin/sh\n/usr/bin/pwd -P >> {}\nprintf 'from-the-second-entry.rs\\000'\n",
+            shell_word(&places)
         ),
     );
     let host = std::env::var_os("PATH").unwrap_or_default();
@@ -1168,10 +1167,9 @@ fn the_listing_s_git_starts_in_the_caller_s_directory_with_no_input_and_replace_
     let scratch = repository("tracked-start", &[("file", b"bytes\n")]);
     let bin = Scratch::new("tracked-start-bin");
     let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
-    let shown = seen.to_str().expect("a scratch path is UTF-8");
-    assert!(!shown.contains('\''), "{shown} is quoted whole");
+    let shown = shell_word(&seen);
     let answers = format!(
-        "*\"ls-files\"*) printf '%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" > '{shown}'; /usr/bin/pwd -P >> '{shown}'; /usr/bin/readlink /proc/$$/fd/0 >> '{shown}'; printf 'one.py\\000'; exit 0;;"
+        "*\"ls-files\"*) printf '%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" > {shown}; /usr/bin/pwd -P >> {shown}; /usr/bin/readlink /proc/$$/fd/0 >> {shown}; printf 'one.py\\000'; exit 0;;"
     );
     let mut environ = git_stand_in(&bin.0, &log, &answers);
     crate::environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "0".into());
