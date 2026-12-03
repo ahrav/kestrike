@@ -583,7 +583,10 @@ line feed opens no line. A heading, field, header row, line, decision row or `{"
 names must stand once, a mark that a cut cuts at must stand, a `cell` or an index must lie within
 its list, and a cut that leaves an empty text fails its row. On a region that is a JSON value and no
 text, `in`, `out` and `equals` apply, and `flat` applies to a list of texts; every other cut,
-`member` among them, and every other key fail the row. The reader refuses a table, with one line for
+`member` among them, and every other key fail the row. A `member` cut that ends at a text, and
+`flat` over a list, fail on a text that holds a lone surrogate; a list that a `member` cut gives is
+compared by `in`, `out` and `equals` as the document holds it. A `member` cut reads a JSON document
+of up to 1,000 levels of nesting. The reader refuses a table, with one line for
 each row, where a row has none of the three forms (a word row with no key among them), a key or cut
 is unknown, a mark is empty or stands in both `in` and `out`, a `count` is 0, an `order` holds one
 mark, or `nonempty` holds any value but `true`. The walking cases refuse a `case` that stands in two
