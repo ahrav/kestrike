@@ -2241,12 +2241,24 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
         };
         let mut read_back = |raw: u64| {
             let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+            next_control.write_host(read.offset(), &[0xe7; 4096]);
             submit(&mut next, Operation::Read, raw, range, &read).unwrap();
             next_control.tick(1);
+            let (done, refused) = pick(&mut next, 1);
             assert_eq!(
-                pick(&mut next, 1).0.len(),
-                1,
+                (done.len(), refused),
+                (1, 0),
                 "the successor's read completes"
+            );
+            assert_eq!(
+                done[0].token,
+                token(raw),
+                "the probe completes its own read"
+            );
+            assert_eq!(
+                done[0].status.classify(4096),
+                Classification::Success,
+                "reset {reset}: probe {raw} reads the whole range"
             );
             let bytes = next_control.host(read.offset(), 4096);
             drop(read);
