@@ -1373,3 +1373,72 @@ fn a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial() {
         "{dialed:?}"
     );
 }
+
+#[test]
+fn a_fill_whose_owner_repeats_an_acknowledgment_ends_with_the_ledger_at_its_one_row() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed_under(&listener, ACTIVATED);
+        let acked = format!("{}\n", told(0, ACTIVATED, "acked"));
+        let mut heard = Vec::new();
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            heard.push(std::mem::take(&mut line));
+            let _ = (&stream).write_all(acked.as_bytes());
+        }
+        heard.len()
+    });
+    let ids = ("run", 4, ACTIVATED);
+    let mut remote = Remote::connect(scratch.path(), ids, 8, (clock_us, LIMIT)).unwrap();
+    let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
+    let held = (&header, ACTIVATED);
+    let refused = super::exercise::fill(&mut remote, scratch.path(), held, &pattern());
+    assert!(
+        refused.as_ref().is_err_and(|error| error.contains("id 0")),
+        "{refused:?}"
+    );
+    drop(remote);
+    assert_eq!(peer.join().unwrap(), 2, "the peer heard two requests");
+    let (ledger, _) = super::ledger::Book::open(scratch.path(), &header)
+        .unwrap()
+        .unwrap();
+    let first = pattern().acts()[0];
+    let rows: Vec<_> = (ledger.lines.iter())
+        .map(|line| (line.op, line.key, line.version, line.session))
+        .collect();
+    assert_eq!(rows, [(first.op, first.key, first.version, ACTIVATED)]);
+}
+
+#[test]
+fn a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_entry() {
+    let scratch = Scratch::new();
+    let dirs = ["missing", "link", "file", "socket"].map(|name| scratch.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let [missing, link, file, socket] = dirs;
+    let span = Duration::from_micros(1_000);
+    let absent = Remote::connect(&missing, ("run", 4, 9), 8, (ticking(10), span)).err();
+    assert!(
+        absent.as_ref().is_some_and(|error| error.contains("limit")),
+        "a missing entry reads as no owner until the limit: {absent:?}"
+    );
+    let peer = answering(&socket, Vec::new(), |_| {});
+    std::os::unix::fs::symlink(socket.join(SOCKET), link.join(SOCKET)).unwrap();
+    std::fs::write(file.join(SOCKET), "").unwrap();
+    for dir in [&link, &file] {
+        let refused = Remote::connect(dir, ("run", 4, 9), 8, (clock_us, LIMIT)).err();
+        assert_eq!(
+            refused,
+            Some("the entry at the owner's socket name is no socket".to_owned()),
+            "{}",
+            dir.display()
+        );
+    }
+    let connected = Remote::connect(&socket, ("run", 4, 9), 8, (clock_us, LIMIT));
+    assert!(connected.is_ok(), "{:?}", connected.err());
+    drop(connected);
+    assert_eq!(peer.join().unwrap().len(), 1);
+}

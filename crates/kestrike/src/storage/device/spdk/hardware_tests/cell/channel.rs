@@ -420,17 +420,7 @@ fn left(clock: &mut impl FnMut() -> Option<u64>, end_us: u64) -> Result<Duration
 /// Connects a nonblocking socket to `path` and returns it blocking. A full backlog returns `WouldBlock` at once, so the caller's loop bounds the wait for it.
 fn dial(path: &Path) -> std::io::Result<UnixStream> {
     use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    let name = path.as_os_str().as_bytes();
-    // SAFETY: `sockaddr_un` holds integers and byte arrays alone, for which all-zero bytes are a valid value.
-    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    if name.len() >= address.sun_path.len() || name.contains(&0) {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    for (slot, &byte) in address.sun_path.iter_mut().zip(name) {
-        *slot = byte as libc::c_char;
-    }
+    let address = addressed(path)?;
     let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
     // SAFETY: `socket` takes integers alone, and its result is checked before use.
     let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
@@ -447,6 +437,21 @@ fn dial(path: &Path) -> std::io::Result<UnixStream> {
     let stream = UnixStream::from(socket);
     stream.set_nonblocking(false)?;
     Ok(stream)
+}
+
+fn addressed(path: &Path) -> std::io::Result<libc::sockaddr_un> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` holds integers and byte arrays alone, for which all-zero bytes are a valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.len() >= address.sun_path.len() || name.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (slot, &byte) in address.sun_path.iter_mut().zip(name) {
+        *slot = byte as libc::c_char;
+    }
+    Ok(address)
 }
 
 /// The client side of the owner's socket, with one operation pending at a time.
@@ -498,7 +503,12 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         let path = dir.join(SOCKET);
         let stream = loop {
             let wait = left(&mut clock, end_us)?;
-            match dial(&path) {
+            let dialed = match addressed(&path).and_then(|_| std::fs::symlink_metadata(&path)) {
+                Ok(entry) if entry.file_type().is_socket() => dial(&path),
+                Ok(_) => return Err("the entry at the owner's socket name is no socket".to_owned()),
+                Err(error) => Err(error),
+            };
+            match dialed {
                 Ok(stream) => break stream,
                 Err(error)
                     if matches!(
