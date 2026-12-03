@@ -1,4 +1,4 @@
-//! Setting `KESTRIKE_CELL_SERIAL` selects `nvme` for `KESTRIKE_CELL_VOLUME`; leaving it unset selects `hdd`. The matching `IDENTITIES` row supplies the PCI pair.
+//! With `KESTRIKE_CELL_SERIAL` set, the binder selects `nvme`, uses the stated serial, and reads `KESTRIKE_CELL_VOLUME` as the cache's name. With `KESTRIKE_CELL_SERIAL` unset, the binder selects `hdd` and reads `KESTRIKE_CELL_VOLUME` as an `st1` volume ID. The matching `IDENTITIES` row supplies the PCI pair.
 
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -32,50 +32,49 @@ pub(crate) const SERIAL: &str = "SERIAL";
 
 type Var<'v> = &'v dyn Fn(&str) -> Option<String>;
 
-/// `volume` stores the `vol-` form of `KESTRIKE_CELL_VOLUME`. `serial` stores `KESTRIKE_CELL_SERIAL` for `nvme` or the volume ID's `vol` form for `hdd`.
+/// `given` stores `KESTRIKE_CELL_VOLUME` as read and `volume` stores its `vol-` form. `serial` stores `KESTRIKE_CELL_SERIAL` for `nvme` or the volume ID's `vol` form for `hdd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
     kind: DeviceKind,
     given: String,
     volume: String,
     serial: String,
-    stated: Option<String>,
     pci: (u16, u16),
 }
 
 impl Stated {
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
-        let given = reader.text(VOLUME)?;
-        let stated = reader.set(SERIAL);
-        let (kind, rule, serial) = match &stated {
-            Some(serial) if !is_serial(serial) => {
+        let holds = "the cache's name under nvme or the volume ID under hdd";
+        let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
+        let named = |rule: &str| format!("{}: {rule}", Reader::name(VOLUME));
+        let (kind, rule, serial, vol) = match reader.set(SERIAL) {
+            Some(serial) if !is_serial(&serial) => {
                 let rule = "1 to 20 printable ASCII characters with no space and no =";
                 return Err(format!("{}: {rule}", Reader::name(SERIAL)));
             }
-            Some(_) if !is_cache_volume(&given) => {
+            Some(serial) => {
                 let rule = "the cache's name, vol- and 1 to 17 lowercase hexadecimal digits";
-                return Err(format!("{}: {rule}", Reader::name(VOLUME)));
+                let vol = serial_of(&given).filter(|_| is_cache_volume(&given));
+                let vol = vol.ok_or_else(|| named(rule))?;
+                (DeviceKind::Nvme, SerialRule::Stated, serial, vol)
             }
-            Some(serial) => (DeviceKind::Nvme, SerialRule::Stated, serial.clone()),
             None => {
-                let named = || format!("{}: the volume ID of an st1 volume", Reader::name(VOLUME));
-                let serial = serial_of(&given).ok_or_else(named)?;
-                (DeviceKind::Hdd, SerialRule::VolumeId, serial)
+                let vol = serial_of(&given);
+                let vol = vol.ok_or_else(|| named("the volume ID of an st1 volume"))?;
+                (DeviceKind::Hdd, SerialRule::VolumeId, vol.clone(), vol)
             }
         };
         let row = (IDENTITIES.iter()).find(|row| row.kind == kind && row.serial == rule);
         let pci = row
             .map(|row| row.identity.pci)
             .ok_or("the kind's identity row")?;
-        let digits = serial_of(&given).ok_or_else(|| Reader::name(VOLUME))?;
-        let volume = format!("vol-{}", &digits["vol".len()..]);
+        let volume = format!("vol-{}", &vol["vol".len()..]);
         Ok(Self {
             kind,
             given,
             volume,
             serial,
-            stated,
             pci,
         })
     }
@@ -93,7 +92,8 @@ impl Stated {
     }
 
     pub(crate) fn request(&self) -> DeviceRequest<'_> {
-        DeviceRequest::stated(Some(self.kind), &self.given, self.stated.as_deref())
+        let serial = (self.kind == DeviceKind::Nvme).then_some(self.serial.as_str());
+        DeviceRequest::stated(Some(self.kind), &self.given, serial)
     }
 
     fn other_part(&self, nvme: &NvmeBinding) -> Option<&'static str> {
@@ -140,8 +140,12 @@ impl Local {
         Self { binder, stated }
     }
 
-    pub(crate) fn stated(&self) -> &Stated {
-        &self.stated
+    fn recorded(&self) -> Result<Option<Recorded>, String> {
+        match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
+            Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("the mappings record: {error:?}")),
+            Ok(mappings) => (self.stated.standing(&mappings, Ok(()))).map(|(nvme, _)| Some(nvme)),
+        }
     }
 
     pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
@@ -182,6 +186,16 @@ impl Local {
             }
             Ok((_, true)) => Err(Refused::new("mappings-volume")),
             _ => Err(Refused::new("mappings")),
+        }
+    }
+
+    fn bind_request<'r>(&'r self, manifest: &'r Manifest, allow_no_iommu: bool) -> BindRequest<'r> {
+        BindRequest {
+            device: Some(self.stated.request()),
+            eni: None,
+            posture: VfioPosture { allow_no_iommu },
+            wc: &manifest.wc,
+            others: &[],
         }
     }
 
@@ -254,13 +268,7 @@ impl Steps for Local {
         if serial != self.stated.serial {
             return Err(refused("the serial is not the stated one"));
         }
-        let request = BindRequest {
-            device: Some(self.stated.request()),
-            eni: None,
-            posture: VfioPosture { allow_no_iommu },
-            wc: &manifest.wc,
-            others: &[],
-        };
+        let request = self.bind_request(manifest, allow_no_iommu);
         let product = (self.binder).product_at(self.state_dir().to_owned(), SysfsKernel);
         match product.bind(&request) {
             Ok(mappings) => match mappings.nvme {
@@ -318,21 +326,18 @@ impl Owner for Local {
 
     fn passed(&self) -> Vec<(String, String)> {
         let volume = (Reader::name(VOLUME), self.stated.given.clone());
-        let serial = (self.stated.stated.clone()).map(|serial| (Reader::name(SERIAL), serial));
+        let serial = self.stated.request().serial;
+        let serial = serial.map(|serial| (Reader::name(SERIAL), serial.to_owned()));
         [Some(volume), serial].into_iter().flatten().collect()
     }
 
     fn serial_held(&self, base: &Base) -> Result<String, String> {
         let serial = identity_serial(self.state_dir(), base)?;
-        let mappings = match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
-            Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(serial);
+        match self.recorded()? {
+            Some(nvme) if nvme.serial() != serial => {
+                Err("the mappings record names another device".to_owned())
             }
-            read => read.map_err(|error| format!("the mappings record: {error:?}"))?,
-        };
-        match self.stated.standing(&mappings, Ok(()))?.0.serial() == serial {
-            true => Ok(serial),
-            false => Err("the mappings record names another device".to_owned()),
+            _ => Ok(serial),
         }
     }
 }
@@ -470,10 +475,12 @@ fn start_command(var: Var<'_>) -> i32 {
 
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
-    let read = Mappings::read_regular(&bind::mappings_path(local.state_dir()));
-    let nvme = read.ok().and_then(|mappings| mappings.nvme);
-    if let Some(part) = (nvme.as_ref()).and_then(|nvme| local.stated.other_part(nvme)) {
-        return Err(format!("the mappings file records another {part}"));
+    local.recorded()?;
+    let base = Reader(var).base()?;
+    if identity_serial(&base.state, &base).is_ok_and(|held| held != local.stated.serial) {
+        return Err(
+            "the state directory's device has another serial than the stated one".to_owned(),
+        );
     }
     Ok(Box::new(local))
 }
@@ -482,9 +489,20 @@ fn stop_command(var: Var<'_>) -> i32 {
     stop_of(var, &|binder| stopping(var, binder))
 }
 
+/// `Stated::read` can distinguish an unset `KESTRIKE_CELL_SERIAL` or `KESTRIKE_CELL_VOLUME` from a value containing invalid UTF-8: `entry_var` preserves the latter as `Some` with replacement characters.
+fn entry_var(name: &str, value: Option<std::ffi::OsString>) -> Option<String> {
+    match [SERIAL, VOLUME]
+        .iter()
+        .any(|short| Reader::name(short) == name)
+    {
+        true => value.map(|value| value.to_string_lossy().into_owned()),
+        false => value.and_then(|value| value.into_string().ok()),
+    }
+}
+
 fn run(command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
-        Ok(()) => command(&|name| std::env::var(name).ok()),
+        Ok(()) => command(&|name| entry_var(name, std::env::var_os(name))),
         Err(reason) => {
             eprintln!("cell: {reason}\n{USAGE}");
             2
@@ -496,7 +514,8 @@ fn run(command: fn(Var<'_>) -> i32) -> ! {
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn measure() {
-    std::process::exit(measure_command(&|name| std::env::var(name).ok()));
+    let status = measure_command(&|name| entry_var(name, std::env::var_os(name)));
+    std::process::exit(status);
 }
 
 #[test]

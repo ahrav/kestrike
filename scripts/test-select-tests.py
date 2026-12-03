@@ -1294,6 +1294,29 @@ class SelectTests(unittest.TestCase):
         self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
 
+        files = {"measure": "measure.rs", "commands": "commands.rs", "binding::kinds": "binding/kinds.rs"}
+        directory = ROOT / "crates/kestrike/src/storage/device/spdk/hardware_tests/cell"
+
+        def misattributed(rows):
+            wrong = []
+            for row in rows:
+                if "::hardware_tests::cell::" not in row["id"]:
+                    continue
+                module, name = row["id"][len(cell_path):].rsplit("::", 1)
+                text = (directory / files[module]).read_text(encoding="utf-8")
+                own = [re.sub(r"\\(.)", r"\1", cause) for cause, found in IGNORE_ATTRIBUTE.findall(text) if found == name]
+                if own != [row["cause"]]:
+                    wrong.append((row["cfg"], row["id"]))
+            return sorted(wrong)
+
+        self.assertEqual(misattributed(rows), [])
+        pair = (f"{cell_path}commands::owner", f"{cell_path}binding::kinds::owner")
+        cause = {row["id"]: row["cause"] for row in rows if row["id"] in pair and row["cfg"] == "ordinary"}
+        self.assertEqual(len(set(cause.values())), 2)
+        swapped = [dict(row, cause=cause[pair[1 - pair.index(row["id"])]]) if row["id"] in pair else row for row in rows]
+        self.assertTrue(held(swapped))
+        self.assertEqual(misattributed(swapped), sorted((cfg, case) for case in pair for cfg in ("miri", "ordinary")))
+
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
             row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")
