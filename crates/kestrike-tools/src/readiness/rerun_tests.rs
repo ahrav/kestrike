@@ -930,10 +930,61 @@ fn a_null_catalog_and_null_profiles_are_written_as_null_with_no_line_feed() {
     }
 }
 
-/// These first lines of a stand-in exit with 9 unless the directory of `--record=` is a direct child
-/// of the `target` directory beside the stand-in. They leave that directory's path in `d`.
-const CONFINED: &str = "for arg do\n  case $arg in --record=*) d=${arg#--record=}; d=${d%/*} ;; esac\n\
-     done\ncase ${d%/*} in \"${0%/*}/target\") ;; *) exit 9 ;; esac\n";
+/// These first lines of a stand-in exit with 9 unless `--record=` names an absent `record.json` in a
+/// directory whose name matches the shell pattern `readiness-rerun-?*` and whose entry is a directory
+/// rather than a symlink directly under the `target` directory beside the stand-in. They leave that
+/// directory's path in `d`.
+const CONFINED: &str = "for arg do\n  case $arg in --record=*) r=${arg#--record=}; d=${r%/*} ;; esac\n\
+     done\ncase ${d%/*} in \"${0%/*}/target\") ;; *) exit 9 ;; esac\n\
+     case ${d##*/} in readiness-rerun-?*) ;; *) exit 9 ;; esac\n\
+     test \"$r\" = \"$d/record.json\" && test -d \"$d\" && test ! -L \"$d\" || exit 9\n\
+     test ! -e \"$r\" && test ! -L \"$r\" || exit 9\n";
+
+#[test]
+fn a_stand_in_changes_a_scratch_directory_directly_under_its_target_alone() {
+    let bench = Bench::new();
+    folder(&bench.target);
+    let inside = bench.target.join("readiness-rerun-inside");
+    let taken = bench.target.join("readiness-rerun-taken");
+    let sibling = bench.scratch.0.join("readiness-rerun-sibling");
+    let kept = [&inside, &taken, &sibling, &bench.target.join("other")];
+    for directory in kept {
+        folder(directory);
+        put(&directory.join("entry"), b"kept");
+    }
+    put(&taken.join("record.json"), b"");
+    symlink(&sibling, bench.target.join("readiness-rerun-link")).expect("linked");
+    let command = bench.launcher(&format!("{CONFINED}/usr/bin/rm -r \"$d\"\nexit 0\n"));
+    let ran = |record: &str| {
+        let record = joined("--record=", bench.target.join(record).as_os_str());
+        let ran = git::command(&environ(), &command[0])
+            .arg(&command[1])
+            .arg(record)
+            .stdin(Stdio::null())
+            .output()
+            .expect("the stand-in starts");
+        ran.status.code()
+    };
+    for refused in [
+        "../readiness-rerun-sibling/record.json",
+        "readiness-rerun-link/record.json",
+        "readiness-rerun-inside/../../readiness-rerun-sibling/record.json",
+        "other/record.json",
+        "record.json",
+        "readiness-rerun-inside/entry",
+        "readiness-rerun-taken/record.json",
+    ] {
+        assert_eq!(ran(refused), Some(9), "{refused}");
+        for directory in kept {
+            let entry = fs::read(directory.join("entry")).ok();
+            assert_eq!(entry.as_deref(), Some(&b"kept"[..]), "{refused}");
+        }
+    }
+    assert_eq!(ran("readiness-rerun-inside/record.json"), Some(0));
+    assert!(!stands(&inside), "the control removes its directory");
+    let entry = fs::read(sibling.join("entry")).ok();
+    assert_eq!(entry.as_deref(), Some(&b"kept"[..]));
+}
 
 #[test]
 fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
@@ -1782,12 +1833,13 @@ fn lost_ran(ignored: bool) -> (Value, Text) {
     };
     let mut role = role(&[], "lost_role");
     role.env(LOST_ROLE, &scratch.0);
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
+    // SAFETY: The hook runs in the forked child before `exec`. It reads errno with
+    // `io::Error::last_os_error()` if `signal` returns `SIG_ERR`. The call to `signal` is
     // async-signal-safe and touches no memory of the parent.
     unsafe {
-        role.pre_exec(move || {
-            libc::signal(libc::SIGCHLD, action);
-            Ok(())
+        role.pre_exec(move || match libc::signal(libc::SIGCHLD, action) {
+            libc::SIG_ERR => Err(io::Error::last_os_error()),
+            _ => Ok(()),
         });
     }
     let reported = reported(&role_ran(role, LOST_STARTED));
@@ -1976,7 +2028,7 @@ fn record_entries(record: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// `given_entries` returns `name=value` for each variable of `environ`, in byte order.
-fn given_entries(environ: &Environ) -> Vec<Vec<u8>> {
+fn given_entries(environ: &[(OsString, OsString)]) -> Vec<Vec<u8>> {
     let entry =
         |(name, value): &(OsString, OsString)| [name.as_bytes(), b"=", value.as_bytes()].concat();
     let mut entries: Vec<Vec<u8>> = environ.iter().map(entry).collect();
@@ -2009,6 +2061,10 @@ fn raw_role() {
     stated.push((OsString::new(), OsString::from(RAW_VALUE)));
     let mut report = Object::new();
     let held = fs::read("/proc/self/environ").expect("the role reads its own variables");
+    let passed = given_entries(&own);
+    let named = given_entries(&stated[..3]);
+    let named = named.iter().all(|entry| passed.contains(entry));
+    report.insert("holds", Value::Bool(named));
     let stated = record_entries(&held) == given_entries(&stated);
     report.insert("stated", Value::Bool(stated));
     report.insert(
@@ -2054,6 +2110,7 @@ fn the_reruns_child_takes_its_variables_from_the_environment_it_is_given() {
     let report = reported(&role_ran(role, RAW_STARTED));
     let report = members(&report);
     assert_eq!(member(report, "stated"), &Value::Bool(true));
+    assert_eq!(member(report, "holds"), &Value::Bool(true));
     assert_eq!(member(report, "parsed"), &Value::Bool(false));
     let ran = exit_zero(&text_of(&scratch.0.join("evidence")));
     let own = Value::Array(vec![ran.clone(), Value::Bool(true), Value::Bool(false)]);
