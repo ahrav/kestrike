@@ -416,7 +416,7 @@ const ORDERS: [(u64, u64); 37] = [
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 531);
+    assert_eq!(rows().len(), 532);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -453,7 +453,7 @@ fn a_refusing_row_that_names_its_site_refuses_by_the_rule_of_that_site() {
         .iter()
         .filter(|row| member(row, "site").is_some() && expected(row).get("refusal").is_some())
         .collect();
-    assert_eq!(sited.len(), 38);
+    assert_eq!(sited.len(), 39);
     for row in sited {
         let refusal = checked(row).expect_err("a row with a recorded refusal refuses");
         let site = number(member(row, "site").expect("the row names its site"));
@@ -506,7 +506,7 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         .iter()
         .filter(|row| member(row, "beside").is_some())
         .collect();
-    assert_eq!(beside.len(), 84);
+    assert_eq!(beside.len(), 85);
     for row in beside {
         let neighbour = row_named(member(row, "beside").expect("the row names its neighbour"));
         assert!(one_input_apart(row, neighbour), "{}", name(row));
