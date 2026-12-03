@@ -346,6 +346,15 @@ every figure of spend.
   cases of `lane-script` that run on x86_64 alone, and the pinned stable's
   rustfmt of `rust-format`. An entry with a wrong cause lets a regression
   that only that job catches reach `main`.
+- 2026-12-03 16:36. The `spdk-sys` build skips its install only when
+  `SPDK_SYS_BINDINGS_ONLY` names an install record of a target other than
+  the build host; it then emits that record's generated output and a library
+  that does not exist. Set aside: skipping whenever the target differs from
+  the host. Reason: the records of one target can come to name different
+  outputs, so the build is told which one it reads, and a cross build that
+  has an install of its target keeps every check. The missing library makes
+  the mode serve `cargo check` and `cargo clippy` alone: a build fails at
+  it by name when it compiles the crate, ahead of a link's undefined symbols.
 - 2026-12-03 17:50. The landing's gate runs the `rc11` job as a command of
   its list, with the job's credit, and `docs/agents/ci.md` names that as the
   lane's cover at every landing. The list holds the command since 16:36:44
@@ -358,6 +367,13 @@ every figure of spend.
   red with its herd7"; the green half is on record and the red half
   remains, so the table's row says that no run has shown the list to stop a
   landing on this command's refusal.
+- 2026-12-03 18:10. A bindings-only build of the record of an ASan install
+  compiles with `cfg(spdk_sys_asan)` and the sanitizer's probe flag, read
+  from the record's target line. Set aside: refusing a sanitized record.
+  Reason: the build names the record so that it reads what that record's
+  own build compiles, the four `cfg(spdk_sys_asan)` items of `shim_tests.rs`
+  among it, and a refusal would leave no check of that configuration on a
+  host without its install.
 - 2026-12-03 19:40, second reason added 20:17. The repository tracks the
   root `Cargo.lock`. Builds, the
   landing's gate and the comparisons of a base with a head then hold one set
