@@ -26,7 +26,7 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, prefix,
+    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
     ready_digest, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
@@ -1034,15 +1034,61 @@ fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Unstarted,
+    Own,
+    Past,
+    Unshown,
+}
+
 pub(crate) fn ceasing(
     unlaunched: Option<&Unlaunched>,
     shown: impl FnOnce() -> Result<bool, String>,
-) -> Result<bool, String> {
-    match unlaunched {
-        None => Ok(true),
-        Some(Unlaunched::Unstarted(_)) => Ok(false),
-        Some(Unlaunched::Refused(_) | Unlaunched::Unknown(_)) => shown(),
+) -> Result<Unit, String> {
+    let other = match unlaunched {
+        Some(Unlaunched::Unstarted(_)) => return Ok(Unit::Unstarted),
+        None => Unit::Past,
+        Some(Unlaunched::Refused(_) | Unlaunched::Unknown(_)) => Unit::Unshown,
+    };
+    Ok(if shown()? { Unit::Own } else { other })
+}
+
+pub(crate) fn unwound(
+    ceasing: Result<Unit, String>,
+    (units, base, ordinal): (&mut dyn Units, &Base, u64),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(u64) -> bool,
+) -> Result<(), String> {
+    let unit = unit_name(base, ordinal);
+    let kept =
+        |what: String| format!("{what}: start releases nothing while the unit {unit} may run");
+    match ceasing.map_err(kept)? {
+        Unit::Unstarted => {}
+        Unit::Own => ceased(units, base, ordinal, clock).map_err(kept)?,
+        Unit::Past => {
+            let limit = window(clock, base.limit_s).ok_or_else(|| kept("the clock".to_owned()))?;
+            let live = units.active(&prefix(base), limit).map_err(kept)?;
+            if !clock().is_some_and(|now| now < limit) {
+                return Err(kept(
+                    "the units were listed at or past the limit".to_owned(),
+                ));
+            }
+            if live.iter().any(|live| live.unit == unit) {
+                return Err(kept(format!(
+                    "an active unit {unit} is not shown as this start's"
+                )));
+            }
+        }
+        Unit::Unshown => {
+            return Err(kept(format!(
+                "the unit {unit} is not shown as this start's"
+            )));
+        }
     }
+    let limit = window(clock, base.limit_s).ok_or_else(|| kept("the clock".to_owned()))?;
+    release(limit);
+    Ok(())
 }
 
 pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";
@@ -1289,17 +1335,10 @@ fn launched(
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
-    match ceasing(unlaunched.as_ref(), || units.shows(&unit, dir, ordinal)) {
-        Ok(true) => {
-            if let Err(error) = ceased(units, base, ordinal, &mut clock_us) {
-                eprintln!("cell: {error}");
-            }
-        }
-        Ok(false) => eprintln!("cell: start launched no unit {unit} and stops none"),
-        Err(error) => eprintln!("cell: {error}: start stops no unit {unit}"),
-    }
-    if let Some(limit) = window(&mut clock_us, base.limit_s) {
-        released(binder, &device.serial, wrote.as_ref(), limit);
+    let ceasing = ceasing(unlaunched.as_ref(), || units.shows(&unit, dir, ordinal));
+    let release = |limit| released(binder, &device.serial, wrote.as_ref(), limit);
+    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut clock_us, release) {
+        eprintln!("cell: {why}");
     }
     1
 }
@@ -1442,15 +1481,21 @@ fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), Str
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    none_above(dir, last)?;
     started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
-    if ready_digest(dir, last)?.is_some_and(|loaded| loaded != sha256_of(workload)) {
-        let name = Reader::name("WORKLOAD");
-        return Err(format!(
-            "{name}: the owner of start {last} loaded another workload"
-        ));
+    match ready_digest(dir, last)? {
+        Some(loaded) if loaded != sha256_of(workload) => {
+            let name = Reader::name("WORKLOAD");
+            Err(format!(
+                "{name}: the owner of start {last} loaded another workload"
+            ))
+        }
+        None if opening.open != Opened::Refused => Err(format!(
+            "the owner of start {last} left no ready record behind its open"
+        )),
+        _ => Ok((last, opening)),
     }
-    Ok((last, opening))
 }
 
 /// `answering` dials `dir/owner.sock` once without blocking. A nonblocking Unix socket connect can report
@@ -1587,6 +1632,7 @@ pub(crate) fn filled<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;

@@ -1227,6 +1227,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "start exits 1 too where the units' listing, the identity record's sync, the start record, the bind, the custody check, the launch or the wait for the open record fails",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
+        "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
+        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open or ready record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
