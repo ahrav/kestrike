@@ -1944,7 +1944,7 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert_eq!(twin.report(&mut standing).exit, 1);
     let read = std::fs::read(twin.receipt()).expect("the receipt reads");
     let args = twin.ticket_args(&twin.receipt(), COMMIT);
-    let mut opens = Opens::of(&twin.scratch.0);
+    let mut opens = Opens::own(&twin.scratch.0);
     let control = ran_by(&args, &mut twin.tree.sources(), &mut standing);
     assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
     assert_eq!((control.exit, control.err.as_str()), (1, ""));

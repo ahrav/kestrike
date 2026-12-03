@@ -1143,7 +1143,7 @@ mod new {
         let entry = at(&sheet, &["inputs", "detection"]);
         let scenario = at(&sheet, &["scenarios", TAKEOVER]);
         let name = Text::from("detection");
-        let mut opens = Opens::of(&placed.scratch.0);
+        let mut opens = Opens::own(&placed.scratch.0);
         let mut shared = Context::new(frame, inputs, values, Ok(&receipt), None);
         for _ in 0..2 {
             admit(&name, entry, scenario, &mut shared).expect("detection admits");

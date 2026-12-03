@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
@@ -5,6 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -89,31 +91,77 @@ pub(crate) fn artifact(executable: &Path) -> String {
     record("compiler-artifact", "source-anchors", executable)
 }
 
-/// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue
-/// merges an event into an identical event queued just before it, so an `IN_ACCESS` between two opens
-/// of one file keeps the two opens apart, also where a forked child holds the file open after the
-/// reader closes its descriptor.
-pub(crate) struct Opens(File);
+/// `Opens` watches one directory for the opens of the files in it. [`Opens::of`] counts the opens of
+/// every process of the host, and [`Opens::own`] counts the opens of the test process.
+///
+/// The inotify queue holds `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events and merges an event
+/// into an identical event queued just before it, so an `IN_ACCESS` between two opens of one file
+/// keeps the two opens apart, also where a forked child holds the file open after the reader closes
+/// its descriptor.
+pub(crate) struct Opens {
+    queue: File,
+    owners: Option<File>,
+}
+
+/// `SETTLED` bounds the reads of [`Opens::opened`] for a watch that [`Opens::own`] made.
+const SETTLED: Duration = Duration::from_secs(10);
 
 impl Opens {
+    /// `of` watches `directory` and counts an open by any process: a thread of the test process, a
+    /// child the case starts and every other program of the host. A case that counts by `of` needs
+    /// a host where no other program opens the files of `directory` while the case runs: a program
+    /// that reads each new file adds one entry for each file it opens.
     pub(crate) fn of(directory: &Path) -> Self {
-        let name =
-            CString::new(directory.as_os_str().as_bytes()).expect("a path without a NUL byte");
-        // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
-        // caller owns.
-        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
-        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
-        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            io::Error::last_os_error()
-        );
-        Self(File::from(queue))
+        Self {
+            queue: watched(directory),
+            owners: None,
+        }
+    }
+
+    /// `own` watches `directory` as [`Opens::of`] does and adds a fanotify mark.
+    /// [`Opens::opened`] uses the group's events to select the opens by the test process. The group
+    /// queues one `FAN_OPEN` event for a file of `directory` and an opening process, with the
+    /// file's name, and merges into an unread event each further open of that file by that process.
+    /// An event carries this process's id where any thread of this process opened the file. For
+    /// other processes (including children), the event carries zero, or the opening process's id
+    /// where this process holds `CAP_SYS_ADMIN`.
+    ///
+    /// The inotify watch stands before the group's mark, so an open between the two appears in the
+    /// inotify list alone.
+    ///
+    /// # Panics
+    ///
+    /// `own` panics with the call's name and its error where `fanotify_init` or `fanotify_mark`
+    /// fails. A kernel before Linux 5.13 and a seccomp filter refuse `fanotify_init` to a process
+    /// without `CAP_SYS_ADMIN`.
+    pub(crate) fn own(directory: &Path) -> Self {
+        let queue = watched(directory);
+        let name = spelled(directory);
+        let flags = libc::FAN_CLASS_NOTIF
+            | libc::FAN_REPORT_DFID_NAME
+            | libc::FAN_CLOEXEC
+            | libc::FAN_NONBLOCK;
+        // SAFETY: `fanotify_init` takes both flag words by value and returns a new descriptor that
+        // the caller owns.
+        let group = unsafe { libc::fanotify_init(flags, 0) };
+        assert!(group >= 0, "fanotify_init: {}", io::Error::last_os_error());
+        // SAFETY: `group` is the open descriptor that `fanotify_init` returned, owned here alone.
+        let group = unsafe { OwnedFd::from_raw_fd(group) };
+        // SAFETY: `group` is open, and `name` is a NUL-terminated string that outlives the call.
+        let marked = unsafe {
+            libc::fanotify_mark(
+                group.as_raw_fd(),
+                libc::FAN_MARK_ADD | libc::FAN_MARK_ONLYDIR,
+                libc::FAN_OPEN | libc::FAN_EVENT_ON_CHILD,
+                libc::AT_FDCWD,
+                name.as_ptr(),
+            )
+        };
+        assert!(marked == 0, "fanotify_mark: {}", io::Error::last_os_error());
+        Self {
+            queue,
+            owners: Some(File::from(group)),
+        }
     }
 
     /// `opened` reads the queue until a read returns `WouldBlock` and returns, in queue order, the
@@ -123,18 +171,90 @@ impl Opens {
     /// name, and an open of a directory inside it. A walk of the watched directory makes both. A
     /// read that fails other than with `WouldBlock` fails the case, and so does an event whose mask
     /// contains `IN_Q_OVERFLOW`.
+    ///
+    /// For a watch that [`Opens::own`] made, `opened` drains the inotify queue and then the fanotify
+    /// group, and repeats both until the group yields no events. Each event read from the group was
+    /// queued before the last read of the inotify queue, and each inotify event read was queued
+    /// before the last read of the group. `opened` returns [`own_among`] of the two lists.
+    ///
+    /// Where the inotify queue holds each open as an event of its own, the count for a name is at
+    /// least the test process's opens of it: an event of another process stands for at least one
+    /// open by that process, and [`own_among`] leaves out one entry for each such event. Another
+    /// process that opens one file twice between two reads of the group makes one event; where the
+    /// inotify queue holds both opens, one of them stays in the count. The inotify queue merges two
+    /// adjacent `IN_OPEN` events of one name, as it does for [`Opens::of`]: where another process
+    /// opens a file directly behind a second open by this process, with no read or close between
+    /// them, the queue holds one entry for the two, [`own_among`] leaves it out, and the count is
+    /// one below the test process's opens.
+    ///
+    /// # Panics
+    ///
+    /// For a watch that [`Opens::own`] made, `opened` panics where the group's queue overflowed, and
+    /// where the group still holds an event at each read for [`SETTLED`].
     pub(crate) fn opened(&mut self) -> Vec<String> {
-        let mut names = Vec::new();
-        let mut records = vec![0_u8; 1 << 16];
+        let Some(group) = &mut self.owners else {
+            return drained(&mut self.queue, opened_in);
+        };
+        let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits in pid_t");
+        let (mut names, mut events) = (Vec::new(), Vec::new());
+        let end = Instant::now() + SETTLED;
         loop {
-            let read = match self.0.read(&mut records) {
-                Ok(read) => read,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return names,
-                Err(error) => panic!("the watch's queue reads: {error}"),
-            };
-            assert!(read > 0, "the watch's queue ended");
-            names.extend(opened_in(&records[..read]));
+            names.extend(drained(&mut self.queue, opened_in));
+            let read = drained(group, |records| owners_in(records, own));
+            if read.is_empty() {
+                return own_among(names, &events);
+            }
+            events.extend(read);
+            assert!(
+                Instant::now() < end,
+                "the group still holds an event at each read after {SETTLED:?}"
+            );
         }
+    }
+}
+
+fn spelled(path: &Path) -> CString {
+    CString::new(path.as_os_str().as_bytes()).expect("a path without a NUL byte")
+}
+
+/// `watched` returns a non-blocking inotify queue that watches `directory` for `IN_OPEN`,
+/// `IN_ACCESS` and `IN_CLOSE_NOWRITE` events.
+fn watched(directory: &Path) -> File {
+    let name = spelled(directory);
+    // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
+    // caller owns.
+    let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
+    // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
+    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+    let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
+    // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
+    let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
+    assert!(
+        watch >= 0,
+        "inotify_add_watch: {}",
+        io::Error::last_os_error()
+    );
+    File::from(queue)
+}
+
+/// `drained` reads `queue` until a read returns `WouldBlock` and returns, in order, what `parsed`
+/// gives for the bytes of each read.
+///
+/// # Panics
+///
+/// A read fails other than with `WouldBlock`, or returns no byte.
+fn drained<T>(queue: &mut File, parsed: impl Fn(&[u8]) -> Vec<T>) -> Vec<T> {
+    let mut found = Vec::new();
+    let mut records = vec![0_u8; 1 << 16];
+    loop {
+        let read = match queue.read(&mut records) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return found,
+            Err(error) => panic!("the watch's queue reads: {error}"),
+        };
+        assert!(read > 0, "the watch's queue ended");
+        found.extend(parsed(&records[..read]));
     }
 }
 
@@ -168,6 +288,117 @@ fn opened_in(records: &[u8]) -> Vec<String> {
         at += head + length;
     }
     names
+}
+
+fn bytes<const N: usize>(records: &[u8], at: usize) -> [u8; N] {
+    records[at..at + N]
+        .try_into()
+        .expect("a field lies inside its record")
+}
+
+/// `owners_in` returns, in order, the name of each `FAN_OPEN` event of a file in `records`, the
+/// bytes of one read from a fanotify group using `FAN_REPORT_DFID_NAME`, and whether the event's
+/// process id is `own`.
+///
+/// # Panics
+///
+/// `owners_in` panics when an event's mask contains `FAN_Q_OVERFLOW`, indicating that the kernel
+/// dropped events. It also panics when an event's version differs from
+/// `FANOTIFY_METADATA_VERSION` or a `FAN_OPEN` event for a file lacks a
+/// `FAN_EVENT_INFO_TYPE_DFID_NAME` record.
+fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
+    use libc::fanotify_event_metadata as Metadata;
+    use std::mem::{offset_of, size_of};
+    let (mut events, mut at) = (Vec::new(), 0);
+    while at < records.len() {
+        let length = u32::from_ne_bytes(bytes(records, at + offset_of!(Metadata, event_len)));
+        let length = usize::try_from(length).expect("an event length fits in usize");
+        let version = records[at + offset_of!(Metadata, vers)];
+        let head = u16::from_ne_bytes(bytes(records, at + offset_of!(Metadata, metadata_len)));
+        let mask = u64::from_ne_bytes(bytes(records, at + offset_of!(Metadata, mask)));
+        let pid = libc::pid_t::from_ne_bytes(bytes(records, at + offset_of!(Metadata, pid)));
+        assert!(
+            mask & libc::FAN_Q_OVERFLOW == 0,
+            "the group's queue overflowed and dropped events"
+        );
+        assert_eq!(
+            version,
+            libc::FANOTIFY_METADATA_VERSION,
+            "the group's events have the version this reader parses"
+        );
+        assert!(length >= usize::from(head) && at + length <= records.len());
+        if mask & libc::FAN_OPEN != 0 && mask & libc::FAN_ONDIR == 0 {
+            let (mut info, mut name) = (at + usize::from(head), None);
+            while info < at + length {
+                let size = usize::from(u16::from_ne_bytes(bytes(records, info + 2)));
+                assert!(size > 0 && info + size <= at + length);
+                if records[info] == libc::FAN_EVENT_INFO_TYPE_DFID_NAME {
+                    // The record holds its header and file system id, then a file handle (two
+                    // words and `handle_bytes` bytes), then the name and its NUL padding.
+                    let handle = info + size_of::<libc::fanotify_event_info_fid>();
+                    let handle_bytes = u32::from_ne_bytes(bytes(records, handle));
+                    let start = handle + 8 + usize::try_from(handle_bytes).expect("a handle");
+                    let padded = &records[start..info + size];
+                    let end = padded.iter().position(|&byte| byte == 0);
+                    let named = &padded[..end.unwrap_or(padded.len())];
+                    name = Some(String::from_utf8_lossy(named).into_owned());
+                }
+                info += size;
+            }
+            events.push((name.expect("an open's event names its file"), pid == own));
+        }
+        at += length;
+    }
+    events
+}
+
+/// `own_among` returns the entries of `names` that `events` gives to this process. `names` holds
+/// the opens of a directory's files by every process, in order. `events` holds, in order, a name
+/// with `true` for this process's opens of it, merged into one event, and the name with `false`
+/// once for each other process that opened it.
+///
+/// `own_among` keeps only names with a `true` event. For each such name, the result holds as many
+/// entries as `names` does less one for each `false` event of that name, and at least one. The
+/// entries kept are adjacent among the entries of that name in `names`. They start behind one
+/// entry for each `false` event of that name ahead of its first `true` event, as far as the count
+/// of kept entries allows.
+fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
+    #[derive(Default)]
+    struct Owners {
+        own: bool,
+        others: usize,
+        ahead: usize,
+        entries: usize,
+        seen: usize,
+    }
+    let mut owners: HashMap<&str, Owners> = HashMap::new();
+    for (name, own) in events {
+        let found = owners.entry(name).or_default();
+        if *own {
+            found.own = true;
+        } else {
+            found.others += 1;
+            found.ahead += usize::from(!found.own);
+        }
+    }
+    for name in &names {
+        if let Some(found) = owners.get_mut(name.as_str()) {
+            found.entries += 1;
+        }
+    }
+    let mut kept = Vec::new();
+    for name in names {
+        let Some(found) = owners.get_mut(name.as_str()).filter(|found| found.own) else {
+            continue;
+        };
+        let count = found.entries.saturating_sub(found.others).max(1);
+        let first = found.ahead.min(found.entries - count);
+        found.seen += 1;
+        if (first..first + count).contains(&(found.seen - 1)) {
+            kept.push(name);
+        }
+    }
+    kept
 }
 
 #[cfg(test)]

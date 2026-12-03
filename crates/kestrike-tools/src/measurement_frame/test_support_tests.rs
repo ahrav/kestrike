@@ -1,10 +1,12 @@
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{Opens, artifact, opened_in, printed, record, shell_word};
+use super::{Opens, artifact, opened_in, own_among, owners_in, printed, record, shell_word};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::restart::{Start, started_again};
 use crate::text::Text;
 
 /// `fs::read_dir` opens the directory it lists. Reusing `entry` for the control's file
@@ -13,27 +15,29 @@ use crate::text::Text;
 /// queue holds its `IN_OPEN` and no `IN_ACCESS`.
 #[test]
 fn an_open_of_a_directory_is_left_out_and_an_open_of_a_file_of_its_name_is_returned() {
-    let scratch = Scratch::new("opens-directories");
-    let watched = scratch.0.join("watched");
-    let (file, entry, plain) = (
-        watched.join("file"),
-        watched.join("entry"),
-        scratch.0.join("plain"),
-    );
-    fs::create_dir_all(&entry).expect("the directories are made");
-    fs::write(&file, b"read").expect("the file is written");
-    fs::write(&plain, b"read").expect("the control's file is written");
-    let mut opens = Opens::of(&watched);
-    fs::read(&file).expect("the file reads");
-    drop(fs::read_dir(&watched).expect("the watched directory lists"));
-    drop(fs::read_dir(&entry).expect("the directory inside it lists"));
-    fs::read(&file).expect("the file reads again");
-    fs::remove_dir(&entry).expect("the directory inside is removed");
-    fs::rename(&plain, &entry).expect("the control's file takes the directory's name");
-    assert_eq!(opens.opened(), ["file", "file"]);
-    let control = fs::File::open(&entry).expect("the control's file opens");
-    assert_eq!(opens.opened(), ["entry"]);
-    drop(control);
+    for watch in [Opens::of, Opens::own] {
+        let scratch = Scratch::new("opens-directories");
+        let watched = scratch.0.join("watched");
+        let (file, entry, plain) = (
+            watched.join("file"),
+            watched.join("entry"),
+            scratch.0.join("plain"),
+        );
+        fs::create_dir_all(&entry).expect("the directories are made");
+        fs::write(&file, b"read").expect("the file is written");
+        fs::write(&plain, b"read").expect("the control's file is written");
+        let mut opens = watch(&watched);
+        fs::read(&file).expect("the file reads");
+        drop(fs::read_dir(&watched).expect("the watched directory lists"));
+        drop(fs::read_dir(&entry).expect("the directory inside it lists"));
+        fs::read(&file).expect("the file reads again");
+        fs::remove_dir(&entry).expect("the directory inside is removed");
+        fs::rename(&plain, &entry).expect("the control's file takes the directory's name");
+        assert_eq!(opens.opened(), ["file", "file"]);
+        let control = fs::File::open(&entry).expect("the control's file opens");
+        assert_eq!(opens.opened(), ["entry"]);
+        drop(control);
+    }
 }
 
 /// An overflow event carries the watch descriptor -1 and no name.
@@ -57,6 +61,301 @@ fn a_read_that_holds_an_overflow_event_fails_the_case() {
         message.downcast_ref::<&str>().copied(),
         Some("the watch's queue overflowed and dropped events")
     );
+}
+
+const ROLE: &str = "KESTRIKE_OPENS_ROLE";
+const STARTED: &str = "KESTRIKE_OPENS_STARTED";
+const ROLE_CASE: &str = "role_of_the_opens_cases";
+
+/// `Bench` is a scratch directory that holds the watched directory `watched` with the file `file`
+/// of four bytes in it. The role writes its record beside `watched`, outside the watch.
+struct Bench {
+    scratch: Scratch,
+    watched: PathBuf,
+    file: PathBuf,
+}
+
+impl Bench {
+    fn new(label: &str) -> Self {
+        let scratch = Scratch::new(label);
+        let watched = scratch.0.join("watched");
+        let file = watched.join("file");
+        fs::create_dir(&watched).expect("the watched directory is made");
+        fs::write(&file, b"read").expect("the file is written");
+        Self {
+            scratch,
+            watched,
+            file,
+        }
+    }
+
+    fn read(&self) {
+        assert_eq!(fs::read(&self.file).expect("the file reads"), b"read");
+    }
+
+    /// `read_by_a_second_process` starts the test executable in the role and returns once the
+    /// role has ended and its record shows a read of the file's four bytes.
+    fn read_by_a_second_process(&self) {
+        let record = self.scratch.0.join("read");
+        let mut command =
+            Command::new(std::env::current_exe().expect("the test executable is named"));
+        command
+            .args([
+                "--exact",
+                &format!("measurement_frame::test_support::tests::{ROLE_CASE}"),
+                "--test-threads=1",
+            ])
+            .env(ROLE, &self.scratch.0)
+            .stdin(Stdio::null());
+        let start = Start::of(&mut command, STARTED);
+        let output = command.output().expect("the role starts");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        start.expect_taken();
+        assert_eq!(
+            fs::read_to_string(&record).expect("the role wrote its record"),
+            "4"
+        );
+        fs::remove_file(&record).expect("the record is removed");
+    }
+}
+
+#[test]
+fn role_of_the_opens_cases() {
+    if started_again(STARTED).is_none() {
+        return;
+    }
+    let bench = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
+    let read = fs::read(bench.join("watched/file")).expect("the watched file is read");
+    fs::write(bench.join("read"), read.len().to_string()).expect("the role records its read");
+}
+
+/// `every` counts the opens of every process, so its list holds `least` entries where the test
+/// process and the role alone open the file, and one more for each open by another program of the
+/// host.
+fn counted_by_every_process(every: &mut Opens, least: usize) {
+    let names = every.opened();
+    assert!(
+        names.len() >= least && names.iter().all(|name| name == "file"),
+        "{names:?} holds the {least} opens of the test process and the role"
+    );
+}
+
+#[test]
+fn own_returns_this_process_s_one_open_where_of_counts_a_second_process_s_open_too() {
+    let bench = Bench::new("opens-second");
+    let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
+    bench.read();
+    bench.read_by_a_second_process();
+    assert_eq!(own.opened(), ["file"]);
+    counted_by_every_process(&mut every, 2);
+    assert_eq!(own.opened(), Vec::<String>::new());
+    bench.read_by_a_second_process();
+    assert_eq!(
+        own.opened(),
+        Vec::<String>::new(),
+        "an open by the second process alone is no open of this process"
+    );
+    counted_by_every_process(&mut every, 1);
+}
+
+#[test]
+fn own_returns_this_process_s_two_opens_of_a_file_that_a_second_process_opens_once() {
+    for ahead in 0..=2 {
+        let bench = Bench::new("opens-twice");
+        let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
+        for at in 0..=2 {
+            if at == ahead {
+                bench.read_by_a_second_process();
+            }
+            if at < 2 {
+                bench.read();
+            }
+        }
+        assert_eq!(own.opened(), ["file", "file"], "{ahead} opens ahead");
+        counted_by_every_process(&mut every, 3);
+    }
+}
+
+#[test]
+fn both_watches_return_the_two_files_this_process_opens() {
+    let bench = Bench::new("opens-two");
+    let other = bench.watched.join("other");
+    fs::write(&other, b"read").expect("the second file is written");
+    let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
+    bench.read();
+    fs::read(&other).expect("the second file reads");
+    let names = own.opened();
+    assert_eq!(names, ["file", "other"]);
+    let mut found = every.opened().into_iter();
+    assert!(
+        names.iter().all(|name| found.any(|entry| entry == *name)),
+        "the watch of every process holds this process's two opens in their order"
+    );
+}
+
+fn message(panic: Box<dyn std::any::Any + Send>) -> String {
+    match panic.downcast::<String>() {
+        Ok(message) => *message,
+        Err(panic) => (*panic
+            .downcast::<&str>()
+            .expect("a panic carries its message"))
+        .to_owned(),
+    }
+}
+
+/// A mark with `FAN_MARK_ONLYDIR` on a regular file fails with `ENOTDIR`; the inotify watch of the
+/// same file stands.
+#[test]
+fn own_fails_the_case_with_the_call_and_its_error_where_the_mark_is_refused() {
+    let bench = Bench::new("opens-refused");
+    let refused = std::panic::catch_unwind(|| Opens::own(&bench.file).opened())
+        .expect_err("a mark on a regular file is refused");
+    assert_eq!(
+        message(refused),
+        format!(
+            "fanotify_mark: {}",
+            io::Error::from_raw_os_error(libc::ENOTDIR)
+        )
+    );
+    let mut every = Opens::of(&bench.file);
+    bench.read();
+    assert_eq!(every.opened().first().map(String::as_str), Some(""));
+}
+
+/// `group_event` returns one event as a group with `FAN_REPORT_DFID_NAME` writes it: the metadata
+/// of 24 bytes and, for `Some(name)`, one record of the directory's handle of eight bytes and the
+/// name, padded with NUL bytes to a multiple of four.
+fn group_event(mask: u64, pid: libc::pid_t, name: Option<&[u8]>) -> Vec<u8> {
+    let mut record = Vec::new();
+    if let Some(name) = name {
+        let padded = (name.len() / 4 + 1) * 4;
+        let size = u16::try_from(28 + padded).expect("a short name");
+        record.extend([libc::FAN_EVENT_INFO_TYPE_DFID_NAME, 0]);
+        record.extend(size.to_ne_bytes());
+        record.extend([0; 8]);
+        record.extend(8_u32.to_ne_bytes());
+        record.extend(1_i32.to_ne_bytes());
+        record.extend([7; 8]);
+        record.extend(name);
+        record.resize(usize::from(size), 0);
+    }
+    let length = u32::try_from(24 + record.len()).expect("a short event");
+    let mut event = length.to_ne_bytes().to_vec();
+    event.extend([libc::FANOTIFY_METADATA_VERSION, 0]);
+    event.extend(24_u16.to_ne_bytes());
+    event.extend(mask.to_ne_bytes());
+    event.extend(libc::FAN_NOFD.to_ne_bytes());
+    event.extend(pid.to_ne_bytes());
+    event.extend(record);
+    event
+}
+
+#[test]
+fn an_open_s_event_is_this_process_s_by_its_process_id_and_an_overflow_fails_the_case() {
+    let mut records = group_event(libc::FAN_OPEN, 41, Some(b"file"));
+    records.extend(group_event(libc::FAN_OPEN, 0, Some(b"other")));
+    records.extend(group_event(
+        libc::FAN_OPEN | libc::FAN_ONDIR,
+        41,
+        Some(b"."),
+    ));
+    records.extend(group_event(libc::FAN_ACCESS, 41, Some(b"read")));
+    let named = |file: bool, other: bool| [("file".to_owned(), file), ("other".to_owned(), other)];
+    assert_eq!(owners_in(&records, 41), named(true, false));
+    assert_eq!(owners_in(&records, 0), named(false, true));
+    assert_eq!(owners_in(&records, 42), named(false, false));
+    let unnamed = group_event(libc::FAN_OPEN, 41, None);
+    let refused = std::panic::catch_unwind(|| owners_in(&unnamed, 41));
+    assert_eq!(
+        message(refused.expect_err("an open without a name is refused")),
+        "an open's event names its file"
+    );
+    records.extend(group_event(libc::FAN_Q_OVERFLOW, 0, None));
+    let refused = std::panic::catch_unwind(|| owners_in(&records, 41));
+    assert_eq!(
+        message(refused.expect_err("an overflowed queue is refused")),
+        "the group's queue overflowed and dropped events"
+    );
+}
+
+/// Each row holds the inotify names, the group's events and the names kept.
+#[test]
+fn own_among_keeps_this_process_s_entries_at_their_places() {
+    type Row<'a> = (&'a [&'a str], &'a [(&'a str, bool)], &'a [&'a str]);
+    let rows: &[Row<'_>] = &[
+        (&["a", "a"], &[], &[]),
+        (&["a", "a"], &[("a", true)], &["a", "a"]),
+        (&["a"], &[("a", false)], &[]),
+        (&["b"], &[("a", true)], &[]),
+        (&["a", "b"], &[("a", false), ("b", true)], &["b"]),
+        (&["a", "a"], &[("a", true), ("a", false)], &["a"]),
+        (&["a", "a", "a"], &[("a", true), ("a", false)], &["a", "a"]),
+        (&["a"], &[("a", true), ("a", false)], &["a"]),
+        (
+            &["a", "a"],
+            &[("a", false), ("a", false), ("a", true)],
+            &["a"],
+        ),
+        (
+            &["a", "b", "a"],
+            &[("a", false), ("b", true), ("a", true)],
+            &["b", "a"],
+        ),
+        (
+            &["a", "b", "a"],
+            &[("a", true), ("b", true), ("a", false)],
+            &["a", "b"],
+        ),
+        (
+            &["a", "b", "a", "a"],
+            &[("a", false), ("b", true), ("a", true), ("a", false)],
+            &["b", "a"],
+        ),
+        (
+            &["a", "a", "b", "a"],
+            &[("a", false), ("a", true), ("b", true)],
+            &["a", "b", "a"],
+        ),
+    ];
+    for (names, events, kept) in rows {
+        let owned = names.iter().map(|name| (*name).to_owned()).collect();
+        let events: Vec<(String, bool)> = events
+            .iter()
+            .map(|(name, own)| ((*name).to_owned(), *own))
+            .collect();
+        assert_eq!(own_among(owned, &events), *kept, "{names:?} {events:?}");
+    }
+}
+
+#[test]
+fn the_opens_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        ROLE_CASE,
+        STARTED,
+        &[ROLE],
+        &|directory| {
+            fs::create_dir(directory.join("watched")).expect("the watched directory is made");
+            fs::write(directory.join("watched/file"), b"read").expect("the file is written");
+        },
+        "the watched file is read",
+    );
+    for (name, claims) in [
+        (
+            "own_returns_this_process_s_one_open_where_of_counts_a_second_process_s_open_too",
+            2,
+        ),
+        (
+            "own_returns_this_process_s_two_opens_of_a_file_that_a_second_process_opens_once",
+            3,
+        ),
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
+    }
 }
 
 const AWKWARD: [&str; 6] = [

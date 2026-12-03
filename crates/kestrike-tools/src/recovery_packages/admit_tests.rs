@@ -16,6 +16,7 @@ use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::recovery_packages::repeat_support::{
     MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, counts, entry,
@@ -2476,71 +2477,6 @@ fn the_reads_of_both_artifacts_run_ahead_of_the_reservations() {
     agrees(name, &outcome, &directory);
 }
 
-/// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue
-/// merges an event into an identical event queued just before it, so an `IN_ACCESS` between two opens
-/// of one file keeps the two opens apart.
-struct Opens(std::fs::File);
-
-impl Opens {
-    fn of(directory: &Path) -> Self {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        use std::os::unix::ffi::OsStrExt;
-        let name = std::ffi::CString::new(directory.as_os_str().as_bytes())
-            .expect("a path without a NUL byte");
-        // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
-        // caller owns.
-        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(
-            queue >= 0,
-            "inotify_init1: {}",
-            std::io::Error::last_os_error()
-        );
-        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
-        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            std::io::Error::last_os_error()
-        );
-        Self(std::fs::File::from(queue))
-    }
-
-    /// `opened` returns the names of the entries opened since its last call, in order.
-    fn opened(&mut self) -> Vec<String> {
-        use std::io::Read;
-        let mut names = Vec::new();
-        let mut records = vec![0_u8; 1 << 16];
-        loop {
-            let read = match self.0.read(&mut records) {
-                Ok(read) => read,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return names,
-                Err(error) => panic!("the watch's queue reads: {error}"),
-            };
-            assert!(read > 0, "the watch's queue ended");
-            let head = std::mem::size_of::<libc::inotify_event>();
-            let mut at = 0;
-            while at < read {
-                let field = |offset: usize| {
-                    let bytes = &records[at + offset..at + offset + 4];
-                    u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
-                };
-                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
-                let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
-                    .expect("a name length fits in usize");
-                let name = &records[at + head..at + head + length];
-                if mask & libc::IN_OPEN != 0 {
-                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
-                    names.push(String::from_utf8_lossy(&name[..end]).into_owned());
-                }
-                at += head + length;
-            }
-        }
-    }
-}
-
 #[test]
 fn an_admission_opens_each_of_its_three_files_once() {
     let scratch = Scratch::new("recovery-admit");
@@ -2549,7 +2485,7 @@ fn an_admission_opens_each_of_its_three_files_once() {
     let case_id = text(spec.get("case").expect("the package names its case"));
     let recorded = format!("artifact_name/{}", json::line(&string(case_id)));
     let stem = text(member(row(&recorded), "value").expect("the row holds the name"));
-    let mut opens = Opens::of(&scratch.0);
+    let mut opens = Opens::own(&scratch.0);
     let outcome = admit(
         &stand_in,
         &MANIFEST,

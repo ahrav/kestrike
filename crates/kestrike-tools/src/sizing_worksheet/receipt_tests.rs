@@ -470,7 +470,7 @@ static STRAY: AtomicBool = AtomicBool::new(false);
 /// `directory` queued for `receipt.json` meanwhile, and the bytes this thread's reads returned
 /// meanwhile, where the kernel counts them.
 fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usize, Option<u64>) {
-    let mut opens = Opens::of(directory);
+    let mut opens = Opens::own(directory);
     let before = thread_read();
     let result = call();
     let read = before
