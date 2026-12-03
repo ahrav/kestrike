@@ -350,7 +350,8 @@ fn arrangement(row: &Object) -> Value {
 /// `differences` counts the places where `one` and `other` differ: a member of one object that the
 /// other lacks, or a pair of values other than two objects or two lists of one length whose JSON texts
 /// differ. One member that each object alone holds, with the same value under its two names, is one
-/// place: a rename.
+/// place: a rename. Two objects that hold the members they share in another order differ in one more
+/// place, since the order reaches the bytes a case writes.
 fn differences(one: &Value, other: &Value) -> usize {
     match (one, other) {
         (Value::Object(one), Value::Object(other)) => {
@@ -366,8 +367,15 @@ fn differences(one: &Value, other: &Value) -> usize {
                     .map(|(_, value)| json::text(value))
                     .collect()
             };
+            let shared = |from: &Object, to: &Object| -> Vec<Text> {
+                from.iter()
+                    .filter(|(key, _)| to.get_text(key).is_some())
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            };
             let (removed, added) = (alone(one, other), alone(other, one));
             within
+                + usize::from(shared(one, other) != shared(other, one))
                 + match (removed.as_slice(), added.as_slice()) {
                     ([removed], [added]) if removed == added => 1,
                     _ => removed.len() + added.len(),
@@ -535,11 +543,27 @@ fn run_receipt_problem(
          quotes, escapes or bytes that are no UTF-8"
     );
     let reference = placed(member(parts, "reference"), &directory, &sha256);
-    let call = || receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256);
-    let (mut result, mut receipt_opens, mut read) = watched(&scratch.0, call);
+    let call = || match receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256) {
+        Ok(Ok(receipt)) => outcome(
+            "receipt",
+            string(&hexdigest(json::text(&Value::Object(receipt)).as_bytes())),
+        ),
+        Ok(Err(problem)) => outcome(
+            "problem",
+            Value::String(problem.replace(&directory, &Text::from("{dir}"))),
+        ),
+        Err(refusal) => refused(&refusal),
+    };
+    let (mut found, mut receipt_opens, mut read) = watched(&scratch.0, call);
     let whole = |events: usize| (events * data.len()) as u64;
     if read == Some(whole(receipt_opens) + 1) && !STRAY.swap(true, Ordering::Relaxed) {
-        (result, receipt_opens, read) = watched(&scratch.0, call);
+        let first = (found, receipt_opens);
+        (found, receipt_opens, read) = watched(&scratch.0, call);
+        assert_eq!(
+            (&found, receipt_opens),
+            (&first.0, first.1),
+            "{case:?} gives one outcome and one count of opens in both measurements"
+        );
     }
     assert!(receipt_opens <= 1, "{case:?} opens the receipt once");
     if let Some(read) = read {
@@ -549,20 +573,10 @@ fn run_receipt_problem(
             "{case:?} reads the receipt's bytes once for each open"
         );
     }
-    match result {
-        Ok(Ok(receipt)) => {
-            assert_eq!(receipt_opens, 1, "{case:?} reads the receipt it returns");
-            outcome(
-                "receipt",
-                string(&hexdigest(json::text(&Value::Object(receipt)).as_bytes())),
-            )
-        }
-        Ok(Err(problem)) => outcome(
-            "problem",
-            Value::String(problem.replace(&directory, &Text::from("{dir}"))),
-        ),
-        Err(refusal) => refused(&refusal),
+    if object(&found).get("receipt").is_some() {
+        assert_eq!(receipt_opens, 1, "{case:?} reads the receipt it returns");
     }
+    found
 }
 
 fn run(row: &Object) -> Value {
@@ -728,27 +742,35 @@ fn each_row_that_fails_differs_from_its_control_in_one_member() {
 }
 
 /// `receipt_problem` reads a record through its pin alone, so a row may edit the three pinned records
-/// and each edit must change a document member. For the statistics row, `arrangement` accepts
-/// version 3 and panics if an edit retains version 2, moves `record` to the end, or edits `revisions`.
+/// and each edit must change the record's document. For the statistics row, `arrangement` accepts
+/// version 3 and panics if an edit only sets `version` to its existing value of 2 or edits
+/// `revisions`. An edit that moves `record` to the end changes the bytes a case writes: it counts as
+/// one difference from the unedited row, and as two beside an edit of the receipt's pin.
 #[test]
 fn a_record_edit_changes_a_member_of_a_pinned_record() {
     let all = rows();
-    let row = *all
-        .iter()
-        .find(|row| *text(member(row, "case")) == "a statistics record of another version")
-        .expect("the row of another statistics version");
-    let with = |records: &str| {
-        let mut changed = row.clone();
-        let edit = format!(r#"{{"records": {records}}}"#);
-        changed.insert("edit", json::parse(&edit).expect("an edit is JSON"));
-        std::panic::catch_unwind(|| arrangement(&changed)).is_ok()
+    let find = |case: &str| {
+        *all.iter()
+            .find(|row| *text(member(row, "case")) == case)
+            .unwrap_or_else(|| panic!("a row {case}"))
     };
-    assert!(with(r#"{"statistics": [["set", ["version"], 3]]}"#));
-    assert!(!with(r#"{"statistics": [["set", ["version"], 2]]}"#));
-    assert!(!with(
-        r#"{"statistics": [["delete", ["record"]], ["set", ["record"], "statistics"]]}"#
-    ));
-    assert!(!with(r#"{"revisions": [["set", ["frame"], []]]}"#));
+    let row = find("a statistics record of another version");
+    let with = |edit: &str| {
+        let mut changed = row.clone();
+        changed.insert("edit", json::parse(edit).expect("an edit is JSON"));
+        std::panic::catch_unwind(|| arrangement(&changed)).ok()
+    };
+    assert!(with(r#"{"records": {"statistics": [["set", ["version"], 3]]}}"#).is_some());
+    assert!(with(r#"{"records": {"statistics": [["set", ["version"], 2]]}}"#).is_none());
+    assert!(with(r#"{"records": {"revisions": [["set", ["frame"], []]]}}"#).is_none());
+    let moved =
+        r#""records": {"statistics": [["delete", ["record"]], ["set", ["record"], "statistics"]]}"#;
+    let pinned = r#""receipt": [["set", ["records", "statistics", "version"], 3]]"#;
+    let committed = arrangement(find("the committed receipt"));
+    let count = |edit: String| differences(&with(&edit).expect("the edit arranges"), &committed);
+    assert_eq!(count(format!("{{{moved}}}")), 1);
+    assert_eq!(count(format!("{{{pinned}}}")), 1);
+    assert_eq!(count(format!("{{{moved}, {pinned}}}")), 2);
 }
 
 /// `placed` preserves `{sha256}` and `{dir}` in the directory argument and expands both tokens in
