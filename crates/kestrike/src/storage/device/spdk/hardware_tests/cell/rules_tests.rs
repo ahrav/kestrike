@@ -669,9 +669,8 @@ fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_r
     );
 
     let own = opening(Opened::Warm, session(3, 2));
-    assert_eq!(
-        cut(&at_three, &own),
-        None,
+    assert!(
+        scene(&at_three, &own, Event::Cut).judged(&hits).is_err(),
         "the pattern's lines under the open's session"
     );
     let refill = |session| {
@@ -3204,4 +3203,47 @@ fn the_first_unwritten_act_names_its_key_and_its_version() {
         "a successor one above the unwritten invalidation's version"
     );
     assert_eq!(started(gone.version), Ok(Err(Six::Version)));
+}
+
+#[test]
+fn a_cut_refuses_a_pattern_line_under_the_judged_opens_session() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let keys = KEYS as usize;
+    let (former, judged) = (session(3, 4), session(4, 2));
+    let open = opening(Opened::Cold, judged);
+    let answers = misses();
+    let read = |last: u64, event| {
+        let mut sessions = vec![former; keys + 1];
+        sessions[keys] = last;
+        let ledger = ledger_of(lines(&acts[..=keys], &sessions));
+        let case = Case {
+            pattern: &pattern,
+            ledger: &ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict())
+    };
+    let refused = "a pattern line under the judged open's session, at a check of a cut";
+    assert_eq!(
+        read(judged, Event::Cut),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "the pattern's last line was acknowledged behind the cut, under the open the check judges"
+    );
+    assert_eq!(
+        read(former, Event::Cut),
+        (Ok(()), Ok(Some("7"))),
+        "the same ledger with that line under the former session: the generation rose"
+    );
+    assert_eq!(
+        read(judged, Event::Plain),
+        (Ok(()), Ok(None)),
+        "a check with no event judges a fill under its own open"
+    );
+    assert_eq!(read(judged, Event::Replace), (Ok(()), Ok(Some("4"))));
 }

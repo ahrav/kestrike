@@ -429,6 +429,13 @@ impl Case<'_> {
                     .to_owned(),
             );
         }
+        let resumed = (self.ledger.lines[..written].iter())
+            .any(|line| Some(line.session) == self.open.session);
+        if self.event == Event::Cut && resumed {
+            return Err(
+                "a pattern line under the judged open's session, at a check of a cut".to_owned(),
+            );
+        }
         let mut unwritten = None;
         if let Some(Peer {
             open: peer,
