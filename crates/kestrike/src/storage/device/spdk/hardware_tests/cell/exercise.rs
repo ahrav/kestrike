@@ -24,7 +24,8 @@ pattern and the ledger; stop ends the unit, releases the device and prints RELEA
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
-whose session is below the ledger's last row's gets no refill, and check judges the ledger as read.
+whose session is below the ledger's last row's gets no refill, and check judges the ledger as read: replace
+then reads check:4 and cut check:7.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -394,7 +395,7 @@ pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bo
 ///
 /// # Errors
 ///
-/// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `uts` entry is `NotFound`.
+/// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `time` entry and no `uts` entry is `NotFound`.
 pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
     use std::io::ErrorKind;
     use std::os::unix::fs::MetadataExt;
@@ -518,14 +519,20 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             };
             let deadline = end(DRAIN_US_PER_LIMIT_S);
             let drained = loop {
-                if listening.is_err() || ops.in_flight() == 0 {
-                    break true;
+                if listening.is_err() {
+                    break Ok(());
                 }
                 if !deadline
                     .zip(clock())
                     .is_some_and(|(deadline, now)| now < deadline)
                 {
-                    break false;
+                    break Err(match ops.in_flight() {
+                        0 => "the drain's deadline passed or is unknown",
+                        _ => "an operation stayed in flight",
+                    });
+                }
+                if ops.in_flight() == 0 {
+                    break Ok(());
                 }
                 turn(&mut ops, &mut server, &mut clock);
             };
@@ -540,9 +547,8 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(cut.behind(stop(rig, tenure)));
         }
     };
-    if !drained {
-        let cut = Cut::new("an operation stayed in flight");
-        return Err(cut.behind(stop(rig, tenure)));
+    if let Err(undrained) = drained {
+        return Err(Cut::new(undrained).behind(stop(rig, tenure)));
     }
     clean_stop(rig, tenure, &mut || match (checkpoint, clock()) {
         (None, _) => Err(Cut::new("the checkpoint's deadline is unknown")),

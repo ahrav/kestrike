@@ -1155,7 +1155,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
-        "An owner whose session is below the ledger's last row's gets no refill, and check judges the ledger as read",
+        "An owner whose session is below the ledger's last row's gets no refill, and check judges the ledger as read: replace then reads check:4 and cut check:7",
         "answers an accepted open under another session than its open record's",
         "check and each reading the span subtracts were in the host's time namespace of one boot",
         "the owner states the same of the reading in each hit reply",
@@ -2130,6 +2130,7 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
 fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused() {
     let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
     let unknown = Some("the checkpoint's deadline is unknown");
+    let undrained = Some("the drain's deadline passed or is unknown");
     for (seen, later, limit_s, what) in [
         (Some(0), Some(end - 1), 60, None),
         (Some(7), Some(end + 6), 60, None),
@@ -2145,21 +2146,19 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
             60,
             Some("the clock is unreadable at the checkpoint"),
         ),
-        (None, Some(0), 60, unknown),
         (Some(u64::MAX - end + 1), Some(0), 60, unknown),
+        (Some(0), Some(0), u64::MAX / 300_000, unknown),
         (Some(u64::MAX - end), Some(u64::MAX - 1), 60, None),
-        (Some(0), Some(0), u64::MAX, unknown),
+        (None, Some(0), 60, undrained),
+        (Some(0), Some(0), u64::MAX, undrained),
     ] {
         let (scratch, arena) = (Scratch::new(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
         let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-        let mut readings = 0u32;
-        let clock = move || {
-            readings += 1;
-            if readings == 1 { seen } else { later }
-        };
+        let socket = dir.join(super::channel::SOCKET);
+        let clock = move || if socket.exists() { seen } else { later };
         let served = super::exercise::serve(
             &mut rig,
             dir,
@@ -2177,13 +2176,9 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
 }
 
 #[test]
-fn a_drain_whose_last_turn_ends_past_its_deadline_is_held_to_the_checkpoint_s_deadline() {
+fn a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut() {
     let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
-    let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
-    for (late, what) in [
-        (end - 1, None),
-        (end, Some("the checkpoint's deadline passed")),
-    ] {
+    let served = |last: Option<(u32, u64)>| {
         let (scratch, arena) = (Scratch::new(), arena());
         let mut rig = rig(&arena);
         let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
@@ -2192,13 +2187,20 @@ fn a_drain_whose_last_turn_ends_past_its_deadline_is_held_to_the_checkpoint_s_de
         let (asked, socket) = (Rc::new(Cell::new(false)), dir.join(super::channel::SOCKET));
         let stopping = Rc::clone(&asked);
         let mut client = one_fill(dir, key);
-        let mut readings = 0u32;
+        let readings = Rc::new(Cell::new(0u32));
+        let counted = Rc::clone(&readings);
         let clock = move || {
-            readings += u32::from(stopping.get());
-            Some(match (readings, socket.exists()) {
-                (0 | 1, _) => 0,
-                (_, true) => quarter - 1,
-                (_, false) => late,
+            if !stopping.get() {
+                return Some(0);
+            }
+            if !socket.exists() {
+                return Some(quarter - 1);
+            }
+            counted.set(counted.get() + 1);
+            Some(match (counted.get(), last) {
+                (1, _) => 0,
+                (reading, Some((at, late))) if reading == at => late,
+                _ => quarter - 1,
             })
         };
         let requested = move || {
@@ -2215,11 +2217,21 @@ fn a_drain_whose_last_turn_ends_past_its_deadline_is_held_to_the_checkpoint_s_de
             requested,
             (clock, || true, 60),
         );
-        let cut = served.as_ref().err().map(|cut| cut.what.as_str());
-        assert_eq!(cut, what, "the checkpoint at {late}");
         let checkpointed = state::read(dir, state::OWNER).unwrap().is_some();
-        assert_eq!(checkpointed, what.is_none(), "the checkpoint at {late}");
-    }
+        let cut = served.err().map(|cut| cut.what);
+        (cut, checkpointed, readings.get())
+    };
+    let (cut, checkpointed, drain) = served(None);
+    assert_eq!((cut, checkpointed), (None, true));
+    assert!(
+        drain >= 4 && drain % 2 == 0,
+        "the stop's reading, a check and a turn's reading for each turn, and the last check: {drain}"
+    );
+    let inside = served(Some((drain, quarter - 1)));
+    assert_eq!(inside, (None, true, drain));
+    let late = served(Some((drain, quarter)));
+    let undrained = "the drain's deadline passed or is unknown".to_owned();
+    assert_eq!(late, (Some(undrained), false, drain));
 }
 
 #[test]
@@ -2729,6 +2741,25 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         pattern().starting_at(2).unwrap(),
         "the former's next act is an invalidation at version 1 of a key it would fill again"
     );
+    let based = pattern().starting_at(2).unwrap();
+    let unfilled = Ledger {
+        header: own.header.clone(),
+        lines: Vec::new(),
+    };
+    let case = Case {
+        pattern: &based,
+        ledger: &unfilled,
+        open: &after,
+        clean: true,
+        answers: &answers,
+        event: Event::Successor,
+        peer: beside(&before, &cut),
+        boundary: Some(Boundary {
+            last_seq: cut.lines.last().map(|line| line.seq),
+            replies: &[],
+        }),
+    };
+    assert_eq!(case.successor(), Ok(Ok(())));
 }
 
 #[test]
