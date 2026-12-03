@@ -980,12 +980,14 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         line.trim_end().to_owned(),
         line.replace("\"fallback\":null,", ""),
         line.replace("\"fallback\":null", "\"fallback\":\"saved\""),
-        line.replace("\"fallback\":null", "\"fallback\":\"harness\""),
+        line.replace("\"fallback\":null", "\"fallback\":\"harness\"")
+            .replace("\"Open\"", "\"OwnerFile\""),
         line.replace("\"owner_file\":false", "\"owner_file\":true"),
         line.replace("\"cold\"", "\"warm\""),
         line.replace("\"cold\"", "\"warm\"")
             .replace("\"owner_file\":false", "\"owner_file\":true")
-            .replace("\"fallback\":null", "\"fallback\":\"harness\""),
+            .replace("\"fallback\":null", "\"fallback\":\"harness\"")
+            .replace("\"Open\"", "\"OwnerFile\""),
     ] {
         assert_eq!(Opening::parse(&other), None, "{other}");
     }
@@ -1896,6 +1898,97 @@ fn a_former_ledger_whose_sessions_fall_as_its_sequence_rises_is_refused_ahead_of
 }
 
 #[test]
+fn a_cases_own_ledger_whose_sessions_fall_as_its_sequence_rises_is_refused() {
+    let pattern = pattern();
+    let open = opening(Opened::Cold, session(3, 4));
+    let answers = misses();
+    let judged = |sessions: &[u64]| {
+        let ledger = ledger_of(lines(&pattern.acts()[..2], sessions));
+        let case = Case {
+            pattern: &pattern,
+            ledger: &ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event: Event::Plain,
+            peer: None,
+            boundary: None,
+        };
+        (case.verdict(), case.history())
+    };
+    let refused = "a ledger's sessions fall as its sequence rises".to_owned();
+    assert_eq!(
+        judged(&[session(3, 4), session(3, 2)]),
+        (Err(refused.clone()), Err(refused))
+    );
+    assert_eq!(judged(&[session(3, 2), session(3, 4)]), (Ok(None), Ok(())));
+}
+
+#[test]
+fn rule_6_refuses_a_former_line_under_a_session_above_the_successors() {
+    let pattern = pattern();
+    let based = pattern.clone().starting_at(2).unwrap();
+    let acts = pattern.acts();
+    let (old, new) = (session(3, 2), session(3, 6));
+    let (cold, warm) = (opening(Opened::Cold, old), opening(Opened::Warm, new));
+    let own = ledger_of(Vec::new());
+    let judged = |last: u64| {
+        let former = ledger_of(lines(&acts[..2], &[old, last]));
+        let scene = Scene {
+            pattern: &based,
+            ledger: &own,
+            open: &warm,
+            clean: false,
+            event: Event::Successor,
+            peer: beside(&cold, &former),
+            boundary: Some(observed(&former)),
+        };
+        six(&scene, &misses())
+    };
+    assert_eq!(
+        judged(session(3, 8)),
+        Err(Six::Sessions),
+        "a former line ahead of the mark, under a session of neither open and above the successor's"
+    );
+    assert_eq!(
+        judged(session(3, 4)),
+        Ok(()),
+        "the same line under a session between the two opens'"
+    );
+}
+
+#[test]
+fn rule_6_holds_the_successor_ledgers_versions_above_the_formers_by_the_ledger_alone() {
+    let pattern = pattern();
+    let keys = KEYS as usize;
+    let (old, new) = (session(3, 2), session(3, 6));
+    let (cold, warm) = (opening(Opened::Cold, old), opening(Opened::Warm, new));
+    let own = ledger_of(lines(&pattern.acts()[..keys], &vec![old; keys]));
+    let answers = misses();
+    let judged = |base: u64| {
+        let based = pattern.clone().starting_at(base).unwrap();
+        let theirs = ledger_of(lines(&based.acts()[..1], &[new]));
+        Case {
+            pattern: &pattern,
+            ledger: &own,
+            open: &cold,
+            clean: false,
+            answers: &answers,
+            event: Event::Successor,
+            peer: beside(&warm, &theirs),
+            boundary: Some(observed(&own)),
+        }
+        .successor()
+    };
+    assert_eq!(
+        judged(1),
+        Ok(Err(Six::Version)),
+        "the case's pattern is the former's, so the successor's ledger alone repeats the version"
+    );
+    assert_eq!(judged(2), Ok(Ok(())));
+}
+
+#[test]
 fn a_hit_is_judged_only_in_its_own_slot_under_the_cases_seed_and_class_length() {
     let pattern = pattern();
     let acts = pattern.acts();
@@ -2187,6 +2280,44 @@ fn a_cut_under_a_raised_generation_fails_rule_7_at_each_check_of_the_open() {
         judged(&raised, Event::Replace),
         Ok(None),
         "the open's own refills"
+    );
+
+    let mixed = |session: u64| {
+        let mut rows = refilled.lines.clone();
+        for (seq, key) in [(KEYS + 2, 3), (KEYS + 3, 7)] {
+            rows.push(Line {
+                seq,
+                op: Op::Fill,
+                key,
+                version: 1,
+                session,
+            });
+        }
+        ledger_of(rows)
+    };
+    let cut = |ledger: &Ledger, open: &Opening| {
+        Case {
+            pattern: &pattern,
+            ledger,
+            open,
+            clean: false,
+            answers: &answers,
+            event: Event::Cut,
+            peer: None,
+            boundary: None,
+        }
+        .verdict()
+    };
+    let higher = opening(Opened::Cold, session(5, 2));
+    assert_eq!(
+        cut(&mixed(session(5, 2)), &higher),
+        Ok(Some("7")),
+        "an earlier session's refills at generation 4, then the open's own at generation 5"
+    );
+    assert_eq!(
+        cut(&mixed(session(4, 4)), &later),
+        Ok(None),
+        "an earlier session's refills at the open's generation, then the open's own"
     );
 }
 
