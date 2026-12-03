@@ -3276,6 +3276,53 @@ fn the_open_record_s_publication_writes_the_ready_record_that_fill_reads() {
 }
 
 #[test]
+fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready_owner() {
+    use super::binding::{RecordStep, Scripted};
+    let synced = (RecordStep::DirectorySync, Scripted::Pass);
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let kept = (RecordStep::Unlink, Scripted::Errno(libc::EACCES));
+    for (outcomes, stays) in [
+        (vec![synced, unsynced], false),
+        (vec![synced, unsynced, kept], true),
+    ] {
+        let cell = Cell::new(Opened::Warm);
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        for kind in ["open", "ready"] {
+            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+        }
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) =
+            super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
+        assert!(!announced, "{reached:?}");
+        let failed = |(_, outcome): &&(RecordStep, Option<Scripted>)| {
+            matches!(outcome, Some(Scripted::Errno(_)))
+        };
+        let failures = reached.iter().filter(failed).count();
+        assert_eq!(failures, 1 + usize::from(stays), "{reached:?}");
+        let (opening, _) = super::exercise::opening(dir, 1, base).unwrap().unwrap();
+        assert_eq!(opening.open, Opened::Warm, "the open record stands");
+        if stays {
+            let ready = ready_digest(dir, 1, base);
+            assert_eq!(ready, Ok(Some(loaded_digest())), "an unlink that fails");
+            continue;
+        }
+        assert_eq!(ready_digest(dir, 1, base), Ok(None));
+        assert!(!dir.join("cell-ready.1").exists());
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+        let why = waited.expect_err("start reads the unit's end");
+        assert!(
+            why.contains("left no ready record behind its open"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);
     std::fs::write(cell.dir().join(record_name("start", 1)), b"{").unwrap();

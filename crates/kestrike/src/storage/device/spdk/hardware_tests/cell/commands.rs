@@ -1389,6 +1389,9 @@ pub(crate) fn announced(
         Ok(()) => true,
         Err(error) => {
             eprintln!("cell: the ready record: {:?}", error.kind());
+            if let Err(kept) = state::remove(&base.state, &ready_name(ordinal)) {
+                eprintln!("cell: the ready record's removal: {:?}", kept.kind());
+            }
             false
         }
     }
