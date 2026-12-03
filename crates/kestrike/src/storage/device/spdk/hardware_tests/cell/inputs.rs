@@ -82,8 +82,10 @@ The input check runs the build's attach checks on the record with this harness's
 arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
 a record those checks refuse (a table_depth below 8, or a zero in a member other than read_ahead), read_ops below
-rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or an attach
-charge above the 2^28 bytes of a tenure's attach (Envelope), charged at the workload's population.
+rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
+charge above the 2^28 bytes of a tenure's attach budget (Envelope). The dry charge is what the build's attach
+charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
+where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product’s attach checks (the session
 reported 0.7 seconds for 25 GiB on the build host).
@@ -91,8 +93,9 @@ Where the shape has a warm guard the input check charges the warm attach at a ch
 checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
 restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
-its cut; the queue the driver grants and the device's largest transfer and atomic write unit, each read
-at an attach, where a refused record ends the run with that open's entry, exit 1 and its cut.
+its cut; the queue the driver grants and the device's largest transfer and atomic write unit, each read first
+at the zeroing ahead of the load's open, where a refusal ends the run with exit 1 and its cut and no open's
+entry, and again at each attach, where a refused record ends the run with that open's entry, exit 1 and its cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot

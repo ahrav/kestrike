@@ -238,9 +238,10 @@ pub(crate) fn warm_at(
     Ok(warmed(authority, source))
 }
 
-/// `charged` returns the bytes one attach of `shape` charges its budget. It calls `Volume::attach_charge` with
-/// a storage of the shape's plan, a heap arena of its pools and a [`Dry`] driver. A warm guard selects the warm
-/// plan's recovery limits and an authority carrying a warm source over a checkpoint of one unit.
+/// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
+/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
+/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
+/// storage holds the cold plan.
 ///
 /// # Errors
 ///
