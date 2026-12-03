@@ -1,60 +1,119 @@
-//! Cases that hold every committed runbook and guide to the rules of [`scans`](super::scans), each
-//! with the texts written for its rule.
+//! Cases that hold every committed runbook and guide to the rules of [`scans`](super::scans), with
+//! the texts written for the profile, gate-state, step-access and guide-access rules.
 //!
-//! The tree is the checkout two directories above this crate. "Every indexed runbook" is the sorted
-//! set of files the runbook index names, and "the guides" are the files of its entries of kind
-//! `investigation`.
+//! The tree is the checkout two directories above this crate. The profile case reads every file
+//! directly in the runbook directory whose name ends in `.md`. "Every indexed runbook" is the
+//! sorted set of files the runbook index names, which the gate-state, step-access, escalation and
+//! header cases read, and "the guides" are the files of its entries of kind `investigation`, which
+//! the guide-access case reads. The escalation case reads procedures beside guides, since each
+//! runbook's Escalation row says where to go when a step deviates.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use kestrike_tools::readiness as rd;
+use kestrike_tools::temp_dir::make_temp_dir;
 
 use super::scans::{
-    ESCALATION, GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands,
-    committed, document, entries, field, indexed_files, indexed_runbooks, inherited_access, member,
-    miswritten_gate_states, not_read_only, owned, pairs, root, step_reads_undeclared, string,
-    undeclared, unescalated, unprofiled,
+    GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands, committed,
+    document, entries, escalation_parameters, field, guides, indexed_files, indexed_runbooks,
+    inherited_access, markdown_files, member, miswritten_gate_states, not_read_only, owned, pairs,
+    root, step_reads_undeclared, string, text_at, undeclared, unescalated, unprofiled,
 };
 
 const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
 const STATUS_CONTRACT: &str = "crates/kestrike/src/failover/report/status_contract.json";
 
+fn index() -> String {
+    format!("{}index.json", rd::RUNBOOKS)
+}
+
 #[test]
 fn a_committed_runbook_passes_its_read_profile_first_to_every_aws_command() {
-    let directory = root().join(rd::RUNBOOKS);
-    let mut texts = BTreeMap::new();
-    for entry in
-        fs::read_dir(&directory).unwrap_or_else(|error| panic!("{directory:?} lists: {error}"))
-    {
-        let entry = entry.unwrap_or_else(|error| panic!("{directory:?} lists: {error}"));
-        let name = entry
-            .file_name()
-            .into_string()
-            .unwrap_or_else(|name| panic!("{name:?} in {directory:?} is no UTF-8 name"));
-        if name.ends_with(".md") {
-            let path = format!("{}{name}", rd::RUNBOOKS);
-            let text = committed(&path);
-            texts.insert(path, text);
-        }
-    }
-    let orphans = format!("{}RB-orphan-cleanup.md", rd::RUNBOOKS);
+    let texts: BTreeMap<PathBuf, String> = markdown_files(&root().join(rd::RUNBOOKS))
+        .into_iter()
+        .map(|path| {
+            let name = path.file_name().expect("a listed entry has a name");
+            (Path::new(rd::RUNBOOKS).join(name), text_at(&path))
+        })
+        .collect();
+    let orphans = Path::new(rd::RUNBOOKS).join("RB-orphan-cleanup.md");
     let orphans = texts
         .get(&orphans)
-        .unwrap_or_else(|| panic!("{orphans} is read"));
+        .unwrap_or_else(|| panic!("{orphans:?} is read"));
     assert!(
         !commands(orphans).is_empty(),
         "RB-orphan-cleanup.md shows no aws command"
     );
-    let found: BTreeMap<&str, Vec<String>> = texts
+    let found: BTreeMap<&Path, Vec<String>> = texts
         .iter()
-        .map(|(name, text)| (name.as_str(), unprofiled(text)))
+        .map(|(name, text)| (name.as_path(), unprofiled(text)))
         .filter(|(_, found)| !found.is_empty())
         .collect();
     assert_eq!(found, BTreeMap::new());
     for (text, found) in PROFILED {
-        assert_eq!(unprofiled(text), owned(found), "{text:?}");
+        assert_eq!(unprofiled(text), *found, "{text:?}");
     }
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `markdown_files` compares the bytes of each name with `.md`, so a name outside UTF-8 that ends
+/// in `.md` is listed and read.
+#[test]
+fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
+    let parent = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary directory resolves");
+    let scratch = Scratch(
+        make_temp_dir("kestrike-tools-readiness-access-", &parent)
+            .expect("the scratch directory is made"),
+    );
+    let command = b"`aws ec2 describe-volumes`\n";
+    for name in [
+        &b"README.md"[..],
+        b".hidden.md",
+        b"index.json",
+        b"notes.mdx",
+        b"\xff.txt",
+        b"\xff.md",
+    ] {
+        let path = scratch.0.join(OsStr::from_bytes(name));
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut file| file.write_all(command))
+            .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    }
+    let found: Vec<(Vec<u8>, Vec<String>)> = markdown_files(&scratch.0)
+        .iter()
+        .map(|path| {
+            let name = path.file_name().expect("a listed entry has a name");
+            (name.as_bytes().to_vec(), unprofiled(&text_at(path)))
+        })
+        .collect();
+    let expected = |name: &[u8]| (name.to_vec(), owned(&["aws ec2 describe-volumes"]));
+    assert_eq!(
+        found,
+        [
+            expected(b".hidden.md"),
+            expected(b"README.md"),
+            expected(b"\xff.md"),
+        ]
+    );
 }
 
 const PROFILED: &[(&str, &[&str])] = &[
@@ -351,14 +410,15 @@ const PROFILED: &[(&str, &[&str])] = &[
 #[test]
 fn a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads() {
     let contract = document(STATUS_CONTRACT);
+    let holder = format!("{STATUS_CONTRACT}: labels.\"gate.state\"");
     let labels = member(
         member(&contract, "labels", STATUS_CONTRACT),
         "gate.state",
-        STATUS_CONTRACT,
+        &holder,
     );
-    let mut labels: Vec<&str> = array(labels, STATUS_CONTRACT)
+    let mut labels: Vec<&str> = array(labels, &holder)
         .iter()
-        .map(|label| string(label, STATUS_CONTRACT))
+        .map(|label| string(label, &holder))
         .collect();
     labels.sort_unstable();
     let mut states: Vec<String> = GATE_STATES
@@ -368,7 +428,7 @@ fn a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads() {
         .collect();
     states.sort_unstable();
     assert_eq!(labels, states, "{STATUS_CONTRACT}: labels.\"gate.state\"");
-    let wrong: BTreeMap<String, Vec<(String, String)>> = indexed_runbooks()
+    let wrong: BTreeMap<String, Vec<(String, String)>> = indexed_runbooks(&indexed_files())
         .into_iter()
         .map(|(name, text)| (name, miswritten_gate_states(&text)))
         .filter(|(_, wrong)| !wrong.is_empty())
@@ -808,7 +868,8 @@ const ACTIONS: &[(&str, &[&str])] = &[
 
 #[test]
 fn a_committed_runbook_declares_the_read_role_of_each_read_its_steps_make() {
-    let (texts, files) = (indexed_runbooks(), indexed_files());
+    let files = indexed_files();
+    let texts = indexed_runbooks(&files);
     let mut missing = BTreeMap::new();
     for (name, text) in &texts {
         let lacks = inherited_access(text, &texts, &files)
@@ -879,31 +940,29 @@ fn a_committed_runbook_declares_the_read_role_of_each_read_its_steps_make() {
 
 #[test]
 fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
-    let guides: Vec<String> = entries()
-        .iter()
-        .filter(|entry| field(entry, "kind") == "investigation")
-        .map(|entry| field(entry, "file").to_owned())
+    let entries = entries();
+    let guides: Vec<(&str, String)> = guides(&entries)
+        .map(|file| (file, committed(file)))
         .collect();
     let lacking: BTreeMap<&str, Vec<&str>> = guides
         .iter()
-        .map(|file| {
-            let lacks =
-                undeclared(&committed(file)).unwrap_or_else(|unread| panic!("{file}: {unread}"));
-            (file.as_str(), lacks)
+        .map(|(file, text)| {
+            let lacks = undeclared(text).unwrap_or_else(|unread| panic!("{file}: {unread}"));
+            (*file, lacks)
         })
         .filter(|(_, lacks)| !lacks.is_empty())
         .collect();
     assert_eq!(lacking, BTreeMap::new());
     assert!(
-        guides.iter().any(|file| {
-            let text = committed(file);
+        guides.iter().any(|(_, text)| {
             let ahead = text
                 .split_once("### Step")
                 .map_or(text.as_str(), |(ahead, _)| ahead);
             ahead.contains("(README.md#reading-a-store-record)")
         }),
-        "no guide of {}index.json cites the store-record section ahead of its first step: {guides:?}",
-        rd::RUNBOOKS
+        "no guide of {} cites the store-record section ahead of its first step: {:?}",
+        index(),
+        guides.iter().map(|(file, _)| file).collect::<Vec<_>>()
     );
     let lacks = |text: &str| undeclared(text).unwrap_or_else(|unread| panic!("{text:?}: {unread}"));
     let (store, report, state, ec2) = (
@@ -969,44 +1028,44 @@ fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
 #[test]
 fn each_committed_guide_declares_in_its_escalation_row_each_escalation_parameter_its_text_names() {
     let entries = entries();
-    let files: BTreeSet<&str> = entries.iter().map(|entry| field(entry, "file")).collect();
+    let files: BTreeMap<&str, String> = entries
+        .iter()
+        .map(|entry| field(entry, "file"))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|file| (file, committed(file)))
+        .collect();
     let lacking: BTreeMap<&str, Vec<String>> = files
         .iter()
-        .map(|file| {
-            let lacks =
-                unescalated(&committed(file)).unwrap_or_else(|unread| panic!("{file}: {unread}"));
+        .map(|(file, text)| {
+            let lacks = unescalated(text).unwrap_or_else(|unread| panic!("{file}: {unread}"));
             (*file, lacks)
         })
         .filter(|(_, lacks)| !lacks.is_empty())
         .collect();
     assert_eq!(lacking, BTreeMap::new());
     assert!(
-        files.iter().any(|file| {
-            let text = committed(file);
-            let named: BTreeSet<&str> = ESCALATION
-                .find_iter(&text)
-                .map(|found| found.as_str())
-                .collect();
-            named.len() > 1
-        }),
-        "no file of {}index.json names two escalation parameters: {files:?}",
-        rd::RUNBOOKS
+        files
+            .values()
+            .any(|text| escalation_parameters(text).len() > 1),
+        "no file of {} names two escalation parameters: {:?}",
+        index(),
+        files.keys().collect::<Vec<_>>()
     );
-    let guides: BTreeSet<&str> = entries
-        .iter()
-        .filter(|entry| field(entry, "kind") == "investigation")
-        .map(|entry| field(entry, "file"))
-        .collect();
+    let guides: BTreeSet<&str> = guides(&entries).collect();
     assert!(
-        guides.is_subset(&files) && guides.len() < files.len(),
-        "{guides:?} against {files:?}"
+        guides.len() < files.len(),
+        "the files of entries of kind investigation in {} against all its files: {guides:?} against {:?}",
+        index(),
+        files.keys().collect::<Vec<_>>()
     );
 }
 
 #[test]
 fn each_committed_runbook_header_agrees_with_its_index_entries() {
     let catalog = document(ALARMS);
-    let severities: BTreeMap<&str, &str> = array(member(&catalog, "rows", ALARMS), ALARMS)
+    let rows = format!("{ALARMS}: \"rows\"");
+    let severities: BTreeMap<&str, &str> = array(member(&catalog, "rows", ALARMS), &rows)
         .iter()
         .map(|row| {
             let id = string(member(row, "id", ALARMS), &format!("{ALARMS}: \"id\""));
@@ -1044,7 +1103,12 @@ fn each_committed_runbook_header_agrees_with_its_index_entries() {
                 .collect()
         };
         let statuses: BTreeSet<&str> = group.iter().map(|entry| field(entry, "status")).collect();
-        assert_eq!(BTreeSet::from([cell("Status")]), statuses, "{path}");
+        assert_eq!(
+            BTreeSet::from([cell("Status")]),
+            statuses,
+            "{path}: its Status row against the \"status\" of its entries in {}",
+            index()
+        );
         let named = ids(cell("Entry points"));
         let alarms: BTreeSet<String> = group
             .iter()
@@ -1061,7 +1125,8 @@ fn each_committed_runbook_header_agrees_with_its_index_entries() {
             .collect();
         assert!(
             alarms.is_subset(&named),
-            "{path}: {alarms:?} against {named:?}"
+            "{path}: the \"alarms\" of its entries in {} against its Entry points row: {alarms:?} against {named:?}",
+            index()
         );
         let admitted: BTreeSet<String> = ids(cell("Entry conditions"))
             .into_iter()
@@ -1075,15 +1140,31 @@ fn each_committed_runbook_header_agrees_with_its_index_entries() {
                 .collect();
             assert!(
                 paging.is_subset(&admitted),
-                "{path}: {paging:?} against {admitted:?}"
+                "{path}: the alarms of its Entry points row whose \"severity\" in {ALARMS} is page against its Entry conditions row: {paging:?} against {admitted:?}"
             );
         }
         if group
             .iter()
             .all(|entry| field(entry, "kind") == "investigation")
         {
-            assert_eq!(cell("Highest effect and overlays"), "READ-ONLY", "{path}");
-            assert_eq!(not_read_only(&text), Vec::new(), "{path}");
+            assert_eq!(
+                cell("Highest effect and overlays"),
+                "READ-ONLY",
+                "{path}: its Highest effect and overlays row"
+            );
+            assert_eq!(
+                not_read_only(&text),
+                Vec::new(),
+                "{path}: the Effect fields of its steps"
+            );
         }
+    }
+}
+
+#[test]
+fn an_index_path_with_a_trailing_slash_or_dot_reads_the_file_it_spells() {
+    let text = committed(&index());
+    for spelled in [format!("{}/", index()), format!("{}/.", index())] {
+        assert_eq!(committed(&spelled), text, "{spelled}");
     }
 }

@@ -1,10 +1,8 @@
-//! These tests hold [`unescalated`] and [`not_read_only`] to synthetic guide texts, and the matchers
-//! of [`unprofiled`], [`miswritten_gate_states`] and [`step_reads_undeclared`] to one text for each
-//! of their branches.
+use std::collections::BTreeMap;
 
 use super::scans::{
-    miswritten_gate_states, not_read_only, owned, pairs, step_reads_undeclared, unescalated,
-    unprofiled,
+    commands, inherited_access, miswritten_gate_states, not_read_only, owned, pairs,
+    step_reads_undeclared, undeclared, unescalated, unprofiled,
 };
 
 #[test]
@@ -123,7 +121,28 @@ fn each_branch_of_the_matchers_written_as_code_gives_the_result_of_its_pattern()
     ] {
         assert_eq!(unprofiled(text), found, "{text:?}");
     }
+    let shown = concat!(
+        "`aws ec2 describe-volumes --profile {ec2_read_profile}` and the tool `aws` itself\n",
+        "```\naws dynamodb scan \\\n  --profile {store_read_profile} --table-name t\n```\n",
+    );
+    assert_eq!(
+        commands(shown),
+        [
+            owned(&["ec2", "describe-volumes", "--profile", "{ec2_read_profile}"]),
+            owned(&[
+                "dynamodb",
+                "scan",
+                "--profile",
+                "{store_read_profile}",
+                "--table-name",
+                "t",
+            ]),
+        ]
+    );
     for (text, wrong) in [
+        ("`gate.stateX`held` reads", &[][..]),
+        ("`zones.other` reads `Held`.", &[][..]),
+        ("`zones.gate.stateX`Held` reads", &[][..]),
         (
             "`gate.state` reads `halted`, `held` or `done",
             &[("gate.state", "halted"), ("gate.state", "held")][..],
@@ -158,4 +177,63 @@ fn each_branch_of_the_matchers_written_as_code_gives_the_result_of_its_pattern()
         );
         assert_eq!(not_read_only(&text), found(&[(place, &[])]), "{heading:?}");
     }
+}
+
+#[test]
+fn each_access_and_escalation_scan_refuses_a_text_that_lacks_the_row_or_parent_it_reads() {
+    let refused = |result: Result<&str, String>, named: &str| {
+        let refusal = result.expect_err(named);
+        assert!(refusal.contains(named), "{refusal:?} names {named}");
+    };
+    let files = BTreeMap::from([("RB-wave".to_owned(), "p.md".to_owned())]);
+    let child = "| Required access | As [RB-wave]; x. |\n";
+    refused(
+        inherited_access(
+            "| Required access | As [RB-gone]; x. |\n",
+            &BTreeMap::new(),
+            &files,
+        ),
+        "RB-gone",
+    );
+    refused(inherited_access(child, &BTreeMap::new(), &files), "p.md");
+    let rowless = BTreeMap::from([("p.md".to_owned(), "no row\n".to_owned())]);
+    refused(inherited_access(child, &rowless, &files), "p.md");
+    refused(
+        inherited_access("no row\n", &rowless, &files),
+        "Required access",
+    );
+    assert_eq!(
+        inherited_access(
+            "| Required access | As [RB-wave2]; x. |\n",
+            &rowless,
+            &files
+        ),
+        Ok("")
+    );
+    assert_eq!(undeclared("## Notes\nnothing here\n"), Ok(Vec::new()));
+    let read = undeclared("## Notes\nread `status.json`\n").expect_err("a read needs a row");
+    assert!(read.contains("Required access"), "{read:?}");
+    assert_eq!(
+        step_reads_undeclared("## Notes\nread `status.json`\n", ""),
+        Ok(vec!["### Step"])
+    );
+    for body in ["look.", "`status.json`."] {
+        let step = format!("### Step 1: Look\n\n- **Action:** {body}\n");
+        let refusal = step_reads_undeclared(&step, "").expect_err(body);
+        assert!(refusal.contains("Required access"), "{refusal:?}");
+    }
+    let escalation = unescalated("| Status | x |\n`{escalation_owner}`\n").expect_err("no row");
+    assert!(escalation.contains("Escalation"), "{escalation:?}");
+    let reference = format!("[a](README.md#a&#{};)\n", "1".repeat(4301));
+    let guide = format!("| Required access | x |\n{reference}");
+    let step = format!("| Required access | x |\n### Step 1: Look\n\n{reference}");
+    assert_eq!(
+        undeclared(&guide).expect_err("4,301 digits"),
+        step_reads_undeclared(&step, "").expect_err("4,301 digits")
+    );
+    assert!(
+        !undeclared(&guide)
+            .expect_err("4,301 digits")
+            .contains("Required access")
+    );
 }

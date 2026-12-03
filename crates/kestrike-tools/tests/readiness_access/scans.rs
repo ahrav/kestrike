@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use kestrike_tools::classes::{compiled, is_word};
@@ -27,8 +28,8 @@ pub(crate) static NAMED_ID: LazyLock<Regex> = LazyLock::new(|| compiled(r"`([a-z
 static ACCESS_ROW: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^\| Required access \|.*$"));
 static PARENT: LazyLock<Regex> = LazyLock::new(|| compiled(r"As \[(RB-[a-z-]+)\]"));
 static LINK_MARK: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A\(README\.md#([^)]+)\)\z"));
-pub(crate) static ESCALATION: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"\{escalation_[a-z_]+\}"));
+static ESCALATION: LazyLock<Regex> = LazyLock::new(|| compiled(r"\{escalation_[a-z_]+\}"));
+static ESCALATION_ROW: LazyLock<Regex> = LazyLock::new(|| row_of("Escalation"));
 static LINK_TARGET: LazyLock<Regex> = LazyLock::new(|| compiled(r"\]\([^)]*\)"));
 static SPAN_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"`([^`]*)`"));
 static CALL: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[a-z][a-z0-9-]*\z"));
@@ -91,6 +92,8 @@ const PROFILES: &[(&str, &str)] = &[
     ("dynamodb", "--profile {store_read_profile}"),
 ];
 
+/// `short_spans` writes each code span of `text` as one backtick, its content stripped of white
+/// space at both ends with each inner backtick written as `'`, and one backtick.
 fn short_spans(text: &str) -> String {
     let (mut short, mut from) = (String::with_capacity(text.len()), 0);
     for span in rd::spans(text) {
@@ -162,7 +165,7 @@ fn forms(sealed: &str) -> BTreeMap<String, Option<String>> {
     } else {
         lower
             .map(|(lower, _)| lower)
-            .chain(SEALED_ONLY.iter().map(|name| (*name).to_owned()))
+            .chain(SEALED_ONLY.iter().map(|name| name.to_lowercase()))
             .map(|lower| (lower.clone(), Some(lower)))
             .collect()
     }
@@ -171,9 +174,14 @@ fn forms(sealed: &str) -> BTreeMap<String, Option<String>> {
 pub(crate) fn miswritten_gate_states(text: &str) -> Vec<(String, String)> {
     let short = short_spans(&blanked(text));
     let read = LINK_TARGET.replace_all(&short, "]");
+    let (plain, sealed_forms) = (forms(""), forms(SEALED));
     let mut found = Vec::new();
     for (sealed, sentence) in state_fields(&read) {
-        let forms = forms(sealed);
+        let forms = if sealed.is_empty() {
+            &plain
+        } else {
+            &sealed_forms
+        };
         for span in SPAN_TEXT.captures_iter(sentence) {
             let value = span.get(1).map_or("", |value| value.as_str());
             if value.ends_with("status.json") {
@@ -208,7 +216,8 @@ fn access_row(text: &str) -> Result<&str, String> {
 }
 
 /// `files` maps an index id to the repository path of its file, and `texts` maps a path to its text.
-/// The result is `""` where the Required access row of `text` names no `As [<id>]`.
+/// The result is `""` where the Required access row of `text` holds no match of `PARENT`, whose id
+/// is `RB-` and lowercase letters and hyphens.
 pub(crate) fn inherited_access<'a>(
     text: &str,
     texts: &'a BTreeMap<String, String>,
@@ -239,15 +248,9 @@ fn blanked(text: &str) -> String {
     words(text).collect::<Vec<_>>().join(" ")
 }
 
-/// `roles` returns, in `reads` order, each role that `text` matches a mark of and `declared` lacks.
-/// `roles` calls `declared` only when `text` matches a mark, so only such a text needs an access row.
-fn roles(
-    reads: Reads,
-    text: &str,
-    cited: &BTreeSet<String>,
-    declared: impl FnOnce() -> Result<String, String>,
-) -> Result<Vec<&'static str>, String> {
-    let made: Vec<&str> = reads
+/// `roles` returns, in `reads` order, each role that `text` matches a mark of.
+fn roles(reads: Reads, text: &str, cited: &BTreeSet<String>) -> Vec<&'static str> {
+    reads
         .iter()
         .filter(|(_, marks)| {
             marks
@@ -256,15 +259,7 @@ fn roles(
                 .any(|mark| makes(mark, text, cited))
         })
         .map(|(role, _)| *role)
-        .collect();
-    if made.is_empty() {
-        return Ok(made);
-    }
-    let declared = declared()?;
-    Ok(made
-        .into_iter()
-        .filter(|role| !declared.contains(role))
-        .collect())
+        .collect()
 }
 
 fn cited(text: &str) -> Result<BTreeSet<String>, String> {
@@ -273,9 +268,12 @@ fn cited(text: &str) -> Result<BTreeSet<String>, String> {
 
 pub(crate) fn undeclared(text: &str) -> Result<Vec<&'static str>, String> {
     let read = blanked(text);
-    roles(GUIDE_READS, &read, &cited(&read)?, || {
-        access_row(text).map(str::to_owned)
-    })
+    let mut made = roles(GUIDE_READS, &read, &cited(&read)?);
+    if !made.is_empty() {
+        let declared = access_row(text)?;
+        made.retain(|role| !declared.contains(role));
+    }
+    Ok(made)
 }
 
 /// `lines` holds `rd::lines(text)`, `shown` indexes `rd::visible(text)` by line number, and `titles`
@@ -410,35 +408,50 @@ pub(crate) fn step_reads_undeclared(
     let reads = blanked(&joined).replace(NO_STATUS_READ, "");
     let cited = cited(&reads)?;
     let declared = format!("{}{inherited}", access_row(text)?);
-    roles(STEP_READS, &reads, &cited, || Ok(declared))
+    let mut made = roles(STEP_READS, &reads, &cited);
+    made.retain(|role| !declared.contains(role));
+    Ok(made)
 }
 
-fn header_row<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
-    let row = compiled(&format!(r"(?m)^\| {} \| (.*) \|$", regex::escape(name)));
+fn row_of(name: &str) -> Regex {
+    compiled(&format!(r"(?m)^\| {} \| (.*) \|$", regex::escape(name)))
+}
+
+/// `row` is `row_of(name)`, and the result is the content cell of its first match in `text`.
+fn header_row<'a>(text: &'a str, row: &Regex, name: &str) -> Result<&'a str, String> {
     row.captures(text)
         .and_then(|found| found.get(1))
         .map(|cell| cell.as_str())
         .ok_or_else(|| format!("no {name} row in the header"))
 }
 
-/// The escalation parameters that `text` names and its Escalation row omits, sorted.
-pub(crate) fn unescalated(text: &str) -> Result<Vec<String>, String> {
-    let named = |text: &'_ str| -> BTreeSet<String> {
-        ESCALATION
-            .find_iter(text)
-            .map(|found| found.as_str().to_owned())
-            .collect()
-    };
-    let declared = named(header_row(text, "Escalation")?);
-    Ok(named(text).difference(&declared).cloned().collect())
+pub(crate) fn escalation_parameters(text: &str) -> BTreeSet<&str> {
+    ESCALATION
+        .find_iter(text)
+        .map(|found| found.as_str())
+        .collect()
 }
 
+/// The escalation parameters that `text` names and its Escalation row omits, sorted.
+pub(crate) fn unescalated(text: &str) -> Result<Vec<String>, String> {
+    let declared = escalation_parameters(header_row(text, &ESCALATION_ROW, "Escalation")?);
+    Ok(escalation_parameters(text)
+        .difference(&declared)
+        .map(|name| (*name).to_owned())
+        .collect())
+}
+
+/// A command starts at `aws` that a blank, a tab, a line feed or the end of the text follows, and
+/// that follows no word character, `=` or `,`: behind `=` or `,` the word ends an argument's value,
+/// as in `Values=aws platform`.
 fn starts_command(text: &str, at: usize) -> bool {
-    let before = text[..at].chars().next_back();
-    !before.is_some_and(|c| c == '=' || c == ',' || is_word(c))
-        && text[at..]
-            .strip_prefix("aws")
-            .is_some_and(|after| matches!(after.chars().next(), None | Some(' ' | '\t' | '\n')))
+    text[at..]
+        .strip_prefix("aws")
+        .is_some_and(|after| matches!(after.chars().next(), None | Some(' ' | '\t' | '\n')))
+        && !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c == '=' || c == ',' || is_word(c))
 }
 
 /// `commands` removes backslash and line feed pairs before scanning and returns one word vector per
@@ -452,7 +465,7 @@ pub(crate) fn commands(text: &str) -> Vec<Vec<String>> {
             at += next.len_utf8();
             continue;
         }
-        let start = text.len() - text[at + 3..].trim_start_matches([' ', '\t']).len();
+        let start = at + "aws".len();
         let mut end = start;
         while let Some(next) = text[end..].chars().next() {
             if next == '\n' || next == '`' || starts_command(&text, end) {
@@ -482,6 +495,8 @@ fn opens_with_its_profile(words: &[String]) -> bool {
     })
 }
 
+/// `unprofiled` returns, as `aws` and its words joined by blanks, each command of `commands` that
+/// opens with another form than `opens_with_its_profile` accepts.
 pub(crate) fn unprofiled(text: &str) -> Vec<String> {
     commands(text)
         .into_iter()
@@ -511,11 +526,39 @@ pub(crate) fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// `committed` reads the repository file `path` as UTF-8 and converts `\r\n` and `\r` to `\n`.
+/// `text_at` reads the file at `path` as UTF-8 and converts `\r\n` and `\r` to `\n`.
+pub(crate) fn text_at(path: &Path) -> String {
+    let text =
+        fs::read_to_string(path).unwrap_or_else(|error| panic!("{path:?} reads as UTF-8: {error}"));
+    text::newlines(text)
+}
+
+/// `committed` reads the repository file `path` as [`text_at`] does, through the path that
+/// `Path::components` gives for `path`: repeated separators, a trailing `/` and each `.` past the
+/// first component drop out, and each `..` stays.
 pub(crate) fn committed(path: &str) -> String {
-    let text = fs::read_to_string(root().join(path))
+    let normal: PathBuf = Path::new(path).components().collect();
+    let text = fs::read_to_string(root().join(normal))
         .unwrap_or_else(|error| panic!("{path} reads as UTF-8: {error}"));
     text::newlines(text)
+}
+
+/// `markdown_files` returns, sorted, the path of each entry of `directory` whose name ends in the
+/// bytes `.md`.
+pub(crate) fn markdown_files(directory: &Path) -> Vec<PathBuf> {
+    let listed =
+        fs::read_dir(directory).unwrap_or_else(|error| panic!("{directory:?} lists: {error}"));
+    let mut names: Vec<PathBuf> = listed
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|error| panic!("{directory:?} lists: {error}"))
+                .file_name()
+        })
+        .filter(|name| name.as_bytes().ends_with(b".md"))
+        .map(|name| directory.join(name))
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 pub(crate) fn document(path: &str) -> Value {
@@ -547,11 +590,12 @@ pub(crate) fn array<'a>(value: &'a Value, holder: &str) -> &'a [Value] {
 
 pub(crate) fn entries() -> Vec<Object> {
     let path = format!("{}index.json", rd::RUNBOOKS);
-    array(member(&document(&path), "entries", &path), &path)
+    let holder = format!("{path}: \"entries\"");
+    array(member(&document(&path), "entries", &path), &holder)
         .iter()
         .map(|entry| match entry {
             Value::Object(object) => object.clone(),
-            _ => panic!("{path}: the entry {entry:?} is no object"),
+            _ => panic!("{holder}: the entry {entry:?} is no object"),
         })
         .collect()
 }
@@ -577,13 +621,19 @@ pub(crate) fn indexed_files() -> BTreeMap<String, String> {
         .collect()
 }
 
-pub(crate) fn indexed_runbooks() -> BTreeMap<String, String> {
-    let files: BTreeSet<String> = indexed_files().into_values().collect();
+/// `guides` yields the `file` of each entry of `entries` whose `kind` is `investigation`, in the
+/// order of `entries`.
+pub(crate) fn guides(entries: &[Object]) -> impl Iterator<Item = &str> {
+    entries
+        .iter()
+        .filter(|entry| field(entry, "kind") == "investigation")
+        .map(|entry| field(entry, "file"))
+}
+
+pub(crate) fn indexed_runbooks(files: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let files: BTreeSet<&String> = files.values().collect();
     files
         .into_iter()
-        .map(|file| {
-            let text = committed(&file);
-            (file, text)
-        })
+        .map(|file| (file.clone(), committed(file)))
         .collect()
 }
