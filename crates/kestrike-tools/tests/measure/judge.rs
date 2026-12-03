@@ -1302,6 +1302,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
         for sentence in [
             "no --filename: each job names its own device",
             "the first job of a section alone holds stonewall=1",
+            "the operator verifies each device's identity and that nothing else uses it",
             "a table_depth - read_commands below 1, and a workload whose raw_flush is true",
         ] {
             let held =

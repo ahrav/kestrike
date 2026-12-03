@@ -3479,6 +3479,7 @@ fn each_job_at_a_shape_holds_its_section_s_block_and_depth_its_device_and_both_d
     let deep = deep.replacen("\"table_depth\": 5", "\"table_depth\": 11", 1);
     let deep = Shape::read(deep.as_bytes()).expect("the deeper shape reads");
     let text = shape_job_file(&nine, &deep, &devices()).expect("derives");
+    assert_eq!(sections(&text).len(), 6);
     for (at, (name, options)) in sections(&text).iter().enumerate() {
         let value = |key: &str| {
             options
@@ -3780,11 +3781,27 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
         ),
         (reordered, Refusal::Options("read-rate-1".to_owned())),
         (picked(SHAPED, &[1, 0, 2, 3, 4, 5]), Refusal::Name(0)),
+        (
+            nth(SHAPED, "\"groupid\" : 1", 1, "\"groupid\" : \"1\""),
+            Refusal::Shape("output.jobs[3].groupid".to_owned()),
+        ),
+        (
+            nth(SHAPED, "\"groupid\" : 1,\n", 1, ""),
+            Refusal::Shape("output.jobs[3].groupid".to_owned()),
+        ),
     ];
     for (at, (output, refusal)) in cases.into_iter().enumerate() {
         assert_ne!(output, SHAPED, "case {at}");
         assert_eq!(shape_refused(&output), refusal, "case {at}");
     }
+    let held = latency(SHAPED, "read-rate-0", "read", "max", 1_000_000_000);
+    let held = whole(&held, "read-rate-0", "job_runtime", 2000);
+    let held = member(&held, "read-rate-0", "read", "runtime", 2000);
+    let refusal = shape_refused(&held);
+    assert!(
+        matches!(&refusal, Refusal::Longest(job, "read", ..) if job == "read-rate-0"),
+        "{refusal:?}"
+    );
 }
 
 #[test]

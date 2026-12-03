@@ -1072,9 +1072,7 @@ fn judged(
                 let (rate, least, most) = rate(&job.name, members, &path)?;
                 let name = &job.name;
                 notes.push(format!("job {name} on {device:?}: {rate} bytes a second"));
-                value += rate;
-                low += least;
-                high += most;
+                (value, low, high) = (value + rate, low + least, high + most);
             }
             lines.push(Line::clamped(measure, Unit::Count, value, low, high));
         }
