@@ -500,7 +500,7 @@ impl Fresh {
     }
 
     /// Confirms the bumped record by an exact-version write of its own value and returns the read that write
-    /// acknowledged.
+    /// acknowledged, enrolled.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,

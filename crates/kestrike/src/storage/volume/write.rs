@@ -157,7 +157,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// A receive-write buffer for a fill to copy into.
     pub(crate) fn acquire_write_buffer(&self) -> Result<Buffer<'a>, PoolExhausted> {
-        self.arena.acquire(PoolKind::ReceiveWrite)
+        self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
     }
 
     /// Begins the write set of the fill that owns `id`'s object of `units` units, whose first extent is `locator` and whose attempt record is `attempt` under `serial`.

@@ -45,7 +45,7 @@ pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
 }
 
 fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
-    Inputs::read(&|name| variables.get(name).cloned())
+    Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
 }
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
@@ -947,7 +947,7 @@ fn a_refused_input_is_named_before_any_effect() {
     let refusal = |name: &str, value: &str| {
         let mut changed = whole.clone();
         changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
-        checked(&|name| changed.get(name).cloned()).err()
+        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
     };
     for own in [
         "cell-tape",
@@ -966,7 +966,9 @@ fn a_refused_input_is_named_before_any_effect() {
         assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
     }
     let before_us = monotonic_us();
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .ok()
+        .unwrap();
     let after_us = monotonic_us();
     let first_us = read.plan.limit_us - 600 * 1_000_000;
     assert!((before_us..=after_us).contains(&first_us), "{first_us}");
@@ -988,7 +990,7 @@ fn a_refused_input_is_named_before_any_effect() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         "/nonexistent/t".to_owned(),
     );
-    let refused = checked(&|name| candidate.get(name).cloned()).err();
+    let refused = checked(&|name| candidate.get(name).cloned().map(Into::into)).err();
     assert_eq!(refused, named("TARGETS"));
     let crowded = WORKLOAD
         .replace(
@@ -998,10 +1000,14 @@ fn a_refused_input_is_named_before_any_effect() {
         .replace("1048576", "1073741568")
         .replace(r#""concurrency":2"#, r#""concurrency":1"#);
     std::fs::write(&workload, crowded).unwrap();
-    let unplaced = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let unplaced = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
     std::fs::write(&workload, "{").unwrap();
-    let malformed = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let malformed = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     assert!(
         malformed.starts_with("KESTRIKE_CELL_WORKLOAD: "),
         "{malformed}"

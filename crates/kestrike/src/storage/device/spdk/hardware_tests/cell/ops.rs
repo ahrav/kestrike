@@ -241,6 +241,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
     /// class's record length; exceeding that length discards the entire retained buffer.
+    ///
+    /// A completed read whose key matches the requested key sets `verified.bytes` to an empty buffer if its metadata length or body length differs from the requested class's.
     pub(crate) keep_hits: bool,
     pub(crate) verified: Option<Verified>,
 }
@@ -261,7 +263,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
-            !matches!(decision, Decision::Ineligible(_))
+            class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
@@ -499,9 +501,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             status == ReadStatus::Complete
                                 && info.identity().key == key_bytes(reading.key)
                         });
-                        self.verified = read.map(|info| Verified {
-                            version: info.identity().version,
-                            bytes: std::mem::take(&mut reading.kept),
+                        let Class { metadata, body } = reading.class;
+                        self.verified = read.map(|info| {
+                            let split = (info.metadata_len() as usize, info.body_len() as usize);
+                            Verified {
+                                version: info.identity().version,
+                                bytes: match split == (metadata, body) {
+                                    true => std::mem::take(&mut reading.kept),
+                                    false => Vec::new(),
+                                },
+                            }
                         });
                     }
                     ended.push((reading.id, outcome));
