@@ -1053,3 +1053,62 @@ fn the_class_table_is_searched_once_for_each_item_of_a_class() {
     let _report = check_items(&record, &ctx, &ids).expect("the base record passes");
     assert_eq!(TABLE_SEARCHES.get(), 83);
 }
+
+fn check_item_under_a_text_of_classes(classes: &str, class: &str) -> (Result<(), Refusal>, u64) {
+    let (record, ctx, ids) = inputs(row("the base record"));
+    let mut record = Value::Object(record);
+    let steps = json::parse(&format!(
+        r#"[["set", ["classes"], "{classes}"], ["set", ["items", 75, "class"], "{class}"]]"#
+    ))
+    .expect("the steps are JSON");
+    apply(&mut record, &steps);
+    let record = members(&record);
+    let item = members(&items(record.get("items").expect("the record holds items"))[75]);
+    BYTES_COMPARED.set(0);
+    let outcome = check_item(item, record, &ctx, &ids);
+    (outcome, BYTES_COMPARED.get())
+}
+
+#[test]
+fn a_class_is_sought_in_a_text_of_classes_by_two_comparisons_a_byte_at_most() {
+    let (classes, class) = ("a".repeat(4096), format!("{}b", "a".repeat(2048)));
+    let (absent, compared) = check_item_under_a_text_of_classes(&classes, &class);
+    assert_eq!(
+        rule_of(&absent.expect_err("the text holds no such run")),
+        996
+    );
+    assert_eq!(compared, 10_239);
+    let (held, compared) = check_item_under_a_text_of_classes(&format!("{classes}b"), &class);
+    assert_eq!(held.expect_err("a text has no rows").kind(), Kind::Fault);
+    assert_eq!(compared, 10_240);
+}
+
+fn words(longest: usize) -> Vec<Vec<u8>> {
+    let mut words = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..longest {
+        let until = words.len();
+        for at in from..until {
+            for byte in *b"ab" {
+                let mut word = words[at].clone();
+                word.push(byte);
+                words.push(word);
+            }
+        }
+        from = until;
+    }
+    words
+}
+
+#[test]
+fn a_run_is_found_in_every_short_text_where_a_window_of_the_text_equals_it() {
+    let (texts, needles) = (words(8), words(6));
+    assert_eq!((texts.len(), needles.len()), (511, 127));
+    for text in &texts {
+        for needle in &needles {
+            let windowed =
+                needle.is_empty() || text.windows(needle.len()).any(|window| window == needle);
+            assert_eq!(runs_in(text, needle), windowed, "{needle:?} in {text:?}");
+        }
+    }
+}

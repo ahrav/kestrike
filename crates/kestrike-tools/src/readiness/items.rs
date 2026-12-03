@@ -21,9 +21,11 @@ use crate::text::{Piece, Text, text};
 #[cfg(test)]
 thread_local! {
     /// Per thread, `ITEMS_GROUPED` counts the floor items that [`by_class`] places under their class,
-    /// and `TABLE_SEARCHES` counts the searches of the record's class table for an item's class.
+    /// `TABLE_SEARCHES` counts the searches of the record's class table for an item's class, and
+    /// `BYTES_COMPARED` counts the byte comparisons of [`runs_in`].
     pub(super) static ITEMS_GROUPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static TABLE_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static BYTES_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -96,6 +98,43 @@ fn object(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
     }
 }
 
+/// Whether the bytes of `needle` stand side by side in `text`. `borders[at]` is the length of the
+/// longest proper prefix of `needle[..=at]` that also ends it, so the search resumes a failed match
+/// from that prefix and compares at most two bytes for each byte of `needle` and of `text`.
+fn runs_in(text: &[u8], needle: &[u8]) -> bool {
+    if needle.len() > text.len() {
+        return false;
+    }
+    let same = |left: u8, right: u8| {
+        #[cfg(test)]
+        counted(&BYTES_COMPARED, 1);
+        left == right
+    };
+    let step = |mut held: usize, byte: u8, borders: &[usize]| loop {
+        if same(byte, needle[held]) {
+            return held + 1;
+        }
+        if held == 0 {
+            return 0;
+        }
+        held = borders[held - 1];
+    };
+    let mut borders = vec![0; needle.len()];
+    let mut held = 0;
+    for at in 1..needle.len() {
+        held = step(held, needle[at], &borders);
+        borders[at] = held;
+    }
+    let mut held = 0;
+    for byte in text {
+        if held == needle.len() {
+            return true;
+        }
+        held = step(held, *byte, &borders);
+    }
+    held == needle.len()
+}
+
 /// Python's `in` for a text of the bytes `member`: a key of an object, an array member that is that
 /// text, or a substring of a text. Any other container is a fault.
 fn holds(container: &Value, member: &[u8], what: impl FnOnce() -> Text) -> Result<bool, Refusal> {
@@ -104,11 +143,7 @@ fn holds(container: &Value, member: &[u8], what: impl FnOnce() -> Text) -> Resul
         Value::Array(items) => Ok(items
             .iter()
             .any(|item| matches!(item, Value::String(text) if text.as_bytes() == member))),
-        Value::String(text) => Ok(member.is_empty()
-            || text
-                .as_bytes()
-                .windows(member.len())
-                .any(|window| window == member)),
+        Value::String(text) => Ok(runs_in(text.as_bytes(), member)),
         other => Err(fault(text!(
             what(),
             " is no object, array or text but ",
