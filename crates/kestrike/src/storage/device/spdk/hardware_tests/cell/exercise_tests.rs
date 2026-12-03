@@ -1077,6 +1077,41 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
 }
 
+/// `kinded` takes the kind word, the pattern and the shape from the bytes it is given: a second text gives its own word
+/// while the workload path names a missing file. A text that `shaped` refuses is refused with the same reason.
+#[test]
+fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
+    let scratch = Scratch::new();
+    let mut exercise = Exercise {
+        base: base(scratch.path()),
+        workload: scratch.path().join("absent.json"),
+        seed: SEED,
+        keys: KEYS,
+        event: Event::Plain,
+        peer: None,
+    };
+    exercise.base.bytes = 1 << 30;
+    let text = include_str!("fixtures/workload.json");
+    let (word, pattern, shape) = exercise.kinded(text.as_bytes()).unwrap();
+    assert_eq!(word, "made-warm");
+    assert_eq!(pattern, self::pattern());
+    assert_eq!(
+        (shape.bytes, shape.keys, shape.concurrency, &shape.classes),
+        (1 << 30, 2 * KEYS, 1, &self::shape().classes)
+    );
+    assert_eq!(exercise.shaped(text.as_bytes()), Ok((pattern, shape)));
+    let other = text.replace("\"made-warm\"", "\"made-cold\"");
+    let (word, _, _) = exercise.kinded(other.as_bytes()).unwrap();
+    assert_eq!(word, "made-cold", "the word of the bytes given");
+    let unnamed = text.replace("\"made-warm\"", "\"Made\"");
+    let refused = exercise.kinded(unnamed.as_bytes()).unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
+    assert_eq!(exercise.shaped(unnamed.as_bytes()), Err(refused));
+    exercise.base.bytes = 1;
+    let sized = exercise.kinded(text.as_bytes()).map(|(word, _, _)| word);
+    assert_eq!(sized, Err("KESTRIKE_CELL_BYTES".to_owned()));
+}
+
 #[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(

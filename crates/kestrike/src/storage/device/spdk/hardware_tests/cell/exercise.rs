@@ -141,6 +141,11 @@ impl Exercise {
     }
 
     pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
+        (self.kinded(bytes)).map(|(_, pattern, shape)| (pattern, shape))
+    }
+
+    /// `kinded` returns the workload's kind word with the pattern and shape, all from one parse of `bytes`.
+    pub(crate) fn kinded(&self, bytes: &[u8]) -> Result<(String, Pattern, Shape), String> {
         let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
@@ -166,7 +171,7 @@ impl Exercise {
             ));
         }
         prefix.map_err(|why| format!("{}: {why}", Reader::name("KEYS")))?;
-        Ok((pattern, shape))
+        Ok((workload.kind, pattern, shape))
     }
 }
 

@@ -11,7 +11,7 @@ use super::exercise::{
     last_start, open_record, opening, record_name, serial_held, serve, start_reading, start_record,
     started, successor_pattern,
 };
-use super::inputs::{Base, Reader, Workload};
+use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured, admit,
@@ -821,26 +821,9 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// When `whole` is true and `bound` holds a [`Standing::Misbound`] refusal, `rebound` passes the record the bind wrote
-/// to `release` once and returns `Some(1)`. All other cases return `None`.
-pub(crate) fn rebound<T>(
-    bound: &Result<T, (String, Standing)>,
-    whole: bool,
-    release: impl FnOnce(&Recorded) -> bool,
-) -> Option<i32> {
-    let Err((why, Standing::Misbound(wrote))) = bound else {
-        return None;
-    };
-    if !whole {
-        return None;
-    }
-    eprintln!("cell: {why}");
-    release(wrote);
-    Some(1)
-}
-
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
-/// `Standing::Unrestored`.
+/// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
+/// wrote.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
@@ -921,11 +904,8 @@ pub(crate) fn start_as<U: Units>(
 }
 
 fn worded(exercise: &Exercise) -> Result<(String, Shape), String> {
-    let bytes = exercise.snapshot()?;
-    let (_, shape) = exercise.shaped(&bytes)?;
-    let workload = Workload::parse(&bytes)
-        .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
-    Ok((workload.kind, shape))
+    let (word, _, shape) = exercise.kinded(&exercise.snapshot()?)?;
+    Ok((word, shape))
 }
 
 pub(crate) fn start_by<U: Units>(
@@ -1015,10 +995,6 @@ fn launched(
         window(&mut clock_us, base.limit_s)
             .is_some_and(|limit| released(binder, serial, whole, limit))
     };
-    let misbound = |wrote: &Recorded| handed(wrote.serial(), Some(wrote));
-    if let Some(exit) = rebound(&bound, binder.releases_whole(), misbound) {
-        return exit;
-    }
     let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok())
         .filter(|_| binder.releases_whole())
         .cloned();
@@ -1067,6 +1043,8 @@ pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     stop_by(&base, (0, caller), kind, &mut units, &mut clock_us)
 }
 
+/// `stop_by` returns exit 2 where `ruled` refuses the caller or `kind` refuses the binder, ahead of any call of
+/// `units` or of the release.
 pub(crate) fn stop_by(
     base: &Base,
     (owner, caller): (u32, (u32, &Host)),
@@ -1084,20 +1062,6 @@ pub(crate) fn stop_by(
     stop_run(base, units, clock, |serial, limit| {
         released(&*binder, serial, None, limit)
     })
-}
-
-/// `stop_as` returns exit 2 where `ruled` refuses the caller, ahead of any call of `units` or `release`.
-pub(crate) fn stop_as(
-    base: &Base,
-    (owner, caller): (u32, (u32, &Host)),
-    units: &mut dyn Units,
-    clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64) -> bool,
-) -> i32 {
-    if let Err(reason) = ruled(base, owner, caller) {
-        return usage(&reason);
-    }
-    stop_run(base, units, clock, release)
 }
 
 pub(crate) fn stop_run(

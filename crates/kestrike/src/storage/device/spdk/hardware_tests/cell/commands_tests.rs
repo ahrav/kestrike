@@ -13,8 +13,8 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, check_as, checked,
     custody_exit, custody_held, end_published, entered, fill_as, filled, lifecycle, mark_cleared,
     opened_by, outside_state, owner_as, patterned, peer, prelaunch, refused_cleared, released_by,
-    remote, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stop_as, stop_run,
-    stopped, taken, unit_env, within_state, yielded,
+    remote, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, stop_run, stopped,
+    taken, unit_env, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, end_record, end_status, open_record, record_name, start_record,
@@ -727,6 +727,8 @@ fn guarded(
     vars: &HashMap<String, String>,
     caller: (u32, &super::binding::Host),
 ) -> Vec<(&'static str, i32, Effects)> {
+    use super::binding::Binder;
+    use super::commands::{Owner, stop_by};
     let var = |name: &str| vars.get(name).cloned();
     let mut runs = Vec::new();
     let (made, mut effects) = (std::cell::Cell::new(0), Effects::default());
@@ -772,17 +774,20 @@ fn guarded(
     let exit = check_as(&var, (euid(), caller), seams, &mut counting(), &mut out);
     let printed = u32::try_from(out.len()).unwrap();
     runs.push(("check", exit, acts(reached.get() + printed)));
-    let (mut units, mut released) = (Counted(0), 0);
+    let (mut units, asked) = (Counted(0), std::cell::Cell::new(0));
+    // `stop_by` calls its kind's factory behind its guard and ahead of its first unit act. This factory refuses, so a
+    // run that reaches it counts one act and ends with exit 2 ahead of the release.
+    let refusing = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        asked.set(asked.get() + 1);
+        Err("a refused kind".to_owned())
+    };
     let exit = match super::inputs::Reader(&var).base() {
-        Ok(base) => stop_as(
+        Ok(base) => stop_by(
             &base,
             (euid(), caller),
+            &refusing,
             &mut units,
             &mut counting(),
-            |_: &str, _| {
-                released += 1;
-                true
-            },
         ),
         Err(_) => 2,
     };
@@ -791,7 +796,7 @@ fn guarded(
         exit,
         Effects {
             units: units.0,
-            acts: released,
+            acts: asked.get(),
         },
     ));
     runs
@@ -977,7 +982,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         ("owner", 0, 1),
         ("fill", 1, 1),
         ("check", 1, 1),
-        ("stop", 1, 1),
+        ("stop", 2, 1),
     ];
     assert_eq!(exits, reached, "each command passes its guard and acts");
     assert_eq!(runs[0].2.units, 2, "start lists the units");
@@ -2275,39 +2280,6 @@ fn the_ebs_owner_releases_by_serial_and_every_other_kind_holds_the_whole_record(
 }
 
 #[test]
-fn a_misbound_start_hands_the_written_record_back_once_where_its_kind_holds_the_whole_record() {
-    use super::binding::Check;
-    use super::commands::rebound;
-    let (recorded, _) = Record::sample().standing(Check::Current).unwrap();
-    let misbound: Result<(), _> = Err((
-        "bind: misbound".to_owned(),
-        Standing::Misbound(Box::new(recorded.clone())),
-    ));
-    let mut handed = Vec::new();
-    let exit = rebound(&misbound, true, |wrote| {
-        handed.push(wrote.clone());
-        true
-    });
-    assert_eq!((exit, handed), (Some(1), vec![recorded.clone()]));
-    let unasked = |_: &_| -> bool { panic!("no release") };
-    assert_eq!(rebound(&misbound, false, unasked), None);
-    for standing in [
-        Standing::None,
-        Standing::Stale,
-        Standing::Published,
-        Standing::Unread,
-        Standing::Unrestored,
-    ] {
-        let refused: Result<(), _> = Err(("bind".to_owned(), standing.clone()));
-        assert_eq!(rebound(&refused, true, unasked), None, "{standing:?}");
-    }
-    assert_eq!(
-        rebound(&Ok::<_, (String, Standing)>(()), true, unasked),
-        None
-    );
-}
-
-#[test]
 fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_its_variables() {
     let source = include_str!("commands.rs");
     let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
@@ -2340,8 +2312,6 @@ fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_it
     };
     let order = [
         "super::measure::settled(&base.state,0)",
-        "letmisbound=|wrote:&Recorded|handed(wrote.serial(),Some(wrote));",
-        "rebound(&bound,binder.releases_whole(),misbound)",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).filter(|_|binder.releases_whole()).cloned();",
         "letrelease=|made:Option<&Recorded>|{handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))};",
         "prelaunch(bound,custody,release)",
@@ -2359,6 +2329,11 @@ fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_it
     for absent in ["run_words", "OWNER_CASE", "kind(binder("] {
         assert!(!launched.contains(absent), "{absent}");
     }
+    assert_eq!(launched.matches("handed(").count(), 1, "{launched}");
+    let worded = body("\nfn worded(");
+    let parsed = "let(word,_,shape)=exercise.kinded(&exercise.snapshot()?)?;";
+    assert_eq!(worded.matches(parsed).count(), 1, "{worded}");
+    assert_eq!(tokens(source).matches("Workload::parse(").count(), 0);
 }
 
 #[test]
