@@ -10,7 +10,16 @@ use std::path::Path;
 use kestrike_tools::ownership::foreign_toolchain_paths_for;
 use kestrike_tools::red_green::run::resolved_by;
 
-use super::support::{Call, Fixture, MADE, UID, chmod, me, private_dir, read, words};
+use super::support::{
+    Call, Fixture, MADE, UID, at, chmod, me, private_dir, read, text, words, write,
+};
+use crate::main_ref_support::{LOOKALIKES, MAIN, other_width};
+
+const NO_MAIN: &str =
+    "red-green rejected: Git reads no ref refs/remotes/origin/main in this clone; name --base\n";
+
+const FAILING_READ: &str =
+    "case \"$1\" in show-ref) echo \"fatal: refused\" >&2; exit 128;;\nesac\nexec GIT \"$@\"\n";
 
 /// `rejects` runs `call` and asserts a rejection whose line holds one of `reasons`, with nothing on
 /// standard output, no escape byte on standard error, no build, no `target/` and the checkout as it was.
@@ -336,7 +345,7 @@ fn rejected_input_starts_no_worktree_and_no_build() {
     case(
         "no-merge-base",
         &|c| c.base = s(""),
-        &["has no merge base with origin/main"],
+        &["has no merge base with refs/remotes/origin/main; name --base"],
     );
     for (name, call, reasons) in &cases {
         if name == "no-merge-base" {
@@ -359,6 +368,139 @@ fn rejected_input_starts_no_worktree_and_no_build() {
     assert_eq!(fx.build_legs(), ["base", "head"]);
     assert!(fx.repo.join("target").exists());
     assert_eq!(read(&made), format!("{}\n", fx.tmp.display()));
+}
+
+/// When the remote-tracking ref is missing and the caller omits `--base`, the tool rejects the call
+/// and names the ref and `--base`, before any worktree or build, also where a ref of [`LOOKALIKES`]
+/// stands at the fixture's base. An explicit `--base` selects the fixture's base in the same clone
+/// even when Git would reject `show-ref`. The control run puts the remote-tracking ref at the commit
+/// the lookalikes stood at, which isolates the effect of the ref's name on the default base.
+#[test]
+fn a_clone_without_the_remote_tracking_ref_is_rejected_before_any_worktree_or_build() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", "-d", MAIN]);
+    let call = Call {
+        base: Some(String::new()),
+        ..Call::default()
+    };
+    for lookalike in LOOKALIKES.map(Some).into_iter().chain([None]) {
+        if let Some(lookalike) = lookalike {
+            fx.git(&["update-ref", lookalike, &fx.base]);
+        }
+        rejects(&fx, lookalike.unwrap_or("no ref"), &call, &[NO_MAIN]);
+        if let Some(lookalike) = lookalike {
+            fx.git(&["update-ref", "-d", lookalike]);
+        }
+    }
+    let named = fx.red_green(&Call {
+        env: Some(fx.git_wrapper(FAILING_READ)),
+        ..Call::default()
+    });
+    assert_eq!(named.code, 0, "{}", named.shown());
+    assert_eq!(text(at(&fx.receipt(&named).1, "base")), fx.base);
+    fx.clear_builds();
+    fx.git(&["update-ref", MAIN, &fx.base]);
+    let done = fx.red_green(&call);
+    assert_eq!(done.code, 0, "{}", done.shown());
+    assert_eq!(text(at(&fx.receipt(&done).1, "base")), fx.base);
+    assert_eq!(fx.build_legs(), ["base", "head"]);
+}
+
+/// Git reads no ref from a loose ref file that holds `text` in place of an object ID, so the tool
+/// reports that Git reads no such ref and names `--base` before any worktree or build.
+#[test]
+fn a_remote_tracking_ref_file_that_holds_no_id_is_rejected_before_any_worktree_or_build() {
+    let fx = Fixture::new();
+    write(&fx.repo.join(".git").join(MAIN), "text\n");
+    let call = Call {
+        base: Some(String::new()),
+        ..Call::default()
+    };
+    rejects(&fx, "malformed", &call, &[NO_MAIN]);
+}
+
+/// The fixture holds the remote-tracking ref, and the stand-in Git exits 128 for `show-ref`: the
+/// rejection names the read and carries the stand-in's standard error.
+#[test]
+fn a_failed_read_of_the_remote_tracking_ref_is_rejected_by_name() {
+    let fx = Fixture::new();
+    let call = Call {
+        base: Some(String::new()),
+        env: Some(fx.git_wrapper(FAILING_READ)),
+        ..Call::default()
+    };
+    let line =
+        format!("red-green rejected: git show-ref --verify --hash -- {MAIN}: fatal: refused\n");
+    rejects(&fx, "failed read", &call, &[&line]);
+}
+
+/// The stand-in Git answers `show-ref` with the line `origin/main`, and a tag of that name stands at
+/// the head. The tool requires a full object ID before calling `git merge-base`, so the tag name
+/// triggers rejection.
+#[test]
+fn a_reply_to_the_read_that_is_no_object_id_is_rejected() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", "refs/tags/origin/main", &fx.head]);
+    let naming = "case \"$1\" in show-ref) echo origin/main; exit 0;;\nesac\nexec GIT \"$@\"\n";
+    let call = Call {
+        base: Some(String::new()),
+        env: Some(fx.git_wrapper(naming)),
+        ..Call::default()
+    };
+    let line = format!(
+        "red-green rejected: git show-ref --verify --hash -- {MAIN} printed no object ID\n"
+    );
+    rejects(&fx, "named reply", &call, &[&line]);
+}
+
+/// The stand-in Git answers `show-ref` with an object ID of the other Git hash width, and a tag of
+/// that spelling stands at the head. Git reads an ID of the other width as a name, so the tool
+/// requires the length of the head's ID before calling `git merge-base`. A head for which the
+/// stand-in prints a name fails head validation before the tool checks the reply's width. The
+/// remote-tracking ref stands at the head, so the control can obtain the fixture's base only from
+/// the stand-in's answer.
+#[test]
+fn a_reply_to_the_read_of_the_other_hash_width_is_rejected() {
+    let fx = Fixture::new();
+    let wide = other_width(&fx.head);
+    fx.git(&["update-ref", MAIN, &fx.head]);
+    fx.git(&["update-ref", &format!("refs/tags/{wide}"), &fx.head]);
+    let answering = |arm: &str| Call {
+        base: Some(String::new()),
+        env: Some(fx.git_wrapper(&format!("case \"$*\" in {arm};; esac\nexec GIT \"$@\"\n"))),
+        ..Call::default()
+    };
+    let reply = |id: &str| answering(&format!("show-ref*) echo {id}; exit 0"));
+    let line = format!(
+        "red-green rejected: git show-ref --verify --hash -- {MAIN} printed no object ID\n"
+    );
+    rejects(&fx, "the other width", &reply(&wide), &[&line]);
+    let named = answering("rev-parse*--verify*) echo origin/main; exit 0");
+    let line = "red-green rejected: git rev-parse --verify printed no object ID for the head\n";
+    rejects(&fx, "a head that is a name", &named, &[line]);
+    let done = fx.red_green(&reply(&fx.base));
+    assert_eq!(done.code, 0, "{}", done.shown());
+    assert_eq!(text(at(&fx.receipt(&done).1, "base")), fx.base);
+    assert_eq!(fx.build_legs(), ["base", "head"]);
+}
+
+/// `git merge-base` requires a commit, so it rejects the blob the remote-tracking ref names. The
+/// rejection names the failed call.
+#[test]
+fn a_remote_tracking_ref_at_a_blob_is_rejected_by_the_merge_base_call() {
+    let fx = Fixture::new();
+    let blob = fx.git(&["rev-parse", &format!("{}:table.rs", fx.base)]);
+    fx.git(&["update-ref", MAIN, &blob]);
+    let call = Call {
+        base: Some(String::new()),
+        ..Call::default()
+    };
+    let line = format!(
+        "red-green rejected: git merge-base {} {}: ",
+        &blob[..12],
+        &fx.head[..12]
+    );
+    rejects(&fx, "blob", &call, &[&line]);
 }
 
 /// `found` is `foreign_toolchain_paths_for(tmp, uid)` as texts.

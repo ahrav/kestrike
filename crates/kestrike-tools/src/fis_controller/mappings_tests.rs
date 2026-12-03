@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Seek, Write};
+use std::io::{self, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -216,10 +216,7 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
             }
         }
         if !isolated {
-            let notice = format!("the {arm} arm isolated its member in none of 64 attempts\n");
-            io::stderr()
-                .write_all(notice.as_bytes())
-                .expect("the notice reaches standard error");
+            eprintln!("the {arm} arm isolated its member in none of 64 attempts");
         }
     }
     fs::write(&path, EBS).expect("the mappings file is written");

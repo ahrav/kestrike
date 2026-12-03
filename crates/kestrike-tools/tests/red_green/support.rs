@@ -371,6 +371,8 @@ impl Fixture {
         for (name, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", root.join("global").into_os_string()),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
+            ("XDG_CONFIG_HOME", root.join("xdg").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", root.clone().into_os_string()),
             ("GIT_AUTHOR_NAME", OsString::from("t")),
             ("GIT_AUTHOR_EMAIL", OsString::from("t@example.com")),
@@ -803,9 +805,12 @@ impl Fixture {
         json::parse(&read(&self.state.join(format!("{leg}-tree.json")))).expect("a tree is JSON")
     }
 
+    /// `worktrees` counts the fields of the NUL-separated listing that open with the key `worktree`,
+    /// one a registered worktree, so text inside a path adds none.
     pub fn worktrees(&self) -> usize {
-        self.git(&["worktree", "list", "--porcelain"])
-            .matches("worktree ")
+        self.git(&["worktree", "list", "--porcelain", "-z"])
+            .split('\0')
+            .filter(|field| field.starts_with("worktree "))
             .count()
     }
 
