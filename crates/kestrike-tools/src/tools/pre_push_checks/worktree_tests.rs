@@ -5615,10 +5615,10 @@ fn a_mount_the_crossing_listing_refuses_or_lacks_has_no_entry_opened_below_it() 
         );
         assert_eq!(read.get(), Some(counted.opened.get()));
         assert_eq!(counted.held.get(), 0);
-        let unread = counted.opened.get() - counted.statuses.get();
+        let ended_at = usize::from(counted.opened.get() == through_parent);
         assert_eq!(
-            unread,
-            usize::from(counted.opened.get() == through_parent),
+            counted.statuses.get() + ended_at,
+            counted.opened.get(),
             "the walk reads the status of each entry it opened but the one it ended at"
         );
         (answer, counted.opened.get(), crossings.into_inner())
