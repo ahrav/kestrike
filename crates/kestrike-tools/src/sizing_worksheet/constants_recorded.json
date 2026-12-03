@@ -1,11 +1,11 @@
 {
  "recorded": {
-  "commit": "181a28df4dd508d6c240a77a130715f5d43f144d",
+  "commit": "dc08605707f1703e666f22ec89162b6730b4b4ac",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "recorder_sha256": "195520854ee3ed5af2897dea9468c8070b9ca0c52aa65f704f7a1214a7ac3ce1",
+  "recorder_sha256": "bee1250013ecd8c15b61b6be9205505299f7e7ba8a2c4e3a7b6fcbdfaad559d0",
   "commands": [
    "python3 -I -B build.py <checkout> d0a39b9946d52dbad0eed60d62fc5f18e6636d4c cases.json",
    "python3 -I -B record.py <checkout> cases.json constants_recorded.json"
