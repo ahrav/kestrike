@@ -43,7 +43,7 @@
 //! the reading falls below the previous reading or exceeds the deadline. A step waits inside one call, so a timeout
 //! requires the clock to advance past the deadline across reads.
 
-use crate::bind::NvmeBinding;
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh;
@@ -57,7 +57,7 @@ use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
 use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
-use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism, reach_of};
+use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReservationCommand, ReservationLimits,
@@ -247,11 +247,11 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     ///
     /// # Errors
     ///
-    /// Construction succeeds when `mechanism(mapped.kind, Supply::Ownership)` is `Some(Mechanism::SingleReach)` and
-    /// `reach_of` classifies the entry's kind and PCI identity as `Instance` or `Attached`. Before running `connect`,
-    /// `single_reach` returns `SingleReachCheck::Statement(Statement::Limits)` on `Some(Mechanism::NvmeReservations)`
-    /// and `SingleReachCheck::Statement(Statement::Neither)` on each remaining result and on a `Shared` reach.
-    /// `Fencer::single_reach` requires the build to supply `mapped.kind`.
+    /// Before running `connect`, `single_reach` runs two checks in order. It returns
+    /// `SingleReachCheck::Statement(Statement::Limits)` when `mechanism(mapped.kind, mapped.pci, Supply::Ownership)` is
+    /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
+    /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it then returns
+    /// `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)` is false for the build.
     pub fn single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
@@ -265,10 +265,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             }
             _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
         }
-        let reach = reach_of(mapped.kind, mapped.pci);
-        if reach == Reach::Shared {
-            return Err(SingleReachCheck::Statement(Statement::Neither));
-        }
+        let reach = identity_reach(mapped.kind, mapped.pci);
         if !attaches_kind(mapped.kind, mapped.pci) {
             return Err(SingleReachCheck::Unsupplied);
         }

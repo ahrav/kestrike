@@ -677,6 +677,22 @@ pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {
     decoded_roots(store, root_layout(unit)).map(|root| root.map(|(_, root)| root.generation))
 }
 
+pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery::FormatId>; 2] {
+    (1..=1024)
+        .map(|metadata_units| {
+            decoded_roots(
+                store,
+                super::recovery::Layout {
+                    unit,
+                    metadata_units,
+                },
+            )
+        })
+        .find(|roots| roots.iter().any(Option::is_some))
+        .unwrap_or([None, None])
+        .map(|root| root.map(|(format, _)| format))
+}
+
 pub(crate) use super::recovery::Undecodable as RootRefusal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,22 +727,6 @@ pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
         Probe::Decoded(Err(refusal)) => RootProbe::Refused(refusal),
         Probe::Read(_) => RootProbe::Unread,
     }
-}
-
-pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery::FormatId>; 2] {
-    (1..=1024)
-        .map(|metadata_units| {
-            decoded_roots(
-                store,
-                super::recovery::Layout {
-                    unit,
-                    metadata_units,
-                },
-            )
-        })
-        .find(|roots| roots.iter().any(Option::is_some))
-        .unwrap_or([None, None])
-        .map(|root| root.map(|(format, _)| format))
 }
 
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
@@ -971,7 +971,8 @@ pub(crate) struct Delivered {
     pub(crate) status: ReadStatus,
 }
 
-/// Ticks the read `op` to its `Done`, collecting its chunks and granting its next command after each one.
+/// Ticks the read `op` to its `Done`, collecting its chunks and granting its next command after each one. The
+/// `Done` must be the last event of its tick.
 pub(crate) fn drive<D: super::device::Disk>(
     volume: &mut Volume<'_, '_, TestPlatform, D>,
     control: &SimControl,
@@ -996,7 +997,8 @@ pub(crate) fn drive_from<D: super::device::Disk>(
     let mut out = Vec::with_capacity(8);
     for _ in 0..64 {
         step(volume, control, &mut out);
-        for event in out.drain(..) {
+        let mut events = out.drain(..);
+        while let Some(event) = events.next() {
             match event {
                 ReadEvent::Chunk {
                     op: of,
@@ -1027,12 +1029,25 @@ pub(crate) fn drive_from<D: super::device::Disk>(
                     );
                     delivered.info = info;
                     delivered.status = status;
+                    assert_eq!(events.count(), 0, "an event after the Done in its tick");
                     return delivered;
                 }
             }
         }
     }
     panic!("no Done\n{}", control.describe());
+}
+
+/// Four more rounds after a read's `Done`, which must bring no event: one `Done` ends a read.
+pub(crate) fn nothing_follows<D: super::device::Disk>(
+    volume: &mut Volume<'_, '_, TestPlatform, D>,
+    control: &SimControl,
+) {
+    let mut out = Vec::with_capacity(8);
+    for _ in 0..4 {
+        step(volume, control, &mut out);
+        assert!(out.is_empty(), "an event after the read's Done: {out:?}");
+    }
 }
 
 /// Reads the object `lease` names through the volume to its `Done`.

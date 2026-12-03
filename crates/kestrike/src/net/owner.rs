@@ -1667,6 +1667,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.metadata_outcome()
     }
 
+    /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
+    /// beside it: the retention account once the load's stage recorded one, and the attach's completed reads.
+    /// [`Self::report_entry_at`] reads the same three values, so the owner's entry and the final entry of a
+    /// bring-up held on the refusal agree.
+    pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
+        let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
+        else {
+            return None;
+        };
+        Some(crate::failover::report::RefusedLoad {
+            refusal,
+            retention: self.retention(),
+            served: self.volume.counters().complete,
+        })
+    }
+
+    /// The warm load's retention account, present once the load reached its deciding result with the account
+    /// recorded.
+    fn retention(&self) -> Option<crate::failover::report::Retention> {
+        let decided = self.volume.warm_decided();
+        decided.then(|| crate::failover::report::Retention::of(self.volume.recovery_record()))
+    }
+
     /// Every command the volume accepted with the owner its token was bound to; see `Volume::bound_tokens`.
     #[cfg(test)]
     pub(crate) fn volume_bound(
@@ -1676,11 +1699,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         bool,
     ) {
         self.volume.bound_tokens()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn volume_mut(&mut self) -> &mut Volume<'s, 'a, P, D> {
-        &mut self.volume
     }
 
     /// See `PutCore::track_validated`.
@@ -2184,8 +2202,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
             Backlog, Coverage, ExitTracker, Gauge, Hold, Metadata, Pressure, Recovery, RecoveryIo,
-            RecoveryTimes, Refusal, Registrants, Retention, StoreOutcomes, VolumeEntry, Watermark,
-            Withdrawal,
+            RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -2254,7 +2271,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             } else {
                 RecoveryTimes::UNAVAILABLE
             },
-            retention: self.volume.warm_decided().then(|| Retention::of(recovery)),
+            retention: self.retention(),
             suffix: self
                 .volume
                 .storage()

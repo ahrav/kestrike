@@ -25,7 +25,7 @@ use super::super::recovery::{
     probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
-use super::fence::{Fenced, GateRefusal, GateStep};
+use super::fence::{Fenced, GateStep};
 use super::tick::{busy, lost};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 
@@ -57,6 +57,8 @@ pub(super) struct Metadata<'a> {
     pub(super) wide_a: Option<u64>,
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<Wide>,
+    /// The gate samples the serving clock before submitting its pending command and stores the reading here. Read this value only while `phase` is a gate with a pending command.
+    pub(super) gate_since: u64,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -239,6 +241,7 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             held: None,
+            gate_since: 0,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -338,9 +341,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Whether the metadata step has a command to stage or submit, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage.
+    /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage.
     pub(super) fn metadata_ready(&self) -> bool {
-        if !self.closed && !self.lost && self.gate_authority_lost() {
+        if !self.closed && !self.lost && self.gate_refusal().is_some() {
             return true;
         }
         if self.readiness().stops_metadata() {
@@ -378,12 +381,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The tick's metadata step: before the gate, submits the gate's next reservation command, or passes a restart's fencing-boundary value, and nothing else; from the gate on, stages the bootstrap's next command, with the journal cell's suffix block write staged by `stage_delta` ahead of the checkpoint-unit command `stage_unit` stages, then submits staged cells in cell order, root and journal first, while fewer than `metadata_commands` are outstanding and at most `quota` a call; returns the commands it submitted.
     /// A submit refused `DeviceLost` or `DeviceGone` loses the volume.
+    /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
     pub(super) fn metadata_step(&mut self, quota: u32) -> u32 {
         if self.closed || self.lost || !self.scratch.is_empty() {
             return 0;
         }
-        if self.gate_authority_lost() {
-            self.end(MetadataOutcome::Unfenced(GateRefusal::AuthorityLost));
+        if let Some(refusal) = self.gate_refusal() {
+            self.end(MetadataOutcome::Unfenced(refusal));
             return 0;
         }
         if self.readiness().stops_metadata() {
@@ -820,7 +824,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// A sealed cold bootstrap scans slot B candidates before writing a RESET or returning `Unformatted`. A sealed warm bootstrap with a pending outcome from `warm_gate_under` returns that outcome on scan exhaustion. `Invalid` advances the scan. A verified root yields the refusal from `beside`; a root that decodes under this layout yields `FormatMismatch`; an unread candidate yields `SlotUnreadable` for slot B.
+    /// A slot B candidate that yields an outcome from `scan_step` takes precedence over the pending decision for the nominal pair.
     fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block, warm } =
             std::mem::replace(&mut self.metadata.phase, Phase::Ended)

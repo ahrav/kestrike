@@ -73,8 +73,6 @@ mod deadline_tests;
 #[cfg(test)]
 mod detached_gate_tests;
 #[cfg(test)]
-mod done_info_tests;
-#[cfg(test)]
 mod effect_clock_tests;
 #[cfg(test)]
 mod ended_read_custody_tests;
@@ -91,6 +89,8 @@ mod label_tests;
 pub(crate) use fence::gated;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+#[cfg(test)]
+mod gate_command_wait_tests;
 #[cfg(test)]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
@@ -171,8 +171,6 @@ mod ready;
 #[cfg(kani)]
 mod ready_kani;
 #[cfg(test)]
-mod ready_read_done_bound_tests;
-#[cfg(test)]
 mod release_driver_tests;
 #[cfg(test)]
 mod removed_slot_tests;
@@ -236,8 +234,6 @@ mod warm_intact_unit_tests;
 mod warm_model;
 #[cfg(test)]
 mod warm_named_capture_tests;
-#[cfg(test)]
-mod withdrawal_fill_tests;
 #[cfg(test)]
 mod withheld_report_gate_tests;
 mod write;

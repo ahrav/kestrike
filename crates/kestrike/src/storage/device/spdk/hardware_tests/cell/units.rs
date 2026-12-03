@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::exercise::{end_status, entered, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
-use super::owner::Opened;
+use super::owner::{FORM, Opened};
 use super::rules::Opening;
 use super::state;
 use super::tools::{Clock, Watched, stopped, threaded, until};
@@ -47,18 +47,27 @@ pub(crate) const LISTING_BYTES: usize = 1 << 20;
 /// `systemctl stop` returns 5 when systemd reports the unit as not loaded.
 const NOT_LOADED: i32 = 5;
 
-/// `Live` preserves the systemd state column for each unit that `live_units` classifies as live.
+/// `Live` preserves the systemd state column for each unit that `live_units` classifies as live. When `named` is
+/// false, `unit` holds the row's columns joined by single spaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Live {
     pub(crate) unit: String,
     pub(crate) state: Option<String>,
+    pub(crate) named: bool,
+}
+
+impl Live {
+    pub(crate) fn may_be(&self, unit: &str) -> bool {
+        !self.named || self.unit == unit
+    }
 }
 
 impl std::fmt::Display for Live {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.state {
-            Some(state) => write!(f, "{} in state {state}", self.unit),
-            None => write!(f, "{} with no state column", self.unit),
+        match (&self.state, self.named) {
+            (_, false) => write!(f, "a row that names no unit ({})", self.unit),
+            (Some(state), true) => write!(f, "{} in state {state}", self.unit),
+            (None, true) => write!(f, "{} with no state column", self.unit),
         }
     }
 }
@@ -93,6 +102,43 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
     record_name("ready", ordinal)
 }
 
+pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
+    let value = serde_json::json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "workload_sha256": workload_sha256,
+    });
+    format!("{value}\n")
+}
+
+/// `ready_digest` returns the workload digest for `ordinal`, or `Ok(None)` if the ready record is missing.
+pub(crate) fn ready_digest(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<String>, String> {
+    let name = ready_name(ordinal);
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let Some(text) = state::read(dir, &name).map_err(unread)? else {
+        return Ok(None);
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
+    let digest = value["workload_sha256"].as_str().unwrap_or("");
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    match digest.len() == 64
+        && digest.bytes().all(hex)
+        && ready_record(base, ordinal, digest) == text
+    {
+        true => Ok(Some(digest.to_owned())),
+        false => Err(format!(
+            "{name} is no ready record of this run, cycle and ordinal"
+        )),
+    }
+}
+
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
     let unit = name.strip_suffix(".service")?;
     let ordinal = unit.strip_prefix(prefix)?;
@@ -102,17 +148,25 @@ fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
     canonical.then_some(unit)
 }
 
+fn kinded(column: &str) -> bool {
+    let named = column.rsplit_once('.');
+    named.is_some_and(|(name, kind)| !name.is_empty() && KINDS.contains(&kind))
+}
+
+fn unnamed(columns: &[&str]) -> Live {
+    Live {
+        unit: columns.join(" "),
+        state: None,
+        named: false,
+    }
+}
+
 pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
     let live = |line: &str| {
         let columns: Vec<&str> = line.split_whitespace().collect();
         let first = columns.first()?;
-        let named = first.rsplit_once('.');
-        if !named.is_some_and(|(name, kind)| !name.is_empty() && KINDS.contains(&kind)) {
-            let unit = columns.iter().find_map(|column| cycle_unit(column, prefix));
-            return Some(Live {
-                unit: unit.unwrap_or(first).to_owned(),
-                state: None,
-            });
+        if !kinded(first) {
+            return Some(unnamed(&columns));
         }
         let unit = cycle_unit(first, prefix)?;
         let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
@@ -121,20 +175,27 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
         (!ended).then(|| Live {
             unit: unit.to_owned(),
             state: state.map(|state| (*state).to_owned()),
+            named: true,
         })
     };
     listing.lines().filter_map(live).collect()
 }
 
 /// A unit with a queued job counts as live whatever its state, since a queued start job can still launch the
-/// owner; `stop` on that unit cancels the job.
+/// owner; `stop` on that unit cancels the job. A nonblank row in which neither of the first two columns has the
+/// form `name.kind` with a kind of `KINDS` becomes a `Live` whose `named` is false.
 pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
     let queued = |line: &str| {
         let columns: Vec<&str> = line.split_whitespace().collect();
+        columns.first()?;
+        if !columns.iter().take(2).any(|column| kinded(column)) {
+            return Some(unnamed(&columns));
+        }
         let (at, unit) = (0..2).find_map(|at| Some((at, cycle_unit(columns.get(at)?, prefix)?)))?;
         Some(Live {
             unit: unit.to_owned(),
             state: Some(format!("{} job", columns[at + 1..].join(" "))),
+            named: true,
         })
     };
     jobs.lines().filter_map(queued).collect()
@@ -150,7 +211,8 @@ pub(crate) fn census(
     let units = listed("systemctl list-units", &list_words(prefix))?;
     let mut live = live_units(&units, prefix);
     for job in queued_units(&jobs, prefix) {
-        if !live.iter().any(|unit| unit.unit == job.unit) {
+        let merged = job.named && live.iter().any(|unit| unit.named && unit.unit == job.unit);
+        if !live.contains(&job) && !merged {
             live.push(job);
         }
     }
@@ -186,13 +248,42 @@ pub(crate) fn show_words(unit: &str) -> Vec<String> {
     words
 }
 
-/// `own_unit` returns true exactly when `state` is valid UTF-8 and `environment` contains both
-/// `KESTRIKE_CELL_STATE={state}` and `KESTRIKE_CELL_ORDINAL={ordinal}` as whitespace-delimited tokens.
+/// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry and one `KESTRIKE_CELL_ORDINAL=` entry. Their
+/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively.
 pub(crate) fn own_unit(environment: &str, state: &Path, ordinal: u64) -> bool {
-    let stated = (state.to_str()).map(|state| format!("KESTRIKE_CELL_STATE={state}"));
-    let numbered = format!("KESTRIKE_CELL_ORDINAL={ordinal}");
-    let holds = |word: &str| environment.split_whitespace().any(|held| held == word);
-    stated.is_some_and(|stated| holds(&stated)) && holds(&numbered)
+    let Some(entries) = entries(environment) else {
+        return false;
+    };
+    let one = |name: &str, value: &str| {
+        let mut held = entries.iter().filter_map(|entry| entry.strip_prefix(name));
+        held.next() == Some(value) && held.next().is_none()
+    };
+    let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
+    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string())
+}
+
+fn entries(environment: &str) -> Option<Vec<String>> {
+    let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), String::new(), false, false);
+    let mut chars = environment.chars();
+    while let Some(next) = chars.next() {
+        match next {
+            '"' => (quoted, begun) = (!quoted, true),
+            '\\' if quoted => entry.push(chars.next()?),
+            ' ' | '\t' | '\n' | '\r' if !quoted => {
+                if std::mem::take(&mut begun) {
+                    entries.push(std::mem::take(&mut entry));
+                }
+            }
+            other => {
+                entry.push(other);
+                begun = true;
+            }
+        }
+    }
+    if begun {
+        entries.push(entry);
+    }
+    (!quoted).then_some(entries)
 }
 
 pub(crate) fn stop_words(unit: &str) -> Vec<String> {
@@ -293,8 +384,9 @@ impl Listing {
         loop {
             match handed {
                 Ok(Ok(chunk)) if chunk.is_empty() => self.ended = true,
-                Ok(Ok(chunk)) if self.over || self.text.len() + chunk.len() > LISTING_BYTES => {
-                    self.over = true;
+                Ok(Ok(chunk)) if self.text.len() + chunk.len() > LISTING_BYTES => {
+                    (self.over, self.ended) = (true, true);
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
                 }
                 Ok(Ok(chunk)) => self.text.extend_from_slice(&chunk),
                 Ok(Err(error)) => {
@@ -418,13 +510,24 @@ pub(crate) fn closed(
         let most = CHILD_POLL.min(until(clock(), limit_us));
         let read = listing.read(most);
         if !inside(clock(), limit_us) {
-            return Err(Ran::Unknown(format!(
-                "{name}: its output stayed open at the limit"
-            )));
+            let late = match listing.ended && read.is_ok() {
+                true => "its output ended at or past the limit",
+                false => "its output stayed open at the limit",
+            };
+            return Err(Ran::Unknown(format!("{name}: {late}")));
         }
         read.map_err(|error| Ran::Unknown(format!("{name}: {:?}", error.kind())))?;
     }
     Ok(())
+}
+
+pub(crate) fn over_budget(name: &str, ran: Ran) -> Ran {
+    let budget = format!("{name}: past {LISTING_BYTES} bytes of output");
+    let ending = String::from(ran);
+    Ran::Unknown(match ending.split_once("; ") {
+        Some((_, left)) => format!("{budget}; {left}"),
+        None => budget,
+    })
 }
 
 pub(crate) fn ran(
@@ -457,16 +560,14 @@ pub(crate) fn ran(
         let read = |listing: &mut Listing| listing.read(Duration::ZERO);
         listing.as_mut().map_or(Ok(()), read)
     };
-    let status = reaped(&mut child, name, (clock, limit_us), &mut between)?;
+    let reaped = reaped(&mut child, name, (clock, limit_us), &mut between);
     let Some(mut listing) = listing else {
-        return Ok((status, String::new()));
+        return Ok((reaped?, String::new()));
     };
-    closed(&mut listing, name, (clock, limit_us))?;
-    if listing.over {
-        return Err(unknown(format!(
-            "{name}: past {LISTING_BYTES} bytes of output"
-        )));
-    }
+    let over = |over: bool, ran: Ran| if over { over_budget(name, ran) } else { ran };
+    let status = reaped.map_err(|ran| over(listing.over, ran))?;
+    let closed = closed(&mut listing, name, (clock, limit_us));
+    closed.map_err(|ran| over(listing.over, ran))?;
     let text = listing.text;
     let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
     Ok((status, text))
@@ -497,7 +598,7 @@ impl Systemd {
             .ok_or_else(|| "the clock".to_owned())
     }
 
-    fn ran(
+    pub(crate) fn ran(
         &self,
         program: &str,
         words: &[String],
@@ -556,20 +657,23 @@ pub(crate) fn awaited(
     (clock, limit_us): Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
-    let ready = || {
-        let name = ready_name(ordinal);
-        let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()));
-        read.map(|text| text.is_some())
-    };
+    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
     loop {
         let found = if ready()? {
             Some(opening(dir, ordinal, base)?)
-        } else if (units.active(&prefix(base), limit_us)?.iter()).any(|live| live.unit == unit) {
+        } else if (units.active(&prefix(base), limit_us)?.iter()).any(|live| live.may_be(&unit)) {
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
-            let complete = |(open, _): &(Opening, String)| open.open == Opened::Refused;
-            Some(ended.filter(|open| complete(open) || ready().is_ok_and(|ready| ready)))
+            if let Some((open, _)) = &ended
+                && open.open != Opened::Refused
+                && !ready()?
+            {
+                return Err(format!(
+                    "the owner of start {ordinal} ended and left no ready record behind its open"
+                ));
+            }
+            Some(ended)
         };
         if !clock().is_some_and(|now| now < limit_us) {
             return Err("the open record did not stand inside the limit".to_owned());
@@ -600,6 +704,14 @@ pub(crate) fn ended(
         }
         let mut refused = None;
         for live in live {
+            if !live.named {
+                let unnamed = format!(
+                    "the units' listing holds a row that names no unit of the cycle: {}",
+                    live.unit
+                );
+                let _ = refused.get_or_insert(unnamed);
+                continue;
+            }
             if asked.contains(&live.unit) {
                 continue;
             }
@@ -620,9 +732,8 @@ fn unread(error: std::io::Error) -> String {
     format!("the state directory: {:?}", error.kind())
 }
 
-/// `none_above` rejects open or end records with ordinals greater than `last`.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
-    for kind in ["open", "end"] {
+    for kind in ["open", "end", "tenure", "took", "ready"] {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
@@ -636,7 +747,14 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
+        started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
+    }
+    for ordinal in ordinals(dir, "ready").map_err(unread)? {
+        if opening(dir, ordinal, base)?.is_none() {
+            let name = ready_name(ordinal);
+            return Err(format!("{name} stands with no open record of its start"));
+        }
     }
     if last > 0 {
         started(dir, last, base)?;

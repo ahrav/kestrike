@@ -221,7 +221,7 @@ fn stage(order: Order) -> Staged {
         .record_attach(record().active, host(OWNER), ERA)
         .expect("the active volume's attach is recorded");
     first
-        .provision(second, layout())
+        .provision_for(shard(), second, layout())
         .expect("the second volume is provisioned");
     let second_attached = first
         .record_attach(second, host(SPARE), ERA)

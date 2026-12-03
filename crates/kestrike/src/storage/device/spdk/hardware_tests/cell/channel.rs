@@ -1,6 +1,6 @@
 //! The owner's socket channel: one JSON line per request and per reply between the exercise commands and the serving owner.
 //!
-//! The owner serves one connection and one operation at a time; while an operation is in flight it reads no further request. Every reply names the owner's session and the request's id, and the client accepts a reply of its own id and session alone.
+//! The owner serves one connection and one operation at a time; while an operation is in flight it reads no further request. Every reply names the owner's session and the request's id.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ops::{Op, Ops, Outcome, Request, Verified};
 use super::owner::FORM;
+use crate::storage::recovery::Session;
 
 pub(crate) const SOCKET: &str = "owner.sock";
 const MAX_REQUEST: usize = 1024;
@@ -59,6 +60,7 @@ pub(crate) enum Replied {
         version: u64,
         bytes: Vec<u8>,
         at_us: Option<u64>,
+        judged_error: bool,
     },
     Miss,
     Refused,
@@ -157,11 +159,14 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         ("refused", None, (None, None), None) => Replied::Refused,
         ("error", None, (None, None), None) => Replied::Error,
         ("foreign", None, (None, None), None) => Replied::Foreign,
-        ("hit", Some(version), (Some(_), _) | (None, None), Some(bytes)) => Replied::Hit {
-            version,
-            at_us: told.at_us.filter(|_| told.host_time == Some(true)),
-            bytes: unhex(bytes).ok_or("the reply's bytes")?,
-        },
+        ("hit" | "error", Some(version), (Some(_), _) | (None, None), Some(bytes)) => {
+            Replied::Hit {
+                version,
+                at_us: told.at_us.filter(|_| told.host_time == Some(true)),
+                bytes: unhex(bytes).ok_or("the reply's bytes")?,
+                judged_error: told.outcome == "error",
+            }
+        }
         _ => return Err(format!("the reply's outcome {:?}", told.outcome)),
     };
     Ok(Reply {
@@ -246,7 +251,7 @@ impl Desk {
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
-    /// For `Outcome::Hit` or `Outcome::Error`, `ended` returns `hit` when `verified` is present, regardless of `at_us`. `verified` supplies the version and bytes.
+    /// An `error` reply carries the version and bytes when `verified` is present.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -255,9 +260,8 @@ impl Desk {
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
         match (verified, outcome) {
-            (Some(verified), Outcome::Hit | Outcome::Error) => {
-                self.told(id, "hit", Some((verified, stamp)))
-            }
+            (Some(verified), Outcome::Hit) => self.told(id, "hit", Some((verified, stamp))),
+            (Some(verified), Outcome::Error) => self.told(id, "error", Some((verified, stamp))),
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
             (_, Outcome::Refused) => self.told(id, "refused", None),
@@ -321,16 +325,28 @@ impl Server {
         }
     }
 
-    pub(crate) fn turn(&mut self, ops: &mut impl Ops) {
-        if self.stream.is_none() {
-            let Ok((stream, _)) = self.listener.accept() else {
-                return;
-            };
-            if stream.set_nonblocking(true).is_err() {
-                return;
-            }
-            self.stream = Some(stream);
+    fn accepted(&mut self) -> std::io::Result<()> {
+        if self.stream.is_some() {
+            return Ok(());
         }
+        match self.listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(true)?;
+                self.stream = Some(stream);
+                Ok(())
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn turn(&mut self, ops: &mut impl Ops) -> std::io::Result<()> {
+        self.accepted()?;
+        self.served(ops);
+        Ok(())
+    }
+
+    fn served(&mut self, ops: &mut impl Ops) {
         let Some(stream) = self.stream.as_mut() else {
             return;
         };
@@ -387,6 +403,8 @@ fn broken(error: std::io::Error) -> String {
     format!("the channel: {:?}", error.kind())
 }
 
+const ENDED: &str = "the channel failed on an earlier operation";
+
 fn armed(clock: &mut impl FnMut() -> Option<u64>, span_us: u64) -> Result<u64, String> {
     let now = clock().ok_or("the clock is unreadable")?;
     now.checked_add(span_us)
@@ -405,17 +423,7 @@ fn left(clock: &mut impl FnMut() -> Option<u64>, end_us: u64) -> Result<Duration
 /// Connects a nonblocking socket to `path` and returns it blocking. A full backlog returns `WouldBlock` at once, so the caller's loop bounds the wait for it.
 pub(crate) fn dial(path: &Path) -> std::io::Result<UnixStream> {
     use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    let name = path.as_os_str().as_bytes();
-    // SAFETY: `sockaddr_un` holds integers and byte arrays alone, for which all-zero bytes are a valid value.
-    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    if name.len() >= address.sun_path.len() || name.contains(&0) {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    for (slot, &byte) in address.sun_path.iter_mut().zip(name) {
-        *slot = byte as libc::c_char;
-    }
+    let address = addressed(path)?;
     let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
     // SAFETY: `socket` takes integers alone, and its result is checked before use.
     let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
@@ -434,15 +442,29 @@ pub(crate) fn dial(path: &Path) -> std::io::Result<UnixStream> {
     Ok(stream)
 }
 
+fn addressed(path: &Path) -> std::io::Result<libc::sockaddr_un> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` holds integers and byte arrays alone, for which all-zero bytes are a valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.len() >= address.sun_path.len() || name.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (slot, &byte) in address.sun_path.iter_mut().zip(name) {
+        *slot = byte as libc::c_char;
+    }
+    Ok(address)
+}
+
 /// The client side of the owner's socket, with one operation pending at a time.
 pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
-    stream: UnixStream,
+    stream: Option<UnixStream>,
     run: String,
     cycle: u64,
     session: u64,
     next: Ids,
     pending: Option<(u64, u64, Op)>,
-    broken: bool,
     max_reply: usize,
     block: Vec<u8>,
     clock: C,
@@ -476,12 +498,20 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         (clock, span): (C, Duration),
     ) -> Result<Self, String> {
         let mut clock = clock;
+        let max_reply = (largest.checked_mul(2))
+            .and_then(|twice| twice.checked_add(MAX_REQUEST))
+            .ok_or("the largest record leaves no bound for a reply")?;
         let span_us = u64::try_from(span.as_micros()).map_err(|_| "the limit overflows")?;
         let end_us = armed(&mut clock, span_us)?;
         let path = dir.join(SOCKET);
         let stream = loop {
             let wait = left(&mut clock, end_us)?;
-            match dial(&path) {
+            let dialed = match addressed(&path).and_then(|_| std::fs::symlink_metadata(&path)) {
+                Ok(entry) if entry.file_type().is_socket() => dial(&path),
+                Ok(_) => return Err("the entry at the owner's socket name is no socket".to_owned()),
+                Err(error) => Err(error),
+            };
+            match dialed {
                 Ok(stream) => break stream,
                 Err(error)
                     if matches!(
@@ -498,14 +528,13 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             }
         };
         let mut remote = Self {
-            stream,
+            stream: Some(stream),
             run: run.to_owned(),
             cycle,
             session: session.unwrap_or(0),
             next: Ids(0),
             pending: None,
-            broken: false,
-            max_reply: largest.saturating_mul(2).saturating_add(MAX_REQUEST),
+            max_reply,
             block: vec![0u8; BLOCK],
             clock,
             span_us,
@@ -513,8 +542,17 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         };
         remote.sent(asked_line(PROBE, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
         let probed = remote.unchecked(PROBE)?;
-        if session.is_some_and(|session| session != probed.session) {
-            return Err(format!("the reply is of session {}", probed.session));
+        match session {
+            Some(session) if session != probed.session => {
+                return Err(format!("the reply is of session {}", probed.session));
+            }
+            None if !Session::is_activated(probed.session) => {
+                let session = probed.session;
+                return Err(format!(
+                    "the owner answers under session {session}, which no tenure activated"
+                ));
+            }
+            _ => {}
         }
         remote.session = probed.session;
         match probed.replied {
@@ -525,14 +563,15 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
 
     /// `queued` returns `None` when the read would block and `Some(0)` at EOF. A `Some(1)` result means `queued` consumed one byte and the caller must end the exchange.
     fn queued(&mut self) -> Result<Option<usize>, String> {
-        self.stream.set_nonblocking(true).map_err(broken)?;
+        let stream = self.stream.as_mut().ok_or(ENDED)?;
+        stream.set_nonblocking(true).map_err(broken)?;
         let read = loop {
-            match self.stream.read(&mut self.block[..1]) {
+            match stream.read(&mut self.block[..1]) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 read => break read,
             }
         };
-        self.stream.set_nonblocking(false).map_err(broken)?;
+        stream.set_nonblocking(false).map_err(broken)?;
         match read {
             Ok(read) => Ok(Some(read)),
             Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
@@ -540,18 +579,19 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
     }
 
-    /// Every reply follows its request, so input queued before a request is written is an unsolicited reply. `sent` fails ahead of its first byte on such input and at EOF.
+    /// Every reply follows its request, so input queued before a request is written is an unsolicited reply.
     fn sent(&mut self, line: &[u8]) -> Result<(), String> {
         match self.queued()? {
             None => {}
             Some(0) => return Err("the channel ended".to_owned()),
             Some(_) => return Err("the channel holds a reply no request asked for".to_owned()),
         }
+        let stream = self.stream.as_mut().ok_or(ENDED)?;
         let mut at = 0;
         while at < line.len() {
             let wait = left(&mut self.clock, self.end_us)?;
-            self.stream.set_write_timeout(Some(wait)).map_err(broken)?;
-            match self.stream.write(&line[at..]) {
+            stream.set_write_timeout(Some(wait)).map_err(broken)?;
+            match stream.write(&line[at..]) {
                 Ok(0) => return Err("the channel ended".to_owned()),
                 Ok(sent) => at += sent,
                 Err(error)
@@ -576,9 +616,10 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
     fn unchecked(&mut self, id: u64) -> Result<Reply, String> {
         let mut line = Vec::new();
         loop {
+            let stream = self.stream.as_mut().ok_or(ENDED)?;
             let wait = left(&mut self.clock, self.end_us)?;
-            self.stream.set_read_timeout(Some(wait)).map_err(broken)?;
-            let read = match self.stream.read(&mut self.block) {
+            stream.set_read_timeout(Some(wait)).map_err(broken)?;
+            let read = match stream.read(&mut self.block) {
                 Ok(0) => return Err("the channel ended".to_owned()),
                 Ok(read) => read,
                 Err(error)
@@ -593,10 +634,11 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             };
             let fresh = &self.block[..read];
             let end = fresh.iter().position(|&byte| byte == b'\n');
-            line.extend_from_slice(fresh);
-            if line.len() > self.max_reply.saturating_add(1) {
+            let text = line.len().checked_add(end.unwrap_or(read));
+            if text.is_none_or(|text| text > self.max_reply) {
                 return Err("the reply is longer than its bound".to_owned());
             }
+            line.extend_from_slice(fresh);
             match end {
                 Some(at) if at + 1 == read => break,
                 Some(_) => return Err("the reply holds more than one line".to_owned()),
@@ -626,11 +668,11 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         if self.pending.is_some() {
             return Err("an operation is pending on the channel".to_owned());
         }
-        if self.broken {
-            return Err("the channel failed on an earlier operation".to_owned());
+        if self.stream.is_none() {
+            return Err(ENDED.to_owned());
         }
         let Some(id) = self.next.take() else {
-            self.broken = true;
+            self.stream = None;
             return Err("the channel's ids are spent".to_owned());
         };
         let line = request_line(id, &self.run, self.cycle, request);
@@ -638,13 +680,17 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             self.end_us = end_us;
             self.sent(line.as_bytes())
         });
-        self.broken = sent.is_err();
+        if sent.is_err() {
+            self.stream = None;
+        }
         sent.map(|()| id)
     }
 
     fn reply(&mut self, id: u64) -> Result<Reply, String> {
         let reply = self.received(id);
-        self.broken = reply.is_err();
+        if reply.is_err() {
+            self.stream = None;
+        }
         reply
     }
 }
@@ -669,7 +715,11 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         let outcome = match self.reply(wire) {
             Ok(reply) => match reply.replied {
                 Replied::Acked if !read => Outcome::Acked,
-                Replied::Hit { bytes, .. } if read && !bytes.is_empty() => Outcome::Hit,
+                Replied::Hit {
+                    bytes,
+                    judged_error: false,
+                    ..
+                } if read && !bytes.is_empty() => Outcome::Hit,
                 Replied::Miss if read => Outcome::Miss,
                 Replied::Refused => Outcome::Refused,
                 _ => Outcome::Error,

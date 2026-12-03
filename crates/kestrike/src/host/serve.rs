@@ -16,6 +16,12 @@
 //!   format yields [`Exit::Retire`] under STORED-FORMAT-RETIRES, and every other outcome yields [`Exit::Held`] at
 //!   the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn that unwinds yields
 //!   [`Rerun::Unwound`].
+//! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
+//!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
+//!   ([`Unbrought::refused_load`]), builds the incarnation's one final status from them and from the volume's
+//!   recovery status ([`held_load_status`]) and hands it over to the incarnation's status cell ([`hand_over`])
+//!   before it returns, so before the caller tears the owner down. A hand-over that failed on every try comes back
+//!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
 //! - STORED-FORMAT-RETIRES: a bootstrap that ends `MetadataOutcome::ForeignFormat`, a root pair whose whole root
 //!   another encoding version wrote, under an authority that stands yields [`Exit::Retire`] at the tenure's
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
@@ -41,11 +47,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
-use super::recover::{Role, Tenure, survey};
+use super::link::{Run, Status, StatusCell};
+use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
 use super::renewal::Renewal;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
+use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
@@ -94,6 +102,42 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
+    /// The final status of HELD-LOAD when every try of its hand-over failed, for the supervisor that receives the
+    /// incarnation's end to hand over before the volume's next incarnation starts (STARTING-ORDER in [`super`]);
+    /// `None` for a bring-up that built no final status and for one that handed its status over.
+    pub unpublished: Option<Box<Status>>,
+}
+
+impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
+    /// What the returned owner reports of a warm load that ended refused ([`Owner::refused_load`]), for the final
+    /// status [`held_load_status`] builds while the custody holds the owner; `None` for a bring-up that returned no
+    /// owner or whose load ended otherwise.
+    pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
+        match &self.custody {
+            Custody::Owner(owner) => owner.refused_load(),
+            Custody::Driver { .. } | Custody::Volume { .. } => None,
+        }
+    }
+}
+
+/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD), and what
+/// that status names beside the load.
+pub struct Handover<'w> {
+    /// The holder of the tenure's volume, which the status and its entry name.
+    pub holder: Holder,
+    /// The tenure's shard.
+    pub shard: Shard,
+    /// The incarnation's process id and incarnation, as its `Starting` status carried them.
+    pub run: Run,
+    /// The status cell of the incarnation's link.
+    pub status: &'w StatusCell,
+    /// The volume's recovery status as [`recover`](super::recover::recover) or
+    /// [`stand_by`](super::recover::stand_by) left it for the sequence that acquired the tenure
+    /// (STATUS-FOLLOWS-SEQUENCE). The final entry's recovery part is what it reads at the bring-up's last reading
+    /// of its turn clock.
+    pub recovery: RecoveryStatus,
+    /// The tries [`hand_over`] takes.
+    pub tries: u32,
 }
 
 /// An owner, or the bring-up that ended before it with its exit and custody. [`bring_up`]'s owner is `Live`.
@@ -113,15 +157,18 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// owner in custody. A clock advance alone does not complete a bootstrap, which also needs device and authority
 /// progress.
 ///
-/// A tenure whose record names no checkpoint starts cold, and `bring_up` formats its volume when the bootstrap reads
-/// `Unformatted`, both root slots invalid.
-///
-/// On [`Basis::Record`], `bring_up` uses `records` to read the shard record and returns [`Exit::Fault`] if
-/// `records` is `None`.
+/// A tenure whose record names no checkpoint starts cold.
 ///
 /// The host has no invalidation-feed client. A loaded volume begins replay at position 0 of the storage's own feed
 /// contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its fenced coverage
 /// and its certified suffixes carry.
+///
+/// A bring-up that ends [`Exit::Held`] with an owner whose warm load ended refused hands over the incarnation's
+/// final status to `held.status` before it returns (HELD-LOAD): the status [`held_load_status`] builds for
+/// `held`'s holder, shard and run from that owner's refused load and from what `held.recovery` reads at the
+/// bring-up's last reading of `now_us()`. The status confers nothing: no step of the bring-up reads it, and the exit and the custody
+/// are the ones the bring-up returns without it (`ReportsConferNoAuthority`). Every other end leaves `held.status`
+/// as it found it.
 ///
 /// # Errors
 ///
@@ -132,7 +179,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// that ended `MetadataOutcome::ForeignFormat` under an authority that stands parks as [`Exit::Retire`] at the
 /// tenure's `(g, owner, E)` (STORED-FORMAT-RETIRES), and every other end is [`Exit::Held`] at that tenure. A turn
 /// that unwinds ends [`Rerun::Unwound`] with the owner, in builds whose panics unwind; [`Volume::attach`] and
-/// [`Owner::start`] take the driver by value and run outside that boundary.
+/// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
+/// final status of HELD-LOAD when its hand-over failed on each of `held.tries` tries.
+#[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -141,6 +190,7 @@ pub fn bring_up<'s, 'a, 'm, P, D, T>(
     budget: &mut EngineBudget,
     mut records: Option<&mut Renewal<'_>>,
     mut now_us: impl FnMut() -> u64,
+    held: Handover<'_>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
     P: Platform,
@@ -155,9 +205,15 @@ where
         budget,
         records.as_deref_mut(),
     )?;
+    // The last reading of the turn clock, which dates the recovery part of a final status.
+    let mut at = 0;
     let ended = contain(|| {
         loop {
-            match turn_up(gate, &mut owner, records.as_deref_mut(), &mut now_us) {
+            let now = || {
+                at = now_us();
+                at
+            };
+            match turn_up(gate, &mut owner, records.as_deref_mut(), now) {
                 Rising::Initializing => {}
                 Rising::Live => break None,
                 Rising::Short(exit) => break Some(exit),
@@ -170,10 +226,24 @@ where
         Ok(Some(exit)) => exit,
         Err(_) => Exit::Rerun(Rerun::Unwound),
     };
-    Err(Box::new(Unbrought {
+    let mut unbrought = Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
-    }))
+        unpublished: None,
+    };
+    // HELD-LOAD: the owner in custody alone holds the refusal, so the final status goes out here, ahead of the
+    // caller's teardown. An owner whose turn unwound is read for nothing.
+    let held_exit = matches!(unbrought.exit, Exit::Held { .. });
+    let load = held_exit.then(|| unbrought.refused_load()).flatten();
+    let last = held_load_status(
+        (&held.holder, held.shard, held.run),
+        (&unbrought.exit, load),
+        held.recovery,
+        at,
+    );
+    unbrought.unpublished =
+        last.and_then(|status| hand_over(held.status, status, held.tries).err());
+    Err(Box::new(unbrought))
 }
 
 /// Where one [`turn_up`] left a bring-up.
@@ -506,6 +576,7 @@ where
         Box::new(Unbrought {
             exit: Exit::Fault(text),
             custody,
+            unpublished: None,
         })
     };
     if storage.is_issued() {
@@ -578,6 +649,7 @@ where
         return Err(Box::new(Unbrought {
             exit: Exit::Held { recovery },
             custody: Custody::Owner(Box::new(owner)),
+            unpublished: None,
         }));
     }
     Ok(owner)

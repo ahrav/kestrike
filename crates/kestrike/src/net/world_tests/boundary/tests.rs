@@ -528,7 +528,7 @@ fn a_run_edited_out_of_the_collision_turn_order_fails_the_witness() {
 /// `boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`
 /// in `worker.rs` covers roots 1 through 16.
 #[test]
-fn the_collision_lines_are_one_line_a_root_from_1_to_16_then_the_keys_apart_line() {
+fn the_keys_apart_run_on_root_1_ends_the_16_root_lines_with_no_false_positive() {
     assert_eq!(
         apart_line(16, collision_plan(false)),
         Ok(
