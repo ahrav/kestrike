@@ -57,7 +57,7 @@ const COUNTS: usize = CLASSES.len()
 /// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
 pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 5 * 17 + 1 + 2 + 1;
 
-const _: () = assert!(PART_LEN == 566 && ROW_LEN == 14 && super::MAX_LEN == 16_304);
+const _: () = assert!(PART_LEN == 570 && ROW_LEN == 14 && super::MAX_LEN == 16_368);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret

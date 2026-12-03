@@ -15,7 +15,7 @@ use crate::measurement_frame::records_support::{
 };
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{FIXED, RECORDS_PATH};
-use crate::paths::tests::{Scratch, on_main_thread_stack};
+use crate::paths::tests::Scratch;
 use crate::python::equal;
 
 fn string(value: &Value) -> &Text {
@@ -955,34 +955,70 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
     }
 }
 
+/// A path that spells the root directory as `é` lies inside the repository, and the same path with
+/// the bytes of `é` written as surrogate escapes names the same file and lies outside it. A link
+/// cited under the escaped spelling lies inside it where the link's absolute target spells the root
+/// as `é`, since the target's text replaces the cited one. Each answer is the measurement script's
+/// for the same path under Python 3.9.25.
+#[test]
+fn repository_path_places_a_root_spelled_as_escapes_outside_the_repository() {
+    let scratch = Scratch::new("records-spelled");
+    let root = scratch.0.join("é");
+    fs::create_dir(&root).expect("the root is made");
+    fs::write(root.join("a.rs"), "a").expect("the file is written");
+    let dir = Text::from_os(scratch.0.as_os_str());
+    let escaped = Text::from_code_points([0xdcc3, 0xdca9]).expect("two surrogates");
+    assert_eq!(escaped.to_os().as_deref(), Some(std::ffi::OsStr::new("é")));
+    symlink(root.join("a.rs"), root.join("alias")).expect("the link is made");
+    let alias = text!(&dir, "/", &escaped, "/alias");
+    assert_eq!(repository_path(&root, &alias), Ok(root.join("a.rs")));
+    for (folder, inside) in [(Text::from("é"), true), (escaped, false)] {
+        for path in [
+            text!(&dir, "/", &folder, "/a.rs"),
+            text!("../", &folder, "/a.rs"),
+        ] {
+            let expected = if inside {
+                Ok(root.join("a.rs"))
+            } else {
+                Err(text!("path ", &path, " is outside the repository"))
+            };
+            assert_eq!(repository_path(&root, &path), expected, "{path:?}");
+        }
+    }
+}
+
 #[test]
 fn repository_path_follows_links_nested_to_the_depth_and_refuses_one_more() {
-    on_main_thread_stack(|| {
-        let scratch = Scratch::new("records-depth");
-        let root = scratch.0.join("tree");
-        fs::create_dir(&root).expect("the root is made");
-        fs::write(root.join("a.rs"), "a").expect("the file is written");
-        let chain = |name: &str, links: usize| {
-            for index in 0..links {
-                let target = if index + 1 == links {
-                    "a.rs".to_owned()
-                } else {
-                    format!("{name}{}", index + 1)
-                };
-                symlink(target, root.join(format!("{name}{index}"))).expect("the link is made");
-            }
-            Text::from(format!("{name}0").as_str())
-        };
-        let deep = chain("deep", crate::paths::DEPTH);
-        assert_eq!(repository_path(&root, &deep), Ok(root.join("a.rs")));
-        let past = chain("past", crate::paths::DEPTH + 1);
-        let problem = repository_path(&root, &past).expect_err("a problem");
-        let expected = format!(
-            "path past0 does not resolve: links nest more than {} deep at ",
-            crate::paths::DEPTH
-        );
-        assert!(problem.to_string().starts_with(&expected), "{problem}");
-    });
+    let scratch = Scratch::new("records-depth");
+    let root = scratch.0.join("tree");
+    fs::create_dir(&root).expect("the root is made");
+    fs::write(root.join("a.rs"), "a").expect("the file is written");
+    let chain = |name: &str, links: usize| {
+        for index in 0..links {
+            let target = if index + 1 == links {
+                "a.rs".to_owned()
+            } else {
+                format!("{name}{}", index + 1)
+            };
+            symlink(target, root.join(format!("{name}{index}"))).expect("the link is made");
+        }
+        Text::from(format!("{name}0").as_str())
+    };
+    let depth = crate::paths::DEPTH;
+    let deep = chain("deep", depth);
+    assert_eq!(repository_path(&root, &deep), Ok(root.join("a.rs")));
+    let past = chain("past", depth + 1);
+    let problem = repository_path(&root, &past).expect_err("a problem");
+    let last = root.join(format!("past{depth}"));
+    assert_eq!(
+        problem,
+        text!(
+            "path past0 does not resolve: links nest more than ",
+            depth,
+            " deep at ",
+            last
+        )
+    );
 }
 
 #[test]
