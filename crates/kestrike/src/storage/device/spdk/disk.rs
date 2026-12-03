@@ -483,8 +483,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// In this order: `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`;
     /// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::AlreadyAttached` when a driver of this
-    /// process holds the mapped address; `SpdkAttachError::Mappings`, or `SpdkAttachError::Authority` with the
-    /// refusal, when the restart authority over `record` is unreadable or refused;
+    /// process holds the mapped address; the refusals of
+    /// [`OwnerLock::restart_authority`](crate::bind::OwnerLock::restart_authority) over `record`, in its order, as
+    /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
     /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
     /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's

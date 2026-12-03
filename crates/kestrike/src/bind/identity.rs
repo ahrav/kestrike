@@ -272,8 +272,7 @@ pub enum IdentityError {
     /// unreadable, so the device's use or identity is unknown. Resolution
     /// answers `Unverifiable("controllers")` when a mount covers the
     /// controller listing, its open fails with an error other than not
-    /// found, or its read fails to yield an entry, so whether a controller
-    /// holds the serial is unknown.
+    /// found, or its read fails to yield an entry.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names; the string names the namespace.
@@ -467,6 +466,7 @@ impl Host {
         let mut matched = None;
         for entry in listed {
             let entry = entry.map_err(|_| IdentityError::Unverifiable("controllers"))?;
+            // Every controller's serial must be readable to show the match unique.
             let found =
                 identity(&entry.join("serial")).ok_or(IdentityError::Attribute("serial"))?;
             if found == serial && matched.replace(entry).is_some() {
