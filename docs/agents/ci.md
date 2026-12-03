@@ -1152,8 +1152,8 @@ stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. The look tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
-`scripts/readiness.py`, which starts the tool for its rerun, and change
-nothing of the judgment: `--catalog CATALOG`
+`scripts/readiness.py` and the tool `readiness-admission`, each of which starts the tool for its
+rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
 `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`, a
