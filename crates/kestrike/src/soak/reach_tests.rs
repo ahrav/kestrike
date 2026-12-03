@@ -2849,7 +2849,7 @@ fn a_store_bumped_behind_a_handle_s_first_match_starts_no_format_and_no_replay()
         let mut clients = stores.each_ref().map(crate::storage::store_tests::client);
         let reads = clients
             .each_mut()
-            .map(|client| client.create_shard(naming.clone()).unwrap());
+            .map(|client| client.create_shard(naming).unwrap());
         let [first, second] = clients.each_mut();
         let [read, again] = reads;
         let matched_then_bumped = |session: &crate::storage::Session, client, read, store| {
