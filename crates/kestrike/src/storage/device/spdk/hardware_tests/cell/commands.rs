@@ -606,7 +606,8 @@ pub(crate) struct Hand<'a> {
 }
 
 impl Hand<'_> {
-    /// `whole` carries the admission record when the owner has one.
+    /// `whole` carries the admission record when the owner has one. The node wait's window opens at the clock's
+    /// first reading after `release_under` returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
         let (dir, host) = (self.base.state.as_path(), self.binder.host());
         let held = || {
@@ -616,11 +617,10 @@ impl Hand<'_> {
             }
         };
         returned(dir, self.ordinal, lock, held, |lock| {
-            let mut now = || (self.clock)();
-            let limit = window(&mut now, self.base.limit_s).unwrap_or(0);
+            let (mut opened, mut now) = (|| (self.clock)(), || (self.clock)());
             let released = released_then(
                 || self.binder.release_under(lock, self.serial, whole),
-                || limit,
+                || window(&mut opened, self.base.limit_s).unwrap_or(0),
                 |admitted| {
                     returned_node(host, self.serial, admitted)
                         .and_then(|_| unrecorded_read(host, self.serial))

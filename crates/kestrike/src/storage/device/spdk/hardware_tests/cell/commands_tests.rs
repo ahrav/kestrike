@@ -503,6 +503,36 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
 }
 
 #[test]
+fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let binder = bound.binder();
+    let (now, stood) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+    let clock = || {
+        stood.borrow_mut().push(bound.record().is_some());
+        stepped(&now)
+    };
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &clock,
+    };
+    hand.back(locked(&bound.state), Some(&binding), false);
+    assert_eq!(bound.record(), None, "the release removed the record");
+    let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+    assert_eq!(bound.overrides(), restored);
+    let stood = stood.take();
+    assert_eq!(
+        stood, [false; 3],
+        "the window's reading and the wait's two come after the record's removal"
+    );
+}
+
+#[test]
 fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let source = include_str!("commands.rs");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
