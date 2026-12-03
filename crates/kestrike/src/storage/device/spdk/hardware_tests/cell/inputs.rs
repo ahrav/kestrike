@@ -77,9 +77,10 @@ queue of the larger of 10 and table_depth. The input check runs the build's atta
 device's reservation limits and no device: a record they refuse, a depth below 8 or a zero among them, ends with
 exit 2 and the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check
 that refused it, as does a read_ops below rates.concurrency and a record whose attach charges more than the
-2^28 bytes of a tenure's attach (Envelope). The check attaches cold: the warm load's own limits, the queue the
-driver grants and the device's largest transfer are read behind the bind, and a record they refuse is refused at
-that open, where the run ends with exit 1 and its cut.
+2^28 bytes of a tenure's attach (Envelope). The check attaches cold at the workload's population and holds the
+pools' records to 2^28 bytes, a bound of its own: the keys the tape adds, the warm load's own limits and charge,
+the hugepages that back the pools, the queue the driver grants and the device's largest transfer are read behind
+the bind, and a record they refuse is refused at that open, where the run ends with exit 1 and its cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot

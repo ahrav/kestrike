@@ -212,7 +212,7 @@ impl Shape {
         let receive = slots.and_then(|slots| slots.checked_mul(2));
         let (Some(slots), Some(receive)) = (slots, receive) else {
             let source = match self.record {
-                Some(_) => "read_ops",
+                Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
             };
             return Err(format!("{source}: the buffer pools"));
@@ -294,7 +294,7 @@ impl Shape {
         recovery.output_bytes = recovery.output_bytes.max(output);
         if warm {
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            volume.recovery.input_bytes = volume.recovery.input_bytes.max(guard);
+            recovery.input_bytes = recovery.input_bytes.max(guard);
         }
         let config = StorageConfig {
             page_size: 4096,

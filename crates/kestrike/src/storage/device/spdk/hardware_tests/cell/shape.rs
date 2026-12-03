@@ -208,35 +208,19 @@ unsafe impl Disk for Dry {
     }
 }
 
-/// Admission requires `read_ops >= shape.concurrency` and a pass of the product's attach checks. The attach check
-/// uses the shape's storage and heap arena, `values.table_depth`, `TICK`, and the limits shared by `Dry` and
-/// `ServingAuthority`. `dry_checked` checks pool bookkeeping and the attach charge separately against
-/// `ENGINE_BUDGET` and drops the storage and arena before returning.
-///
-/// # Errors
-///
-/// Every error starts with `REFUSED`. When `read_ops < shape.concurrency`, the error includes both values. For
-/// plan and arena refusals, `dry_checked` appends the error text to the prefix. For attach refusals, it appends
-/// the error variant, and `Envelope` for a charge above `ENGINE_BUDGET`.
-pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
+/// `charged` returns the charge for `shape` in bytes.
+pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let values = shape.values();
-    if values.read_ops < shape.concurrency {
+    shape.admitted()?;
+    let [_backing, bookkeeping] = shape.pools()?.charges();
+    if bookkeeping > ENGINE_BUDGET {
         return Err(format!(
-            "{REFUSED}: read_ops {} is below rates.concurrency {}",
-            values.read_ops, shape.concurrency
+            "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
         ));
     }
-    let refused = |why: String| format!("{REFUSED}: {why}");
-    shape.admitted().map_err(refused)?;
-    let [_, bookkeeping] = shape.pools().map_err(refused)?.charges();
-    if bookkeeping > ENGINE_BUDGET {
-        return Err(refused(format!(
-            "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
-        )));
-    }
-    let storage = shape.storage(false).map_err(refused)?;
-    let arena = shape.try_arena(TestPlatform::heap(PAGE)).map_err(refused)?;
-    let limits = limits().map_err(|limits| refused(limits.code))?;
+    let storage = shape.storage(false)?;
+    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
+    let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits);
     let authority = ServingAuthority::fixture_limits(limits);
     let charged = Volume::attach_charge(
@@ -248,9 +232,26 @@ pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
         values.table_depth,
         TICK,
     );
-    match charged {
-        Ok(charge) if charge > ENGINE_BUDGET => Err(refused("Envelope".to_owned())),
-        Ok(_) => Ok(()),
-        Err(error) => Err(refused(variant(&error))),
+    charged.map_err(|error| variant(&error))
+}
+
+/// Admission requires `read_ops >= shape.concurrency` and a successful [`charged`] result of at most
+/// `ENGINE_BUDGET` bytes.
+///
+/// # Errors
+///
+/// Every error starts with `REFUSED`.
+pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
+    let read_ops = shape.values().read_ops;
+    let refused = |why: String| format!("{REFUSED}: {why}");
+    if read_ops < shape.concurrency {
+        let floor = shape.concurrency;
+        return Err(refused(format!(
+            "read_ops {read_ops} is below rates.concurrency {floor}"
+        )));
+    }
+    match charged(shape).map_err(refused)? {
+        charge if charge > ENGINE_BUDGET => Err(refused("Envelope".to_owned())),
+        _ => Ok(()),
     }
 }

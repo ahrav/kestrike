@@ -7,12 +7,12 @@ use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{admitted as variables_of, refusal};
 use super::measure::checked;
 use super::measure_tests::{GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, provenance, released};
-use super::owner::Shape;
+use super::owner::{Opened, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
-use super::shape::{Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, dry_checked};
+use super::shape::{Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged, dry_checked};
 use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
@@ -100,6 +100,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         recovery(&absent),
         (fixture.input_bytes, fixture.output_bytes)
     );
+    assert_eq!(fixture.output_bytes % fixture.input_bytes, 0);
     let today = [(8, 16384), (16, 16384), (1, 16384), (2, 4096)];
     assert_eq!((pools(&absent), pools(&filed)), (today, today));
     let wide = Shape {
@@ -165,10 +166,24 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
     let ahead = member(&member(DEFAULT, "read_commands", "6"), "read_ahead", "2");
     let ahead = member(&ahead, "table_depth", "12");
     let four = member(&ahead, "read_ops", "4");
-    for (bytes, text, record, concurrency, body) in [
-        (GOLDEN_WORKLOAD, TAPE, ahead.as_str(), 2, 1048576),
-        (GOLDEN_WORKLOAD, TAPE, four.as_str(), 4, 1048576),
-        (WARM_WORKLOAD, WARM_TAPE, WIDE, 2, 0),
+    for (bytes, text, record, concurrency, body, restart) in [
+        (
+            GOLDEN_WORKLOAD,
+            TAPE,
+            ahead.as_str(),
+            2,
+            1048576,
+            Opened::Cold,
+        ),
+        (
+            GOLDEN_WORKLOAD,
+            TAPE,
+            four.as_str(),
+            4,
+            1048576,
+            Opened::Cold,
+        ),
+        (WARM_WORKLOAD, WARM_TAPE, WIDE, 2, 200000, Opened::Warm),
     ] {
         let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
         let mut plan = workload.plan("made-run-1", 67108864, u64::MAX);
@@ -180,6 +195,8 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
         let ran = run(&sized, &tape);
         assert_eq!(ran.cut, None, "{record}");
         assert!(ran.samples.whole());
+        let warm = restart == Opened::Warm;
+        assert_eq!((ran.opens[1].open, ran.opens[1].fallback), (restart, !warm));
         let samples = ran.samples.text();
         let rows = samples.lines().filter(|line| line.starts_with('['));
         let rows: Vec<serde_json::Value> =
@@ -276,6 +293,15 @@ fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     assert_eq!(read.plan.shape.record, Some(recorded(WIDE)));
     assert_eq!(read.shape, Some(recorded(WIDE).json()));
     assert_eq!(read.plan.shape.values().table_depth, 12);
+    let eight = super::measure_tests::WORKLOAD.replace("\"concurrency\":2", "\"concurrency\":8");
+    std::fs::write(scratch.path().join("workload.json"), eight).unwrap();
+    let short = checked(&|name| whole.get(name).cloned()).err();
+    let below = format!("{REFUSED}: read_ops 5 is below rates.concurrency 8");
+    assert_eq!(short, Some(below));
+    std::fs::write(&file, member(WIDE, "read_ops", "8")).unwrap();
+    let read = checked(&|name| whole.get(name).cloned());
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!(planned(&read.plan.shape, false), [8, 6, 2, 2]);
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -306,21 +332,20 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     ] {
         assert_eq!(refused(&member(DEFAULT, name, "0")), named(why), "{name}");
     }
-    for (ops, why) in [
-        ("200000", "Envelope"),
-        (
-            "1000000000",
-            "the buffer pools' records take 60000000988 bytes, above 268435456",
-        ),
-        ("4294967295", "read_ops: the buffer pools"),
-    ] {
-        assert_eq!(
-            refused(&member(DEFAULT, "read_ops", ops)),
-            named(why),
-            "{ops}"
-        );
-    }
-    assert_eq!(refused(&member(DEFAULT, "read_ops", "150000")), None);
+    let record = |ops: u64| member(DEFAULT, "read_ops", &ops.to_string());
+    let charge = |ops: u64| charged(&with(&plan().shape, &record(ops))).unwrap() as u64;
+    let each = (charge(2000) - charge(1000)) / 1000;
+    let edge = 1 << 28;
+    let (under, over) = (edge / each / 2, edge / each * 3 / 2);
+    assert!(charge(under) < edge && charge(over) > edge, "{each}");
+    assert_eq!(refused(&record(under)), None);
+    assert_eq!(refused(&record(over)), named("Envelope"));
+    let billion = with(&plan().shape, &record(1_000_000_000));
+    let [_, records] = billion.pools().unwrap().charges();
+    let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
+    assert_eq!(refused(&record(1_000_000_000)), named(&bound));
+    let overflow = named("read_ops, read_ahead: the buffer pools");
+    assert_eq!(refused(&record(u64::from(u32::MAX))), overflow);
     let (whole, file) = shaped(&scratch);
     std::fs::write(&file, shallow).unwrap();
     let unpinned = [("SHAPE", file.to_str().unwrap()), ("TOOLS", "/nonexistent")];
