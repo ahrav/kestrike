@@ -624,10 +624,14 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     }
 
     /// The authority's report at one serving-clock reading: the two ages, the read gate's refusal and the withhold
-    /// are all judged at that reading, so the report describes one instant and costs one clock reading.
+    /// are all judged at that reading, so the report describes one instant and costs one clock reading and one
+    /// gate evaluation.
     pub fn authority_report(&self) -> AuthorityReport {
         let a = &self.authority;
         let now = a.reading();
+        // A GET runs the read gate's checks in the read gate's order and then the withhold, so one GET gate gives
+        // both fields: its denial is the read gate's, except `Withheld`, which a read passes.
+        let get = a.admit_on(Operation::Get, a.machine.token(), now);
         AuthorityReport {
             state: a.machine.state(),
             tenure: a.machine.tenure(),
@@ -638,12 +642,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),
-            refusal: a
-                .admit_on(Operation::Read, a.machine.token(), now)
-                .err()
-                .map(|denial| a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
-            withheld: a.admit_on(Operation::Get, a.machine.token(), now)
-                == Err(serving::Denial::Withheld),
+            refusal: match get {
+                Ok(_) | Err(serving::Denial::Withheld) => None,
+                Err(denial) => Some(a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
+            },
+            withheld: get == Err(serving::Denial::Withheld),
             own_records: a.own_records,
             pending: !a.pending.is_empty(),
             registrants: a.registrants,
