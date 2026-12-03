@@ -2,7 +2,10 @@
 //! an admitted repeat's record, bound set and identity, a refusal's sentence, or the class of a fault,
 //! with the scratch directory as `{dir}`. Where the script's sentence holds the interpreter's reason
 //! behind `is unreadable: ` or `is not JSON: `, the case checks the script's sentence through that
-//! marker and the library's whole sentence from [`SENTENCES`] or [`REASONED`]. A row changes the
+//! marker and the library's whole sentence from [`SENTENCES`] or [`REASONED`]. For a receipt nested
+//! 1,000 levels deep and for 1,000 nested arrays the script refuses at its interpreter's recursion
+//! limit and the library reads the document: those two cases assert that a refusal is recorded and
+//! hold the library's own outcome. A row changes the
 //! inputs its name states; a row of [`ordered`] holds two defects, so its sentence shows which check
 //! runs first.
 
@@ -19,9 +22,9 @@ use crate::json::{self, Object, Value};
 use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::recovery_packages::repeat_support::{
-    MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, counts, entry,
-    mappings, object, package, rewrite, row, run_id, stand_in, start, string, table, text,
-    write_run,
+    MANIFEST, MAPPINGS, RECORDED, REVISION, Row, Run, SUMMARY, Written, base, campaign, counts,
+    entry, mappings, object, package, rewrite, row, run_id, spelled, stand_in, start, string,
+    table, text, write_run,
 };
 use crate::recovery_packages::test_support::lines as example_lines;
 use crate::recovery_packages::{Injection, Lines};
@@ -70,7 +73,7 @@ struct Case {
 }
 
 fn receipt_path(directory: &Path) -> String {
-    format!("{}/receipt.json", directory.display())
+    format!("{}/receipt.json", spelled(directory))
 }
 
 fn case_of(name: &'static str) -> Case {
@@ -86,6 +89,15 @@ fn case_of(name: &'static str) -> Case {
         path: receipt_path,
         repeat: 1,
         identity: 1,
+    }
+}
+
+fn tabled_case(row: Row) -> Case {
+    Case {
+        package: row.package,
+        build: row.build,
+        after: row.after,
+        ..case_of(row.name)
     }
 }
 
@@ -144,7 +156,7 @@ fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Re
         &path,
         &Text::from(REVISION),
     );
-    (outcome, scratch.0.display().to_string())
+    (outcome, spelled(&scratch.0))
 }
 
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -240,6 +252,16 @@ fn each_placeholder_of_a_sentence_takes_the_directory() {
     assert_eq!(expanded(sentence, "/d"), "at /d/a and '/d/b' and /d/c");
 }
 
+/// `display` would write U+FFFD for the byte 0xFF, and a fixture would then name another path than
+/// the one its files stand at.
+#[test]
+#[should_panic(expected = "is a path in UTF-8")]
+fn a_path_outside_utf8_has_no_spelling() {
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(spelled(Path::new("/d/\u{e9}")), "/d/\u{e9}");
+    spelled(Path::new(std::ffi::OsStr::from_bytes(b"/d/\xff")));
+}
+
 fn agrees(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
     let recorded = row(name);
     match (
@@ -289,13 +311,7 @@ fn each_row_of_the_table_is_refused_with_its_recorded_sentence() {
         .collect();
     assert_eq!(names, recorded);
     for tabled in rows {
-        let case = Case {
-            name: tabled.name,
-            package: tabled.package,
-            build: tabled.build,
-            after: tabled.after,
-            ..case_of(tabled.name)
-        };
+        let case = tabled_case(tabled);
         let name = format!("table/{}", case.name);
         let (outcome, directory) = admitted(&case, &name);
         assert!(member(row(&name), "refused").is_some(), "{name}");
@@ -388,7 +404,7 @@ fn unreadable(path: &Path) {
 }
 
 fn doubled(directory: &Path) -> String {
-    format!("{}//./receipt.json", directory.display())
+    format!("{}//./receipt.json", spelled(directory))
 }
 
 /// `printed` returns the four lines of repeat 1 of CR-1 in the run builder's order and appends `end`
@@ -756,11 +772,6 @@ fn further_shapes() -> Vec<Case> {
             ..case_of("an integer role over an object of roles")
         },
         Case {
-            after: |written| nested(&written.receipt, 999),
-            ..case_of("a receipt nested 1001 levels deep")
-        },
-        case_of("the admitted control of the nested receipts"),
-        Case {
             after: |written| {
                 let data = std::fs::read(&written.stderr).expect("stderr reads");
                 let ahead = format!("\x1f{OTHER}\n");
@@ -1097,11 +1108,14 @@ fn each_further_row_gives_the_scripts_outcome() {
     }
 }
 
-/// Separate cases hold these rows, where the script and the library differ.
-const STATED: [&str; 3] = [
+/// Separate cases hold these rows: the first three where the script and the library differ, and the
+/// last two beside the nested receipt that the library admits, with the count of the lane's calls.
+const STATED: [&str; 5] = [
     "a receipt in UTF-16",
     "a list of profiles read by an integer",
     "a receipt nested 1000 levels deep",
+    "a receipt nested 1001 levels deep",
+    "the admitted control of the nested receipts",
 ];
 
 /// `checked` holds the outcome of the row `name` under `admit/` to the recorded one, and a fault to
@@ -1152,11 +1166,7 @@ fn a_scratch_name_that_holds_each_reason_marker_gives_the_recorded_refusals() {
         .into_iter()
         .find(|row| row.name == "a receipt with a repeated key")
         .expect("the table holds the row");
-    let repeated = Case {
-        build: tabled.build,
-        after: tabled.after,
-        ..case_of(tabled.name)
-    };
+    let repeated = tabled_case(tabled);
     let absent = faults()
         .into_iter()
         .find(|case| case.name == "an absent receipt")
@@ -2256,7 +2266,7 @@ fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once()
             &Text::from(digest.as_str()),
             &spec,
             &Text::from(run_id(name)),
-            &Text::from(written.receipt.display().to_string()),
+            &Text::from(spelled(&written.receipt)),
             &Text::from(revision.as_str()),
         );
         match name {
@@ -2304,7 +2314,7 @@ fn the_receipt_digest_is_of_the_bytes_the_lane_judged() {
         &Text::from(DIGEST),
         &package(&MANIFEST, "CR-1"),
         &Text::from(run_id("CR-1")),
-        &Text::from(written.receipt.display().to_string()),
+        &Text::from(spelled(&written.receipt)),
         &Text::from(REVISION),
     )
     .expect("the repeat is admitted");
@@ -2317,6 +2327,30 @@ fn the_receipt_digest_is_of_the_bytes_the_lane_judged() {
     assert_eq!(member(receipt, "sha256"), Some(&Value::String(first)));
 }
 
+/// `cased` returns a run of CR-1 under the committed manifest with the package's case set to
+/// `case_id`, which names the run's raw artifacts.
+fn cased(case_id: &str) -> Run {
+    let mut document = MANIFEST.clone();
+    package_mut(&mut document).insert("case", string(case_id));
+    let mut run = Run::new("CR-1");
+    run.document = Some(document);
+    run
+}
+
+fn package_mut(document: &mut Value) -> &mut Object {
+    let mut value = document;
+    for key in ["packages", "packages", "CR-1"] {
+        let Value::Object(object) = value else {
+            panic!("{key} is read from an object");
+        };
+        value = object.get_mut(key).expect("the manifest holds the key");
+    }
+    match value {
+        Value::Object(package) => package,
+        other => panic!("the package is an object, not {other:?}"),
+    }
+}
+
 /// `write_run` refuses a case ID whose artifact name leaves its directory before it writes a file. In
 /// the control arm, the write to the same `escaped` path shows that the destination is writable.
 #[test]
@@ -2326,22 +2360,13 @@ fn the_run_builder_writes_inside_its_directory_alone() {
     for (directory, case_id, writes) in [
         (
             Scratch::new("recovery-admit"),
-            format!("{}/x", outside.0.display()),
+            format!("{}/x", spelled(&outside.0)),
             false,
         ),
         (Scratch::new("recovery-admit"), "x".to_owned(), true),
     ] {
         let target = if writes { &outside.0 } else { &directory.0 };
-        let mut document = MANIFEST.clone();
-        if let Value::Object(top) = &mut document
-            && let Some(Value::Object(packages)) = top.get_mut("packages")
-            && let Some(Value::Object(packages)) = packages.get_mut("packages")
-            && let Some(Value::Object(spec)) = packages.get_mut("CR-1")
-        {
-            spec.insert("case", string(&case_id));
-        }
-        let mut run = Run::new("CR-1");
-        run.document = Some(document);
+        let run = cased(&case_id);
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_run(target, campaign("CR-1"), 1, &run)
         }));
@@ -2371,16 +2396,7 @@ fn the_run_builder_refuses_each_artifact_name_that_is_no_single_name() {
         if inner {
             std::fs::create_dir(directory.0.join("x")).expect("the inner directory is made");
         }
-        let mut document = MANIFEST.clone();
-        if let Value::Object(top) = &mut document
-            && let Some(Value::Object(packages)) = top.get_mut("packages")
-            && let Some(Value::Object(packages)) = packages.get_mut("packages")
-            && let Some(Value::Object(spec)) = packages.get_mut("CR-1")
-        {
-            spec.insert("case", string(&case_id));
-        }
-        let mut run = Run::new("CR-1");
-        run.document = Some(document);
+        let run = cased(&case_id);
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_run(&directory.0, campaign("CR-1"), 1, &run)
         }));
@@ -2444,12 +2460,12 @@ fn a_nested_receipt_reaches_the_lane_within_the_readers_depth() {
             &Text::from(DIGEST),
             &package(&MANIFEST, "CR-1"),
             &Text::from(run_id("CR-1")),
-            &Text::from(written.receipt.display().to_string()),
+            &Text::from(spelled(&written.receipt)),
             &Text::from(REVISION),
         );
         assert_eq!(CALLS.with(std::cell::Cell::get), calls, "{name}");
         let script_calls = member(row(&row_name), "lane_calls").expect("the row counts its calls");
-        let directory = scratch.0.display().to_string();
+        let directory = spelled(&scratch.0);
         if depth == Some(998) {
             assert_eq!(script_calls, &Value::Integer(0_u64.into()), "{name}");
             assert!(member(row(&row_name), "refused").is_some(), "{name}");
@@ -2574,7 +2590,7 @@ fn an_admission_opens_each_of_its_three_files_once() {
         &Text::from(DIGEST),
         &spec,
         &Text::from(run_id("CR-1")),
-        &Text::from(written.receipt.display().to_string()),
+        &Text::from(spelled(&written.receipt)),
         &Text::from(REVISION),
     );
     assert!(outcome.is_ok(), "{outcome:?}");

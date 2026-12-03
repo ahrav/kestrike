@@ -164,6 +164,14 @@ pub(crate) fn rewrite(path: &Path, bytes: &[u8]) {
     create(path, bytes);
 }
 
+/// `spelled` returns `path` as the text a fixture writes into a campaign, a receipt path or a
+/// sentence. `spelled` panics if `path` contains invalid UTF-8.
+pub(crate) fn spelled(path: &Path) -> String {
+    path.to_str()
+        .unwrap_or_else(|| panic!("{path:?} is a path in UTF-8"))
+        .to_owned()
+}
+
 fn printed(run: &Run, injection: &str, id: &str) -> Vec<(String, String)> {
     let mut printed: Vec<(String, Option<String>)> =
         [injection, "persisted", "retained", "residual"]
