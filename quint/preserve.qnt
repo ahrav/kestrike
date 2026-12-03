@@ -25,7 +25,9 @@
 /// exact-version write of its own record clears the named slot with its cut and settles the version, its tenure
 /// ends, and the next incarnation's recovery reads a record that names no checkpoint and opens cold. The refusal's
 /// cause lies outside the model, which offers the fallback at every fenced successor of a named record. The drop
-/// keeps the tenure and the acknowledged invalidations.
+/// keeps the tenure and the acknowledged invalidations. `fallback` stands for the bring-up's verdict of drop and the
+/// drop together: the bring-up takes that verdict before the held load's final status and hands over none behind it
+/// (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`), so the model holds no status step beside the drop.
 ///
 /// Write ids come from one counter, `nextW`: a fill or a tombstone takes one id, and a capture takes rows `r` and
 /// `r + 1` and Publish id `r + 2`.

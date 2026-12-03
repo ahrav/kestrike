@@ -1880,6 +1880,10 @@ no slot is possibly named and no Publish is pending. The drop keeps the
 tenure and the acknowledged invalidations. The successor installed no entry,
 and its tenure ends; the next incarnation takes over, fences and recovers a
 record that names no checkpoint, which loads nothing and frees every unit.
+The action stands for the bring-up's verdict of drop and the drop together:
+the bring-up takes that verdict before the held load's final status and
+hands over none behind it (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`), so
+the model holds no status step beside the drop.
 The refusal's cause, `Saved` or `Limit` in the Rust load, lies outside the
 model, which offers the fallback at every fenced successor of a named
 record; the drop's other conditions (nothing unread, a standing authority
@@ -2487,7 +2491,9 @@ the chain from the cut. The successor's suffix starts at the predecessor's
 reserved end.
 
 A successor whose warm load refuses a damaged history falls back
-(`fallBack`, catalog G3 of issue #686). The action is offered where the
+(`fallBack`, catalog G3 of issue #686), the bring-up's verdict of drop and
+the drop together, with no held final status behind it
+(DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). The action is offered where the
 replay would report damage: a block from the cut to a certified end that is
 not on the medium undamaged under its session. One write of the successor's
 record drops the checkpoint, the cut and the chain together: the record

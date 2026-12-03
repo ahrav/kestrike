@@ -134,7 +134,9 @@ module captureSuffix {
 /// - capture, Publish application and acknowledgment, host loss, takeover, the lineage fence and recovery are
 ///   preservation alone, and recovery runs once the successor fenced every coverage page;
 /// - `fallback` is preservation's drop of the named checkpoint alone, by a successor that fenced every coverage
-///   page: it writes no coverage page, and the successor's tenure ends with it.
+///   page: it writes no coverage page, and the successor's tenure ends with it. It stands for the bring-up's verdict
+///   of drop, taken before the held load's final status, which a drop hands over none of (DECIDE-BEFORE-HAND-OVER
+///   in `host/serve.rs`).
 /// Preservation key `k` is coverage key `k + 1` at version 1, on page `k`; a preservation tenure is the coverage tenure
 /// of its number. Tenure 1's host runs while it issues commands, deposed between the successor's takeover and fence
 /// included; the successor's runs from its takeover on. Only key 0 is invalidated; key 1 is the unaffected entry.
