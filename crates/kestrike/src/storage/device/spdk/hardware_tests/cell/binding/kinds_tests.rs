@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::super::super::binding_tests::{BDF, EBS, on_driver, planted};
+use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted};
 use super::super::super::commands::{Owner, Settle, owner_by, settle_by, stop_by};
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
@@ -847,19 +847,6 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
 }
 
-fn rebooted(state: &Path, boot: &str) {
-    let path = mappings_path(state);
-    let text = std::fs::read_to_string(&path).unwrap();
-    let lines: Vec<String> = (text.lines())
-        .map(|line| match line.starts_with("boot=") {
-            true => format!("boot={boot}"),
-            false => line.to_owned(),
-        })
-        .collect();
-    assert_ne!(lines.join("\n"), text.trim_end(), "{boot:?}");
-    std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
-}
-
 #[test]
 fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_device_unmoved() {
     let _quiet = spawn_quiet();
@@ -1248,6 +1235,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let own = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
     Record::local().write(&own.state);
     let lock = freed(|| OwnerLock::acquire(&own.state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
     assert_eq!(stated(&own), None, "a live owner holds the lock");
     drop(lock);
     let identity = own.state.join(super::super::super::record::IDENTITY);
@@ -1451,12 +1439,13 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             text.replacen(old, new, 1)
         })
     };
-    let check = tokens(
-        "let live = match self.host().0.resolve(&self.stated.request()) { \
-         Err(IdentityError::NotFound) => None, \
-         found => Some(found.map_err(|error| format!(\"\"))?), }; \
-         if live.is_some_and(|live| !Resolved(live).sits_at(&admitted)) { \
-         let why = \"\"; return Err(why.to_owned()); }",
+    let lookup = (
+        tokens("let live = (self.host.shown(serial)).map_err(|error| format!(\"\"))?;"),
+        tokens(
+            "let live = match self.host().0.resolve(&self.stated.request()) { \
+             Err(IdentityError::NotFound) => None, \
+             found => Some(found.map_err(|error| format!(\"\"))?), };",
+        ),
     );
     for label in [
         "step: \"mappings\",",
@@ -1464,7 +1453,12 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     ] {
         assert_eq!(kinds.matches(label).count(), 1, "{label}");
     }
-    assert_eq!(binding.matches("step: \"mappings\",").count(), 1);
+    for label in [
+        "step: \"mappings\",",
+        "Err(IdentityError::NotFound) => Ok(None),",
+    ] {
+        assert_eq!(binding.matches(label).count(), 1, "{label}");
+    }
     let admission = "admitted_record(&lock,(&instance,&boot),serial,whole)";
     let release = replaced(
         between(
@@ -1483,7 +1477,11 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ),
             ("marked(&self.state_dir,&boot)", "marked(state,&boot)"),
             (&format!("={admission}"), &format!("=(self.{admission})")),
-            ("letdir=handed(", &format!("{check}letdir=handed(")),
+            (&lookup.0, &lookup.1),
+            (
+                "!live.sits_at(&admitted)",
+                "!Resolved(live).sits_at(&admitted)",
+            ),
             (
                 "Restoring::of(&self.host,&admitted)",
                 "Restoring::of(self,&admitted)",
