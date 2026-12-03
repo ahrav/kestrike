@@ -1168,26 +1168,33 @@ fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
                 // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
                 let running = || usize::try_from(unsafe { libc::sched_getcpu() }).ok();
                 for &target in &lowest {
-                    let read = (0..64).find_map(|_| {
+                    let mut recovery = mask;
+                    recovery.remove(target);
+                    let turn = || {
                         CpuSet::from_cpus(&[target])
                             .unwrap()
                             .apply_current()
                             .unwrap();
                         mask.apply_current().unwrap();
                         let (before, read, after) = (running(), super::owner::cpus(), running());
-                        let strayed = matches!(&read, Ok(pair) if usize::try_from(pair.owner()) != Ok(target));
-                        (before == Some(target) && after == Some(target) && !strayed)
-                            .then_some(read)
-                    });
-                    let pair = read
-                        .unwrap_or_else(|| {
-                            panic!("no read of 64 named CPU {target} with the thread on it")
-                        })
-                        .unwrap_or_else(|why| panic!("{why}"));
-                    let mut recovery = mask;
-                    recovery.remove(target);
-                    let read = (usize::try_from(pair.owner()).unwrap(), pair.recovery());
-                    assert_eq!(read, (target, recovery), "{mask:?}");
+                        (before == Some(target) && after == Some(target)).then_some(read)
+                    };
+                    let held: Vec<_> = (0..512)
+                        .filter_map(|_| turn())
+                        .take(8)
+                        .map(|read| read.unwrap_or_else(|why| panic!("{why}")))
+                        .collect();
+                    let stayed = held.len();
+                    assert_eq!(stayed, 8, "{stayed} of 512 turns stayed on CPU {target}");
+                    let named = |owner: u32| usize::try_from(owner) == Ok(target);
+                    let others = (held.iter()).filter(|pair| !named(pair.owner())).count();
+                    assert!(
+                        others < 2,
+                        "{others} of eight turns on CPU {target} name another owner"
+                    );
+                    for pair in held.iter().filter(|pair| named(pair.owner())) {
+                        assert_eq!(pair.recovery(), recovery, "{mask:?}");
+                    }
                 }
             })
             .join()
