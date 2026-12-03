@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use super::replay;
 use crate::json::{self, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in};
 use crate::text::Text;
 
 /// `printed` starts the stand-in at `cargo` with no argument and an empty standard input, and
@@ -39,6 +39,7 @@ fn the_cargo_stand_in_prints_one_record_whatever_characters_its_path_holds() {
             .create(&directory)
             .expect("the directory is made");
         let cargo = replay(&directory);
+        assert_eq!(names_in(&directory.join("cargo")), ["cargo"], "{name}");
         let lister = directory.join("rust/replay");
         assert!(lister.is_file(), "{name}: the replaying lister stands");
         let stdout = printed(&cargo);
