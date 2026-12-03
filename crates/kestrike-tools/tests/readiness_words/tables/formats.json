@@ -8,7 +8,7 @@
   {"case": "the_rollback_refusal_items_are_invalidated_by_a_format_change_and_the_record_names_declared_formats",
    "document": "verification/readiness/failover.json",
    "each": ["items"],
-   "region": [{"member": ["source"]}, {"flat": true}],
+   "region": [{"member": ["source"]}, {"line": "gameday:GD-13"}],
    "in": ["gameday:GD-13"],
    "ids": ["rollback-refusal-staging", "rollback-refusal-staging-safety"]},
   {"case": "the_rollback_refusal_items_are_invalidated_by_a_format_change_and_the_record_names_declared_formats",

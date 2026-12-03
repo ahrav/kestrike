@@ -10,12 +10,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike_tools::classes::is_word;
+use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness as rd;
+use kestrike_tools::text::Text;
 
 use crate::readiness_access::scans::{
     array, committed, indexed_files, indexed_runbooks, member, pairs, string,
 };
-use crate::readiness_words::{Table, hand, hand_rows, table};
+use crate::readiness_words::{Region, Table, cut, hand, hand_rows, table};
 
 const CASE: &str =
     "every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings";
@@ -239,4 +241,31 @@ fn a_root_version_is_the_first_whole_line_that_declares_its_constant() {
     let runbooks = written(&[("a.md", "0x8006")]);
     let unsealed = stray_root_versions(&unsealed, &runbooks, &names);
     assert!(unsealed.is_err_and(|error| error.contains(&names.sealed)));
+}
+
+#[test]
+fn the_source_region_of_the_records_entries_row_gives_a_text_that_opens_with_its_mark() {
+    let path = "crates/kestrike-tools/tests/readiness_words/tables/formats.json";
+    let table = json::parse_unique(&committed(path)).expect("the table is JSON");
+    let row = array(member(&table, "rows", path), path)
+        .iter()
+        .find(|row| {
+            matches!(row, Value::Object(row) if row.get("each").is_some())
+                && string(member(row, "document", path), path) == rd::RECORD
+        })
+        .expect("an entries row reads the readiness record");
+    let region = member(row, "region", path);
+    let mark = string(&array(member(row, "in", path), path)[0], path).to_owned();
+    let source = |value: Value| {
+        let mut item = json::Object::new();
+        item.insert("source", value);
+        cut(&json::line(&Value::Object(item)), region)
+    };
+    let text = |words: &str| Value::String(Text::from(words));
+    assert_eq!(source(text(&mark)), Ok(Region::Text(mark.clone())));
+    let longer = format!("{mark}0");
+    assert_eq!(source(text(&longer)), Ok(Region::Text(longer.clone())));
+    assert!(source(text(&format!("x {mark}"))).is_err());
+    assert!(source(Value::Array(vec![text(&mark)])).is_err());
+    assert!(source(Value::Null).is_err());
 }
