@@ -67,7 +67,8 @@ The tools binary is copied once, ahead of the bind, into a memory file that the 
 write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
 the file that was opened for the copy is read again through that descriptor, under the limit: another length,
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
-Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path: a regular file of at most 1 MiB at none of
+Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
+by the variable's name): a regular file of at most 1 MiB at none of
 the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
@@ -75,15 +76,22 @@ read_commands, read_ahead and metadata_commands, and each of its recovery limits
 buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
 and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
-queue of the larger of 10 and table_depth, and each get grants up to read_ahead commands at its start. The input check
-runs the build's attach checks on the record with this harness's reservation limits, a heap arena and no device.
+queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
+again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
+The input check runs the build's attach checks on the record with this harness's reservation limits, a heap
+arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
 a record those checks refuse (a table_depth below 8, or a zero in a member other than read_ahead), read_ops below
-rates.concurrency, pools above 2^35 bytes (the check's bound on its heap arena), or an attach charge above the
-2^28 bytes of a tenure's attach (Envelope), charged at the workload's population with the warm plan's recovery
-limits where the volume restarts warm. Read behind the bind: the keys the tape adds, at the plan's sizing, and
-the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and its cut; the warm
-source's charge, the queue the driver grants and the device's largest transfer and atomic write unit, each read
+rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or an attach
+charge above the 2^28 bytes of a tenure's attach (Envelope), charged at the workload's population.
+The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
+if the other early checks pass, it builds the heap arena before calling the product’s attach checks (the session
+reported 0.7 seconds for 25 GiB on the build host).
+Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
+checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
+restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
+plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
+its cut; the queue the driver grants and the device's largest transfer and atomic write unit, each read
 at an attach, where a refused record ends the run with that open's entry, exit 1 and its cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a

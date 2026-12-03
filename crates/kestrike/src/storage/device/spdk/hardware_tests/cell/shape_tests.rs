@@ -597,6 +597,11 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "metadata_commands",
         "under shape",
         "a command table of 8",
+        "an absolute path in UTF-8",
+        "refuses pool backing over 32 GiB before creating storage or the heap arena",
+        "records take more than 2^28 bytes",
+        "charges the warm attach at a checkpoint of one unit",
+        "again behind each turn's deliveries",
     ];
     for word in words {
         assert!(USAGE.contains(word), "{word}");
