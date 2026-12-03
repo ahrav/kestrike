@@ -2018,6 +2018,37 @@ fn a_handle_enrolled_for_a_later_tenure_of_its_own_store_ends_label_ahead_of_any
     remove(&state);
 }
 
+#[test]
+fn an_own_store_check_whose_client_read_fails_ends_the_turn_records_ahead_of_any_naming_read() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-own-read-fails");
+    let device = media(MEDIA);
+    let before = device.borrow().clone();
+    let unavailable = SoakFailure::Records {
+        class: crate::failover::report::StoreClass::Unavailable,
+        error: crate::storage::store::StoreError::Unavailable,
+    };
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        shard_mode(lock, 0o644);
+        scene.step();
+        shard_mode(lock, 0o600);
+        assert_eq!(scene.soak.failure(), Some(unavailable));
+        assert_eq!(scene.records.sent_at(), None, "no naming read was sent");
+        assert_ne!(
+            scene.soak.volume.readiness(),
+            Readiness::Live,
+            "the failing turn closes the volume"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(unavailable), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*device.borrow() == before, "the device keeps every byte");
+    assert_eq!(run.label, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
 /// The returned `ReadOp` identifies the read admitted before the window closed.
 fn a_read_behind_a_renewed_closure(
     scene: &mut Scene<'_, '_, '_, '_>,
