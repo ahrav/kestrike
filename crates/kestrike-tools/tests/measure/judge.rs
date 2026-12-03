@@ -995,12 +995,18 @@ fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1(
         .expect("the last job's group");
     let regrouped = format!("{head}\"groupid\" : 3{tail}");
     let regrouped = scratch.file("regrouped.json", regrouped.as_bytes());
+    let high = format!("{head}\"groupid\" : 4294967298{tail}");
+    let high = scratch.file("high.json", high.as_bytes());
     let edge = scratch.sparse("edge.json", 1 << 24);
     let past = scratch.sparse("past.json", (1 << 24) + 1);
     for (output, reason) in [
         (
             &regrouped,
             "job write-rate-1: groupid is 3 and its section's index is 2",
+        ),
+        (
+            &high,
+            "job write-rate-1: groupid is 4294967298 and its section's index is 2",
         ),
         (&past, "the file is longer than 16777216 bytes"),
     ] {
@@ -1013,6 +1019,7 @@ fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1(
         assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
         assert!(run.stdout.is_empty(), "{reason}");
         let text = stderr(&run);
+        assert_eq!(text, format!("measure-judge: {output:?}: {reason}\n"));
         assert!(text.contains(&format!("{output:?}: ")), "{text}");
         assert!(text.contains(reason), "{reason}: {text}");
         assert!(!text.contains("bytes a second"), "{text}");
@@ -1472,6 +1479,18 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         let bound = format!("and then runs {command} {stays}");
         assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
         assert_eq!(flat.matches(stays).count(), 1, "{stays}: {text}");
+        assert_eq!(flat.matches(&command).count(), 1, "{command}: {text}");
+        let ran = flat.find(&command);
+        assert!(
+            warned < ran && verified < ran,
+            "the warning and the check stand ahead of the command: {text}"
+        );
+        let whole = |line: &&str| line.strip_prefix("  ") == Some(command.as_str());
+        assert_eq!(
+            text.split('\n').filter(whole).count(),
+            1,
+            "{command}: {text}"
+        );
     }
 }
 

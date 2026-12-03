@@ -4162,6 +4162,9 @@ fn every_job_of_the_recorded_output_is_held_to_its_name_error_group_sides_and_by
             Err(Refusal::Group(job.to_owned(), other, group))
         );
     }
+    let high = whole(SHAPED, "read-rate-0", "groupid", (1 << 32) + 1);
+    let text = "job read-rate-0: groupid is 4294967297 and its section's index is 1";
+    assert_eq!(shape_refused(&high).to_string(), text);
 }
 
 #[test]
@@ -4219,6 +4222,7 @@ fn a_missing_or_mistyped_member_that_the_shape_judge_reads_is_refused_with_its_p
 #[test]
 fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its_windows() {
     let root = parse(SHAPED.as_bytes()).expect("the output parses");
+    let mut bounds = Vec::new();
     for job in &SHAPED_JOBS[2..] {
         let name = || (*job).to_owned();
         let driven = if job.starts_with("read") {
@@ -4242,6 +4246,16 @@ fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its
         let late = whole(SHAPED, job, "job_runtime", 2000);
         let late = member(&late, job, driven, "runtime", 2000);
         assert_eq!(refused(late), Refusal::Overtime(name()));
+        let longest = &SHAPED[figure(SHAPED, job, driven, "max")];
+        let longest = longest.parse::<u128>().expect("a longest sample");
+        let bound = (1_000_000_000 + 10_000_000 + longest) / 1_000_000;
+        let last = whole(SHAPED, job, "job_runtime", bound);
+        let judged = shape_judge(&made(), &shape(), &devices(), last.as_bytes());
+        assert!(judged.is_ok(), "{job} at {bound} ms: {judged:?}");
+        let past = whole(SHAPED, job, "job_runtime", bound + 1);
+        let past = member(&past, job, driven, "runtime", bound - 9);
+        assert_eq!(refused(past), Refusal::Overtime(name()), "{bound} ms");
+        bounds.push(bound);
         let none = moved(SHAPED, job, driven, 0, 0);
         assert_eq!(refused(none), Refusal::NoBytes(name()));
         let unsampled = member(SHAPED, job, driven, "bw_samples", 0);
@@ -4254,5 +4268,26 @@ fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its
             matches!(&refusal, Refusal::Longest(found, side, ..) if found == job && *side == driven),
             "{refusal:?}"
         );
+    }
+    assert_eq!(bounds, [1010, 1011, 1011, 1011]);
+}
+
+#[test]
+fn the_present_mode_judges_an_output_whose_groupid_is_absent_or_mistyped_as_the_made_one() {
+    let made_lines = judge(&made(), OUTPUT.as_bytes()).expect("the output is judged");
+    let mut absent = OUTPUT.to_owned();
+    let mut mistyped = OUTPUT.to_owned();
+    for group in 0..6 {
+        let member = format!("      \"groupid\" : {group},\n");
+        assert_eq!(OUTPUT.matches(&member).count(), 1, "{member}");
+        absent = absent.replacen(&member, "", 1);
+        let text = format!("      \"groupid\" : \"{group}\",\n");
+        mistyped = mistyped.replacen(&member, &text, 1);
+    }
+    assert!(!absent.contains("groupid"), "{absent}");
+    assert_eq!(mistyped.matches("\"groupid\" : \"").count(), 6);
+    for output in [absent, mistyped] {
+        let judged = judge(&made(), output.as_bytes());
+        assert_eq!(judged.as_ref(), Ok(&made_lines));
     }
 }
