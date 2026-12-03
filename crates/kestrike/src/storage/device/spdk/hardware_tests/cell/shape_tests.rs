@@ -306,6 +306,7 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
             .attach_facts()
             .map(|facts| facts.identify.transfer().command);
         assert_eq!(stated, Some(dry.geometry().max_transfer));
+        assert_eq!(dry.geometry().block_size, 512);
     }
 }
 
