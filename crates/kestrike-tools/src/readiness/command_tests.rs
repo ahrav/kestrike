@@ -1,8 +1,10 @@
 //! The cases hold [`command`] to the rows of `command_recorded.json`, which the script gave for the
 //! same arguments over each row's own files, to the runbook rows of the digest, and to the self-test's
-//! cases of the three commands. The rows that hold an `edit` the script gave over the committed
+//! cases of the four commands. The rows that hold an `edit` the script gave over the committed
 //! record; their cases apply that edit to the twin's record and compare the exit, the verdict line
-//! and standard error. A row of `pin` or `digest`, and a row of `check` that ends ahead of the
+//! and standard error. The rows marked `twin` the script gave for `judge` over the committed record;
+//! their case runs them over the judge twin, a committed tree whose head stands for the recorded
+//! commit. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
 //! context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
 //! executable lookups through `PATH` fail.
 
@@ -13,13 +15,20 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{ACCEPTANCE, HIT_GATE, OWNING, RECORD, command, started};
+use super::{
+    ACCEPTANCE, HIT_GATE, OWNING, RECORD, REGISTRY, command, digests, owning_map, ready_exit,
+    registry_rows, rendered, started,
+};
 use crate::acceptance::{self, QUINT};
+use crate::environ::{get, set};
+use crate::fixtures::tests::script;
+use crate::hardware_lane;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{Tree, written};
+use crate::measurement_frame::tracked_tree::{commit, starts};
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -108,7 +117,7 @@ fn pinned_path(key: &str) -> &'static str {
 
 /// `DIFFERS` holds the entry's own stderr for each recorded row on which it differs from the script;
 /// `<cwd>` stands for the process's working directory.
-const DIFFERS: [(&str, &str); 12] = [
+const DIFFERS: [(&str, &str); 18] = [
     (
         "digest of a hyphen and a non-ASCII digit",
         "usage: readiness digest [-h] runbook\nreadiness digest: error: the following arguments are \
@@ -166,6 +175,38 @@ const DIFFERS: [(&str, &str); 12] = [
     (
         "pin of --record=--",
         "readiness: refused: readiness record '<scratch>/--' is unreadable: No such file or directory\n",
+    ),
+    (
+        "judge of an absent record",
+        "readiness: refused: readiness record '<scratch>/failover.json' is unreadable: No such file or \
+         directory\n",
+    ),
+    (
+        "judge of a record that is no JSON",
+        "readiness: refused: readiness record is not JSON: expected a value at byte 6\n",
+    ),
+    (
+        "judge of an absent record and an absent script file",
+        "readiness: refused: hardware-lane.py \
+         PosixPath('<scratch>/root/scripts/hardware-lane.py') is unreadable: No such file or \
+         directory\n",
+    ),
+    (
+        "judge of an absent record with an output",
+        "readiness: refused: readiness record '<scratch>/failover.json' is unreadable: No such file or \
+         directory\n",
+    ),
+    (
+        "judge over an absent always-pinned file",
+        "readiness: refused: verification/measurement/acceptance.json \
+         PosixPath('<scratch>/root/verification/measurement/acceptance.json') is unreadable: No such \
+         file or directory\n",
+    ),
+    (
+        "judge over an absent always-pinned file and no inputs file",
+        "readiness: refused: verification/measurement/acceptance.json \
+         PosixPath('<scratch>/root/verification/measurement/acceptance.json') is unreadable: No such \
+         file or directory\n",
     ),
 ];
 
@@ -429,14 +470,15 @@ fn each_recorded_row_gives_the_script_s_exit_streams_and_record_bytes() {
     assert_eq!(word(member(recorded, "python")), "3.9.25");
     let mut replays = 0;
     for row in rows().iter().map(object_of) {
-        if row.get("edit").is_none() {
+        if row.get("edit").is_none() && row.get("twin").is_none() {
             replayed(row);
             replays += 1;
         }
     }
-    assert_eq!(replays, 59);
+    assert_eq!(replays, 68);
     for (name, _) in DIFFERS {
         assert!(row(name).get("edit").is_none(), "{name}");
+        assert!(row(name).get("twin").is_none(), "{name}");
     }
 }
 
@@ -1457,34 +1499,6 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
     assert_eq!(OWNING.tool, gameday_judge::NAME);
 }
 
-#[test]
-fn judge_is_refused_behind_a_full_parse() {
-    let scratch = Scratch::new("readiness-judge");
-    let mut sources = bare(&scratch.0, &scratch.0);
-    let (absent, output) = (
-        scratch.0.join("absent.json"),
-        scratch.0.join("receipt.json"),
-    );
-    let (absent, output) = (
-        absent.to_str().expect("UTF-8"),
-        output.to_str().expect("UTF-8"),
-    );
-    let args = [
-        "judge", "--record", absent, "--inputs", absent, "--output", output,
-    ];
-    let refused = refusal("the command judge is not available");
-    assert_eq!(ran(&args, &mut sources), (2, String::new(), refused));
-    let (code, out, err) = ran(&["judge", "--record", absent], &mut sources);
-    assert_eq!((code, out.as_str()), (2, ""));
-    assert!(
-        err.ends_with("the following arguments are required: --inputs\n"),
-        "{err}"
-    );
-    let (code, _, err) = ran(&["check", "--record", absent], &mut sources);
-    assert_eq!(code, 2);
-    assert!(err.contains("is unreadable"), "{err}");
-}
-
 /// A writer whose every write fails with `EBADF`.
 struct Failing;
 
@@ -1578,4 +1592,1163 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     );
     assert!(err.is_empty());
     assert!(out.starts_with(b"usage: readiness [-h]"));
+}
+
+/// `TWIN_SCRIPTS` holds the four owning scripts and the six scripts whose judges are build modules.
+const TWIN_SCRIPTS: [&str; 10] = [
+    "verify-receipts.py",
+    "hardware-lane.py",
+    "reproduce-test.py",
+    "select-tests.py",
+    "acceptance.py",
+    "hit-gate.py",
+    "measurement-frame.py",
+    "recovery-packages.py",
+    "sizing-worksheet.py",
+    "readiness.py",
+];
+
+/// A twin row edits this tracked file after `judging` commits it.
+const TOUCHED: &str = "docs/agents/writing.md";
+
+/// The `judge` fixture commits every file of the check's twin, [`TWIN_SCRIPTS`] under `scripts/`
+/// and [`TOUCHED`] among them. Its `git` logs each call to `git.log`. Its Python command recognizes
+/// the registry's child by its five arguments and runs `registry` for it.
+struct Judging {
+    twin: Twin,
+    head: String,
+    bin: PathBuf,
+    sources: Sources,
+    _scratch: Scratch,
+}
+
+/// `real_git` is the first `git` on the test run's `PATH` that is an executable file, made absolute
+/// against the test run's working directory.
+fn real_git() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("the test run has a PATH");
+    let executable = |git: &PathBuf| {
+        fs::metadata(git).is_ok_and(|status| status.is_file() && status.mode() & 0o111 != 0)
+    };
+    let git = std::env::split_paths(&path)
+        .map(|directory| directory.join("git"))
+        .find(executable)
+        .expect("git stands on the PATH");
+    std::path::absolute(git).expect("the path is made absolute")
+}
+
+fn judging(lane: &str, registry: &str) -> Judging {
+    let twin = twin();
+    let root = twin.tree.root().to_path_buf();
+    for name in TWIN_SCRIPTS {
+        let path = root.join("scripts").join(name);
+        match name {
+            "hardware-lane.py" => fs::write(&path, lane).expect("the lane file is written"),
+            _ if path.exists() => {}
+            name => written(&path, format!("# {name}\n").as_bytes()),
+        }
+    }
+    written(&root.join(TOUCHED), b"# writing\n");
+    written(&root.join("scripts/judge-kani.py"), b"# judge-kani\n");
+    let head = commit(&root, "twin");
+    let scratch = Scratch::new("readiness-judging");
+    let bin = scratch.0.join("bin");
+    made(&bin, 0o700);
+    let shown = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+    let git_log = shown(&bin.join("git.log"));
+    script(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{git_log}'\nexec '{}' \"$@\"\n",
+            shown(&real_git())
+        ),
+    );
+    let replay = shown(Path::new(twin.sources.python()));
+    let registry_log = shown(&bin.join("registry.log"));
+    script(
+        &bin.join("python3"),
+        &format!(
+            "#!/bin/sh\nif [ \"$#\" -eq 5 ]; then\n  printf '%s %s %s %s\\n' \"$1\" \"$2\" \"$3\" \"$5\" >> '{registry_log}'\n\
+             {registry}\nfi\nexec '{replay}' \"$@\"\n"
+        ),
+    );
+    let mut environ = twin.sources.environ().clone();
+    let path = get(&environ, "PATH").cloned().unwrap_or_default();
+    let mut joined = bin.clone().into_os_string();
+    joined.push(":");
+    joined.push(path);
+    set(&mut environ, "PATH", joined);
+    let sources = Sources::new(root.clone(), root, environ)
+        .with_cargo(twin.sources.cargo().to_owned())
+        .with_python(bin.join("python3").into_os_string());
+    Judging {
+        twin,
+        head,
+        bin,
+        sources,
+        _scratch: scratch,
+    }
+}
+
+const IDLE_LANE: &str = "# hardware-lane.py\n";
+const ADMITS: &str = "cat > /dev/null\n  printf '{}\\n'\n  exit 0";
+
+impl Judging {
+    fn root(&self) -> PathBuf {
+        self.twin.tree.root().to_path_buf()
+    }
+
+    /// `logged` returns the lines of the stand-ins' log `name`, and none for a missing log.
+    fn logged(&self, name: &str) -> Vec<String> {
+        starts(&self.bin.join(name))
+    }
+
+    fn judge(&mut self, args: &[&str]) -> Ran {
+        ran(args, &mut self.sources)
+    }
+
+    fn fresh(&mut self) {
+        let sources = Sources::new(self.root(), self.root(), self.sources.environ().clone())
+            .with_cargo(self.sources.cargo().to_owned())
+            .with_python(self.sources.python().to_owned());
+        self.sources = sources;
+    }
+
+    fn shown(&self, text: &str, base: &Path) -> String {
+        let root = self.root();
+        text.replace(base.to_str().expect("UTF-8"), "<scratch>")
+            .replace(root.to_str().expect("UTF-8"), "<root>")
+            .replace(&self.head, "<head>")
+    }
+
+    /// `touched(true)` edits the working copy of [`TOUCHED`]; `touched(false)` restores its
+    /// committed bytes.
+    fn touched(&self, edited: bool) {
+        let path = self.root().join(TOUCHED);
+        let bytes: &[u8] = if edited {
+            b"# writing\nedited\n"
+        } else {
+            b"# writing\n"
+        };
+        fs::write(path, bytes).expect("the tracked file is written");
+    }
+}
+
+/// The twin rows the recorder ran with [`TOUCHED`] edited.
+const EDITED: [&str; 2] = [
+    "judge of a tracked file edited behind the commit",
+    "judge of another revision and an edited tracked file",
+];
+
+/// `TWIN_DIFFERS` holds the entry's own exit and standard error for each twin row on which it
+/// differs from the script.
+const TWIN_DIFFERS: [(&str, u8, &str); 6] = [
+    (
+        "judge of an absent inputs file",
+        2,
+        "readiness: refused: inputs file '<scratch>/inputs.json' is unreadable: No such file or \
+         directory\n",
+    ),
+    (
+        "judge of an inputs file that is no JSON",
+        2,
+        "readiness: refused: inputs file is not JSON: expected a value at byte 13\n",
+    ),
+    (
+        "judge to an owning script",
+        2,
+        "readiness: refused: --output '<root>/scripts/acceptance.py' names an existing entry: the \
+         judge creates its receipt and replaces no file\n",
+    ),
+    (
+        "judge to a link loop",
+        2,
+        "readiness: refused: --output '<scratch>/loop.json' does not resolve: symlink loop from \
+         <scratch>/loop.json\n",
+    ),
+    (
+        "judge to a regular file behind a slash",
+        2,
+        "readiness: refused: --output '<scratch>/receipt.json/' names an existing entry: the judge \
+         creates its receipt and replaces no file\n",
+    ),
+    (
+        "judge to a dangling link behind a slash",
+        2,
+        "readiness: refused: --output '<scratch>/receipt.json/' names an existing entry: the judge \
+         creates its receipt and replaces no file\n",
+    ),
+];
+
+fn headed(op: &Value, head: &str) -> Value {
+    let parts = items(op)
+        .iter()
+        .map(|part| match part {
+            Value::String(_) => {
+                Value::String(Text::from(word(part).replace("<head>", head).as_str()))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    Value::Array(parts)
+}
+
+/// `summary` holds the members of a receipt text that a twin row records: the sorted keys, `ready`
+/// and `recommended_verdict`. It also holds the text to the sorted layout of its own parse at an
+/// indent of one and a line feed.
+fn summary(text: &str) -> Value {
+    let receipt = json::parse(text).expect("the receipt is JSON");
+    assert_eq!(rendered(&receipt).expect("the receipt has a layout"), text);
+    let members = object_of(&receipt);
+    let mut keys: Vec<Value> = members
+        .iter()
+        .map(|(key, _)| Value::String(key.clone()))
+        .collect();
+    let written = keys.clone();
+    keys.sort_by(|left, right| word(left).cmp(word(right)));
+    assert_eq!(written, keys, "the receipt's text holds its keys sorted");
+    let mut shown = Object::new();
+    shown.insert("keys", Value::Array(keys));
+    shown.insert("ready", member(members, "ready").clone());
+    let verdict = member(members, "recommended_verdict").clone();
+    shown.insert("recommended_verdict", verdict);
+    Value::Object(shown)
+}
+
+/// `twin_row` lays `row` in a scratch directory of its own with the twin's record at
+/// `failover.json` and runs the entry on the row's arguments over the judge twin, in that directory.
+fn twin_row(judging: &mut Judging, row: &Object) {
+    let name = word(member(row, "name"));
+    let ops: Vec<Value> = items(member(row, "lay"))
+        .iter()
+        .map(|op| headed(op, &judging.head))
+        .collect();
+    let laid = Laid::new(&ops);
+    written(&laid.base.join("failover.json"), &judging.twin.record);
+    let root = judging.root();
+    let args: Vec<String> = args_of(row, &laid.base)
+        .iter()
+        .map(|arg| arg.replace("<root>", root.to_str().expect("UTF-8")))
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let edited = EDITED.contains(&name);
+    if edited {
+        judging.touched(true);
+    }
+    let before = listing(&laid.base);
+    let (code, out, err) = within(&laid.base, || judging.judge(&args));
+    if edited {
+        judging.touched(false);
+    }
+    let after = listing(&laid.base);
+    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let script = (
+        u8::try_from(count(member(row, "exit"))).expect("an exit fits u8"),
+        word(member(row, "verdict")).to_owned(),
+        word(member(row, "stderr")).to_owned(),
+    );
+    let differs = TWIN_DIFFERS
+        .iter()
+        .find(|(differing, ..)| *differing == name);
+    let expected = match differs {
+        Some((_, exit, own)) => {
+            let own = (*exit, String::new(), (*own).to_owned());
+            assert_ne!(own, script, "{name}: a row of TWIN_DIFFERS differs");
+            own
+        }
+        None => script,
+    };
+    let shown = judging.shown(&err, &laid.base);
+    assert_eq!((code, verdict.to_owned(), shown), expected, "{name}");
+    if expected.1.is_empty() {
+        assert_eq!(out, "", "{name}");
+    }
+    let kinds = |changed: &Value| {
+        object_of(changed)
+            .iter()
+            .map(|(path, entry)| {
+                let kind = match entry {
+                    Value::Array(entry) => word(&entry[0]).to_owned(),
+                    _ => "gone".to_owned(),
+                };
+                (path.to_string(), kind)
+            })
+            .collect::<Vec<_>>()
+    };
+    let recorded = match differs {
+        Some(_) => Vec::new(),
+        None => kinds(member(row, "changed")),
+    };
+    assert_eq!(kinds(&changed(&before, &after)), recorded, "{name}");
+    let receipt = match (differs, member(row, "receipt")) {
+        (Some(_), _) | (None, Value::Null) => return,
+        (None, receipt) => receipt,
+    };
+    let text = if out.is_empty() {
+        fs::read_to_string(laid.base.join("receipt.json")).expect("the receipt reads")
+    } else {
+        out
+    };
+    assert_eq!(&summary(&text), receipt, "{name}");
+}
+
+#[test]
+fn each_twin_row_gives_the_script_s_exit_streams_and_receipt() {
+    let mut judging = judging(IDLE_LANE, ADMITS);
+    let mut held = 0;
+    for row in rows().iter().map(object_of) {
+        if row.get("twin").is_some() {
+            twin_row(&mut judging, row);
+            held += 1;
+        }
+    }
+    assert_eq!(held, 23);
+    for (name, ..) in TWIN_DIFFERS {
+        assert!(row(name).get("twin").is_some(), "{name}");
+    }
+}
+
+const PROFILE: &str = "fis-read-latency";
+
+/// `Case` holds a scratch directory for one case's inputs and output.
+struct Case {
+    scratch: Scratch,
+}
+
+impl Case {
+    fn new() -> Self {
+        Self {
+            scratch: Scratch::new("readiness-judge"),
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.scratch
+            .0
+            .join(name)
+            .to_str()
+            .expect("a scratch path is UTF-8")
+            .to_owned()
+    }
+
+    fn file(&self, name: &str, value: &Value) -> String {
+        let path = self.path(name);
+        written(Path::new(&path), json::line(value).as_bytes());
+        path
+    }
+
+    /// `inputs` writes the inputs file of `revision`, with `PROFILE`'s episode receipt and a lane
+    /// receipt bound to it under `fis` where `fis` is true.
+    fn inputs(&self, revision: &str, fis: bool) -> String {
+        let mut inputs = Object::new();
+        inputs.insert("revision", Value::String(Text::from(revision)));
+        if fis {
+            let parsed = |text: &str| json::parse(text).expect("the fixture is JSON");
+            let episode = self.file(
+                "episode.json",
+                &parsed(&format!(
+                    r#"{{"envelope": {{"version": 1, "section": "fis"}}, "fis": {{"profile": "{PROFILE}", "episode": "E1", "status": "completed", "verdict": "HELD"}}}}"#
+                )),
+            );
+            let mut hardware = Object::new();
+            for (key, value) in [
+                ("episode", "E1"),
+                ("profile", "fis-read"),
+                ("role", "owner"),
+            ] {
+                hardware.insert(key, Value::String(Text::from(value)));
+            }
+            let mut lane = Object::new();
+            lane.insert("envelope", hardware_lane::ENVELOPE.clone());
+            lane.insert("hardware", Value::Object(hardware));
+            let lane = self.file("lane.json", &Value::Object(lane));
+            let mut files = Object::new();
+            files.insert("episode", Value::String(Text::from(episode)));
+            files.insert("lane", Value::String(Text::from(lane)));
+            let mut fis = Object::new();
+            fis.insert(PROFILE, Value::Object(files));
+            inputs.insert("fis", Value::Object(fis));
+        }
+        self.file("inputs.json", &Value::Object(inputs))
+    }
+}
+
+fn receipt(text: &str) -> Object {
+    object_of(&json::parse(text).expect("the receipt is JSON")).clone()
+}
+
+/// `fis_evidence` runs `judge` over the fault-injection inputs on a judge twin of `lane` and
+/// `registry` and returns the receipt's evidence of [`PROFILE`] beside the registry's log.
+fn fis_evidence(lane: &str, registry: &str) -> (Value, Vec<String>) {
+    let mut judging = judging(lane, registry);
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let receipt = receipt(&out);
+    let evidence = object_of(member(&receipt, "evidence"));
+    let fis = object_of(member(evidence, "fis"));
+    (member(fis, PROFILE).clone(), judging.logged("registry.log"))
+}
+
+/// `refused_by` checks that `evidence` records a refusal of the registry's check of `kind` with the
+/// library's sentence and `sentence`, whole where `exact` is true and as its start otherwise,
+/// beside the two files the call read.
+fn refused_by(evidence: &Value, kind: &str, sentence: &str, exact: bool) {
+    let evidence = object_of(evidence);
+    let refused = word(member(evidence, "refused"));
+    let lead = match kind {
+        "Refusal" => "refused: Refusal: the hardware lane refuses its manifest: ".to_owned(),
+        _ => "refused: Fault: the hardware lane's check of its registry failed: ".to_owned(),
+    };
+    let whole = format!("{lead}{sentence}");
+    if exact {
+        assert_eq!(refused, whole);
+    } else {
+        assert!(refused.starts_with(&whole), "{refused}");
+    }
+    assert_eq!(object_of(member(evidence, "read")).len(), 2, "{refused}");
+}
+
+/// The registry's child runs once for the profile, on the lane file under the root, and its reply
+/// or end decides the profile's evidence: an admission lets the profile's judgment give the two
+/// files' digests, and every other end leaves the refusal of its kind.
+#[test]
+fn each_reply_and_end_of_the_registry_s_child_reaches_the_receipt() {
+    let (admitted, log) = fis_evidence(IDLE_LANE, ADMITS);
+    assert_eq!(log.len(), 1);
+    assert!(log[0].starts_with("-I -B -c "), "{log:?}");
+    assert!(
+        log[0].ends_with("/tree/scripts/hardware-lane.py"),
+        "{log:?}"
+    );
+    let admitted = object_of(&admitted);
+    let keys: Vec<String> = admitted.iter().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(keys, ["episode_sha256", "lane_sha256"]);
+    let replied = |line: &str| format!("cat > /dev/null\n  printf '%s\\n' '{line}'\n  exit 0");
+    let ends = [
+        (
+            replied(r#"{"refused": "the rows differ"}"#),
+            "Refusal",
+            "the rows differ",
+        ),
+        (
+            replied(r#"{"fault": "KeyError: k"}"#),
+            "Fault",
+            "the registry's check raised KeyError: k",
+        ),
+        (
+            "cat > /dev/null\n  printf '{}\\n'\n  echo first >&2\n  echo boom >&2\n  exit 4"
+                .to_owned(),
+            "Fault",
+            "the registry's child exited 4: boom",
+        ),
+        (
+            "cat > /dev/null\n  kill -KILL $$".to_owned(),
+            "Fault",
+            "the registry's child exited -9: ",
+        ),
+        (
+            replied("nonsense"),
+            "Fault",
+            "the registry's child replied 'nonsense\\n'",
+        ),
+        (
+            replied(r#"{"refused": "a", "fault": "b"}"#),
+            "Fault",
+            r#"the registry's child replied '{"refused": "a", "fault": "b"}\n'"#,
+        ),
+    ];
+    for (body, kind, sentence) in ends {
+        let (evidence, log) = fis_evidence(IDLE_LANE, &body);
+        assert_eq!(log.len(), 1, "{sentence}");
+        refused_by(&evidence, kind, sentence, true);
+    }
+}
+
+const INTERPRETER: &str = "exec /usr/bin/python3 \"$@\"";
+
+#[test]
+fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
+    assert!(
+        Path::new("/usr/bin/python3").is_file(),
+        "the named cases run /usr/bin/python3, which this host lacks"
+    );
+    let lane = |body: &str| {
+        format!("class Stop(Exception):\n    pass\n\n\ndef registry_rows(profiles):\n    {body}\n")
+    };
+    let admits =
+        "if 'fis-read' not in profiles:\n        raise Stop('no profile fis-read')\n    return {}";
+    let (admitted, log) = fis_evidence(&lane(admits), INTERPRETER);
+    assert_eq!(log.len(), 1);
+    let keys: Vec<String> = object_of(&admitted)
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    assert_eq!(keys, ["episode_sha256", "lane_sha256"]);
+    let named = [
+        (
+            lane("raise Stop('the rows differ')"),
+            "Refusal",
+            "the rows differ",
+        ),
+        (
+            lane("raise KeyError('k')"),
+            "Fault",
+            "the registry's check raised KeyError: ",
+        ),
+        (
+            "raise LookupError('the lane does not load')\n".to_owned(),
+            "Fault",
+            "the registry's child exited 1: ",
+        ),
+    ];
+    for (lane, kind, sentence) in named {
+        let (evidence, log) = fis_evidence(&lane, INTERPRETER);
+        assert_eq!(log.len(), 1, "{sentence}");
+        refused_by(&evidence, kind, sentence, kind == "Refusal");
+    }
+}
+
+/// A registry child that appends to the lane file changes that owning judge's digest between the
+/// map's two reads, and one that removes it makes the second read fail; in either case the judge
+/// exits 2 without writing a receipt. When the child leaves the file unchanged, the judge writes
+/// the receipt and exits 1.
+#[test]
+fn an_owning_script_changed_or_removed_while_the_judge_runs_is_refused() {
+    let ends = [
+        (ADMITS.to_owned(), None),
+        (
+            format!("printf '# changed\\n' >> \"$5\"\n  {ADMITS}"),
+            Some("owning judges ['hardware-lane.py'] changed while the judge ran".to_owned()),
+        ),
+        (
+            format!("rm \"$5\"\n  {ADMITS}"),
+            Some(
+                "hardware-lane.py PosixPath('<root>/scripts/hardware-lane.py') is unreadable: No \
+                 such file or directory"
+                    .to_owned(),
+            ),
+        ),
+    ];
+    for (body, refused) in ends {
+        let mut judging = judging(IDLE_LANE, &body);
+        let case = Case::new();
+        let inputs = case.inputs(&judging.head.clone(), true);
+        let output = case.path("receipt.json");
+        let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+        assert_eq!(judging.logged("registry.log").len(), 1, "{refused:?}");
+        let shown = judging.shown(&ran.2, &case.scratch.0);
+        match refused {
+            None => {
+                assert_eq!((ran.0, ran.1.as_str(), shown.as_str()), (1, "", ""));
+                assert!(Path::new(&output).is_file());
+            }
+            Some(sentence) => {
+                assert_eq!(
+                    (ran.0, ran.1, shown),
+                    (2, String::new(), refusal(&sentence))
+                );
+                assert!(!Path::new(&output).exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_registry_child_past_its_limit_or_without_an_interpreter_is_a_system_error() {
+    let scratch = Scratch::new("readiness-registry");
+    let (sleeper, admits) = (scratch.0.join("sleeper"), scratch.0.join("admits"));
+    script(&sleeper, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    script(&admits, "#!/bin/sh\ncat > /dev/null\nprintf '{}\\n'\n");
+    let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    let profiles = Value::Object(Object::new());
+    let (long, short) = (
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_millis(300),
+    );
+    let check = |python: &Path, limit| {
+        registry_rows(python.as_os_str(), &environ, limit, &scratch.0, &profiles)
+    };
+    assert!(check(&admits, long).is_ok());
+    let system = |result: Result<(), hardware_lane::Error>| match result {
+        Err(hardware_lane::Error::System(error)) => error.to_string(),
+        other => panic!("a system error, not {other:?}"),
+    };
+    assert_eq!(
+        system(check(&sleeper, short)),
+        "the registry's child passed its limit of 0.3 seconds"
+    );
+    let absent = system(check(&scratch.0.join("absent"), long));
+    assert!(
+        absent.starts_with("the registry's child does not start: "),
+        "{absent}"
+    );
+}
+
+#[test]
+fn a_registry_reply_of_another_form_is_a_system_error() {
+    let scratch = Scratch::new("readiness-replies");
+    let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    let profiles = Value::Object(Object::new());
+    let limit = std::time::Duration::from_secs(60);
+    let replies = [
+        (r"{}\n", Ok(())),
+        (r#"{"refused": "x"}\n"#, Err("x")),
+        (r#"{"refused": "x", "refused": "x"}\n"#, Err("")),
+        (r#"{"refused": 1}\n"#, Err("")),
+        (r#"{"fault": null}\n"#, Err("")),
+        (r#"{"other": "x"}\n"#, Err("")),
+        (r"[]\n", Err("")),
+        (r"{}\n{}\n", Err("")),
+        (r"{}", Err("")),
+    ];
+    for (at, (reply, expected)) in replies.into_iter().enumerate() {
+        let replier = scratch.0.join(format!("reply-{at}"));
+        script(
+            &replier,
+            &format!("#!/bin/sh\ncat > /dev/null\nprintf '%b' '{reply}'\n"),
+        );
+        let ended = registry_rows(replier.as_os_str(), &environ, limit, &scratch.0, &profiles);
+        match (ended, expected) {
+            (Ok(()), Ok(())) => {}
+            (Err(hardware_lane::Error::Refused(said)), Err(refused)) if !refused.is_empty() => {
+                assert_eq!(said, refused, "{reply}");
+            }
+            (Err(hardware_lane::Error::System(error)), Err("")) => {
+                let said = error.to_string();
+                assert!(
+                    said.starts_with("the registry's child replied "),
+                    "{reply}: {said}"
+                );
+            }
+            (other, _) => panic!("{reply}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_registry_s_child_takes_the_manifest_s_profiles_on_its_standard_input() {
+    let kept = "cat > \"$(dirname \"$0\")/registry.stdin\"\n  printf '{}\\n'\n  exit 0";
+    let mut judging = judging(IDLE_LANE, kept);
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    let manifest = fs::read_to_string(judging.root().join(MANIFEST)).expect("the manifest reads");
+    let manifest = json::parse(&manifest).expect("the manifest is JSON");
+    let profiles = json::text(member(object_of(&manifest), "profiles"));
+    let given = fs::read_to_string(judging.bin.join("registry.stdin")).expect("the input reads");
+    assert_eq!(given, profiles);
+}
+
+#[test]
+fn the_registry_s_child_past_the_sources_limit_reaches_the_receipt() {
+    let mut judging = judging(IDLE_LANE, "exec /usr/bin/sleep 120");
+    let limit = std::time::Duration::from_secs(10);
+    let unset = Sources::new(PathBuf::new(), PathBuf::new(), Vec::new());
+    judging.sources = std::mem::replace(&mut judging.sources, unset).with_limit(limit);
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(judging.logged("registry.log").len(), 1);
+    let receipt = receipt(&out);
+    let fis = object_of(member(object_of(member(&receipt, "evidence")), "fis"));
+    refused_by(
+        member(fis, PROFILE),
+        "Fault",
+        "the registry's child passed its limit of 10 seconds",
+        true,
+    );
+}
+
+/// The `git` stand-in moves the Python command away at the checkout's `status`, after the context
+/// and ahead of the judgment, so the registry's child does not start; the control keeps it.
+#[test]
+fn a_registry_child_that_does_not_start_reaches_the_receipt() {
+    for moved in [false, true] {
+        let mut judging = judging(IDLE_LANE, ADMITS);
+        if moved {
+            let git_log = judging.bin.join("git.log");
+            let python = judging.bin.join("python3");
+            let shown = |path: &Path| path.to_str().expect("UTF-8").to_owned();
+            script(
+                &judging.bin.join("git"),
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \" $* \" in *' status '*) \
+                     mv '{}' '{}.gone' ;; esac\nexec '{}' \"$@\"\n",
+                    shown(&git_log),
+                    shown(&python),
+                    shown(&python),
+                    shown(&real_git())
+                ),
+            );
+        }
+        let case = Case::new();
+        let inputs = case.inputs(&judging.head.clone(), true);
+        let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs]);
+        assert_eq!((code, err.as_str()), (1, ""), "{moved}");
+        let receipt = receipt(&out);
+        let fis = object_of(member(object_of(member(&receipt, "evidence")), "fis"));
+        let evidence = member(fis, PROFILE);
+        if moved {
+            let sentence = "the registry's child does not start: ";
+            refused_by(evidence, "Fault", sentence, false);
+            assert!(judging.logged("registry.log").is_empty());
+        } else {
+            assert!(object_of(evidence).get("refused").is_none(), "{evidence:?}");
+            assert_eq!(judging.logged("registry.log").len(), 1);
+        }
+    }
+}
+
+/// `edited_twin` runs `judge` with fault-injection inputs of `revision` on a judge twin whose
+/// `scripts/judge-kani.py` is edited where `edited` is true. It returns the run, whether
+/// `receipt.json` exists, the `Judging` twin and the `Case`, in that order.
+fn edited_twin(revision: Option<&str>, edited: bool) -> (Ran, bool, Judging, Case) {
+    let mut judging = judging(IDLE_LANE, ADMITS);
+    let kani = judging.root().join("scripts/judge-kani.py");
+    if edited {
+        fs::write(&kani, b"# judge-kani, edited\n").expect("the checker is edited");
+    }
+    let case = Case::new();
+    let head = judging.head.clone();
+    let inputs = case.inputs(revision.unwrap_or(&head), true);
+    let output = case.path("receipt.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    let written = Path::new(&output).exists();
+    (ran, written, judging, case)
+}
+
+#[test]
+fn judge_refuses_a_checkout_with_a_tracked_file_that_differs_from_its_commit() {
+    let ((code, out, err), written, mut judging, case) = edited_twin(None, true);
+    let sentence = format!(
+        "tracked files of this checkout differ from commit {} or are hidden from git's \
+         comparison: ['scripts/judge-kani.py']: judge reads the revision's own bytes",
+        judging.head
+    );
+    assert_eq!(
+        (code, out, err, written),
+        (2, String::new(), refusal(&sentence), false)
+    );
+    assert!(judging.logged("registry.log").is_empty());
+    let status = |log: &[String]| log.iter().any(|line| line.contains(" status "));
+    assert!(status(&judging.logged("git.log")));
+    fs::remove_file(judging.bin.join("git.log")).expect("the log goes");
+    judging.fresh();
+    let (code, out, err) = judging.judge(&["check"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.ends_with("\nNOT READY\n"), "{out}");
+    assert!(!judging.logged("git.log").is_empty());
+    assert!(!status(&judging.logged("git.log")));
+    drop(case);
+    let ((code, out, err), written, judging, _case) = edited_twin(None, false);
+    assert_eq!(
+        (code, out.as_str(), err.as_str(), written),
+        (1, "", "", true)
+    );
+    assert_eq!(judging.logged("registry.log").len(), 1);
+}
+
+/// `judge` reads the checkout's commit with `git -C <scripts> rev-parse HEAD`; the frame's
+/// `rev-parse --verify` calls of `check` carry other arguments.
+#[test]
+fn judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision() {
+    let other = "d".repeat(40);
+    let ((code, out, err), written, mut judging, _case) = edited_twin(Some(&other), false);
+    let sentence = format!(
+        "the inputs name revision {other} and this checkout is at {}: judge runs in a checkout of \
+         the revision it judges",
+        judging.head
+    );
+    assert_eq!(
+        (code, out, err, written),
+        (2, String::new(), refusal(&sentence), false)
+    );
+    assert!(judging.logged("registry.log").is_empty());
+    let scripts = judging.root().join("scripts");
+    let commit = format!("-C {} rev-parse HEAD", scripts.to_str().expect("UTF-8"));
+    let read = |log: &[String]| log.contains(&commit);
+    let state = |log: &[String]| {
+        log.iter()
+            .any(|line| line.contains(" status ") || line.contains(" ls-files -v -z"))
+    };
+    assert!(read(&judging.logged("git.log")));
+    assert!(!state(&judging.logged("git.log")));
+    fs::remove_file(judging.bin.join("git.log")).expect("the log goes");
+    judging.fresh();
+    let (code, _, err) = judging.judge(&["check"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!judging.logged("git.log").is_empty());
+    assert!(!read(&judging.logged("git.log")));
+    let ((code, ..), _, judging, _case) = edited_twin(None, false);
+    assert_eq!(code, 1);
+    assert_eq!(judging.logged("registry.log").len(), 1);
+    assert!(state(&judging.logged("git.log")));
+}
+
+#[test]
+fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
+    let mut judging = judging(IDLE_LANE, ADMITS);
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), false);
+    let output = case.path("receipt.json");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    assert_eq!((code, out.as_str(), err.as_str()), (1, "", ""));
+    let text = fs::read_to_string(&output).expect("the receipt reads");
+    let members = receipt(&text);
+    assert_eq!(
+        rendered(&Value::Object(members.clone())).expect("a layout"),
+        text
+    );
+    assert_eq!(member(&members, "ready"), &Value::Bool(false));
+    assert_eq!(word(member(&members, "recommended_verdict")), "NOT READY");
+    let digest = |path: &Path| hexdigest(&fs::read(path).expect("the file reads"));
+    assert_eq!(
+        word(member(&members, "inputs_sha256")),
+        digest(Path::new(&inputs))
+    );
+    let record = judging.root().join(RECORD);
+    assert_eq!(word(member(&members, "record_sha256")), digest(&record));
+    let before = fs::read(&inputs).expect("the inputs read");
+    let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &inputs]);
+    assert_eq!(code, 2);
+    assert!(err.contains("names evidence this run read"), "{err}");
+    assert_eq!(fs::read(&inputs).expect("the inputs read"), before);
+    let first = fs::read(&output).expect("the receipt reads");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("names an existing entry"), "{err}");
+    assert_eq!(fs::read(&output).expect("the receipt reads"), first);
+    let pinned = judging.root().join(pinned_path("fis_profiles_sha256"));
+    let kept = fs::read(&pinned).expect("the pinned file reads");
+    let given = pinned.to_str().expect("UTF-8");
+    let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", given]);
+    assert_eq!(code, 2);
+    assert!(err.contains("names evidence this run read"), "{err}");
+    assert_eq!(fs::read(&pinned).expect("the pinned file reads"), kept);
+    let looped = case.path("loop.json");
+    symlink(&looped, &looped).expect("the loop is made");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &looped]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("readiness: refused: "), "{err}");
+    let off = case.file(
+        "off.json",
+        &json::parse(r#"{"revision": "x"}"#).expect("JSON"),
+    );
+    let _ = fs::remove_file(judging.bin.join("git.log"));
+    let (code, _, err) = judging.judge(&["judge", "--inputs", &off]);
+    assert_eq!(code, 2);
+    assert!(err.contains("malformed inputs file"), "{err}");
+    let scripts = judging.root().join("scripts");
+    let commit = format!("-C {} rev-parse HEAD", scripts.to_str().expect("UTF-8"));
+    let logged = judging.logged("git.log");
+    assert!(!logged.contains(&commit), "{logged:?}");
+    assert!(
+        !logged.iter().any(|line| line.contains(" status ")),
+        "{logged:?}"
+    );
+    let plain = case.path("plain");
+    written(Path::new(&plain), b"kept\n");
+    let stepped = format!("{plain}/../new.json");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &stepped]);
+    let sentence = format!("--output '{stepped}' holds a `..` step; name the path without one");
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    let below = format!("{plain}/new.json");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &below]);
+    let sentence =
+        format!("--output '{below}' is not written: the entry's status: Not a directory");
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    assert_eq!(fs::read(&plain).expect("the file reads"), b"kept\n");
+    assert!(!Path::new(&case.path("new.json")).exists());
+}
+
+/// `judge` refuses a `..` step in `--output` before looking up the path.
+#[test]
+fn an_output_with_a_step_up_to_an_existing_file_is_refused_for_the_step() {
+    let mut judging = judging(IDLE_LANE, ADMITS);
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), false);
+    let kept = case.path("receipt.json");
+    written(Path::new(&kept), b"kept\n");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(case.path("sub"))
+        .expect("the directory is made");
+    let stepped = format!("{}/../receipt.json/", case.path("sub"));
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &stepped]);
+    let sentence = format!("--output '{stepped}' holds a `..` step; name the path without one");
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    let plain = format!("{kept}/");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &plain]);
+    let sentence = format!(
+        "--output '{plain}' names an existing entry: the judge creates its receipt and replaces no \
+         file"
+    );
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    assert_eq!(fs::read(&kept).expect("the file reads"), b"kept\n");
+}
+
+/// The exit is the receipt's `ready` by Python's truth, and a receipt without `ready` is a fault.
+#[test]
+fn the_exit_of_a_receipt_follows_its_ready() {
+    let exit = |ready: Option<Value>| {
+        let mut receipt = Object::new();
+        if let Some(ready) = ready {
+            receipt.insert("ready", ready);
+        }
+        ready_exit(&Value::Object(receipt))
+    };
+    assert_eq!(exit(Some(Value::Bool(true))), Ok(0));
+    assert_eq!(exit(Some(Value::Bool(false))), Ok(1));
+    assert_eq!(exit(Some(Value::String(Text::from("yes")))), Ok(0));
+    assert_eq!(exit(Some(Value::String(Text::new()))), Ok(1));
+    let absent = exit(None).expect_err("a receipt without ready faults");
+    assert_eq!(absent.kind(), hit_gate::Kind::Fault);
+    assert_eq!(
+        absent.sentence().to_string(),
+        "the receipt holds no member 'ready'"
+    );
+}
+
+#[test]
+fn a_receipt_holding_a_number_that_is_no_finite_value_is_refused() {
+    let with = |number: f64| {
+        let mut receipt = Object::new();
+        receipt.insert("ready", Value::Bool(false));
+        receipt.insert("date", Value::Float(number));
+        rendered(&Value::Object(receipt))
+    };
+    assert_eq!(
+        with(1.5).expect("a finite number"),
+        "{\n \"date\": 1.5,\n \"ready\": false\n}\n"
+    );
+    for (number, shown) in [
+        (f64::NAN, "nan"),
+        (f64::INFINITY, "inf"),
+        (f64::NEG_INFINITY, "-inf"),
+    ] {
+        let refused = with(number).expect_err("a number that is no finite value");
+        assert_eq!(
+            refused.sentence().to_string(),
+            format!("Out of range float values are not JSON compliant: {shown}")
+        );
+    }
+}
+
+fn text_value(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+/// The receipt's `judge_sha256` is the build's digest of `readiness`, and its
+/// `owning_judges_sha256` holds each key of [`OWNING`]: a module with the build's digest, a file with
+/// the SHA-256 of its bytes under the twin's `scripts`, and the game-day tool's key at null.
+#[test]
+fn the_receipt_names_the_judge_and_its_owning_judges() {
+    let (receipt, judging, _case) = judged_with(|_, _| vec![("date", text_value("2026-11-21"))]);
+    let readiness = judges::digest("readiness").expect("a judge");
+    assert_eq!(word(member(&receipt, "judge_sha256")), readiness);
+    let mut owning = Object::new();
+    for (key, module) in OWNING.judges {
+        owning.insert(key, text_value(judges::digest(module).expect("a judge")));
+    }
+    for key in OWNING.scripts {
+        let bytes = fs::read(judging.root().join("scripts").join(key)).expect("the file reads");
+        owning.insert(key, text_value(&hexdigest(&bytes)));
+    }
+    owning.insert(OWNING.tool, Value::Null);
+    let held = object_of(member(&receipt, "owning_judges_sha256"));
+    assert_eq!(held.len(), 12);
+    for (key, digest) in owning.iter() {
+        assert_eq!(member(held, &key.to_string()), digest, "{key}");
+    }
+    let record = json::parse(std::str::from_utf8(&judging.twin.record).expect("UTF-8"));
+    let record = record.expect("the record is JSON");
+    let pins = member(object_of(&record), "pins");
+    assert!(crate::python::equal(member(&receipt, "pins"), pins));
+    let envelope = json::parse(r#"{"version": 1, "section": "readiness"}"#).expect("JSON");
+    assert!(crate::python::equal(
+        member(&receipt, "envelope"),
+        &envelope
+    ));
+    assert_eq!(word(member(&receipt, "revision")), judging.head);
+    assert_eq!(word(member(&receipt, "date")), "2026-11-21");
+}
+
+/// `judged_with` runs `judge` on a judge twin over the inputs `build` gives for the twin's head and
+/// a case directory, and returns the receipt with the twin and the case.
+fn judged_with(
+    build: impl FnOnce(&str, &Case) -> Vec<(&'static str, Value)>,
+) -> (Object, Judging, Case) {
+    let mut judging = judging(IDLE_LANE, ADMITS);
+    let case = Case::new();
+    let mut inputs = Object::new();
+    inputs.insert("revision", text_value(&judging.head));
+    for (key, value) in build(&judging.head, &case) {
+        inputs.insert(key, value);
+    }
+    let inputs = case.file("inputs.json", &Value::Object(inputs));
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    (receipt(&out), judging, case)
+}
+
+/// The acceptance judges read every digest from the owning map under its judge keys.
+#[test]
+fn the_owning_map_s_hit_gate_digest_is_the_acceptance_judges_digest() {
+    let mut owning = Object::new();
+    for (key, digest) in [
+        ("recovery-packages", "1"),
+        ("measurement-frame", "2"),
+        (HIT_GATE, "3"),
+        ("sizing-worksheet", "4"),
+    ] {
+        owning.insert(key, text_value(&digest.repeat(64)));
+    }
+    let given = digests(&owning);
+    let shown = [given.packages, given.frame, given.hit_gate, given.worksheet];
+    assert_eq!(
+        shown.map(|digest| digest.to_string()),
+        ["1", "2", "3", "4"].map(|digest| digest.repeat(64))
+    );
+    let scratch = Scratch::new("readiness-owning");
+    for key in OWNING.scripts {
+        written(&scratch.0.join("scripts").join(key), key.as_bytes());
+    }
+    let built = owning_map(&scratch.0).expect("the owning map reads");
+    let hit_gate = judges::digest("hit_gate").expect("a judge");
+    assert_eq!(digests(&built).hit_gate, hit_gate);
+}
+
+/// `owning_map` follows a link at a file key and digests its target's bytes.
+#[test]
+fn an_owning_file_key_behind_a_link_is_read_through_it() {
+    let scratch = Scratch::new("readiness-owning");
+    for key in OWNING.scripts {
+        written(&scratch.0.join("scripts").join(key), key.as_bytes());
+    }
+    let plain = owning_map(&scratch.0).expect("the owning map reads");
+    let linked = scratch.0.join("scripts/select-tests.py");
+    fs::remove_file(&linked).expect("the file goes");
+    let target = scratch.0.join("target.py");
+    written(&target, b"select-tests.py");
+    symlink(&target, &linked).expect("the link is made");
+    let through = owning_map(&scratch.0).expect("the owning map reads");
+    assert!(crate::python::equal(
+        &Value::Object(through.clone()),
+        &Value::Object(plain)
+    ));
+    let link_text = hexdigest(target.to_str().expect("UTF-8").as_bytes());
+    assert_ne!(member(&through, "select-tests.py"), &text_value(&link_text));
+}
+
+#[test]
+fn the_registry_s_program_names_the_nine_builtin_classes_of_faults() {
+    assert!(REGISTRY.contains(
+        "FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, \
+         RecursionError,\n          ArithmeticError, MemoryError)\n"
+    ));
+    assert!(REGISTRY.contains("except lane.Stop as error:\n"));
+}
+
+#[test]
+fn a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built() {
+    let lanes = |head: &str, case: &Case, at: usize, lanes: Value| {
+        let mut inputs = Object::new();
+        inputs.insert("revision", text_value(head));
+        inputs.insert("lanes", lanes);
+        case.file(&format!("acc-{at}.json"), &Value::Object(inputs))
+    };
+    let lane = |evidence: &str| {
+        let mut lane = Object::new();
+        lane.insert("job", text_value("workspace"));
+        lane.insert("module", Value::Null);
+        lane.insert("evidence", text_value(evidence));
+        Value::Array(vec![Value::Object(lane)])
+    };
+    for at in 0..3 {
+        let mut given = String::new();
+        let mut looped = String::new();
+        let (receipt, _judging, _case) = judged_with(|head, case| {
+            looped = case.path("loop");
+            symlink(&looped, &looped).expect("the loop is made");
+            let directory = case.path("lane");
+            made(Path::new(&directory), 0o700);
+            let value = match at {
+                0 => Value::Integer(5_u64.into()),
+                1 => lane(&looped),
+                _ => lane(&directory),
+            };
+            given = lanes(head, case, at, value);
+            vec![("acceptance", text_value(&given))]
+        });
+        let evidence = object_of(member(&receipt, "evidence"));
+        let refused = object_of(member(evidence, "acceptance"));
+        let looping = format!(
+            "refused: Refusal: lane evidence '{looped}' does not resolve: symlink loop from {looped}"
+        );
+        assert_eq!(word(member(&receipt, "recommended_verdict")), "NOT READY");
+        let items = object_of(member(&receipt, "items"));
+        let grade = member(object_of(member(items, "host-loss-safety")), "grade");
+        assert_eq!(word(grade), "UNVERIFIED");
+        if at == 2 {
+            let held = refused.get("refused").map(word);
+            assert_ne!(held, Some(looping.as_str()), "{refused:?}");
+            let shown = object_of(member(refused, "evidence"));
+            let lanes = object_of(member(shown, "lanes"));
+            let directory = Path::new(&given).with_file_name("lane");
+            let directory = directory.to_str().expect("UTF-8");
+            let unread = format!(
+                "refused: Refusal: lane receipt of '{directory}' \
+                 PosixPath('{directory}/receipt.json') is unreadable: No such file or directory"
+            );
+            assert_eq!(word(member(lanes, r#"["workspace", null]"#)), unread);
+            continue;
+        }
+        let sentence = word(member(refused, "refused"));
+        assert!(sentence.starts_with("refused: Refusal: "), "{sentence}");
+        assert_eq!(sentence == looping, at == 1, "{sentence}");
+        let digest = hexdigest(&fs::read(&given).expect("the inputs read"));
+        let mut read = Object::new();
+        read.insert(given.as_str(), text_value(&digest));
+        assert_eq!(member(refused, "read"), &Value::Object(read));
+    }
+}
+
+#[test]
+fn the_real_acceptance_and_hit_gate_judges_grade_a_bare_input() {
+    let (mut acceptance, mut hit) = (String::new(), String::new());
+    let (receipt, _judging, _case) = judged_with(|head, case| {
+        let mut bare = Object::new();
+        bare.insert("revision", text_value(head));
+        acceptance = case.file("acc.json", &Value::Object(bare));
+        let campaign = json::parse(&format!(
+            r#"{{"campaign": "hit-gate-x", "main": "{}", "candidate": "{head}", "runs": []}}"#,
+            "a".repeat(40)
+        ))
+        .expect("JSON");
+        hit = case.file("hit.json", &campaign);
+        vec![
+            ("acceptance", text_value(&acceptance)),
+            ("hit_gate", text_value(&hit)),
+        ]
+    });
+    let evidence = object_of(member(&receipt, "evidence"));
+    let items = object_of(member(&receipt, "items"));
+    let grade = |item: &str| word(member(object_of(member(items, item)), "grade")).to_owned();
+    assert_eq!(grade("host-loss-safety"), "MISSING");
+    assert_eq!(grade("hit-latency"), "UNVERIFIED");
+    let digest = |path: &str| hexdigest(&fs::read(path).expect("the file reads"));
+    let hex = |text: &str| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let accepted = object_of(member(evidence, "acceptance"));
+    assert_eq!(word(member(accepted, "inputs_sha256")), digest(&acceptance));
+    assert_eq!(member(accepted, "accepted"), &Value::Bool(false));
+    assert!(
+        hex(word(member(accepted, "receipt_sha256"))),
+        "{accepted:?}"
+    );
+    let gate = object_of(member(evidence, "hit_gate"));
+    assert_eq!(word(member(gate, "campaign_sha256")), digest(&hit));
+    assert!(hex(word(member(gate, "receipt_sha256"))), "{gate:?}");
 }
