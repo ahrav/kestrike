@@ -245,23 +245,23 @@ pub fn install_handlers() -> io::Result<()> {
 }
 
 /// `end_by_recorded` returns while [`INTERRUPT`] holds no signal. Otherwise it sets the first recorded
-/// signal to its default action, unblocks it in the calling thread and sends it to that thread, so the
-/// process ends by that signal; where the process outlives the send, it exits with 128 plus the
-/// signal's number.
+/// signal to its default action, unblocks it in the calling thread and sends it to this process, which
+/// then ends by that signal; where the process outlives the send, it exits with 128 plus the signal's
+/// number.
 pub fn end_by_recorded() {
     let Some(signal) = INTERRUPT.recorded() else {
         return;
     };
-    // SAFETY: `signal`, `sigaddset` and `raise` receive a recorded signal number of `SIGNALS`.
-    // `sigemptyset` initializes the local set before `sigaddset` adds the signal and `pthread_sigmask`
-    // reads the set.
+    // SAFETY: `signal`, `sigemptyset`, `sigaddset`, `pthread_sigmask`, `getpid` and `kill` take plain
+    // values and a local signal set that outlives the calls; `sigemptyset` initializes the set before it
+    // is read.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, signal);
         libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-        libc::raise(signal);
+        libc::kill(libc::getpid(), signal);
     }
     std::process::exit(signal.saturating_add(128));
 }
