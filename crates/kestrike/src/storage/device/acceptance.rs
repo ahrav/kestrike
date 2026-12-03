@@ -331,6 +331,12 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
+#[cfg(not(test))]
+const _: () = assert!(
+    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    "only the crate's tests select a kind whose supplies are assumed"
+);
+
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
