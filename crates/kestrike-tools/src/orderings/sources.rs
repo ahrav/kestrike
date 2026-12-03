@@ -45,7 +45,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::check_guard::KEYWORDS;
+use super::check_guard::{KEYWORDS, is_segment};
 use super::sites::{
     Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
 };
@@ -469,17 +469,16 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
 
 /// The path of the macro invocation whose name stands at `at` in `items`, where the invocation
 /// starts an item: the path opens `items` or stands behind a `;`, a group or a doc comment. The path
-/// runs through the `::`-joined names ending at `at` and includes any `::` or `$` that stands
-/// directly before the first of them. An unraw name of [`KEYWORDS`] at `at` names no macro.
+/// runs through the `::`-joined names ending at `at`, each earlier one a segment by [`is_segment`],
+/// and includes any `::` or `$` that stands directly before the first of them. An unraw name of
+/// [`KEYWORDS`] at `at` names no macro.
 fn item_path(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<String> {
     let entry = |at: usize| items[at].1;
     if KEYWORDS.iter().any(|word| keyword(source, entry(at), word)) {
         return None;
     }
     let mut start = at;
-    while start >= 2
-        && sign(source, entry(start - 1), "::")
-        && ident(source, entry(start - 2)).is_some()
+    while start >= 2 && sign(source, entry(start - 1), "::") && is_segment(source, entry(start - 2))
     {
         start -= 2;
     }
@@ -1070,6 +1069,37 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
         .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
 }
 
+/// Whether each file of [`WRAPPERS`] that `text_at` reads holds `::core::include!("mod.rs");` as
+/// its sole top-level opaque item invocation and every top-level module declaration has a name that
+/// `like` rejects. `false` where `text_at` gives no text for a wrapper.
+///
+/// # Errors
+///
+/// The refusal of `text_at`, and [`Unread::NoRust`] when the token reader refuses a wrapper.
+fn wrapped(
+    text_at: impl Fn(&str) -> Result<Option<String>, Unread>,
+    like: impl Fn(&str) -> bool,
+) -> Result<bool, Unread> {
+    for wrapper in WRAPPERS {
+        let file = under(CRATE, wrapper);
+        let Some(text) = text_at(&file)? else {
+            return Ok(false);
+        };
+        let held = declarations(&text, None)
+            .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
+        let named = |declaration: &Declaration| {
+            declaration.scoped && declaration.prefix.is_empty() && like(&declaration.name)
+        };
+        if held.opaque.get("").map_or(0, Vec::len) != 1
+            || held.splices != 1
+            || held.items.iter().any(named)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The module file that holds loom test `test`, with its text, or `None` where the tokens of the
 /// module files on the test's path leave that file undecided.
 ///
@@ -1088,7 +1118,9 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 /// newly reached file before reading its declarations if the path is exhausted on entry. At the
 /// crate root the walk follows a unique match when each file of [`WRAPPERS`] is readable, holds
 /// `::core::include!("mod.rs");` as its one opaque item invocation, and gives each module at its top
-/// another name than the match.
+/// another name than the match. For a test named at the crate root the walk returns `mod.rs` under
+/// the first two of these conditions. A read of a reached file that fails without one of the errors
+/// below yields `None`.
 ///
 /// # Errors
 ///
@@ -1123,7 +1155,8 @@ pub fn module_file(
             return Ok(None);
         };
         if names.is_empty() {
-            return Ok(Some((path, text)));
+            let held = !at_root || wrapped(text_at, |_| false)?;
+            return Ok(held.then_some((path, text)));
         }
         let declared = modules(root, &path, &home, &text, Reading::Lookup)
             .map_err(|refusal| no_rust(&path, &refusal))?;
@@ -1211,26 +1244,8 @@ pub fn module_file(
                 1 if opaque.is_empty() => {}
                 _ => return Ok(None),
             }
-            if at_root && prefix.is_empty() {
-                for wrapper in WRAPPERS {
-                    let file = under(CRATE, wrapper);
-                    let Some(text) = text_at(&file)? else {
-                        return Ok(None);
-                    };
-                    let held = declarations(&text, None)
-                        .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
-                    let named = |declaration: &Declaration| {
-                        declaration.scoped
-                            && declaration.prefix.is_empty()
-                            && alike(&declaration.name)
-                    };
-                    if held.opaque.get("").map_or(0, Vec::len) != 1
-                        || held.splices != 1
-                        || held.items.iter().any(named)
-                    {
-                        return Ok(None);
-                    }
-                }
+            if at_root && prefix.is_empty() && !wrapped(text_at, alike)? {
+                return Ok(None);
             }
             names = rest;
             if let Some(on) = inline {

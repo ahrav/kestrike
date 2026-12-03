@@ -211,11 +211,13 @@ it is cleared as below: an opaque invocation may declare a module that
 the file's tokens do not show. An invocation is a name, `!` and a group,
 whatever path names it (`a!`, `a::b!`, `::core::a!`, `$crate::a!`),
 where the name is raw or no strict or reserved keyword of edition 2024
-nor `_`. It starts an item where its path opens
+nor `_`, and each earlier name of its path is raw, `crate`, `self`,
+`super`, `Self` or no such keyword. It starts an item where its path opens
 the module's entries or stands behind a `;`, a group of any bracket or a
 doc comment, so behind an outer attribute it starts an item. Behind any
 other token it stands inside an item, as in `const X: T = m!();`,
-`type A = m!();` and `impl Tr for m!() {}`. An invocation inside a
+`type A = m!();`, `impl Tr for m!() {}` and `impl Tr for ::m!() {}`,
+where the path `::m` stands behind the keyword `for`. An invocation inside a
 function body or another block of code is no item of the module, and a
 `macro_rules!` definition is no invocation: the lookup reads no
 definition. An item invocation is cleared where its own tokens hold no
@@ -244,9 +246,13 @@ runs), so `worker.rs`, the root of the `sim_worker` test target, bears
 on no module of that tree. In `lib.rs` the one item invocation that
 reads exactly `::core::include!("mod.rs");` is cleared, and every other
 item invocation of it counts with those of `mod.rs`. A module counted
-once at the crate root is followed only where `lib.rs` can be read,
-holds that include once and no other opaque item invocation, and
-declares at its top a module of no like name. The lookup evaluates no
+once at the crate root is followed only where `lib.rs` can be read and
+holds that include once and no other opaque item invocation, and no
+module at its top has a like name. A test named at the crate root has
+`mod.rs` as its model source only where `lib.rs` can be read and holds
+that include once and no other opaque item invocation. A module that
+`lib.rs` alone declares has no model source: the lookup counts the
+declarations of `lib.rs` and follows none. The lookup evaluates no
 `cfg` in `lib.rs`
 either: the declaration `lib.rs` holds under `cfg(any())` is a
 declaration and no invocation, and it counts by its name. A `lib.rs` that
