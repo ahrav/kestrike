@@ -21,9 +21,12 @@ mod inputs;
 pub(crate) mod inputs_support;
 mod items;
 mod judges;
+#[cfg(test)]
+pub(crate) mod judges_support;
 mod marks;
 mod pin;
 mod reads;
+mod receipt;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
@@ -71,6 +74,7 @@ pub use marks::{
 };
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
+pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, judge, objectives_of};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,
