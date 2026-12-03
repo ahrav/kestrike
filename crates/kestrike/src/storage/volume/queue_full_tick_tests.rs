@@ -24,10 +24,11 @@
 //! Each test reads its observations into a value, lets the volume, the arena and the storage go, and then
 //! asserts, so a failure ends in the test's own result line.
 
-use super::super::device::sim::{Event, SimControl};
+use super::super::device::sim::SimControl;
 use super::lifecycle_tests::step;
 use super::volume_tests::{
-    CHUNK, SESSION, TICK, TestVolume, arena_with, attach, place, queue_full, record, storage_shared,
+    CHUNK, SESSION, TICK, TestVolume, arena_with, attach, place, queue_full, record, refused,
+    storage_shared, submits,
 };
 use super::{ReadEvent, ReadOp, ReadStatus};
 use crate::sim::round::{Act, Actor, round, turn_until};
@@ -97,22 +98,6 @@ struct Observed {
     exact: Vec<bool>,
 }
 
-fn refused(control: &SimControl) -> usize {
-    control
-        .events()
-        .iter()
-        .filter(|event| matches!(event, Event::Refused { .. }))
-        .count()
-}
-
-fn accepted(control: &SimControl) -> usize {
-    control
-        .events()
-        .iter()
-        .filter(|event| matches!(event, Event::Submitted(..)))
-        .count()
-}
-
 /// The bytes and the end of the ranges each read was handed, and its outcome.
 struct Gathered {
     ops: Vec<ReadOp>,
@@ -165,7 +150,7 @@ fn observe(refusals: usize) -> Observed {
     for record in &records {
         place(&storage, &control, record);
     }
-    let before_reads = accepted(&control);
+    let before_reads = submits(&control);
     let ops: Vec<ReadOp> = records
         .iter()
         .map(|record| volume.read_raw(&record.read, u64::MAX).expect("admitted"))
@@ -174,7 +159,7 @@ fn observe(refusals: usize) -> Observed {
     for op in &ops {
         volume.grant_read(*op).expect("live");
     }
-    let first_commands = accepted(&control) - before_reads;
+    let first_commands = submits(&control) - before_reads;
     let mut gathered = Gathered {
         ops: ops.clone(),
         bytes: vec![Vec::new(); READS],
@@ -231,7 +216,7 @@ fn observe(refusals: usize) -> Observed {
         step(&mut volume, &control, 0, &mut out);
         gathered.take(&mut out);
     }
-    let accepted = accepted(&control) - before_reads;
+    let accepted = submits(&control) - before_reads;
     let exact = (0..READS)
         .map(|at| gathered.contiguous[at] && gathered.bytes[at] == records[at].payload)
         .collect();
