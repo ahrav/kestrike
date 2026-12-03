@@ -816,10 +816,11 @@ fn a_tool_whose_descriptor_signal_is_refused_and_whose_wait_fails_gets_no_kill_b
         "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_and_whose_wait_fails_gets_no_kill_by_pid",
         CHILD_DEADLINE,
         || {
+            const ESRCH: Found = Found::Failed(Some(libc::ESRCH));
             refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
-            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINVAL);
+            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::ESRCH);
             forbid(libc::SYS_kill);
-            let refused = [BY_DESCRIPTOR, polled(By::Descriptor, EINVAL)];
+            let refused = [BY_DESCRIPTOR, polled(By::Descriptor, ESRCH)];
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero >&2; exec sleep 20");
             forbid(libc::SYS_wait4);
@@ -828,7 +829,7 @@ fn a_tool_whose_descriptor_signal_is_refused_and_whose_wait_fails_gets_no_kill_b
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_unstopped(&error, pid, "standard-error", libc::EINVAL);
+            assert_unstopped(&error, pid, "standard-error", libc::ESRCH);
             assert_eq!(tool::acts(), refused, "the stop");
             await_state(pid, Some("sleep"), 'S');
             assert!(is_child(pid), "the stop reaped {pid}");
@@ -1100,7 +1101,9 @@ fn late_run(script: &str) -> Vec<Act> {
     let before = Instant::now();
     let mut running = Running::new(child);
     assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
-    thread::sleep(Duration::from_secs(8));
+    let late = Duration::from_secs(8);
+    assert!(LIMITS.cleanup < late && late < LIMITS.total, "{late:?}");
+    thread::sleep(late);
     await_state(pid, Some("sleep"), 'S');
     let error = running.run().expect_err("the run past its deadline");
     let elapsed = before.elapsed();
