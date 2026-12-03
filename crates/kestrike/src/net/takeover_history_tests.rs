@@ -699,7 +699,7 @@ impl World {
         let cut = self.cut_of(named);
         self.events.push(Event::Dropped { tenure, cut, cause });
         let mut steps = self.steps.borrow_mut();
-        steps.list.push(Step::Dropped { tenure, cut });
+        steps.list.push(Step::Dropped { tenure, cut, cause });
     }
 
     /// The object whose key routes to the resident slot of `fingerprint` in `serving`'s storage.
