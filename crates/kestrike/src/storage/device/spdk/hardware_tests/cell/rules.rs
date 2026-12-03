@@ -306,9 +306,6 @@ struct Judged<'j> {
     written: usize,
     next: Option<Act>,
     unwritten: Option<Act>,
-    own: Vec<Vec<&'j Line>>,
-    /// For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
-    inherited: Option<Vec<Vec<&'j Line>>>,
 }
 
 impl Case<'_> {
@@ -442,11 +439,6 @@ impl Case<'_> {
             written,
             next,
             unwritten,
-            own: index(&self.ledger.lines, self.pattern.keys),
-            inherited: (self.peer)
-                .filter(|peer| self.event == Event::Successor && peer.open.open != Opened::Refused)
-                .filter(|_| !self.former())
-                .map(|peer| index(&peer.ledger.lines, self.pattern.keys)),
         })
     }
 
@@ -465,11 +457,16 @@ impl Case<'_> {
 }
 
 impl Judged<'_> {
-    fn rule_1(&self) -> bool {
+    fn rule_1(&self, own: &[Vec<&Line>]) -> bool {
         let case = self.case;
+        // For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
+        let inherited = (case.peer)
+            .filter(|peer| case.event == Event::Successor && peer.open.open != Opened::Refused)
+            .filter(|_| !case.former())
+            .map(|peer| index(&peer.ledger.lines, case.pattern.keys));
         case.hits().all(|(key, version, intact)| {
-            let own = &self.own[key as usize];
-            let former = (self.inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
+            let own = &own[key as usize];
+            let former = (inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
             let fills = || (former.iter().chain(own)).filter(|line| line.op == Op::Fill);
             let last = fills().next_back().map_or(0, |line| line.version);
             let lost = Act {
@@ -477,7 +474,7 @@ impl Judged<'_> {
                 key,
                 version,
             };
-            let credited = [self.next, self.inherited.as_ref().and(self.unwritten)];
+            let credited = [self.next, inherited.as_ref().and(self.unwritten)];
             let issued =
                 fills().any(|line| line.version == version) || credited.contains(&Some(lost));
             issued && version >= last && intact
@@ -488,7 +485,7 @@ impl Judged<'_> {
         (self.case.hits()).all(|(key, version, _)| !covered(&lines[key as usize], version))
     }
 
-    fn rule_3(&self) -> bool {
+    fn rule_3(&self, own: &[Vec<&Line>]) -> bool {
         let case = self.case;
         if !demanded(case.open, case.clean, case.event) {
             return true;
@@ -500,7 +497,7 @@ impl Judged<'_> {
         case.open.open == Opened::Warm
             && (lifted
                 || (0..case.pattern.keys).all(|key| {
-                    let last = self.own[key as usize].last();
+                    let last = own[key as usize].last();
                     Some(key) == skipped
                         || last.is_none_or(|line| line.op != Op::Fill)
                         || matches!(case.answers[key as usize], Answer::Hit(_))
@@ -579,7 +576,8 @@ impl Judged<'_> {
 
     fn verdict(&self) -> Option<&'static str> {
         let case = self.case;
-        let first = [("1", self.rule_1()), ("2", self.rule_2(&self.own))];
+        let own = index(&case.ledger.lines, case.pattern.keys);
+        let first = [("1", self.rule_1(&own)), ("2", self.rule_2(&own))];
         let failed = first
             .iter()
             .find(|(_, holds)| !holds)
@@ -596,7 +594,7 @@ impl Judged<'_> {
         if failed.is_some() {
             return failed;
         }
-        if !self.rule_3() {
+        if !self.rule_3(&own) {
             return Some("3");
         }
         let (generation, open) = (self.generation(), case.open.generation);
