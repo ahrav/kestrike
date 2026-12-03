@@ -303,8 +303,12 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held: std::collections::BTreeSet<String> =
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
-    let expected: std::collections::BTreeMap<String, usize> =
-        [("owner_tests.rs".to_owned(), 1), ("sim.rs".to_owned(), 1)].into();
+    let expected: std::collections::BTreeMap<String, usize> = [
+        ("cap_tests.rs".to_owned(), 1),
+        ("owner_tests.rs".to_owned(), 1),
+        ("sim.rs".to_owned(), 1),
+    ]
+    .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
         assert_eq!(source.matches("macro_rules!").count(), MACROS.len());
@@ -345,10 +349,13 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        let defined = source
-            .matches("macro_rules! forward_single_reach {")
-            .count();
-        assert_eq!(defined, 1);
+        assert_eq!(source.matches("macro_rules!").count(), 2);
+        for name in ["forward_single_reach", "head_form"] {
+            assert_eq!(
+                source.matches(&format!("macro_rules! {name} {{")).count(),
+                1
+            );
+        }
     }
     let cap = include_str!("cap.rs");
     assert_eq!(cap.matches("binding::").count(), 1);

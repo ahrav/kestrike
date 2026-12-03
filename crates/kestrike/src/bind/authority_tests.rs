@@ -2642,10 +2642,6 @@ fn mapped_with_serial(serial: &str) -> Setup {
     setup
 }
 
-/// An `ebs` mapping on its own PCI pair whose recorded serial names another volume is one the driver's attach
-/// refuses before its connect (`IdentityPart::SerialRule`), so each of the three writers refuses it ahead of the
-/// local write and the compare-and-swap, as for a kind the driver does not attach. The mapping's own serial is the
-/// control: the fresh writer writes the record and runs the compare-and-swap.
 #[test]
 fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
     use crate::failover::fresh::LocalRecords;

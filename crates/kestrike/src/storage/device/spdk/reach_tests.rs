@@ -1,9 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
+use super::super::acceptance::{
+    DeviceAcceptance, Mechanism, Observation, SupplyRefusal, SupplyVerdict, assume_supplies,
+};
 use super::super::identify_tests::SERIAL;
-use super::attach_tests::{CONFIG, bind_driver, configure, script};
+use super::attach_tests::{CONFIG, EARLY_DETACH, bind_driver, configure, script};
 use super::checks::IdentityPart;
 use super::connect::connect_single_restart;
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
@@ -128,6 +130,65 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
         ready_reads(1);
         assert!(disk.single_reach().is_some(), "row {row}");
         assert_eq!(device_commands(&calls()), 0, "row {row}");
+        finish(disk, registration);
+    }
+}
+
+/// Under the assumed supplies, a `cd01` attach refuses only S3 (`SharedNamespace`) when NMIC bit 0 is set, and
+/// detaches after the namespace read. With NMIC `0b00` or `0b10`, the attach succeeds and allocates an I/O queue pair.
+#[test]
+fn a_set_sharing_bit_in_the_scripted_namespace_page_ends_a_cd01_attach_unsupplied_before_get_features()
+ {
+    let accepted = [
+        SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
+        SupplyVerdict::Accepted(Mechanism::Sealed),
+        SupplyVerdict::Accepted(Mechanism::SingleReach),
+        SupplyVerdict::Accepted(Mechanism::LabelAtOpen),
+    ];
+    let mut refused_verdicts = accepted;
+    refused_verdicts[2] = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
+    for (index, nmic) in [0u8, 0b1, 0b10].into_iter().enumerate() {
+        let bdf = format!("0000:5d:1b.{index}");
+        let setup = recorded_attach(1, Live::Recorded, &bdf);
+        SCRIPT.with_borrow_mut(|script| {
+            let namespace = script.namespace_data.as_mut().unwrap();
+            namespace.nmic._bitfield_1 = spdk_sys::__BindgenBitfieldUnit::new([nmic]);
+        });
+        let _assumed = assume_supplies(DeviceKind::Nvme);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let result = attach(&setup, &setup.lock, &mut registration);
+        let log = calls();
+        let shared = nmic & 1 == 1;
+        let record = match &result {
+            Ok(disk) => disk.acceptance().clone(),
+            Err(SpdkAttachError::Unsupplied(record)) => (**record).clone(),
+            Err(other) => panic!("nmic {nmic:#04b}: {other:?} {log:?}"),
+        };
+        let reading = match record.ownership().reading() {
+            Observation::Read(reading) => Some(reading.shared_namespace),
+            Observation::Undecodable(_) => None,
+        };
+        assert_eq!(reading, Some(shared), "nmic {nmic:#04b}: {record}");
+        let Ok(disk) = result else {
+            assert!(shared, "nmic {nmic:#04b}: {record}");
+            assert_eq!(record.verdicts(), refused_verdicts, "{record}");
+            assert!(record.unsupplied(), "{record}");
+            assert_eq!(
+                log,
+                [&[Call::ConnectOptions, Call::Connect][..], &EARLY_DETACH].concat(),
+                "the refusal detaches after the namespace read"
+            );
+            assert!(!attached().contains(&bdf));
+            continue;
+        };
+        assert!(!shared, "nmic {nmic:#04b}: the attach connects");
+        assert_eq!(record.verdicts(), accepted, "nmic {nmic:#04b}: {record}");
+        assert!(
+            log.contains(&Call::AllocQpair) && !log.contains(&Call::GetFeature),
+            "nmic {nmic:#04b}: {log:?}"
+        );
+        assert_eq!(device_commands(&log), 0, "nmic {nmic:#04b}");
         finish(disk, registration);
     }
 }
