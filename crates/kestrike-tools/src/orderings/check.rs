@@ -1641,6 +1641,9 @@ fn judged(
     );
     report.insert("sites", Value::Integer(Integer::from(count)));
     report.insert("excluded", strings(excluded.iter().map(String::as_str)));
+    if let Some(line) = scope.stop() {
+        report.insert("stop", Value::String(Text::from(line)));
+    }
     report.insert("credited", Value::Bool(credited));
     (Value::Object(report), code)
 }

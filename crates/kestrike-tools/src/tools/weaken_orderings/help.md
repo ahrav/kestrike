@@ -315,16 +315,26 @@ directory once its links are followed, where a link before the file's
 name leads to no directory, or where the target ends in `/`, `.` or
 `..`. A declaration whose path crosses a
 link loads the file the link leads to, and the module's children load
-beside the link's name. A file that a symbolic link under
-`crates/kestrike/src` leads to, or that lies below a directory such a
-link leads to, is never excluded: it counts as production, since a
-declaration by the link's name can stand in a module file the search
-does not read. While a path holder of the tree holds a path attribute
-with an escape in its literal, or one that pairs with no declaration
-(on an inline module, under `cfg_attr`, a second one on an item), no
-file is excluded: every file the declarations found would exclude
-counts as production, since the search for a file's name in a holder's
-text cannot tell what such an attribute loads. Inside inline `mod` blocks both load from
+beside the link's name. The classification excludes a file only where
+its search by name accounts for every way the compiler could load the
+file. It reads the tokens of every `.rs` file under
+`crates/kestrike/src` once, and while that directory holds one of the
+constructs below no file is excluded: every file the declarations found
+would exclude counts as production, and the report names the first
+construct, by path and then by line, under `stop`. The constructs: a
+symbolic link, whatever it leads to; a directory that cannot be listed;
+a `.rs` file that cannot be read, that holds a carriage return with no
+line feed behind it or that the token reader refuses; a macro, its
+definition or an invocation, whose tokens hold `mod` or a path
+attribute; an attribute whose tokens hold `path` and `=` in another form
+than `#[path = "..."] mod name;` with a cooked literal that holds no
+escape (a `cfg_attr` that holds them in its list or in its predicate, a
+raw literal, a comment inside the attribute, an attribute on an inline
+module, a second one on an item); and an attribute of that one form
+where it stands inside an inline module, where its target's name does
+not end in `.rs`, or where its target stands outside
+`crates/kestrike/src`. The stop is coarse: one such construct anywhere
+under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
 included file's own: the module files that load from the file's
@@ -573,7 +583,9 @@ sentences right behind those of the shared include scanner.
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
-unrun rows, the site count, the excluded files and `credited`, true
+unrun rows, the site count, the excluded files, `stop`, present only
+where a construct stops every exclusion, as one line with the
+construct's place and name, and `credited`, true
 exactly when `check` refuses nothing, no row is unrun and the files hold
 at least one site. Exit 0 is a catalog without refusals, unrun rows
 included; 1 is a refusal; 2 is a catalog, declaration or package that
@@ -592,7 +604,8 @@ checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
 declared more than once is held. The classification holds each path
-attribute that pairs with its declaration, in a module file it parses,
+attribute of the form `#[path = "..."] mod name;`, in every `.rs` file
+under `crates/kestrike/src` and in each module file it parses,
 to the checkout the same way. A module gives no model source, with its
 attribute unheld, where the attribute stands on an inline module, holds
 an escape, or names a target other than an absolute one below an inline

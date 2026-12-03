@@ -334,14 +334,26 @@ fn the_command_refuses_a_scoped_file_with_a_lone_carriage_return_beside_its_crlf
     let report = json::parse(&printed).expect("one JSON report");
     let line = committed.matches('\n').count() + 1;
     let refusal = format!(
-        r#"[{{"refusal": "scope file", "message": "{file}:{line}: a carriage return with no line feed behind it"}}]"#
+        r#"{{"refusal": "scope file", "message": "{file}:{line}: a carriage return with no line feed behind it"}}"#
     );
+    let refusal = json::parse(&refusal).expect("JSON");
     let Value::Object(report) = report else {
         panic!("the report is an object");
     };
-    assert_eq!(
-        report.get("refusals"),
-        Some(&json::parse(&refusal).expect("JSON"))
-    );
+    let Some(Value::Array(refusals)) = report.get("refusals") else {
+        panic!("the report lists its refusals");
+    };
+    let (own, others): (Vec<&Value>, Vec<&Value>) =
+        refusals.iter().partition(|found| **found == refusal);
+    assert_eq!(own.len(), 1, "{printed}");
+    let lacked = " is a production file the kernel package includes and files lacks";
+    for other in others {
+        assert!(json::dump(other).contains(lacked), "{printed}");
+    }
+    let Some(Value::String(stop)) = report.get("stop") else {
+        panic!("the report holds the stop's line: {printed}");
+    };
+    let place = format!("{file}:{line}: a source that holds a carriage return");
+    assert!(stop.to_string().starts_with(&place), "{printed}");
     assert_eq!(checked(&committed.replace('\n', "\r\n")), expected);
 }
