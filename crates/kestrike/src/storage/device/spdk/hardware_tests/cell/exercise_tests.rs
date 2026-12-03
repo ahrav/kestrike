@@ -28,11 +28,15 @@ const BOOT: &str = "boot-a";
 const STEP_US: u64 = 1_000;
 const CHECK_US: u64 = 500_000;
 
+/// Each send reads the shared `clock` as its other holders left it. Each receipt advances `clock` by `CHECK_US` and then reads it.
 fn at_a_send_then_at_its_receipt(clock: Rc<Cell<u64>>) -> impl FnMut() -> Option<u64> {
     let mut sending = false;
     move || {
         sending = !sending;
-        Some(clock.get() + if sending { 0 } else { CHECK_US })
+        if !sending {
+            clock.set(clock.get() + CHECK_US);
+        }
+        Some(clock.get())
     }
 }
 
@@ -359,6 +363,9 @@ fn a_clean_stop_then_check_reads_ok_with_the_opens_code_and_its_first_hit_time()
     assert_eq!((open.open, open.owner_file), (Opened::Warm, true));
     let pattern = pattern();
     let first = 1;
+    let misses_ahead = (0..KEYS)
+        .take_while(|&key| pattern.fate(key) == Fate::Invalidated)
+        .count() as u64;
     let value = result.unwrap();
     assert_eq!(
         value,
@@ -367,7 +374,7 @@ fn a_clean_stop_then_check_reads_ok_with_the_opens_code_and_its_first_hit_time()
             "open": "warm",
             "reason_code": open.reason_code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
-            "first_hit_ms": 4500 + first,
+            "first_hit_ms": 4500 + first + misses_ahead * CHECK_US / 1_000,
             "refill_s": null,
         })
     );
@@ -667,8 +674,8 @@ fn rule_3_holds_a_clean_stop_to_a_warm_open_and_admits_a_cold_open_behind_a_drop
     assert_eq!(
         (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64()),
         (
-            Some(2250 + first),
-            Some((2_750_000 + 1_000 * last) as f64 / 1e6)
+            Some(2250 + first + KEYS * CHECK_US / 1_000),
+            Some((2_250_000 + 1_000 * last + (KEYS + refilled as u64) * CHECK_US) as f64 / 1e6)
         )
     );
     assert_eq!(ledger.lines.len(), lines + refilled);
@@ -962,8 +969,8 @@ fn a_start_of_another_boot_or_a_reader_outside_the_hosts_time_namespace_gives_nu
     assert_eq!(
         (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64()),
         (
-            Some(2250 + first),
-            Some((2_750_000 + 1_000 * last) as f64 / 1e6)
+            Some(2250 + first + KEYS * CHECK_US / 1_000),
+            Some((2_250_000 + 1_000 * last + (KEYS + refilled) * CHECK_US) as f64 / 1e6)
         ),
         "{value}"
     );
@@ -984,9 +991,10 @@ fn a_start_or_an_owner_reading_of_another_time_namespace_nulls_the_spans_it_ente
         .count() as u64;
     let (first, last) = (refilled + 1, 2 * refilled);
     let times = |value: &Value| (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64());
-    let refill_s = Some((2_750_000 + 1_000 * last) as f64 / 1e6);
+    let refill_s = Some((2_250_000 + 1_000 * last + (KEYS + refilled) * CHECK_US) as f64 / 1e6);
+    let first_hit_ms = Some(2250 + first + KEYS * CHECK_US / 1_000);
     let control = admitted_times_of((None, None), Some(BOOT), true);
-    assert_eq!(times(&control), (Some(2250 + first), refill_s), "{control}");
+    assert_eq!(times(&control), (first_hit_ms, refill_s), "{control}");
     let start = admitted_times_of((Some(500_000), None), Some(BOOT), true);
     assert_eq!(times(&start), (None, None), "{start}");
     let owner = admitted_times_of((None, Some(500_000)), Some(BOOT), true);
@@ -3017,8 +3025,8 @@ fn an_untimed_hit_after_a_timed_first_hit_keeps_both_times() {
     assert_eq!(
         (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64()),
         (
-            Some(2250 + first),
-            Some((2_750_000 + 1_000 * last) as f64 / 1e6)
+            Some(2250 + first + KEYS * CHECK_US / 1_000),
+            Some((2_250_000 + 1_000 * last + (KEYS + refilled) * CHECK_US) as f64 / 1e6)
         ),
         "{value}"
     );
@@ -3256,7 +3264,11 @@ fn a_hit_s_reading_before_check_s_reading_ahead_of_its_request_gives_no_first_hi
         let value = result.unwrap();
         assert_eq!(verdict(&Ok(value.clone())), (true, warm.reason_code));
         let first_hit_ms = &value["first_hit_ms"];
-        let since_start = timed.then_some(2 * STEP_US / 1_000);
+        let pattern = pattern();
+        let misses_ahead = (0..KEYS)
+            .take_while(|&key| pattern.fate(key) == Fate::Invalidated)
+            .count() as u64;
+        let since_start = timed.then_some((2 * STEP_US + misses_ahead * CHECK_US) / 1_000);
         assert_eq!(
             first_hit_ms.as_u64(),
             since_start,
@@ -3298,6 +3310,46 @@ fn a_clock_check_cannot_read_ahead_of_a_request_or_at_a_receipt_nulls_the_span_t
 }
 
 #[test]
+fn a_check_reads_the_cycle_s_clock_at_each_send_hit_and_receipt_and_no_reading_is_below_the_one_before()
+ {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let readings = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (stamped, read) = (Rc::clone(&readings), Rc::clone(&readings));
+    let (warm, result) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let mut planted = Planted {
+            inner: call.unwrap(),
+            plant: move |_: &Request, reply: &mut Reply| {
+                if let Replied::Hit { at_us, .. } = &reply.replied {
+                    stamped.borrow_mut().extend(*at_us);
+                }
+            },
+        };
+        let mut fixture = at_a_send_then_at_its_receipt(Rc::clone(&cycle.clock));
+        let mut now = || {
+            let reading = fixture();
+            read.borrow_mut().extend(reading);
+            reading
+        };
+        cycle.judged_by(Event::Plain, None, Some(&mut planted), &mut now)
+    });
+    assert_eq!(warm.open, Opened::Warm);
+    assert_eq!(verdict(&result), (true, warm.reason_code));
+    let pattern = pattern();
+    let hits = (0..KEYS)
+        .filter(|&key| pattern.fate(key) != Fate::Invalidated)
+        .count();
+    let readings = readings.borrow();
+    assert_eq!(
+        readings.len(),
+        2 * KEYS as usize + hits,
+        "a send and a receipt for every key and the owner's reading of every hit: {readings:?}"
+    );
+    assert!(readings.is_sorted(), "{readings:?}");
+}
+
+#[test]
 fn a_hit_of_other_bytes_or_of_a_stale_version_is_passed_over_for_the_first_hit_time() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
@@ -3335,7 +3387,7 @@ fn a_hit_of_other_bytes_or_of_a_stale_version_is_passed_over_for_the_first_hit_t
     assert_eq!(verdict(&Ok(value.clone())), (false, "check:1".to_owned()));
     assert_eq!(
         value["first_hit_ms"].as_u64(),
-        Some(hits.len() as u64),
+        Some(hits.len() as u64 + last * CHECK_US / 1_000),
         "the first counted hit is the last key's: {value}"
     );
 }
