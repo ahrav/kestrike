@@ -57,7 +57,10 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
             failures.push(format!("{}: no regular *.json file", path.display()));
             continue;
         }
-        let label = format!("tables/{}", shown(&name.to_string_lossy()));
+        let label = match name.to_str() {
+            Some(name) => format!("tables/{}", shown(name)),
+            None => format!("tables/{name:?}"),
+        };
         match read_table(&path, &label) {
             Ok(table) => read.push(table),
             Err(refused) => failures.extend(refused),
