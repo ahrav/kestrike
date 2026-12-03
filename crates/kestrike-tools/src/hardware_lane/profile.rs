@@ -449,6 +449,27 @@ pub fn judge_profile(
     Ok(reasons)
 }
 
+/// `profile_lane` is [`judge_profile`] under the revision `revision`, with the arguments of
+/// [`crate::hit_gate::Lane`] in their order.
+#[cfg(target_os = "linux")]
+pub(crate) fn profile_lane(
+    platforms: &Value,
+    profile_name: &Text,
+    profile: &Value,
+    receipts: &[Value],
+    manifest_sha256: &Text,
+    revision: &Text,
+) -> Result<Vec<Text>, Text> {
+    judge_profile(
+        platforms,
+        profile_name,
+        profile,
+        receipts,
+        manifest_sha256,
+        Some(revision),
+    )
+}
+
 #[cfg(test)]
 #[path = "profile_tests.rs"]
 mod tests;
