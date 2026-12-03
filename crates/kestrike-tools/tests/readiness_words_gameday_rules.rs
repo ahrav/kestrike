@@ -1,6 +1,7 @@
 //! The hand cases read the committed catalog through the reader's `member` cut, and the runbook
-//! README, the runbook index and the runbooks it names through `document`; the words they compare
-//! come from hand rows of `tables/gameday-rules.json` and from constants of `kestrike_tools::readiness`.
+//! README, the runbook index, the runbooks it names and the readiness record through `document`;
+//! the words they compare come from hand rows of `tables/gameday-rules.json` and from constants of
+//! `kestrike_tools::readiness`.
 
 #![cfg(target_os = "linux")]
 
@@ -191,6 +192,49 @@ fn counted(package: &Package) -> Result<(), String> {
     }
 }
 
+/// Requires a filled text at `oracle.reach`, `oracle.expected` and `restoration.steps`, and distinct
+/// filled texts at `guardrail`.
+fn stated(package: &Package) -> Result<(), String> {
+    for path in [
+        &["oracle", "reach"][..],
+        &["oracle", "expected"],
+        &["restoration", "steps"],
+    ] {
+        if !readiness::filled(package.get(path)?) {
+            return Err(format!("{}: no filled text", package.named(path)));
+        }
+    }
+    let guardrail = &["guardrail"];
+    if readiness::distinct_texts(package.get(guardrail)?) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: no distinct filled texts",
+            package.named(guardrail)
+        ))
+    }
+}
+
+/// Requires the `id`s of the record's `items` to be distinct filled texts.
+fn distinct_ids(record: &Value) -> Result<(), String> {
+    let items = object_in(record, "the record")?
+        .get("items")
+        .ok_or("the record holds no items")?;
+    let ids = list_in(items, "the record's items")?
+        .iter()
+        .enumerate()
+        .map(|(at, item)| {
+            let id = object_in(item, &format!("item {at}"))?.get("id");
+            id.cloned().ok_or_else(|| format!("item {at} has no id"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if readiness::distinct_texts(&Value::Array(ids)) {
+        Ok(())
+    } else {
+        Err("the record's item ids are no distinct filled texts".to_owned())
+    }
+}
+
 fn shape(rules: &Rules) -> Result<(), String> {
     let stops = rules.words(SHAPE, "host stops")?;
     if readiness::HOST_STOPS[..] != stops[..] {
@@ -214,23 +258,7 @@ fn shape(rules: &Rules) -> Result<(), String> {
     for package in &packages {
         let id = package.id;
         package.text(&["mode"])?;
-        for path in [
-            &["oracle", "reach"][..],
-            &["oracle", "expected"],
-            &["guardrail"],
-        ] {
-            let filled = match package.get(path)? {
-                Value::String(text) => !text.is_empty(),
-                Value::Array(items) => !items.is_empty(),
-                _ => false,
-            };
-            if !filled {
-                return Err(format!(
-                    "{}: no text or list that is not empty",
-                    package.named(path)
-                ));
-            }
-        }
+        stated(package)?;
         let class = package.text(&["restoration", "class"])?;
         if !readiness::RESTORATIONS.contains(&class) {
             return Err(format!(
@@ -272,6 +300,7 @@ fn shape(rules: &Rules) -> Result<(), String> {
     if !readiness::filled(&member(&["run_rule"])?) {
         return Err("the catalog's run_rule is not filled".to_owned());
     }
+    distinct_ids(&parsed(readiness::RECORD)?)?;
     let budgets = member(&["budgets"])?;
     let mut units = Vec::new();
     for (name, budget) in object_in(&budgets, "the catalog's budgets")?.iter() {
@@ -686,6 +715,59 @@ fn the_hand_rows_the_cases_read_are_the_hand_rows_of_the_table() {
         .map(|(case, label)| (case.to_owned(), label.to_owned()))
         .collect();
     assert_eq!(*rules.read.borrow(), rows);
+}
+
+#[test]
+fn a_blank_reach_expected_guard_or_steps_fails_the_package_by_its_id() {
+    let entries = member(&["entries"]).expect("the catalog's entries are read");
+    let checked = |entries: &Value| {
+        let packages = packages(entries).expect("each entry is an object with a text id");
+        let id = packages.last().expect("the catalog holds a package").id;
+        (id.to_owned(), packages.iter().try_for_each(stated))
+    };
+    let (id, unchanged) = checked(&entries);
+    assert_eq!(unchanged, Ok(()));
+    for (path, fault) in [
+        (&["oracle", "reach"][..], "no filled text"),
+        (&["oracle", "expected"], "no filled text"),
+        (&["restoration", "steps"], "no filled text"),
+        (&["guardrail"], "no distinct filled texts"),
+    ] {
+        let mut changed = entries.clone();
+        let Value::Array(list) = &mut changed else {
+            panic!("the catalog's entries are a list");
+        };
+        let mut at = list.last_mut();
+        for key in path {
+            at = match at {
+                Some(Value::Object(object)) => object.get_mut(key),
+                _ => None,
+            };
+        }
+        let blank = Value::String(Text::from(" "));
+        match at.expect("the last package holds the member") {
+            Value::Array(guards) => guards[0] = blank,
+            text => *text = blank,
+        }
+        let named = format!("{id}: {}: {fault}", path.join("."));
+        assert_eq!(checked(&changed), (id.clone(), Err(named)));
+    }
+}
+
+#[test]
+fn record_item_ids_fail_where_one_is_blank_absent_or_repeated() {
+    let checked = |items: &str| {
+        let text = format!(r#"{{"items": [{items}]}}"#);
+        distinct_ids(&json::parse_unique(&text).expect("the record text parses"))
+    };
+    let fault = Err("the record's item ids are no distinct filled texts".to_owned());
+    assert_eq!(checked(r#"{"id": "a"}, {"id": "b"}"#), Ok(()));
+    assert_eq!(checked(r#"{"id": "a"}, {"id": " "}"#), fault);
+    assert_eq!(checked(r#"{"id": "a"}, {"id": "a"}"#), fault);
+    assert_eq!(
+        checked(r#"{"id": "a"}, {}"#),
+        Err("item 1 has no id".to_owned())
+    );
 }
 
 #[test]
