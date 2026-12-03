@@ -84,8 +84,9 @@ fn an_open_that_does_not_return_ends_the_wait_at_its_bound_and_its_child_is_reap
 }
 
 /// The opener holds one descriptor, its end of the socket, whatever this process held open at the
-/// opener's fork and whatever directories its requests carried. The control is this process, which
-/// holds the directory the case opened.
+/// opener's fork and whatever directories its requests carried. It closes a request's two descriptors
+/// behind its answer, so the case reads its descriptors until one is left, for ten seconds at most.
+/// The control is this process, which holds the directory the case opened.
 #[test]
 fn the_opener_holds_its_socket_alone() {
     let scratch = crate::paths::tests::Scratch::new("opener-descriptors");
@@ -105,9 +106,16 @@ fn the_opener_holds_its_socket_alone() {
         let running = OPENER
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        running
-            .as_ref()
-            .map(|opener| held(&opener.child.to_string()))
+        running.as_ref().map(|opener| {
+            let start = Instant::now();
+            loop {
+                let theirs = held(&opener.child.to_string());
+                if theirs.len() == 1 || start.elapsed() >= Duration::from_secs(10) {
+                    break theirs;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
     };
     match theirs {
         Some(theirs) => {

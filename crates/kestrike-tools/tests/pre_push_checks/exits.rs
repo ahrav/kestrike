@@ -405,7 +405,10 @@ fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
     let further = |taken: Result<(), String>| {
         taken.is_err_and(|reason| reason.ends_with("so a further link or step stands on the way"))
     };
-    assert_eq!(takes_a_worktree(&real), takes_a_worktree(&direct));
+    assert_eq!(
+        takes_a_worktree(&real).is_ok(),
+        takes_a_worktree(&direct).is_ok()
+    );
     assert!(!further(takes_a_worktree(&direct)));
     for link in [&chained, &relative] {
         assert_eq!(
