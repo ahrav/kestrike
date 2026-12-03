@@ -124,6 +124,20 @@ fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
 ) -> Recovery<'a, TestPlatform, SimDisk> {
     let log = fresh_tests::Log::default();
     let mut local = local_for(role, store, &log);
+    recovered_over(store, (role, record), &mut local, connect, arena)
+}
+
+fn recovered_over<'a, C, R>(
+    store: &Shared,
+    (role, record): (Role, ShardRecord),
+    local: &mut R,
+    connect: C,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Recovery<'a, TestPlatform, SimDisk>
+where
+    C: super::fencer::Connect<SimDisk>,
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
     let gate = HostGate::qualified();
     let fencer = single_fencer(
         &gate,
@@ -138,7 +152,7 @@ fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
-            local: &mut local,
+            local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
         },
@@ -251,6 +265,100 @@ fn fresh_owner_reaches_the_boundary(reach: crate::failover::records::Reach) {
     let restarted = tenure(recovery);
     assert_eq!(restarted.authority.session().target().attempts, 2);
     assert!(fenced_under(&stopped, restarted.authority.session()));
+}
+
+/// One host-local source serves both recoveries, so the hold the fresh recovery wrote reaches the restart
+/// recovery through `recover`'s dispatch.
+#[test]
+fn a_restart_recovery_behind_an_unconfirmed_fresh_recovery_refuses_a_raced_name_before_its_connect_until_the_hold_s_release()
+ {
+    for reach in reaches() {
+        restart_recovery_under_the_carried_hold(reach);
+    }
+}
+
+#[test]
+#[should_panic(expected = "the refusal precedes the connect")]
+fn negative_control_a_restart_recovery_that_ignores_the_carried_hold() {
+    use crate::failover::single_reach::tests::{Plant, with_plant};
+    with_plant(Plant::IgnoresHold, || {
+        restart_recovery_under_the_carried_hold(instance())
+    });
+}
+
+fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reach) {
+    use crate::failover::single_reach::HoldSource;
+    use crate::failover::single_reach::tests::{Locals, named_checkpoint};
+    let arena = arena_with(16, 9);
+    let store = fresh_store(single(fresh_tests::shard_record(0), reach));
+    let device = media(MEDIA);
+    let holder: Holder = *inputs().holder();
+    let mut local = Locals::default();
+    let recover_over = |local: &mut Locals, stated: bool| {
+        let (role, _, record) = survey(&mut client(&store), shard(), &holder).unwrap();
+        let own = role_pair(role, &store);
+        let (disk, control) = disk_over(&device, stated.then_some(record.reach), own);
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let reached = Rc::clone(&connected);
+        let connect = super::fencer::Admitted(move |_| {
+            reached.set(true);
+            Ok((disk, own, compared()))
+        });
+        let recovery = recovered_over(&store, (role, record), local, connect, &arena);
+        (role, recovery, control, connected)
+    };
+
+    let (role, stopped, ..) = recover_over(&mut local, false);
+    assert_eq!(role, Role::Fresh);
+    assert_eq!(ended(stopped), Exit::Rerun(Rerun::Unactivated));
+    assert_eq!(shard_now(&store).attempts, 1, "{reach:?}: the fresh bump");
+    assert!(
+        local.held.get(),
+        "{reach:?}: the fresh recovery's hold stands behind its stop"
+    );
+    let mut other = client(&store);
+    let read = other
+        .read::<ShardRecord>(crate::storage::store::Key::Shard(shard()))
+        .unwrap();
+    let named = ShardRecord {
+        checkpoint: Some(named_checkpoint()),
+        cut: 5,
+        ..*read.value()
+    };
+    other.replace(&read, named).unwrap();
+
+    let (role, refused, control, connected) = recover_over(&mut local, true);
+    assert_eq!(role, Role::Restart);
+    let Recovery::Ended(parked) = refused else {
+        panic!("{reach:?}: the restart under the hold took a tenure or waits");
+    };
+    assert!(
+        !connected.get() && matches!(parked.device, Release::Unconnected),
+        "{reach:?}: the refusal precedes the connect"
+    );
+    assert_eq!(
+        parked.exit,
+        Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Unconfirmed)),
+        "{reach:?}: the incarnation parks"
+    );
+    assert_eq!(shard_now(&store), named, "{reach:?}: no bump");
+    assert_eq!(medium(&control), 0, "{reach:?}");
+    assert!(local.held.get(), "{reach:?}: the hold stands");
+
+    local.release_held(&fresh_tests::local_record()).unwrap();
+    let (role, recovery, _, connected) = recover_over(&mut local, true);
+    assert_eq!(role, Role::Restart);
+    let restarted = tenure(recovery);
+    assert!(
+        connected.get(),
+        "{reach:?}: the restart connects once the hold is released"
+    );
+    assert_eq!(restarted.authority.session().target().attempts, 2);
+    assert_eq!(
+        shard_now(&store).checkpoint,
+        named.checkpoint,
+        "{reach:?}: the restart's bump keeps the name"
+    );
 }
 
 #[test]
