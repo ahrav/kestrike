@@ -5804,6 +5804,46 @@ class Runbooks(unittest.TestCase):
                 cleared = [sentence for sentence in sentences(text) if "RB-zone-hold's two-person step" in sentence]
                 self.assertTrue(cleared and all("RB-zone-return step 5" in sentence for sentence in cleared))
 
+    def test_a_committed_return_stops_on_a_provider_recovery_of_an_instance_records_owner(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-zone-return.md").read_text(encoding="utf-8")
+        compare = self.step("RB-zone-return.md", 2)
+        action = compare.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        fields = "an instance the provider started again since that read shows a later launch time."
+        hidden = ("The provider's automatic recovery keeps the instance id and appears to the instance as an unplanned "
+                  "reboot, and its CloudWatch action based form loses the data on instance store volumes; nothing the "
+                  "provider documents says that a recovery moves the launch time, so these three fields do not show "
+                  "one.")
+        events = ("Read also the account's Health Dashboard for an automatic recovery event that names the instance "
+                  "since the read of `{zone_baseline}` (`AWS_EC2_INSTANCE_AUTO_RECOVERY_SUCCESS`, "
+                  "`AWS_EC2_INSTANCE_AUTO_RECOVERY_FAILURE`, `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_SUCCESS` or "
+                  f"`AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_FAILURE`); the command that reads those events reads `{rd.TBD}`.")
+        with self.subTest("the recovery and the events' read stand directly behind the comparison of the three fields"):
+            self.assertIn(f"{fields} {hidden} {events}", action)
+        with self.subTest("the step names one read of the events, and it is marked as blocking"):
+            self.assertEqual(action.count("Health Dashboard"), 1)
+            self.assertEqual(action.count("AUTO_RECOVERY"), 4)
+        invariant = compare.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        with self.subTest("the invariant holds no recovery event behind the launch time"):
+            self.assertIn("with a launch time no later than that read. The Health Dashboard holds no automatic "
+                          "recovery event for that instance since that read.", invariant)
+        stops = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        stop = ("An automatic recovery event of the provider that names the instance since that read stops the return "
+                "for that shard too, and so does an event history that cannot be read.")
+        with self.subTest("the stop stands behind the instance's failed reads and ahead of the batch's refusal"):
+            self.assertIn("and a baseline with no instance reading for the owner's host each count as a failed read. "
+                          f"{stop} Its instance storage does not hold the record's data any longer, or the read does "
+                          "not show that it does. Start no batch that holds that owner", stops)
+        clear = self.step("RB-zone-return.md", 5)
+        before = clear.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        with self.subTest("the clearing's precondition names the recovery among what clears nothing"):
+            self.assertIn("- A record of `Instance` reach for whose owner's instance step 2 reads an automatic "
+                          "recovery event of the provider since the read of `{zone_baseline}`, or whose event history "
+                          "cannot be read: step 2's Deviation.", before)
+        with self.subTest("the verification row"):
+            self.assertIn("So is one whose owner's instance the provider recovered automatically since that read, by "
+                          "an event of the Health Dashboard, or whose events cannot be read.",
+                          header_row(text, "Verification"))
+
     def test_a_committed_store_hold_says_which_held_restart_reaches_a_report(self):
         # A restart held on a store error other than `unknown` that ended `Exit::Held` hands over no final status:
         # `held_status` builds one for the unknown bump alone, `held_load_status` builds one for a bring-up held on

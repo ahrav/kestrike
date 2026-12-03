@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
-| Verification | By the branch taken. A completed return: each owner entry reads `serving`, the shard records and the receipts show no new generation (step 4's reads), and each shard row of the zone reads one of the six states step 2 passes, judged by its state. `Protected` or `Enrolling` completes the verification for its shard with nothing open. `NoCandidate` or `Closed` beside an owner entry that serves completes it with one item open: the shard serves, and the plan cannot enroll a host for its need; read the need by the row's blocker in the standby-capacity guide ([RB-route-standby-capacity](RB-route-standby-capacity.md)) and record it as open. `StandbyUnknown` or `OwnerUnknown` does not complete it: the row shows a host the loop reads unknown or in conflict; read later ticks until the row reads one of the four states above, and escalate a row that stays so to `{escalation_owner}` with `verdicts` and `complete`. A row in any other state, or one whose `blocker` reads `RestartHeld`, is step 2's deviation, and a row whose `blocker` reads `QuorumUnreachable`, `SelfSuspect`, `RecordedHolderHold` or `DeviceFailureHold` holds step 5's precondition open, and so does an owner entry that step 5's precondition reads short of `serving` at the record's tenure, whatever its row reads, and a named standby whose host part that precondition reads with `detector.self_suspect_us` above 0, whatever its shard's row reads. The active volume of a record of `Shared` or `Attached` reach, or the listed device of a record of `Instance` reach, that step 2's joined listing does not read available, which is state `in-use` or `available` with a status check of `ok`, is step 2's deviation, whatever its shard's row reads, and so is a record of `Instance` reach whose owner's instance was stopped, started again or replaced since the read of `{zone_baseline}`. A return stopped before a batch, before the hold clears or at an unverified batch (a deviation of step 2, step 3 or step 4): `holds.operator` reads true, each batch before the stop reads as step 4 verified it, `{instance_control}` lists the hosts not yet started stopped, the receipts show no new generation unless a receipt stopped the return, and the record names the batches started and what stopped the return: the shard row, the count, the record or the receipt, with the runbook step 2's Deviation opens for it or its escalation; the shard that held or parked, with its blocker and the [RB-blocker](RB-blocker.md) step or the escalation it stands at; the owner entry that serves without a warm load, with its escalation; the host that does not run or report, with its escalation; or the origin rate read against `{origin_load_budget}`, with its escalation. |
+| Verification | By the branch taken. A completed return: each owner entry reads `serving`, the shard records and the receipts show no new generation (step 4's reads), and each shard row of the zone reads one of the six states step 2 passes, judged by its state. `Protected` or `Enrolling` completes the verification for its shard with nothing open. `NoCandidate` or `Closed` beside an owner entry that serves completes it with one item open: the shard serves, and the plan cannot enroll a host for its need; read the need by the row's blocker in the standby-capacity guide ([RB-route-standby-capacity](RB-route-standby-capacity.md)) and record it as open. `StandbyUnknown` or `OwnerUnknown` does not complete it: the row shows a host the loop reads unknown or in conflict; read later ticks until the row reads one of the four states above, and escalate a row that stays so to `{escalation_owner}` with `verdicts` and `complete`. A row in any other state, or one whose `blocker` reads `RestartHeld`, is step 2's deviation, and a row whose `blocker` reads `QuorumUnreachable`, `SelfSuspect`, `RecordedHolderHold` or `DeviceFailureHold` holds step 5's precondition open, and so does an owner entry that step 5's precondition reads short of `serving` at the record's tenure, whatever its row reads, and a named standby whose host part that precondition reads with `detector.self_suspect_us` above 0, whatever its shard's row reads. The active volume of a record of `Shared` or `Attached` reach, or the listed device of a record of `Instance` reach, that step 2's joined listing does not read available, which is state `in-use` or `available` with a status check of `ok`, is step 2's deviation, whatever its shard's row reads, and so is a record of `Instance` reach whose owner's instance was stopped, started again or replaced since the read of `{zone_baseline}`. So is one whose owner's instance the provider recovered automatically since that read, by an event of the Health Dashboard, or whose events cannot be read. A return stopped before a batch, before the hold clears or at an unverified batch (a deviation of step 2, step 3 or step 4): `holds.operator` reads true, each batch before the stop reads as step 4 verified it, `{instance_control}` lists the hosts not yet started stopped, the receipts show no new generation unless a receipt stopped the return, and the record names the batches started and what stopped the return: the shard row, the count, the record or the receipt, with the runbook step 2's Deviation opens for it or its escalation; the shard that held or parked, with its blocker and the [RB-blocker](RB-blocker.md) step or the escalation it stands at; the owner entry that serves without a warm load, with its escalation; the host that does not run or report, with its escalation; or the origin rate read against `{origin_load_budget}`, with its escalation. |
 | Escalation | `{escalation_owner}`; `{escalation_provider}` for the zone. |
 | Entry points | A planned action after a zone outage; game day `GD-5`. |
 | Evidence | The documents, the order of host starts, the origin baseline with its window and the origin rate of each batch, in `{evidence_store}`. |
@@ -102,7 +102,14 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   ahead of its shard's batch, read the owner's instance, whose id the directory holds for the owner's host:
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id> --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,launch:LaunchTime}'`,
   and compare its id and its launch time with the ones `{zone_baseline}` holds for that host: an instance the
-  provider started again since that read shows a later launch time. Where `{zone_baseline}` holds the shard
+  provider started again since that read shows a later launch time. The provider's automatic recovery keeps the
+  instance id and appears to the instance as an unplanned reboot, and its CloudWatch action based form loses the
+  data on instance store volumes; nothing the provider documents says that a recovery moves the launch time, so
+  these three fields do not show one. Read also the account's Health Dashboard for an automatic recovery event
+  that names the instance since the read of `{zone_baseline}` (`AWS_EC2_INSTANCE_AUTO_RECOVERY_SUCCESS`,
+  `AWS_EC2_INSTANCE_AUTO_RECOVERY_FAILURE`, `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_SUCCESS` or
+  `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_FAILURE`); the command that reads those events reads
+  `TBD - BLOCKS EXECUTION`. Where `{zone_baseline}` holds the shard
   records alone, with no instance id and launch time for the owner's host, the comparison cannot be made, which
   counts as a failed read. Where an entry of the shard's owner stands at the record's
   tenure in a fresh report, read it as step 4 does. Where the listing holds no row for the device of such a
@@ -119,7 +126,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   joined listing reads the active volume of each such record available, as it reads the device of a record of
   `Instance` reach that it shows. For a record of `Instance` reach the owner's instance reads `running` or
   `pending` under the id the directory held at the read of `{zone_baseline}`, with a launch time no later than
-  that read. The step holds no reading of the device of such a record that the listing does not show, so it
+  that read. The Health Dashboard holds no automatic recovery event for that instance since that read. The step
+  holds no reading of the device of such a record that the listing does not show, so it
   promises no warm load for it ahead of its batch.
 - **Timeout:** none.
 - **Deviation:** Before the first batch, each of these stops the return before step 3, and each has its own way on.
@@ -162,7 +170,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `terminated`, shows a launch time later than the read of `{zone_baseline}` or another id than the directory
   held at that read, or whose instance read fails, stops the return for that shard ahead of its batch; a reply
   that leaves the instance out, or one of the three fields, and a baseline with no instance reading for the
-  owner's host each count as a failed read. Its
+  owner's host each count as a failed read. An automatic recovery event of the provider that names the instance
+  since that read stops the return for that shard too, and so does an event history that cannot be read. Its
   instance storage does not hold the record's data any longer, or the read does not show that it does. Start no
   batch that holds that owner, and take the shard to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the record, whose escalation
@@ -393,6 +402,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     `DeviceFailureHold`, by the bullets below.
   - A record of `Instance` reach whose owner's instance step 2's read shows stopped, started again or replaced
     since the read of `{zone_baseline}`, or whose instance read fails: step 2's Deviation.
+  - A record of `Instance` reach for whose owner's instance step 2 reads an automatic recovery event of the
+    provider since the read of `{zone_baseline}`, or whose event history cannot be read: step 2's Deviation.
   - A listing that fails or is cut short in this repetition: it shows no volume's state, so the precondition is
     not met. List again, and open [RB-control-plane](RB-control-plane.md) where it keeps failing.
   - A row that reads `StandbyUnknown` or `OwnerUnknown`, though step 2 passes it before a batch: the Verification
