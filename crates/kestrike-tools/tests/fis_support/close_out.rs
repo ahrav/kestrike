@@ -321,6 +321,8 @@ pub(crate) struct Campaigned {
     pub(crate) calls: Vec<String>,
     pub(crate) receipt: Option<Vec<u8>>,
     pub(crate) marker: Option<Vec<u8>>,
+    pub(crate) waits: Vec<Option<Duration>>,
+    pub(crate) signals: Vec<&'static str>,
 }
 
 #[derive(Debug)]
@@ -671,12 +673,15 @@ impl Scene {
             delivered,
         );
         let receipt = fs::read(self.receipt_path()).ok();
+        let handle = self.handle.as_ref().expect("the scene holds its case");
         Campaigned {
             code,
             err: String::from_utf8(err).expect("the error lines are UTF-8"),
             calls: fis.calls(),
             receipt,
             marker: fs::read(self.marker()).ok(),
+            waits: handle.waits(),
+            signals: handle.signals(),
         }
     }
 

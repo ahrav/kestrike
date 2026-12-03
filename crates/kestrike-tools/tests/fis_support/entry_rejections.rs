@@ -201,8 +201,20 @@ pub(crate) const ENTRY_REJECTIONS: [EntryRow; 12] = [
     },
 ];
 
+pub(crate) const SKIPPED_FOR_ROOT: &str = "skipped: the row of a custody directory of mode 0500 needs a runner that the mode bars, and this runner is root";
+
+pub(crate) fn root() -> bool {
+    fs::metadata("/proc/self").is_ok_and(|status| status.uid() == 0)
+}
+
 pub(crate) fn rows() -> Vec<&'static EntryRow> {
-    let root = fs::metadata("/proc/self").is_ok_and(|status| status.uid() == 0);
+    rows_for(root())
+}
+
+pub(crate) fn rows_for(root: bool) -> Vec<&'static EntryRow> {
+    if root {
+        println!("{SKIPPED_FOR_ROOT}");
+    }
     ENTRY_REJECTIONS
         .iter()
         .filter(|row| !(root && row.case == "a custody directory of mode 0500"))

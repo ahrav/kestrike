@@ -2,14 +2,14 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::arguments::positive_seconds;
+use super::arguments::{positive_seconds, spelled_seconds};
 use super::constants::{DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS};
 use crate::args::{
     Check, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, integer, integer_check,
     unrecognized,
 };
 use crate::environ::{self, Environ};
-use crate::hardware_lane::{CUSTODY_DIR, Error, episode_name, finite_seconds, manifest_path};
+use crate::hardware_lane::{CUSTODY_DIR, Error, episode_name, manifest_path};
 use crate::json::Integer;
 use crate::shell;
 use crate::text::Text;
@@ -117,9 +117,46 @@ const CAMPAIGN_USAGE: &str = "usage: fis-controller campaign [-h] --operator OPE
 [--kill-grace-seconds KILL_GRACE_SECONDS] [--aws-seconds AWS_SECONDS] [--profiles PROFILES] \
 [--budget-seconds BUDGET_SECONDS]";
 
-const WORDS: [(&str, Word, &[Opt], &str); 2] = [
-    ("episode", Word::Episode, &EPISODE, EPISODE_USAGE),
-    ("campaign", Word::Campaign, &CAMPAIGN, CAMPAIGN_USAGE),
+const SHARED_OPTIONS: &str = "optional arguments:\n  \
+-h, --help            show this help message and exit\n  \
+--operator OPERATOR\n  \
+--manifest MANIFEST\n  \
+--artifacts ARTIFACTS\n  \
+--episode EPISODE\n  \
+--observer OBSERVER\n  \
+--aws AWS\n  \
+--lane LANE\n  \
+--hardware-manifest HARDWARE_MANIFEST\n                        \
+the hardware manifest the case runs under and its\n                        \
+receipt is judged against\n  \
+--poll POLL\n  \
+--custody CUSTODY\n  \
+--kill-grace-seconds KILL_GRACE_SECONDS\n                        \
+the caller's kill grace after a signal, which the\n                        \
+cleanup of every admitted contract fits\n  \
+--aws-seconds AWS_SECONDS\n                        \
+seconds one AWS CLI call may take; each cleanup window\n                        \
+allows one such call\n";
+
+const EPISODE_OPTIONS: &str = "  --profile PROFILE\n";
+
+const CAMPAIGN_OPTIONS: &str = "  --profiles PROFILES\n  --budget-seconds BUDGET_SECONDS\n";
+
+const WORDS: [(&str, Word, &[Opt], &str, &str); 2] = [
+    (
+        "episode",
+        Word::Episode,
+        &EPISODE,
+        EPISODE_USAGE,
+        EPISODE_OPTIONS,
+    ),
+    (
+        "campaign",
+        Word::Campaign,
+        &CAMPAIGN,
+        CAMPAIGN_USAGE,
+        CAMPAIGN_OPTIONS,
+    ),
 ];
 
 fn refused(error: Error, kind: &str, text: &Text) -> String {
@@ -142,7 +179,7 @@ fn poll_check(text: &Text) -> Result<(), String> {
 }
 
 fn seconds_check(text: &Text) -> Result<(), String> {
-    finite_seconds(text)
+    spelled_seconds(text)
         .map(drop)
         .map_err(|error| refused(error, "finite_seconds", text))
 }
@@ -176,7 +213,7 @@ pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command>
         return head.refuse("the following arguments are required: command".to_owned());
     };
     let name = args[at].as_bytes();
-    let Some(&(spelled, chosen, table, usage)) = WORDS
+    let Some(&(spelled, chosen, table, usage, options)) = WORDS
         .iter()
         .find(|(spelled, ..)| spelled.as_bytes() == name)
     else {
@@ -186,7 +223,8 @@ pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command>
         ));
     };
     let tool = format!("{TOOL} {spelled}");
-    let reader = Reader::new(&tool, usage, HELP, Prefixes::Select, table);
+    let help = format!("{usage}\n\n{SHARED_OPTIONS}{options}");
+    let reader = Reader::new(&tool, usage, &help, Prefixes::Select, table);
     let (values, extras) = match reader.parse_known(&args[at + 1..]) {
         Parsed::Run(read) => read,
         Parsed::Help(help) => return Parsed::Help(help),
@@ -209,7 +247,7 @@ fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Comman
     ]);
     let seconds = |name: &str, default: f64| {
         text(name).map_or(default, |given| {
-            finite_seconds(&given).expect("the reader admitted the seconds")
+            spelled_seconds(&given).expect("the reader admitted the seconds")
         })
     };
     Command {

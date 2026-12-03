@@ -475,8 +475,8 @@ fn a_symlink_planted_under_a_mark_s_name_is_refused_rather_than_followed() {
 #[test]
 fn an_unwritable_custody_directory_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("custody-unwritable");
-    let owner = std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/self").expect("reads"));
-    if owner == 0 {
+    if crate::fis_support::entry_rejections::root() {
+        println!("{}", crate::fis_support::entry_rejections::SKIPPED_FOR_ROOT);
         return;
     }
     let custody = fixture.at("custody");
@@ -1138,8 +1138,8 @@ fn signalled_at_the_describe(
         Some(object(vec![
             ("volumes", Value::Array(vec![volume(&[])])),
             (
-                "hang",
-                object(vec![("describe-volumes", Value::Float(5.0))]),
+                "hold",
+                object(vec![("describe-volumes", Value::Bool(true))]),
             ),
         ])),
         None,

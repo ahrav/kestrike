@@ -255,6 +255,15 @@ impl Scratch {
     pub(crate) fn norm(&self, text: &str) -> String {
         text.replace(&self.0.display().to_string(), "<d>")
     }
+
+    pub(crate) fn filled(&self, text: &str) -> String {
+        let directory = self.0.display().to_string();
+        let quoted = regex::Regex::new("'<d>([^']*)'").expect("the pattern compiles");
+        let named = quoted.replace_all(text, |found: &regex::Captures<'_>| {
+            Text::from(format!("{directory}{}", &found[1]).as_str()).repr()
+        });
+        named.replace("<d>", &directory)
+    }
 }
 
 impl Drop for Scratch {

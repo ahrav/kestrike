@@ -145,6 +145,12 @@ pub(crate) fn aws(args: &[String], out: &mut dyn Write) -> i32 {
     if let Some(seconds) = get(&plan, "hang").and_then(|hang| get(hang, verb)) {
         sleep(number(Some(seconds)));
     }
+    if truthy(get(&plan, "hold").and_then(|hold| get(hold, verb))) {
+        let held = Instant::now() + super::process::LIMIT;
+        while !exists(&state.join("release")) && Instant::now() < held {
+            sleep(0.02);
+        }
+    }
     if let Some(seconds) = get(&plan, "hang_after_start").and_then(|hang| get(hang, verb))
         && exists(&state.join("starts"))
     {

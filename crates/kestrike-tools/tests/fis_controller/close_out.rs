@@ -2458,3 +2458,68 @@ fn a_case_that_died_by_a_signal_or_left_custody_held_behind_a_failed_cleanup_hol
         assert_eq!(closed.code(), 4, "{code}: {closed:?}");
     }
 }
+
+fn waited(label: &str, case_seconds: &str) -> (Closed, Scene) {
+    let mut scene = Scene::new(label, LATENCY);
+    scene.profile_set("case_seconds", case_seconds);
+    let closed = scene.closed(Run::default());
+    (closed, scene)
+}
+
+#[test]
+fn a_case_wait_past_the_largest_float_leaves_the_episode_behind_cleanup_with_no_receipt() {
+    let (closed, scene) = waited("close-wait-overflow", &format!("1{}", "0".repeat(309)));
+    assert_eq!(
+        closed.result,
+        Err(Stopped::Failed(Failure::Overflow(
+            kestrike_tools::json::Text::from("a wait's seconds pass the largest float")
+        ))),
+        "{closed:?}"
+    );
+    assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
+    assert!(closed.out.is_empty() && closed.err.is_empty(), "{closed:?}");
+    let handle = scene.handle.as_ref().expect("the scene holds its case");
+    assert_eq!(
+        handle.waits(),
+        [
+            Some(std::time::Duration::from_secs(2)),
+            Some(std::time::Duration::from_secs(100))
+        ],
+        "cleanup waits one effect timeout behind the abandon mark, then the lane's close"
+    );
+    assert_eq!(handle.signals(), Vec::<&str>::new());
+    assert_eq!(
+        crate::fis_support::listing(&scene.path("artifacts")),
+        ["fis-e1.case.log", "fis-e1.ended"],
+        "the case ended: its started and abandon marks are gone, and no receipt stands"
+    );
+    assert_eq!(closed.deleted, ["EXT1"], "{:?}", closed.calls);
+    let behind: Vec<&str> = closed
+        .calls
+        .iter()
+        .skip_while(|call| *call != "fis delete-experiment-template")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        behind,
+        ["fis delete-experiment-template", "fis list-experiments"],
+        "the template's deletion and the listing behind it"
+    );
+    let armed = closed.marker_text();
+    assert!(
+        armed.starts_with(
+            "the FIS fault's end is unconfirmed (armed before the template's creation): "
+        ),
+        "the arming marker stands as it was: {armed}"
+    );
+
+    let (control, scene) = waited("close-wait-largest", &format!("1{}", "0".repeat(308)));
+    assert_eq!(
+        (control.code(), control.text("verdict")),
+        (0, "HELD".to_owned()),
+        "{control:?}"
+    );
+    let handle = scene.handle.as_ref().expect("the scene holds its case");
+    assert_eq!(handle.waits(), [Some(std::time::Duration::MAX)]);
+    assert!(control.receipt.is_some() && control.marker.is_none());
+}

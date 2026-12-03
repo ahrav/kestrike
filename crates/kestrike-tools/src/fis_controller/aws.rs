@@ -13,7 +13,7 @@ use std::io;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::failure::{Failure, SystemError};
+use super::failure::Failure;
 use super::operator::Operator;
 use crate::host_stop::{Ended, Interrupted, Record, output};
 use crate::json::{self, Value};
@@ -64,14 +64,25 @@ impl Aws {
         reply(record, ended)
     }
 
-    /// Starts the child that [`Aws::call`] starts for `words`, then kills and reaps it: `true` for a
-    /// child that started, `false` where [`Aws::call`] starts none or the spawn fails.
+    /// `starts` starts the child that [`Aws::call`] starts for `words`, kills it and reaps it. It
+    /// returns `true` once that child is killed and reaped, and `false` where [`Aws::call`] starts
+    /// none, the spawn fails, or the kill or the wait fails. [`call`](super::call) reads `false` as
+    /// no reply, as [`Aws::call`] reads a child it could not stop at its limit.
     ///
     /// # Errors
     ///
-    /// The signal an armed record raised before the start or after the child is reaped, and the
-    /// system error of the kill or the wait.
+    /// The signal an armed record raised before the start or after the wait.
     pub fn starts(&self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+        self.started(record, words, Child::kill)
+    }
+
+    /// `started` implements [`Aws::starts`] using `kill` to stop the child.
+    fn started(
+        &self,
+        record: &mut Record<'_>,
+        words: &[OsString],
+        kill: impl FnOnce(&mut Child) -> io::Result<()>,
+    ) -> Result<bool, Failure> {
         record.read()?;
         let Some(mut command) = self.child(words) else {
             return Ok(false);
@@ -83,10 +94,10 @@ impl Aws {
         let Ok(child) = command.spawn() else {
             return Ok(false);
         };
-        let stopped = stop(child, Child::kill);
+        drop(command);
+        let stopped = stop(child, kill);
         record.read()?;
-        stopped.map_err(|error| SystemError::of(&error, &[]))?;
-        Ok(true)
+        Ok(stopped.is_ok())
     }
 
     fn child(&self, words: &[OsString]) -> Option<Command> {

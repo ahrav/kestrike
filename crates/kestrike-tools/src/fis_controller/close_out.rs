@@ -416,7 +416,10 @@ fn look<C: Case>(case: &mut C) -> Option<i32> {
     }
 }
 
-fn encoded(line: &Text) -> Vec<u8> {
+/// `encoded` appends a line feed. It encodes each code point representing a byte outside UTF-8
+/// as that byte unless `line` contains another surrogate, in which case it uses `Display` for the
+/// entire line.
+pub(super) fn encoded(line: &Text) -> Vec<u8> {
     let mut bytes = match line.to_os() {
         Some(raw) => raw.into_encoded_bytes(),
         None => line.to_string().into_bytes(),

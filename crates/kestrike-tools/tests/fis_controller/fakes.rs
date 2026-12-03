@@ -17,7 +17,7 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::{Clock, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::starts::{Gives, Started, unlaunchable};
+use crate::fis_support::starts::{Gives, Started, bases, unlaunchable};
 
 /// A wait returns the case's end once the clock reaches it, else none after its whole bound; a case
 /// ended at once reads as ended with no time passing.
@@ -231,29 +231,7 @@ fn a_base_the_real_start_refuses_takes_no_case_from_the_fake_start() {
     let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
     let words = [OsString::from("lane")];
     let added = [pair("KESTRIKE_FIS_STARTED", "mark")];
-    let rows = [
-        (
-            "a base name with = behind its first byte",
-            vec![pair("BAD=KEY", "v")],
-            false,
-        ),
-        (
-            "a NUL in a base value the case gets",
-            vec![pair("GOOD", "v\0w")],
-            false,
-        ),
-        (
-            "a NUL in a base value an earlier entry of its name hides",
-            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
-            true,
-        ),
-        (
-            "a NUL in a base value an added variable replaces",
-            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
-            true,
-        ),
-    ];
-    for (label, base, starts) in rows {
+    for (label, base, starts) in bases() {
         let clock = Clock::at(100.0);
         let mut plane = Plane::new(clock.clone(), Vec::new());
         plane.hold(

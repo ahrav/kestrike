@@ -325,7 +325,7 @@ fn abandon<C: Case>(
 }
 
 fn past(_: super::error::Error) -> Failure {
-    Failure::Refused(Text::from("a wait's seconds pass the largest float"))
+    Failure::Overflow(Text::from("a wait's seconds pass the largest float"))
 }
 
 /// The text behind the last receipt line of the log at `log`. `close` takes the log's file once the

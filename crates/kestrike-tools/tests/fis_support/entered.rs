@@ -25,7 +25,11 @@ impl Entered {
     }
 }
 
-pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Entered {
+/// The entry's exit code and the bytes it wrote to standard output and standard error.
+pub(crate) fn enter_bytes(
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+) -> (u8, Vec<u8>, Vec<u8>) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = entry(
         &tree(),
@@ -35,6 +39,11 @@ pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Ente
         &mut err,
         delivered(),
     );
+    (code, out, err)
+}
+
+pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Entered {
+    let (code, out, err) = enter_bytes(args, environ);
     Entered {
         code: Some(i32::from(code)),
         out: String::from_utf8(out).expect("the lines are UTF-8"),

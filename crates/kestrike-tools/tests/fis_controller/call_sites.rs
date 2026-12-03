@@ -31,8 +31,8 @@ const LAUNCHES: [(&str, &str); 4] = [
 const STARTS: [(&str, &str, &str); 9] = [
     ("src/fis_controller/aws.rs", "call", "child"),
     ("src/fis_controller/aws.rs", "call", "output"),
-    ("src/fis_controller/aws.rs", "starts", "child"),
-    ("src/fis_controller/aws.rs", "starts", "spawn"),
+    ("src/fis_controller/aws.rs", "started", "child"),
+    ("src/fis_controller/aws.rs", "started", "spawn"),
     ("src/fis_controller/judge.rs", "judge", "output"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
@@ -1111,7 +1111,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
         (
             "a start of the call's command elsewhere",
             "src/fis_controller/aws.rs",
-            "        Ok(true)\n    }\n",
+            "        Ok(stopped.is_ok())\n    }\n",
             "\n    fn again(&self, words: &[OsString]) {\n        let _ = self.child(words);\n    }\n",
             Change {
                 start: Some(("src/fis_controller/aws.rs", "again", "child")),

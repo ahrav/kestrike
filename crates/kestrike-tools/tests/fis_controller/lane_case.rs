@@ -19,7 +19,7 @@ use kestrike_tools::fis_controller::{Case, Failure, LaneCase, LaneStart, Launch}
 use kestrike_tools::hardware_host::{Reservation, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Record};
 
-use crate::fis_support::starts::{Gives, unlaunchable};
+use crate::fis_support::starts::{Gives, bases, unlaunchable};
 use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
 use crate::fis_support::{Scratch, absent};
 
@@ -702,6 +702,48 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
             }
         };
         assert_eq!(got, gives, "{label}");
+    }
+}
+
+#[test]
+fn the_real_start_refuses_the_bases_the_fake_start_refuses() {
+    for (label, base, starts) in bases() {
+        let scratch = Scratch::new("lane-bases");
+        let marker = scratch.path().join("ran");
+        let words = [
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from("/usr/bin/touch \"$0\""),
+            marker.as_os_str().to_os_string(),
+        ];
+        let mut held = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+        held.extend(base);
+        let added = [(
+            OsString::from("KESTRIKE_FIS_STARTED"),
+            OsString::from("mark"),
+        )];
+        match start_under(held, &words, &added, None, &scratch, "log") {
+            Ok(mut case) => {
+                assert!(
+                    starts,
+                    "{label}: the real start starts where the fake start refuses"
+                );
+                let delivered = Delivered::new();
+                let code = case
+                    .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+                    .expect("the wait reads");
+                assert_eq!(code, Some(0), "{label}");
+                assert!(marker.exists(), "{label}: the program ran");
+            }
+            Err(error) => {
+                assert!(
+                    !starts,
+                    "{label}: the real start refuses where the fake start starts: {error}"
+                );
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{label}");
+                assert!(absent(&marker), "{label}: nothing ran");
+            }
+        }
     }
 }
 

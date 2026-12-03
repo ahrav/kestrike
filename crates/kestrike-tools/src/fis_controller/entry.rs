@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::bounds::{check_grace, check_profiles, episode_bound};
-use super::close_out::episode;
+use super::close_out::{encoded, episode};
 use super::command::{Command, TOOL, Word, read};
 use super::episode::{Invocation, Stopped};
 use super::error::{Error, Rejected};
@@ -93,7 +93,8 @@ pub fn run<S: Seam>(
     match checked(seam, files, top, command, environ, out, err, delivered) {
         Ok(code) => written(out.flush(), code, err),
         Err(Ended::Rejected(classed)) => {
-            let shown = writeln!(out, "rejected input: {classed}").and_then(|()| out.flush());
+            let line = text!("rejected input: ", classed);
+            let shown = out.write_all(&encoded(&line)).and_then(|()| out.flush());
             written(shown, 2, err)
         }
         Err(Ended::Output(error)) => {
@@ -304,7 +305,8 @@ fn checked<S: Seam>(
             "another sweep or FIS controller holds this host through ",
             shown(lock.as_os_str())
         );
-        writeln!(out, "{line}").map_err(|error| Ended::Output(error.to_string()))?;
+        out.write_all(&encoded(&line))
+            .map_err(|error| Ended::Output(error.to_string()))?;
         return Ok(HELD);
     };
     let held = held_custody(custody, Path::new("/proc"), Path::new(BOOT_ID))
@@ -318,7 +320,8 @@ fn checked<S: Seam>(
             shown(&command.custody),
             " before any FIS profile runs here"
         );
-        writeln!(out, "{line}").map_err(|error| Ended::Output(error.to_string()))?;
+        out.write_all(&encoded(&line))
+            .map_err(|error| Ended::Output(error.to_string()))?;
         return Ok(HELD);
     }
     let admitted = Admitted {
@@ -516,7 +519,8 @@ impl Admitted<'_> {
                     _ => "this host is not provisioned for it",
                 };
                 let line = text!("- ", name, ": unrun; ", reason);
-                writeln!(out, "{line}").map_err(|error| system(&error, &[]))?;
+                out.write_all(&encoded(&line))
+                    .map_err(|error| system(&error, &[]))?;
                 continue;
             }
             ran = true;

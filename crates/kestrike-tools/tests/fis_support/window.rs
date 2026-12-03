@@ -4,6 +4,7 @@
 
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use crate::restart::{Start, started_again, without_token, without_token_with};
 
@@ -118,7 +119,70 @@ pub(crate) fn nocldwait() {
     assert!(!ignores(libc::SIGCHLD), "SIGCHLD keeps its default action");
 }
 
-const PARENTS: [&str; 17] = [
+/// The count of SIGCHLD signals [`note_child`] handled.
+static CHILDREN: AtomicUsize = AtomicUsize::new(0);
+
+/// The `si_code` of the last SIGCHLD that [`note_child`] handled.
+static CHILD_CODE: AtomicI32 = AtomicI32::new(0);
+
+/// The `si_status` of the last SIGCHLD that [`note_child`] handled.
+static CHILD_STATUS: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn note_child(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    // SAFETY: the kernel passes a handler installed with `SA_SIGINFO` a valid `siginfo_t`, and for
+    // SIGCHLD that record holds the child's status. The handler stores into atomics alone.
+    let (code, status) = unsafe { ((*info).si_code, (*info).si_status()) };
+    CHILD_CODE.store(code, Ordering::SeqCst);
+    CHILD_STATUS.store(status, Ordering::SeqCst);
+    CHILDREN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// `watch_children` installs [`note_child`] as the process-wide SIGCHLD handler and leaves each
+/// child waitable. A case calls `watch_children` inside a window because the handler applies
+/// process-wide.
+pub(crate) fn watch_children() {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The
+    // handler has the signature `SA_SIGINFO` names and stays for the life of the process, and the
+    // null old action makes `sigaction` write nothing back.
+    let status = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = note_child as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_NOCLDSTOP;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+    };
+    assert_eq!(
+        status,
+        0,
+        "SIGCHLD's handler is installed: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// The count of children [`note_child`] has seen end.
+pub(crate) fn children() -> usize {
+    CHILDREN.load(Ordering::SeqCst)
+}
+
+/// `child_ended` waits up to 60 s for [`children`] to pass `seen`, then returns the `si_code` and
+/// the `si_status` of the last child that ended. The caller starts one child at a time, so that
+/// child is the one counted.
+pub(crate) fn child_ended(seen: usize) -> (i32, i32) {
+    let begun = std::time::Instant::now();
+    while children() <= seen {
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(60),
+            "no child ended behind the {seen} seen before"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    (
+        CHILD_CODE.load(Ordering::SeqCst),
+        CHILD_STATUS.load(Ordering::SeqCst),
+    )
+}
+
+const PARENTS: [&str; 18] = [
     "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
     "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
     "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
@@ -135,6 +199,7 @@ const PARENTS: [&str; 17] = [
     "fis_controller::cleanup::cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start",
     "fis_controller::close_out::a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
     "fis_controller::tool::the_tool_s_root_leaves_sigterm_and_sigint_caught_and_sigxfsz_ignored",
+    "fis_controller::entry_lines::a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_revision",
     OWN,
 ];
 

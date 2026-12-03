@@ -19,6 +19,8 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(120);
 
 pub(crate) const OWN_LIMIT: Duration = Duration::from_secs(60);
 
+const REAP: Duration = Duration::from_secs(30);
+
 pub(crate) const PLATFORM: &str = "x86_64-nitro-ebs";
 
 const HOST_CUSTODY: &str = "/var/tmp/kestrike-hardware-custody";
@@ -144,26 +146,36 @@ impl Running {
         self.child.id()
     }
 
+    fn reaped_within(&mut self, bound: Duration) -> std::io::Result<Option<ExitStatus>> {
+        let begun = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if begun.elapsed() > bound {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `past` targets the unreaped child by PID with SIGKILL, then polls for exit using [`REAP`]
+    /// as the timeout threshold. `past` panics with the supplied `group` value (`None` if `wait`
+    /// attempted the group kill on an earlier iteration), the child kill result, and the reap
+    /// result. Targeting the PID covers a child that has left its process group.
+    fn past(&mut self, limit: Duration, group: Option<i32>) -> ! {
+        let own = self.child.kill();
+        let reaped = self.reaped_within(REAP);
+        panic!(
+            "{} ran past {limit:?}; group kill {group:?}, own kill {own:?}, wait {reaped:?}",
+            self.shown
+        );
+    }
+
     pub(crate) fn wait(mut self, limit: Duration) -> (ExitStatus, String, String) {
         let begun = Instant::now();
         let group = -libc::pid_t::try_from(self.child.id()).expect("a process id fits");
         let mut stopped = false;
-        let ended = |id: u32| {
-            // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
-            // `WNOHANG` it leaves the process id 0 there while the child runs, and `WNOWAIT` leaves
-            // the child waitable for `Child::wait`.
-            unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                let found = libc::waitid(
-                    libc::P_PID,
-                    id,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-                );
-                assert_eq!(found, 0, "{}", std::io::Error::last_os_error());
-                info.si_pid() != 0
-            }
-        };
         loop {
             let over = begun.elapsed() > limit;
             if !stopped && (over || ended(self.child.id())) {
@@ -171,19 +183,14 @@ impl Running {
                 let killed = unsafe { libc::kill(group, libc::SIGKILL) };
                 stopped = true;
                 if over {
-                    let reaped = self.child.wait();
-                    panic!(
-                        "{} ran past {limit:?}; kill {killed}, wait {reaped:?}",
-                        self.shown
-                    );
+                    self.past(limit, Some(killed));
                 }
             }
             if stopped && self.stdout.is_finished() && self.stderr.is_finished() {
                 break;
             }
             if over {
-                let reaped = self.child.wait();
-                panic!("{} ran past {limit:?}; wait {reaped:?}", self.shown);
+                self.past(limit, None);
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -203,6 +210,30 @@ impl Running {
             ),
         )
     }
+}
+
+/// Whether the child `id`, which the caller holds unreaped, has ended. The look leaves the child
+/// waitable, and a report that names the child with a code other than an exit, a kill or a dump
+/// fails the case.
+fn ended(id: u32) -> bool {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
+    // `WNOHANG` it leaves the process id 0 there while the child runs, and `WNOWAIT` leaves the
+    // child waitable for `Child::wait`.
+    let (found, pid, code) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        let found = libc::waitid(libc::P_PID, id, &mut info, options);
+        (found, info.si_pid(), info.si_code)
+    };
+    assert_eq!(found, 0, "{}", std::io::Error::last_os_error());
+    if pid == 0 {
+        return false;
+    }
+    assert!(
+        [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&code),
+        "the report of the child {id} holds the code {code}, which names no end"
+    );
+    true
 }
 
 pub(crate) fn spawn(mut command: Command) -> Running {
@@ -639,6 +670,62 @@ impl Drop for Fixture {
             self.undocumented(),
             Vec::<String>::new(),
             "the controller sent a request outside its documented ones"
+        );
+    }
+}
+
+/// On timeout, `wait` targets the child by PID after the group kill attempt. A child that joined
+/// the test process's group before exec survives the signal to its original group and receives
+/// SIGKILL in [`Running::past`]. Control arm: a child that stayed in its group ends at the
+/// signal to that group.
+#[test]
+fn a_child_that_left_its_group_is_killed_by_its_own_id_at_the_limit() {
+    use std::os::unix::process::ExitStatusExt;
+    let started = |leaves: bool| {
+        let mut command = Command::new("/usr/bin/sleep");
+        command.arg("120");
+        if leaves {
+            // SAFETY: between fork and exec the child calls `getppid`, `getpgid` and `setpgid`,
+            // each async-signal-safe, and `last_os_error()` reads `errno` alone.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setpgid(0, libc::getpgid(libc::getppid())) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        spawn(command)
+    };
+    for leaves in [true, false] {
+        let mut running = started(leaves);
+        let own = libc::pid_t::try_from(running.pid()).expect("a process id fits");
+        // SAFETY: `kill` takes both integers by value. `running` holds the child unreaped, so its
+        // id names that child and the group it led at its start.
+        let group = unsafe { libc::kill(-own, libc::SIGKILL) };
+        assert_eq!(
+            group == 0,
+            !leaves,
+            "the group's kill reaches a child that stayed in its group alone"
+        );
+        if leaves {
+            assert!(
+                matches!(running.child.try_wait(), Ok(None)),
+                "the child that left its group outlives the group's kill"
+            );
+        }
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            running.past(Duration::ZERO, Some(group))
+        }))
+        .expect_err("a child past its limit fails the case");
+        let message = refused
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        assert!(
+            message.ends_with(&format!("wait Ok(Some({killed:?}))")),
+            "the child ended by SIGKILL and was reaped: {message}"
         );
     }
 }

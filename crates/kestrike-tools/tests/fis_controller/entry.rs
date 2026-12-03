@@ -97,19 +97,19 @@ fn the_default_lane_command_survives_a_space_in_the_interpreter_s_path() {
 
 #[test]
 fn each_row_of_the_entry_s_own_rejections_is_rejected_input_with_no_call() {
-    for row in crate::fis_support::entry_rejections::rows() {
-        let fixture = Fixture::new("entry-own");
+    let labels = ["entry-own", "entry-o'wn \"q"];
+    for (row, label) in crate::fis_support::entry_rejections::rows()
+        .into_iter()
+        .flat_map(|row| labels.map(|label| (row, label)))
+    {
+        let fixture = Fixture::new(label);
         let (args, environ) = (row.arrange)(&fixture);
         let entered = enter(&args, &environ);
         crate::fis_support::entry_rejections::unlocked(&fixture);
         assert_eq!(
-            (
-                entered.code,
-                fixture.scratch.norm(&entered.out),
-                entered.err.as_str()
-            ),
-            (Some(2), row.out.to_owned(), ""),
-            "{} (line {})",
+            (entered.code, entered.out, entered.err.as_str()),
+            (Some(2), fixture.scratch.filled(row.out), ""),
+            "{} (line {}) under {label}",
             row.case,
             row.line
         );
@@ -222,7 +222,10 @@ fn the_files_the_entry_opens_are_named_in_their_pure_form() {
         let mut args = table_args(&fixture, &Inputs::base());
         spelled(&mut args, option, format!("{dir}/./missing.json").into());
         let entered = enter(&args, &environ);
-        let named = format!("No such file or directory: '{dir}/missing.json'");
+        let named = format!(
+            "No such file or directory: {}",
+            Text::from(format!("{dir}/missing.json").as_str()).repr()
+        );
         let expected = match shown {
             None => format!("rejected input: FileNotFoundError: [Errno 2] {named}\n"),
             Some(()) => format!(
@@ -579,6 +582,15 @@ fn an_input_file_that_is_no_utf_8_json_is_rejected_input_named_by_its_class() {
         ("--operator", b"{", "JSONDecodeError: "),
         ("--manifest", b"\xff", "UnicodeDecodeError: "),
         ("--manifest", b"[", "JSONDecodeError: "),
+        ("--operator", b"\xff\xfe{\x00}\x00", "UnicodeDecodeError: "),
+        ("--manifest", b"\xff\xfe{\x00}\x00", "UnicodeDecodeError: "),
+        ("--operator", b"{\x00}\x00", "JSONDecodeError: "),
+        (
+            "--manifest",
+            b"\x00\x00\xfe\xff\x00\x00\x00{\x00\x00\x00}",
+            "UnicodeDecodeError: ",
+        ),
+        ("--operator", b"\xef\xbb\xbf{}", "JSONDecodeError: "),
     ] {
         let mut args = table_args(&fixture, &Inputs::base());
         let path = fixture.at("decoded.json");
@@ -698,10 +710,18 @@ fn an_input_file_nested_992_deep_ends_with_one_line_and_exit_1_and_one_nested_99
         for refused in [
             arrays(992, ""),
             arrays(994, ""),
+            arrays(1000, ""),
+            arrays(1001, ""),
+            arrays(2000, ""),
             arrays(992, "NaN"),
+            arrays(992, "Infinity"),
+            arrays(992, "-Infinity"),
+            arrays(993, "1"),
+            arrays(994, "null"),
             format!("{}1 2", open(992)),
             format!("{}\"abc", open(992)),
             format!("{}x", open(992)),
+            open(992),
         ] {
             nested_line(&run(&refused), 991);
         }
@@ -712,11 +732,36 @@ fn an_input_file_nested_992_deep_ends_with_one_line_and_exit_1_and_one_nested_99
         } else {
             assert_eq!(marked.code, Some(2), "a byte-order mark: {marked:?}");
         }
+        let read = if option == "--manifest" {
+            "rejected input: Rejected: the FIS profiles file is not an object\n"
+        } else {
+            "rejected input: Rejected: the operator contract is list, not an object\n"
+        };
+        for inner in [
+            "",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1",
+            "\"a\"",
+            "true",
+            "null",
+        ] {
+            let entered = run(&arrays(991, inner));
+            assert_eq!(
+                (entered.code, entered.out.as_str(), entered.err.as_str()),
+                (Some(2), read, ""),
+                "{option}: {inner:?} inside 991 arrays is read, and the check names what it read"
+            );
+        }
+        let entered = run(&quoted);
+        assert_eq!(
+            (entered.code, entered.out.as_str(), entered.err.as_str()),
+            (Some(2), read, ""),
+            "{option}: brackets inside a string open nothing"
+        );
         for (taken, class) in [
-            (arrays(991, ""), "Rejected"),
             (objects(991), "Rejected"),
-            (arrays(991, "NaN"), "Rejected"),
-            (quoted.clone(), "Rejected"),
             (format!("{}1 2", open(991)), "JSONDecodeError"),
             (format!("{}\"abc", open(991)), "JSONDecodeError"),
             (format!("{}x", open(991)), "JSONDecodeError"),
@@ -823,11 +868,17 @@ const STARTS: &str = "/usr/bin/true";
 
 #[test]
 fn a_call_limit_past_its_range_is_no_reply_where_the_aws_command_names_no_program() {
-    let fixture = Fixture::new("entry-wide-absent");
+    let fixture = Fixture::new("entry-wide o'absent");
     let environ = fixture.environ(&[]);
     let mut args = wide_calls(&fixture);
     let absent = fixture.at("no-such-aws");
-    spelled(&mut args, "--aws", absent.into_os_string());
+    let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
+    assert_eq!(
+        kestrike_tools::shell::split(&quoted).expect("the word splits"),
+        [Text::from_os(absent.as_os_str())],
+        "the option names one program, the absent path"
+    );
+    spelled(&mut args, "--aws", quoted.to_os().expect("a path"));
     let entered = enter(&args, &environ);
     assert_eq!(entered.code, Some(1), "{entered:?}");
     assert_eq!(
@@ -999,7 +1050,10 @@ fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 fn held_line(custody: &std::path::Path, held: &[String]) -> String {
-    let listed: Vec<String> = held.iter().map(|text| format!("'{text}'")).collect();
+    let listed: Vec<String> = held
+        .iter()
+        .map(|text| Text::from(text.as_str()).repr())
+        .collect();
     format!(
         "custody held on this host: [{}]; contain the groups and remove their markers under {} before any FIS profile runs here\n",
         listed.join(", "),
@@ -1112,4 +1166,113 @@ fn a_platform_refused_before_the_custody_step_leaves_the_custody_directory_unmad
         "the run past the platform makes the custody directory"
     );
     no_call(&fixture, "the platform admitted");
+}
+
+#[test]
+fn a_runner_that_is_root_drops_the_row_of_mode_0500_alone() {
+    use crate::fis_support::entry_rejections::{ENTRY_REJECTIONS, rows_for};
+    let mode = "a custody directory of mode 0500";
+    let cases = |root: bool| -> Vec<&str> { rows_for(root).iter().map(|row| row.case).collect() };
+    let all: Vec<&str> = ENTRY_REJECTIONS.iter().map(|row| row.case).collect();
+    assert_eq!(cases(false), all);
+    assert!(all.contains(&mode));
+    let kept: Vec<&str> = all.iter().copied().filter(|case| *case != mode).collect();
+    assert_eq!(cases(true), kept);
+}
+
+fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, String) {
+    let mut out = Vec::new();
+    let code = kestrike_tools::fis_controller::entry(
+        &crate::fis_support::tree(),
+        args,
+        &environ.to_vec(),
+        &mut out,
+        &mut Broken { on_write: true },
+        crate::fis_support::delivered(),
+    );
+    (code, String::from_utf8(out).expect("UTF-8"))
+}
+
+#[test]
+fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
+    let fixture = Fixture::new("entry-broken-err");
+    let environ = fixture.environ(&[]);
+    let refused = [OsString::from("sweep")];
+    assert_eq!(enter(&refused, &environ).code, Some(2));
+    assert_eq!(
+        into_broken_err(&refused, &environ),
+        (120, String::new()),
+        "a refused command line whose text standard error refuses"
+    );
+
+    let mut nested = table_args(&fixture, &Inputs::base());
+    let path = fixture.at("nested.json");
+    fs::write(&path, "[".repeat(992)).expect("the file is written");
+    spelled(&mut nested, "--manifest", path.into_os_string());
+    let whole = enter(&nested, &environ);
+    assert_eq!(whole.code, Some(1), "{whole:?}");
+    assert!(whole.err.starts_with("fis-controller: RecursionError: "));
+    assert_eq!(
+        into_broken_err(&nested, &environ),
+        (1, String::new()),
+        "the line of an uncaught error is written with its result unchecked"
+    );
+
+    let mut inputs = Inputs::base();
+    crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
+    let args = table_args(&fixture, &inputs);
+    let verdict = "fis-read-latency: INVALID: empty target list\n";
+    let whole = enter(&args, &environ);
+    assert_eq!((whole.code, whole.out.as_str()), (Some(2), verdict));
+    assert!(whole.err.starts_with("receipt: "), "{whole:?}");
+    fresh_lock(&fixture);
+    assert_eq!(
+        into_broken_err(&args, &environ),
+        (
+            2,
+            format!("{verdict}rejected input: BrokenPipeError: [Errno 32] Broken pipe\n")
+        ),
+        "the receipt's line is a checked write"
+    );
+}
+
+#[test]
+fn a_custody_marker_nested_past_the_reader_s_depth_reads_as_unreadable_and_holds_the_host() {
+    let marker = |arrays: usize| {
+        format!(
+            r#"{{"pgid": 7, "boot": "{}", "members": {{}}, "unread": {}{}}}"#,
+            other_boot(),
+            "[".repeat(arrays),
+            "]".repeat(arrays)
+        )
+    };
+    let mut inputs = Inputs::base();
+    crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
+
+    let fixture = Fixture::new("entry-marker-depth");
+    let custody = plant(&fixture, &[("deep.json", marker(1000).as_str())]);
+    let entered = enter(&table_args(&fixture, &inputs), &fixture.environ(&[]));
+    let held = [format!(
+        "{} (unreadable)",
+        custody.join("deep.json").display()
+    )];
+    assert_eq!(
+        (entered.code, entered.out.as_str()),
+        (Some(4), held_line(&custody, &held).as_str()),
+        "a marker nested 1,001 deep: {entered:?}"
+    );
+    assert!(custody.join("deep.json").exists(), "the marker stays");
+
+    let control = Fixture::new("entry-marker-depth-read");
+    let custody = plant(&control, &[("deep.json", marker(999).as_str())]);
+    let entered = enter(&table_args(&control, &inputs), &control.environ(&[]));
+    assert_eq!(
+        (entered.code, entered.out.as_str()),
+        (Some(2), "fis-read-latency: INVALID: empty target list\n"),
+        "a marker nested 1,000 deep is read: {entered:?}"
+    );
+    assert!(
+        crate::fis_support::absent(&custody.join("deep.json")),
+        "the read removes the marker of another boot"
+    );
 }
