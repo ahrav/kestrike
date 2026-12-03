@@ -276,7 +276,7 @@ impl Wide {
                 };
                 begun.map_or(Folded::Whole(Undecodable::Invalid), Folded::More)
             }
-            (None, None) => Folded::Whole(Undecodable::Invalid),
+            (None, None) => unreachable!("a wide read holds a fold or a candidate's offset"),
         };
         match folded {
             Folded::More(fold) => Probe::Read(Self {
