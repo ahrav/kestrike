@@ -298,8 +298,17 @@ fn a_failed_look_is_followed_by_the_kill_unless_it_finds_the_child_gone() {
     );
     assert!(childless());
 
-    let stopped = within("the stop", || {
-        stops(writer(), unreadable, refused, Child::wait)
+    let mut looks = 0;
+    let once = move |child: &mut Child| {
+        looks += 1;
+        if looks == 1 {
+            unreadable(child)
+        } else {
+            child.try_wait()
+        }
+    };
+    let stopped = within("the stop", move || {
+        stops(writer(), once, refused, Child::wait)
     });
     assert!(
         !stopped,
@@ -337,39 +346,9 @@ fn a_failed_look_is_followed_by_the_kill_unless_it_finds_the_child_gone() {
     assert!(childless());
 }
 
-#[test]
-fn a_signal_ends_the_wait_for_a_child_that_outlives_a_failed_kill() {
-    const NAME: &str = "a_signal_ends_the_wait_for_a_child_that_outlives_a_failed_kill";
-    if started_again(CHILD).is_none() {
-        return in_child(NAME);
-    }
-    assert!(
-        Path::new("/usr/bin/sleep").is_file(),
-        "/usr/bin/sleep stands on this host"
-    );
-    let aws = Aws::new(&Text::from("/usr/bin/sleep 90")).expect("the command splits");
-    let delivered = Delivered::new();
-    let mut id = 0;
-    let (reply, took) = thread::scope(|scope| {
-        let begun = Instant::now();
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(500));
-            delivered.deliver(Signal::Terminate);
-        });
-        let mut record = Record::new(&delivered);
-        record.arm();
-        let unkilled = |child: &mut Child| {
-            id = child.id();
-            refused(child)
-        };
-        let reply = aws.started_by(&mut record, &[], unkilled, Child::wait);
-        (reply, begun.elapsed())
-    });
-    assert_eq!(reply, Err(Interrupted(Signal::Terminate)));
-    assert!(
-        took >= Duration::from_millis(500) && took < Duration::from_secs(30),
-        "the start returns at the signal, well ahead of the sleeper's 90 s: {took:?}"
-    );
+/// `runs_then_reaped` asserts that `waitid` with `WNOHANG` and `WNOWAIT` reports nothing for the
+/// child `id`, then kills that child and reaps it.
+fn runs_then_reaped(id: u32) {
     let pid = libc::pid_t::try_from(id).expect("a process id fits");
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
     // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
@@ -393,6 +372,101 @@ fn a_signal_ends_the_wait_for_a_child_that_outlives_a_failed_kill() {
     };
     assert_eq!(reaped, pid, "{}", io::Error::last_os_error());
     assert!(childless());
+}
+
+#[test]
+fn a_signal_ends_the_wait_for_a_child_that_outlives_a_failed_kill() {
+    const NAME: &str = "a_signal_ends_the_wait_for_a_child_that_outlives_a_failed_kill";
+    if started_again(CHILD).is_none() {
+        return in_child(NAME);
+    }
+    assert!(
+        Path::new("/usr/bin/sleep").is_file(),
+        "/usr/bin/sleep stands on this host"
+    );
+    let aws = Aws::new(&Text::from("/usr/bin/sleep 90")).expect("the command splits");
+    let delivered = Delivered::new();
+    let mut id = 0;
+    let (release, released) = mpsc::channel::<()>();
+    let (reply, took) = thread::scope(|scope| {
+        let begun = Instant::now();
+        let store = &delivered;
+        scope.spawn(move || {
+            if released.recv().is_ok() {
+                store.deliver(Signal::Terminate);
+            }
+        });
+        let mut record = Record::new(&delivered);
+        record.arm();
+        let unkilled = |child: &mut Child| {
+            id = child.id();
+            let failed = refused(child);
+            assert_eq!(
+                delivered.stored(),
+                None,
+                "no signal stands when the kill fails"
+            );
+            release.send(()).expect("the sender waits for the kill");
+            failed
+        };
+        let reply = aws.started_by(&mut record, &[], unkilled, Child::wait);
+        (reply, begun.elapsed())
+    });
+    assert_eq!(
+        reply,
+        Err(Interrupted(Signal::Terminate)),
+        "the signal stored behind the failed kill ends the wait"
+    );
+    assert!(
+        took < Duration::from_secs(30),
+        "the start returns well ahead of the sleeper's 90 s: {took:?}"
+    );
+    runs_then_reaped(id);
+
+    let sleeper = Command::new("/usr/bin/sleep")
+        .arg("90")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the sleeper starts");
+    let id = sleeper.id();
+    let delivered = Delivered::new();
+    let (release, released) = mpsc::channel::<()>();
+    let (outcome, took) = thread::scope(|scope| {
+        let begun = Instant::now();
+        let store = &delivered;
+        scope.spawn(move || {
+            if released.recv().is_ok() {
+                store.deliver(Signal::Interrupt);
+            }
+        });
+        let mut record = Record::new(&delivered);
+        record.arm();
+        let mut looks = 0;
+        let unseen = |child: &mut Child| {
+            looks += 1;
+            if looks == 1 {
+                child.try_wait()
+            } else {
+                unreadable(child)
+            }
+        };
+        let unkilled = move |child: &mut Child| {
+            let failed = refused(child);
+            release.send(()).expect("the sender waits for the kill");
+            failed
+        };
+        let outcome = stop(&mut record, sleeper, unseen, unkilled, Child::wait);
+        (outcome, begun.elapsed())
+    });
+    assert_eq!(
+        outcome,
+        Err(Interrupted(Signal::Interrupt)),
+        "a look that fails with EPERM behind the failed kill keeps reading the record"
+    );
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    runs_then_reaped(id);
 
     let aws = Aws::new(&Text::from("/usr/bin/sleep 1")).expect("the command splits");
     let delivered = Delivered::new();

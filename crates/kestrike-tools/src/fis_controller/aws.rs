@@ -78,7 +78,8 @@ impl Aws {
     /// SIGCHLD must retain its default disposition or an installed handler, with `SA_NOCLDWAIT`
     /// clear. `starts` checks the disposition once before the spawn. A child that survives a
     /// failed kill and writes to neither pipe holds `starts` until that child ends or the armed
-    /// record raises a signal.
+    /// record raises a signal. A look that fails with an error other than `ECHILD` keeps
+    /// `starts` polling the child's status.
     ///
     /// # Errors
     ///
@@ -147,12 +148,12 @@ impl Aws {
 ///
 /// After a `kill` that failed with another error than `ESRCH`, the child can run on. Ahead of
 /// `wait`, `stop` then reads `record` and calls `look` once a [`SLICE`] until `look` returns a
-/// status or an error.
+/// status or fails with `ECHILD`.
 ///
 /// # Errors
 ///
 /// After `kill` fails with an error other than `ESRCH`, `stop` propagates any interruption from
-/// `record.read()` before calling `wait` or checking the child's status again.
+/// `record.read()`. It calls `look` once more first, which reaps a child that has ended.
 fn stop(
     record: &mut Record<'_>,
     mut child: Child,
@@ -173,9 +174,14 @@ fn stop(
     drop((child.stdout.take(), child.stderr.take()));
     if !ended {
         loop {
-            record.read()?;
-            if !matches!(look(&mut child), Ok(None)) {
-                break;
+            if let Err(signal) = record.read() {
+                let _ = look(&mut child);
+                return Err(signal);
+            }
+            match look(&mut child) {
+                Ok(None) => {}
+                Err(error) if !gone(&error, libc::ECHILD) => {}
+                _ => break,
             }
             std::thread::sleep(SLICE);
         }
