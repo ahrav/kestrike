@@ -2856,8 +2856,26 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     }
 }
 
-/// The observer revokes directory search permission at `step` so the probe returns `EACCES`, then restores
-/// permission at `RecordStep::Create`.
+/// The observer revokes directory search permission the first time `step` is reached so the probe returns `EACCES`,
+/// then restores access so the exclusive create can run.
+fn probe_denied(state: &Path, probed: &Path, step: RecordStep) -> Box<dyn FnMut(RecordStep)> {
+    let (state, probed) = (state.to_owned(), probed.to_owned());
+    let mut armed = true;
+    Box::new(move |at| {
+        if at == step && armed {
+            armed = false;
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+        } else if at == RecordStep::Create {
+            assert_eq!(
+                fs::symlink_metadata(&probed).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "the probe cannot say whether the name resolves"
+            );
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    })
+}
+
 #[test]
 fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hold_over() {
     use crate::failover::fresh::LocalRecords;
@@ -2880,24 +2898,10 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hol
         local.hold(&own).unwrap();
         let planted = [0x5a; 64];
         fs::write(&path, planted).unwrap();
-        let (state, probed) = (setup.state.clone(), path.clone());
-        let mut armed = true;
         SCRIPT.set(Some(Script {
             outcomes: vec![(step, Scripted::Errno(libc::EIO))],
             reached: vec![],
-            observe: Box::new(move |at| {
-                if at == step && armed {
-                    armed = false;
-                    fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
-                } else if at == RecordStep::Create {
-                    assert_eq!(
-                        fs::symlink_metadata(&probed).unwrap_err().kind(),
-                        io::ErrorKind::PermissionDenied,
-                        "the probe cannot say whether the name resolves"
-                    );
-                    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-                }
-            }),
+            observe: probe_denied(&setup.state, &path, step),
         }));
         let released = setup.lock.release_held(&own);
         let steps = SCRIPT.take().unwrap().reached;
@@ -2939,8 +2943,103 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hol
     }
 }
 
-/// `ENOENT` at the directory's open or sync follows a completed unlink and names the directory, so the hold is
-/// written back as for any other error at those steps.
+/// A hold counts by the entry under its name: an exclusive create that fails at its write or file sync leaves an
+/// entry that counts as a standing hold.
+#[test]
+fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_that_counts_as_the_hold()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    // Root can bypass the file permissions that make the probe fail.
+    // SAFETY: `geteuid` permits calls from any thread in any process state.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let encoded = own.encode().unwrap();
+    let mut local = owner_records(&setup);
+    let failed = Scripted::Errno(libc::EIO);
+    let cases = [
+        ("a failed write", vec![(RecordStep::Write, failed)], 0),
+        (
+            "a write that stops after seven bytes",
+            vec![
+                (RecordStep::Write, Scripted::Short(7)),
+                (RecordStep::Write, failed),
+            ],
+            7,
+        ),
+        (
+            "a failed file sync",
+            vec![(RecordStep::FileSync, failed)],
+            encoded.len(),
+        ),
+    ];
+    for (case, faults, left) in cases {
+        local.hold(&own).unwrap();
+        let mut expected = vec![RecordStep::Create];
+        expected.extend(faults.iter().map(|fault| fault.0));
+        if left == encoded.len() {
+            expected.insert(1, RecordStep::Write);
+        }
+        let mut outcomes = vec![(RecordStep::DirectorySync, failed)];
+        outcomes.extend(faults);
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: vec![],
+            observe: probe_denied(&setup.state, &path, RecordStep::DirectorySync),
+        }));
+        let released = setup.lock.release_held(&own);
+        let script = SCRIPT.take().unwrap();
+        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{case}: a scripted fault was left: {:?}",
+            script.outcomes
+        );
+        let steps: Vec<_> = script
+            .reached
+            .into_iter()
+            .map(|reached| reached.0)
+            .collect();
+        let create = steps.iter().position(|at| *at == RecordStep::Create);
+        assert_eq!(
+            create.map(|at| &steps[at..]),
+            Some(expected.as_slice()),
+            "{case}: the exclusive create ends at its failed step"
+        );
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{case}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            encoded[..left],
+            "{case}: the entry the failed create left"
+        );
+        assert_eq!(
+            (local.held(&own), setup.lock.held(&own)),
+            (Ok(true), Ok(true)),
+            "{case}: the entry counts as the hold"
+        );
+        assert_eq!(hold_files(&setup), 1, "{case}");
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        let again = reached(|| assert_eq!(setup.lock.release_held(&own), Ok(())));
+        assert_eq!(
+            again,
+            [
+                RecordStep::DirectoryOpen,
+                RecordStep::Unlink,
+                RecordStep::DirectorySync
+            ],
+            "{case}: a clean retry removes the entry"
+        );
+        assert_eq!(local.held(&own), Ok(false), "{case}");
+        assert_eq!(hold_files(&setup), 0, "{case}");
+    }
+}
+
+/// The directory's open precedes the unlink, so `ENOENT` at the open or at the unlink leaves the entry as it stood.
 #[test]
 fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
     use crate::failover::fresh::LocalRecords;
