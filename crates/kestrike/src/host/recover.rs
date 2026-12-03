@@ -38,7 +38,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::{self, LocalRecords, Refusals};
+use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
@@ -48,8 +48,8 @@ use crate::failover::records::{
     Execution, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
-    VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
+    RefusedLoad, VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -351,7 +351,7 @@ where
     C: Connect<D>,
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: single_reach::HoldSource + single_reach::HoldRecords,
     K: ControlPlane,
 {
     let Sources {
@@ -794,6 +794,50 @@ pub fn held_status(
     })
 }
 
+/// The final status of an incarnation whose bring-up held on a warm load that ended refused (HELD-LOAD), for the
+/// volume of `holder` and the run `run`: phase `Held` with no tenure, `target` the `(g, owner, E)` of the tenure the
+/// incarnation's own sequence acquired, the exit label `held`, and the entry [`VolumeEntry::held_load`] names. The
+/// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
+/// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
+/// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
+/// a read, a target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status
+/// [`held_status`] builds.
+///
+/// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
+/// (REPORTS-CONFER-NO-AUTHORITY). The caller reads `load` from the bring-up's custody
+/// ([`Unbrought::refused_load`](super::serve::Unbrought::refused_load)), hands the status over with [`hand_over`]
+/// before it tears the owner down, and finishes or abandons the hand-over before the volume's next incarnation
+/// starts, as for [`held_status`].
+pub fn held_load_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    (exit, load): (&Exit, Option<RefusedLoad>),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Held { recovery: target } = *exit else {
+        return None;
+    };
+    let load = load?;
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        tenure: Some(held_tenure(target)?),
+        phase: Some(Phase::Held),
+        ended: Some(Exited::Held),
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: Some(load.refusal),
+        retention: load.retention,
+        recovery: recovery.recovery(now_us),
+        served: Some(load.served),
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    entry.held_load().then(|| Status {
+        target: Some(target),
+        entry: Some(entry),
+        ended: Some(Exited::Held),
+        ..Status::idle(shard, holder.volume, run, Phase::Held)
+    })
+}
+
 /// Publishes `status`, an incarnation's final status, to `cell`, trying up to `tries` times and yielding the thread
 /// between tries, since a publication fails only while the agent's caller holds the cell for a take. The tries bound
 /// the hand-over's work; a take holds the cell for one copy of a status.
@@ -1024,7 +1068,8 @@ pub(crate) fn single_exit(
         | C::Reread(_)
         | C::Unsupplied
         | C::Attach(crate::storage::SpdkAttachError::Config)
-        | C::Named => parked(),
+        | C::Named
+        | C::Unconfirmed => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1035,7 +1080,9 @@ pub(crate) fn single_exit(
         | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
-        | C::Confirm(_) => rerun,
+        | C::Confirm(_)
+        | C::Hold(_)
+        | C::Release(_) => rerun,
     };
     let next = match (&exit, &refused.check) {
         (Exit::Held { .. }, _) => RecoveryNext::Hold,

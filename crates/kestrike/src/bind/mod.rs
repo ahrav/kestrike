@@ -257,7 +257,9 @@ mod wc_value_equals_tests;
 pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;
-pub(crate) use authority::{AttachAuthority, REFUSAL_PREFIX, authority_directory};
+pub(crate) use authority::{
+    AttachAuthority, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, authority_directory,
+};
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,

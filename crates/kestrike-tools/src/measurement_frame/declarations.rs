@@ -149,8 +149,10 @@ pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<
 /// preserves symbolic links and uses the process's working directory only for relative paths. For
 /// a candidate ending in `/` or `/.`, or whose final component is `..`, `placed` returns an error.
 /// For a candidate with a `..` component ahead of a final file name, `placed` resolves the parent
-/// directory and appends the file's own name, so Python uses the interpreter link's location to
-/// find its installation. The kernel resolves a kept link again at the start, in the child: an
+/// directory in the calling process and appends the file's own name, so Python uses the interpreter
+/// link's location to find its installation. A link on the way to that directory that is relative
+/// to the process, such as `/proc/self/cwd`, resolves to the calling process's target, and the
+/// child starts the file under that target. The kernel resolves a kept link again at the start, in the child: an
 /// entry such as `/proc/self/cwd` names the calling process's directory to the probe and the build
 /// directory to the start.
 fn located(sources: &Sources) -> Result<PathBuf, Text> {
