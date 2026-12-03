@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::Scratch;
-use super::phases::{Plan, Ran, five_phases};
+use super::phases::{Bench, Plan, Ran, Runner, Stretch, five_phases};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
@@ -212,6 +212,20 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     }
 }
 
+impl<'a> Bench<'a> for Watched<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
 pub(crate) struct Watch {
     pub(crate) ran: Ran,
     caps: u32,
@@ -305,11 +319,11 @@ struct Row {
 }
 
 #[derive(Debug, Default)]
-struct Phase {
-    name: String,
-    begin_us: u64,
-    command_us: Option<u64>,
-    end_us: Option<u64>,
+pub(crate) struct Phase {
+    pub(crate) name: String,
+    pub(crate) begin_us: u64,
+    pub(crate) command_us: Option<u64>,
+    pub(crate) end_us: Option<u64>,
     rows: Vec<Row>,
 }
 
@@ -338,7 +352,7 @@ fn numbered(line: &str) -> String {
 }
 
 /// The first line, each header and phase line with its numbers masked, and the phases with their rows, once every row holds the seven columns in their types and words with `intended_us <= start_us <= end_us <=` its phase's `end_us`.
-fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
+pub(crate) fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
     let body = text.strip_suffix('\n').expect("a last line feed");
     let mut lines = body.split('\n');
     let first = lines.next().unwrap().to_owned();
@@ -1686,6 +1700,49 @@ fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_a
         assert_eq!(edge(268_435_456, largest).as_deref(), Some("tape"));
         let past = "staged: 4 fills of 268435457 bytes pass 1073741824";
         assert_eq!(edge(268_435_457, largest).as_deref(), Some(past));
+    }
+}
+
+/// A plan that fits its tape and whose slots times its largest class stage exactly the staged limit passes the plan check: the run goes on to its first clock reading, where the clock cuts it. One byte over the limit, by four slots or by five, the run is cut as `staged` with the clock unread. Each run ends with no attach and with the media and the owner file as they stood.
+#[test]
+fn a_plan_at_the_staged_limit_reaches_the_first_clock_reading_and_a_byte_over_is_cut_as_staged() {
+    assert_eq!(super::ops::STAGED_LIMIT, 1_073_741_824);
+    let edge = |slots: u32, staged: usize, largest: usize| {
+        let mut plan = plan();
+        // The shape's admission needs a payload that holds its largest record. The run reads the rig's capacity behind its first clock reading.
+        plan.shape.bytes = 1 << 31;
+        plan.shape.concurrency = slots;
+        plan.shape.classes[largest].body = staged - plan.shape.classes[largest].metadata;
+        assert_eq!(plan.shape.classes[largest].staged(), staged);
+        assert_eq!(
+            plan.shape.prefix().err(),
+            None,
+            "the volume admits the shape"
+        );
+        let scratch = Scratch::new();
+        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = self::plan().shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, self::plan().shape.bytes);
+        rig.media.borrow_mut().fill(MARKER);
+        let mut readings = 0;
+        let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            readings += 1;
+            None
+        });
+        assert!(ran.opens.is_empty() && rig.stops == 0 && !rig.attached());
+        assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert_eq!(owner.as_deref(), Some("stands\n"));
+        (readings, ran.cut.map(|cut| cut.what))
+    };
+    let cut = |what: &str| Some(what.to_owned());
+    for largest in [0, 1] {
+        assert_eq!(edge(4, 268_435_456, largest), (1, cut("clock")));
+        let past = "staged: 4 fills of 268435457 bytes pass 1073741824";
+        assert_eq!(edge(4, 268_435_457, largest), (0, cut(past)));
+        let past = "staged: 5 fills of 214748365 bytes pass 1073741824";
+        assert_eq!(edge(5, 214_748_365, largest), (0, cut(past)));
     }
 }
 

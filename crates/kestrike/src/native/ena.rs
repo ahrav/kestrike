@@ -56,15 +56,21 @@
 //!   reconfigures and starts the driver; it requires function-level reset
 //!   and the port's lease. Every stop clears bus mastering before it reports
 //!   proof, so a failed restart is followed by a fresh proof.
+//! - At most one live port holds each PCI address: [`EnaPort::attach`] takes
+//!   the address's [`PortClaim`] before its port lookup and refuses an
+//!   address with a live claim. The claim lasts for the port's lifetime, so
+//!   the port that holds the claim alone starts, stops and reconfigures the
+//!   driver's queues at that address.
 
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use spdk_sys as sys;
 
@@ -235,6 +241,38 @@ impl Cadence {
     }
 }
 
+/// The PCI addresses under a live [`PortClaim`].
+static CLAIMED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// A live `PortClaim` grants exclusive use of its PCI address among callers
+/// of [`take`](Self::take).
+pub(crate) struct PortClaim(String);
+
+impl PortClaim {
+    /// Claims `address`; `None` while another claim of it lives.
+    pub(crate) fn take(address: &str) -> Option<Self> {
+        let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+        if claimed.contains(address) {
+            return None;
+        }
+        claimed.insert(address.to_owned());
+        Some(Self(address.to_owned()))
+    }
+
+    fn address(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for PortClaim {
+    fn drop(&mut self) {
+        CLAIMED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
 /// The driver's queue stop, which [`Port::stop`] calls after bus mastering
 /// is off and read back clear, and its re-initialization, which a restart
 /// runs over the reset function.
@@ -256,7 +294,8 @@ enum Driver {
 /// One ENA port and its single queue pair, owned by the polling thread.
 pub struct EnaPort<'e> {
     id: u16,
-    bdf: String,
+    /// Claim on the PCI address used for attachment.
+    address: Option<PortClaim>,
     pci: Function,
     /// Set by the reset event; leaked so it outlives every callback.
     reset: &'static AtomicBool,
@@ -447,6 +486,9 @@ impl<'e> EnaPort<'e> {
     /// # Errors
     ///
     /// [`PortError`] naming the first failed check.
+    ///
+    /// If a live port holds the claim for `bdf`, `attach` returns
+    /// [`PortError::State`] before any native call.
     pub fn attach(
         env: &'e Environment,
         registration: &mut ArenaRegistration<'_>,
@@ -455,6 +497,7 @@ impl<'e> EnaPort<'e> {
         config: EnaConfig,
         supervisor: Arc<dyn Supervisor>,
     ) -> Result<Self, PortError> {
+        let address = PortClaim::take(bdf).ok_or(PortError::State)?;
         let name = CString::new(bdf).map_err(|_| PortError::Identity)?;
         let mut id = 0;
         // SAFETY: `name` is a C string and `id` a valid output.
@@ -473,7 +516,7 @@ impl<'e> EnaPort<'e> {
         let flr = pci.flr();
         let mut port = Self {
             id,
-            bdf: bdf.to_owned(),
+            address: Some(address),
             pci,
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
@@ -637,7 +680,7 @@ impl<'e> EnaPort<'e> {
 
     /// The PCI address the port attached at.
     pub fn bdf(&self) -> &str {
-        &self.bdf
+        self.address.as_ref().map_or("", PortClaim::address)
     }
 
     /// Raises the reset flag as the driver's reset event does, for the host-pair recovery test; service reads it on its next counter-read turn.
@@ -716,7 +759,9 @@ fn info(id: u16) -> Result<sys::rte_eth_dev_info, PortError> {
 // the receive buffers it posted itself, with bus mastering on, relying on
 // the driver's queue-destroy command. The port's lease comes from `attach`,
 // which leases this port's own function, and leaves only through
-// `stop_proof`.
+// `stop_proof`. The port holds the claim of its PCI address for its
+// lifetime, so only its own methods start, stop or reconfigure the driver's
+// queues there, and its `Started` state names queues the driver set up.
 unsafe impl Port for EnaPort<'_> {
     /// The port holds its device lease until `stop_proof` consumes it.
     fn device_lease(&self) -> Option<&DeviceLease> {
@@ -774,8 +819,11 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn tx_cleanup(&mut self, budget: NonZeroU32) -> i32 {
+        if self.state != State::Started {
+            return 0;
+        }
         self.transmitted = true;
-        // SAFETY: the port's queue 0; the driver frees only packets it finished.
+        // SAFETY: a started port's transmit queue 0 is set up; the driver frees only packets it finished.
         unsafe { sys::rte_eth_tx_done_cleanup(self.id, 0, budget.get()) }
     }
 
@@ -963,7 +1011,7 @@ impl EnaPort<'_> {
         let flr = pci.flr();
         Self {
             id: u16::MAX,
-            bdf: String::new(),
+            address: None,
             pci,
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],

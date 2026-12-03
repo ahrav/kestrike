@@ -202,7 +202,7 @@ fn creation(id: u64) -> ShardRecord {
 }
 
 /// The record [`Reconciler::provision`] creates for `volume` at `layout`.
-fn provisioning(volume: VolumeId, layout: Layout) -> VolumeRecord {
+pub(super) fn provisioning(volume: VolumeId, layout: Layout) -> VolumeRecord {
     VolumeRecord {
         volume,
         state: VolumeState::Provisioning,

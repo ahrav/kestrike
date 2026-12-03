@@ -140,7 +140,8 @@ fn an_entry_serves_only_its_own_ordinal_and_key() {
 /// acquires the key's object. The other storage's seam flips bit 4 of the
 /// key's word, which in this four-bucket shard keeps the key's bucket and
 /// changes its fingerprint and tag, so its route followed here reports
-/// `Missing`.
+/// `Missing`. The context owns the key it was taken for, and the scene ends
+/// with zero lease credits reserved.
 #[test]
 fn a_foreign_context_routes_itself() {
     let storage = ready();
@@ -152,7 +153,9 @@ fn a_foreign_context_routes_itself() {
     let mut foreign = Preparation::new(&other);
     foreign.prime(&[a], 0);
     let prepared = foreign.take(0, &a);
+    assert_eq!(*prepared.key(), a, "the context owns the key asked for");
     assert!(prepared.route().is_some());
+    assert!(storage.route(&a).is_some());
     assert_ne!(prepared.route(), storage.route(&a));
     let mut reader = storage.register().unwrap();
     // The enabling state: the foreign route followed here misses.
@@ -163,12 +166,14 @@ fn a_foreign_context_routes_itself() {
         Some(LookupError::Missing)
     );
     let derivations = DERIVATIONS.with(std::cell::Cell::get);
-    let lease = reader
+    let found = reader
         .lookup_prepared(&prepared, RETRIES, &mut generous())
-        .unwrap();
-    assert_eq!((lease.id(), *lease.key()), (id, a));
+        .map(|lease| (lease.id(), *lease.key()));
+    assert_eq!(found, Ok((id, a)));
     // The lookup derived the key's own route.
     assert_eq!(DERIVATIONS.with(std::cell::Cell::get) - derivations, 1);
+    // Each lookup's lease was dropped, so the reserved lease credits read zero.
+    assert_eq!(storage.lease_report().unwrap().reserved, 0);
 }
 
 /// An indexed storage hashing with the keyed rounds of a fixed pair on the

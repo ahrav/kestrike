@@ -1,12 +1,11 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, identity_reach};
 use crate::failover::fresh::tests as fresh_fixture;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, NamedCheckpoint, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
-use crate::storage::device::reach_of;
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, shard};
@@ -37,7 +36,7 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) fn instance() -> Reach {
-    reach_of(DeviceKind::Nvme, (0x1d0f, 0xcd01))
+    identity_reach(DeviceKind::Nvme, (0x1d0f, 0xcd01))
 }
 
 pub(crate) fn execution_bytes() -> Execution {
@@ -437,8 +436,8 @@ fn fresh_bumps_before_its_connect() {
 pub(crate) fn reaches() -> [Reach; 3] {
     [
         instance(),
-        reach_of(DeviceKind::Hdd, (0x1d0f, 0xcd02)),
-        reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061)),
+        identity_reach(DeviceKind::Hdd, (0x1d0f, 0xcd02)),
+        identity_reach(DeviceKind::Hdd, (0x1d0f, 0x8061)),
     ]
 }
 
@@ -3004,7 +3003,10 @@ fn a_live_attach_bound_to_another_instance_refuses_before_the_local_record() {
         volume
     };
     let other = crate::failover::attachments::InstanceId::new("i-0fffffffffffffff0").unwrap();
-    for reach in [instance(), reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061))] {
+    for reach in [
+        instance(),
+        identity_reach(DeviceKind::Hdd, (0x1d0f, 0x8061)),
+    ] {
         let record = single(fresh_fixture::shard_record(0), reach);
         let store = created(record, |shared| {
             fresh_fixture::store(shared, bind(Some(other)))
@@ -3209,7 +3211,7 @@ fn a_driver_that_states_single_reach_for_another_pair_refuses_before_the_bump() 
 
 /// Each pair lists the recorded `Reach` first and the device-mapped `Reach` second.
 fn crossed() -> [(Reach, Reach); 2] {
-    let attached = reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let attached = identity_reach(DeviceKind::Hdd, (0x1d0f, 0x8061));
     [(instance(), attached), (attached, instance())]
 }
 
