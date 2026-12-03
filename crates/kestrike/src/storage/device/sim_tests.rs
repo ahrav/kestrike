@@ -2311,6 +2311,25 @@ fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
 }
 
 #[test]
+fn a_substitute_refuses_one_device_named_twice_in_place_of_another() {
+    use super::sim::{media, sim_over, substitute};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let config = config(1, Mode::Direct);
+    let len = usize::try_from(config.capacity).unwrap();
+    let held = media(config.capacity);
+    let with = media(config.capacity);
+    with.borrow_mut().fill(0x5a);
+    let (_a_disk, a) = sim_over(config, Rc::clone(&held));
+    let (_b_disk, b) = sim_over(config, Rc::clone(&held));
+    let refused = catch_unwind(AssertUnwindSafe(|| substitute(&held, &with, &[&a, &a])));
+    assert!(refused.is_err(), "a list that omits a device is refused");
+    assert!(
+        b.device(0, len).iter().all(|&byte| byte == 0),
+        "a refused substitute leaves the medium as it stood"
+    );
+}
+
+#[test]
 #[should_panic(expected = "a substitute medium has the substituted medium's length")]
 fn a_shorter_substitute_is_refused_before_any_device_reads_it() {
     use super::sim::{media, substitute};
