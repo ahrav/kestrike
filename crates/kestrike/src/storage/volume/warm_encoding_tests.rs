@@ -263,6 +263,13 @@ fn recovered_by(case: Case) -> Seen {
             "the warm load decides within 128 polls: {:?}",
             volume.metadata_outcome()
         );
+        let resident = || {
+            let pool = storage.live_pool().expect("the pool");
+            let mut access = pool.lock().expect("the pool gate");
+            let resident = access.tables().state.ledger.resident;
+            access.release();
+            resident
+        };
         let state = |volume: &Successor<'_, '_>| {
             (
                 volume.metadata_outcome(),
@@ -270,13 +277,7 @@ fn recovered_by(case: Case) -> Seen {
                 volume.open_reason().to_string(),
                 volume.recovery_report().warm,
                 root_reads(&control),
-                {
-                    let pool = storage.live_pool().expect("the pool");
-                    let mut access = pool.lock().expect("the pool gate");
-                    let resident = access.tables().state.ledger.resident;
-                    access.release();
-                    resident
-                },
+                resident(),
             )
         };
         let decided = state(&volume);
@@ -290,7 +291,7 @@ fn recovered_by(case: Case) -> Seen {
                 );
             }
         }
-        let (warm, readiness, reason, report, reads, found) = decided;
+        let (warm, readiness, reason, report, reads, _) = decided;
         let cold_root = report.cold_root;
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
@@ -302,6 +303,7 @@ fn recovered_by(case: Case) -> Seen {
             let mut reader = storage.register().expect("a registration");
             lookup(&mut reader, &object_key(REMOVED), 4).map(drop)
         });
+        let found = resident();
         PARK.with(|park| park.set(false));
         (
             (warm, reason, cold_root),
