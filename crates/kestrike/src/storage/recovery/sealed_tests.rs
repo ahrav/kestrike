@@ -614,6 +614,29 @@ fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offs
 }
 
 #[test]
+fn a_candidate_fed_under_an_area_that_places_its_block_at_another_byte_offset_reads_invalid() {
+    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
+        .expect("the area admits the prefix");
+    assert_eq!(wider.layout().unit, 8192);
+    let first = |len: usize| {
+        let mut first = vec![0u8; len];
+        first[..16].copy_from_slice(&recording(16_384)[..16]);
+        first
+    };
+    let fed = Wide::candidate(&wider, 2).feed(crc, &wider, &first(8192));
+    let Probe::Read(wide) = fed else {
+        panic!("the candidate's own area begins no fold: {fed:?}");
+    };
+    assert_eq!((wide.unit(), wide.block()), (Some(16_384), 3));
+    let fed = Wide::candidate(&wider, 2).feed(crc, &sealed, &first(4096));
+    assert!(
+        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+        "a candidate at byte 16,384 is fed block 2 of a 4,096-byte area: {fed:?}"
+    );
+}
+
+#[test]
 fn a_fold_begins_over_no_first_piece_shorter_than_the_block_header() {
     let crc = Crc32c::detect();
     let magic = recording(8192);
@@ -633,15 +656,12 @@ fn a_fold_begins_over_no_first_piece_shorter_than_the_block_header() {
     }
 }
 
-/// `Fold::begin` refuses a first piece of 144 to 151 bytes, whose 8-byte trailer overlaps the 144-byte head, and
-/// begins a fold over a 152-byte first piece, where the trailer starts at byte offset 144.
 #[test]
-fn a_fold_begins_over_no_first_piece_whose_trailer_would_lie_over_its_head() {
+fn a_fold_begins_over_no_first_piece_shorter_than_a_head_and_a_trailer() {
     let crc = Crc32c::detect();
     let first = |unit: u32| {
         let mut first = vec![0u8; unit as usize];
-        first[..16].copy_from_slice(&recording(8192)[..16]);
-        first[12..16].copy_from_slice(&(2 * unit).to_le_bytes());
+        first[..16].copy_from_slice(&recording(2 * unit)[..16]);
         let layout = Layout {
             unit,
             metadata_units: 16,

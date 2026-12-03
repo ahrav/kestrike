@@ -226,7 +226,7 @@ enum Offset {
 }
 
 impl Wide {
-    /// A longer layout places slot B at a byte offset equal to its unit. A slot B root at area block `block` must therefore record `block * area.layout().unit` as its unit. If the product passes the `u32` range, [`feed`](Self::feed) returns `Invalid` before starting a fold.
+    /// Slot B's byte offset equals the longer layout's unit, so a slot B root at area block `block` must record `block * area.layout().unit` in its 32-bit unit field. If the product exceeds the `u32` range, [`feed`](Self::feed) returns `Invalid` on the first block before starting a fold.
     pub(crate) fn candidate(area: &Area, block: u64) -> Self {
         let offset = block
             .checked_mul(u64::from(area.layout().unit))
@@ -248,17 +248,20 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// Takes the block read at [`block`](Self::block) and returns the next read or the decode: the refusal of a whole root whose crc32c matches, and `Invalid` for a failed crc32c and for a candidate whose first block is no root of its unit.
+    /// The caller supplies the same `area` passed to [`candidate`](Self::candidate) or [`probe`] and the bytes read at [`block`](Self::block) in that area. `feed` requests the next block or returns the decode result. A whole root with a matching crc32c yields its refusal. A crc32c failure, a candidate byte offset past the `u32` range, a candidate block that `area` places at another byte offset, or a first block that fails root validation for the candidate's expected unit yields `Invalid`.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
-        let begin = |unit| match Fold::begin(crc, area.layout(), bytes, Role::Root, unit) {
-            Some(fold) => Folded::More(fold),
-            None => Folded::Whole(Undecodable::Invalid),
+        let placed = |unit: u32| {
+            self.next.checked_mul(u64::from(area.layout().unit)) == Some(u64::from(unit))
         };
         let folded = match (self.fold, self.expect) {
             (Some(fold), _) => fold.piece(bytes),
-            (None, None) => begin(None),
-            (None, Some(Offset::Unit(unit))) => begin(Some(unit)),
-            (None, Some(Offset::Beyond)) => Folded::Whole(Undecodable::Invalid),
+            (None, Some(Offset::Unit(unit))) if placed(unit) => {
+                match Fold::begin(crc, area.layout(), bytes, Role::Root, Some(unit)) {
+                    Some(fold) => Folded::More(fold),
+                    None => Folded::Whole(Undecodable::Invalid),
+                }
+            }
+            (None, _) => Folded::Whole(Undecodable::Invalid),
         };
         match folded {
             Folded::More(fold) => Probe::Read(Self {
