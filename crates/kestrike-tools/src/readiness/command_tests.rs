@@ -515,8 +515,13 @@ fn edited(record: &[u8], edit: &[Value]) -> Vec<u8> {
         [kind] if word(kind) == "none" => record.to_vec(),
         [kind] if word(kind) == "dump" => json::line(&parsed()).into_bytes(),
         [kind, length] if word(kind) == "pad" => {
+            let length = count(length);
+            assert!(
+                length <= 1 << 20 | 1,
+                "a pad of {length} bytes passes the limit"
+            );
             let mut padded = record.to_vec();
-            padded.resize(count(length), b' ');
+            padded.resize(length, b' ');
             padded
         }
         [kind, gates, gate] if word(kind) == "pop" => {
@@ -861,6 +866,10 @@ fn the_digest_command_reads_every_committed_runbook() {
         "a runbook that cites no anchor gives the digest of its bytes",
         "a runbook that links a README section gives the digest over both",
     ];
+    let rows = runbooks::rows();
+    for name in names {
+        assert_eq!(expected(runbooks::named(&rows, name)).0, "value", "{name}");
+    }
     assert_eq!(digested(|row| names.contains(&row.name)), 2);
 }
 
