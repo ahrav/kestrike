@@ -281,6 +281,7 @@ fn staged_as<R>(
         (store, media),
         (make, ahead_us),
         move |disk, arena, fencing_clock, serving| {
+            let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
             tenure(recovered_on(
                 role,
                 &recovered,
@@ -288,6 +289,7 @@ fn staged_as<R>(
                 arena,
                 fencing_clock,
                 serving,
+                (&mut attempts, 0),
             ))
         },
         body,
@@ -402,6 +404,7 @@ pub(crate) fn staged_by<R>(
             endpoint,
             &mut budget,
             || rounds.round(),
+            super::tests::unread(&crate::host::link::Link::default()),
         )
     })
     .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));

@@ -457,7 +457,7 @@ impl Fleet<'_> {
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { .. } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held(at, member, Held::of_role(role, refusal));
+                    self.held_as_marked(at, member, Held::of_role(role, refusal));
                 }
                 self.queue_rerun(at, member, &exit, true);
             }
@@ -668,6 +668,37 @@ impl Fleet<'_> {
             ..recovery
         };
         cell.held.push((member, recovery));
+    }
+
+    /// [`Fleet::held`] for an incarnation the production composition just ran for `member` on cell `at`.
+    ///
+    /// # Panics
+    ///
+    /// When the hold's own mapping and the composition disagree: the status `recovery` builds reads another kind,
+    /// outcome, check, next step or store class than the status `host::recover` or `host::stand_by` marked for the
+    /// incarnation ([`Cell::marked`](super::Cell::marked)).
+    pub(super) fn held_as_marked(&mut self, at: usize, member: usize, recovery: Held) {
+        let host = self.topology.members[member].host;
+        let marked = self.cells[at].marked(host).recovery(0);
+        let built = recovery.status().recovery(0);
+        assert_eq!(
+            (
+                built.kind,
+                built.outcome,
+                built.check,
+                built.next,
+                built.store
+            ),
+            (
+                marked.kind,
+                marked.outcome,
+                marked.check,
+                marked.next,
+                marked.store
+            ),
+            "cell {at}: the hold of member {member} and the composition's marks name one recovery"
+        );
+        self.held(at, member, recovery);
     }
 
     /// The restart of the host that cell `at`'s record names owner, after the stall cleared. A restart that returns
@@ -1021,7 +1052,7 @@ impl Fleet<'_> {
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { .. } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held(at, member, Held::of_role(role, refusal));
+                    self.held_as_marked(at, member, Held::of_role(role, refusal));
                 }
                 return Ok(Restarted::Held);
             }
@@ -1298,6 +1329,7 @@ impl Fleet<'_> {
                 cell.device_holds.clear();
                 cell.held.clear();
                 cell.attempts.clear();
+                cell.recovery.get_mut().clear();
                 // The waits that published these statuses ran on the volume the replacement displaces.
                 cell.published.get_mut().clear();
                 (cell.cold, cell.cold_start_due) = (true, true);
@@ -1354,7 +1386,7 @@ impl Fleet<'_> {
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                 let role = role.expect("the role an ended incarnation read");
-                self.held(at, member, Held::of_activation(role, refusal));
+                self.held_as_marked(at, member, Held::of_activation(role, refusal));
                 return Ok(());
             }
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Rerun(_), refusal) => {
