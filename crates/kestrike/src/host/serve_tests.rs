@@ -1010,6 +1010,9 @@ fn retirement_over(foreign: MetadataOutcome) {
     use crate::failover::serving::{Cause, Deposing, State};
     let (store, _) = warm_volume();
     let target = Target::of(&shard_now(&store));
+    let epoch = 2 * target.attempts;
+    let tenure = authority(State::Closed, epoch, None).tenure;
+    assert_eq!(tenure.0, target.generation, "premise: one generation");
     let held = Exit::Held { recovery: target };
     let causes = [
         Cause::Flipped,
@@ -1024,7 +1027,7 @@ fn retirement_over(foreign: MetadataOutcome) {
     ];
     for cause in causes {
         for state in [State::Withdrawn, State::Closed] {
-            let withdrawn = authority(state, 10, Some(cause));
+            let withdrawn = authority(state, epoch, Some(cause));
             assert_eq!(
                 short_of_live(&withdrawn, foreign, target),
                 held,
@@ -1033,7 +1036,7 @@ fn retirement_over(foreign: MetadataOutcome) {
         }
     }
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
-        let standing = authority(state, 10, None);
+        let standing = authority(state, epoch, None);
         assert_eq!(
             short_of_live(&standing, foreign, target),
             Exit::Retire(target),
@@ -1043,7 +1046,7 @@ fn retirement_over(foreign: MetadataOutcome) {
     let unread = MetadataOutcome::SlotUnreadable {
         slot: crate::storage::Slot::B,
     };
-    let standing = authority(State::Recovering, 10, None);
+    let standing = authority(State::Recovering, epoch, None);
     assert_eq!(short_of_live(&standing, unread, target), held);
     let other = Target {
         attempts: target.attempts + 1,
@@ -1051,7 +1054,7 @@ fn retirement_over(foreign: MetadataOutcome) {
     };
     let requested = crate::storage::AuthorityReport {
         flip: Some(other),
-        ..authority(State::Withdrawn, 10, Some(Cause::ForceDetach))
+        ..authority(State::Withdrawn, epoch, Some(Cause::ForceDetach))
     };
     assert_eq!(
         short_of_live(&requested, foreign, target),
@@ -1062,25 +1065,24 @@ fn retirement_over(foreign: MetadataOutcome) {
         ..report
     };
     let fault = Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned());
+    let closed = |flip, ahead| crate::storage::AuthorityReport {
+        flip: Some(flip),
+        ..authority(State::Closed, epoch + ahead, Some(Cause::ForceDetach))
+    };
     let closed = [
-        authority(State::Closed, 10, None),
-        crate::storage::AuthorityReport {
-            state: State::Closed,
-            ..requested
-        },
-        crate::storage::AuthorityReport {
-            state: State::Closed,
-            flip: Some(target),
-            ..requested
-        },
+        ("no flip", authority(State::Closed, epoch, None)),
+        ("one tenure", closed(target, 0)),
+        ("control: the flip names another tenure", closed(other, 0)),
+        ("control: the report is another tenure's", closed(target, 2)),
     ];
-    for report in closed {
-        assert_eq!(short_of_live(&report, foreign, target), held, "{report:?}");
-        let report = record(report);
-        assert_eq!(short_of_live(&report, foreign, target), held, "{report:?}");
+    for (row, report) in closed {
+        for report in [report, record(report)] {
+            let exit = short_of_live(&report, foreign, target);
+            assert_eq!(exit, held, "{row}: {report:?}");
+        }
     }
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
-        let standing = record(authority(state, 10, None));
+        let standing = record(authority(state, epoch, None));
         assert_eq!(
             short_of_live(&standing, foreign, target),
             fault,
@@ -1089,7 +1091,7 @@ fn retirement_over(foreign: MetadataOutcome) {
         assert_eq!(short_of_live(&standing, unread, target), held, "{state:?}");
     }
     for state in [State::Withdrawn, State::Closed] {
-        let withdrawn = record(authority(state, 10, Some(Cause::Flipped)));
+        let withdrawn = record(authority(state, epoch, Some(Cause::Flipped)));
         assert_eq!(
             short_of_live(&withdrawn, foreign, target),
             held,
