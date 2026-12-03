@@ -118,7 +118,8 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
 /// Under the assumed supplies, a `cd01` attach refuses only S3 (`SharedNamespace`) when NMIC bit 0 is set, and
 /// detaches after the namespace read. With NMIC `0b00` or `0b10`, the attach succeeds and allocates an I/O queue pair.
 #[test]
-fn a_set_sharing_bit_in_the_scripted_namespace_page_ends_a_cd01_attach_unsupplied_before_get_features() {
+fn a_set_sharing_bit_in_the_scripted_namespace_page_ends_a_cd01_attach_unsupplied_before_get_features()
+ {
     let accepted = [
         SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
         SupplyVerdict::Accepted(Mechanism::Sealed),
