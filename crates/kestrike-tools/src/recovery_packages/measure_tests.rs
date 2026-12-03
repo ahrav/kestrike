@@ -1,16 +1,14 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use sha1::Sha1;
-
 use super::{
     Checkpoint, Line, Lines, checkpoint_fields, hexadecimal, measure, object, verdicts, whole,
 };
 use crate::hit_gate::run_support::at as member;
 use crate::json::{self, Object, Value};
+use crate::python;
 use crate::recovery_packages::test_support::{self, captured, example, lines_file};
 use crate::recovery_packages::{Injection, Kind, Refusal};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -142,21 +140,39 @@ fn pieces(detail: &Text) -> Vec<&str> {
     detail.split_inclusive([' ', '/']).collect()
 }
 
-/// `differing` returns the place of each piece of `edited` that differs from the piece of `plain` at
-/// its place, as the index of its line in [`NAMES`] and of the piece in that line.
+fn changed(edited: &Text, plain: &Text) -> Vec<usize> {
+    let (edited, plain) = (pieces(edited), pieces(plain));
+    assert_eq!(edited.len(), plain.len(), "{edited:?} beside {plain:?}");
+    let places = edited.iter().zip(&plain).enumerate();
+    places
+        .filter(|(_, (edited, plain))| edited != plain)
+        .map(|(piece, _)| piece)
+        .collect()
+}
+
+/// `differing` returns the place of each changed piece of `edited`, as the index of its line in
+/// [`NAMES`] and of the piece in that line.
 fn differing(edited: &[Text; 4], plain: &[Text; 4]) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
-    for (line, (edited, plain)) in edited.iter().zip(plain).enumerate() {
-        let (edited, plain) = (pieces(edited), pieces(plain));
-        assert_eq!(edited.len(), plain.len(), "{edited:?} beside {plain:?}");
-        let changed = edited.iter().zip(&plain).enumerate();
-        found.extend(
-            changed
-                .filter(|(_, (edited, plain))| edited != plain)
-                .map(|(piece, _)| (line, piece)),
-        );
-    }
-    found
+    let lines = edited.iter().zip(plain).enumerate();
+    lines
+        .flat_map(|(line, (edited, plain))| {
+            changed(edited, plain)
+                .into_iter()
+                .map(move |piece| (line, piece))
+        })
+        .collect()
+}
+
+fn fits(row: &Value) -> bool {
+    NAMES
+        .iter()
+        .all(|name| usize::try_from(count(member(member(row, "positions"), name))).is_ok())
+}
+
+/// The rows of `verdicts` this target can place: every row where a `usize` holds 64 bits, and the
+/// rows whose four positions each fit the target's `usize` elsewhere.
+fn verdict_rows() -> impl Iterator<Item = &'static Value> {
+    rows("verdicts").filter(|row| fits(row))
 }
 
 fn expected(row: &Value) -> Result<&Value, &Text> {
@@ -260,14 +276,30 @@ fn the_retained_line_decodes_each_field_by_name() {
     );
 }
 
+/// The recorded digest is of the five example lines the rows read, as JSON with sorted keys, so a
+/// change of the file's layout leaves it and a change of a line asks for a new recording.
 #[test]
 fn new_the_recorded_file_names_the_lines_file_it_was_recorded_over() {
     let recorded = member(&RECORDED, "recorded");
+    let file = lines_file();
+    let file = json::parse(std::str::from_utf8(&file).expect("the lines file is UTF-8"))
+        .expect("the lines file is JSON");
+    let mut read = Object::new();
+    for name in [
+        "retained",
+        "residual",
+        "persisted",
+        "controller-reset",
+        "process-kill",
+    ] {
+        read.insert(name, member(&file, name).clone());
+    }
+    let read = python::hexdigest(json::line_sorted(&Value::Object(read)).as_bytes());
     assert_eq!(
-        *text(member(recorded, "lines_blob")),
-        blob_id::<Sha1>(&lines_file()).as_str(),
-        "{} changed: record the rows again with the recorder that measure_recorded.json holds as its \
-         member `recorder`",
+        *text(member(recorded, "lines_read")),
+        read.as_str(),
+        "a line of {} changed: record the rows again with the recorder that measure_recorded.json \
+         holds as its member `recorder`",
         test_support::LINES
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);
@@ -292,7 +324,7 @@ fn new_every_row_names_a_function_a_case_runs_and_no_name_twice() {
 /// its recorded outcome.
 fn off(
     rows: impl Iterator<Item = &'static Value>,
-    held: impl Fn(&'static Value),
+    mut held: impl FnMut(&'static Value),
 ) -> Vec<&'static Text> {
     rows.filter(|row| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held(row))).is_err())
         .map(name)
@@ -301,16 +333,17 @@ fn off(
 
 #[test]
 fn new_each_row_of_measure_gives_the_recorded_measurements_or_sentence() {
-    let taken = std::cell::Cell::new(0);
-    let refused = std::cell::Cell::new(0);
+    let (mut taken, mut refused) = (0, 0);
     let failed = off(rows("measure"), |row| {
         let given = measure(injection(row), &lines(row));
-        let count = if given.is_ok() { &taken } else { &refused };
-        count.set(count.get() + 1);
+        match &given {
+            Ok(_) => taken += 1,
+            Err(_) => refused += 1,
+        }
         agrees(row, given.map(|measurements| measurements.value()));
     });
     assert_eq!(failed, Vec::<&Text>::new());
-    assert_eq!((taken.get(), refused.get()), (51, 121));
+    assert_eq!((taken, refused), (51, 121));
 }
 
 /// `alone` returns the sentence with which `measure` refuses each of the row's two faults beside the
@@ -328,31 +361,45 @@ fn alone(row: &Value) -> [Text; 2] {
         let mut single = plain.clone();
         single[line] = Text::from(one.concat());
         match measure(injection(row), &placed(row, &single)) {
-            Err(refusal) => refusal.sentence().clone(),
+            Err(refusal) => {
+                assert_eq!(refusal.kind(), Kind::Refused, "{:?}", name(row));
+                refusal.sentence().clone()
+            }
             Ok(_) => panic!("{:?}: {:?} is a fault alone", name(row), single[line]),
         }
     })
 }
 
+/// A refused row that names no control holds two faults. Each fault alone produces a distinct
+/// refusal sentence, and the row's sentence is one of the two.
+#[test]
+fn new_each_fault_of_a_row_of_two_faults_refuses_alone() {
+    let mut doubled = 0;
+    for row in rows("measure").filter(|row| control(row).is_none()) {
+        let Err(sentence) = expected(row) else {
+            continue;
+        };
+        let named = name(row).to_str().expect("a row's name is UTF-8");
+        assert!(
+            named.starts_with("two faults: "),
+            "{named} is refused beside no taken row"
+        );
+        let [first, second] = alone(row);
+        assert_ne!(first, second, "{named}");
+        assert!(
+            [&first, &second].contains(&sentence),
+            "{named}: {sentence:?} is the refusal of one of its two faults"
+        );
+        doubled += 1;
+    }
+    assert_eq!(doubled, 48);
+}
+
 #[test]
 fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
-    let (mut paired, mut doubled) = (0, 0);
+    let mut paired = 0;
     for row in rows("measure") {
         let Some(control) = control(row) else {
-            if let Err(sentence) = expected(row) {
-                let named = name(row).to_str().expect("a row's name is UTF-8");
-                assert!(
-                    named.starts_with("two faults: "),
-                    "{named} is refused beside no taken row"
-                );
-                let [first, second] = alone(row);
-                assert_ne!(first, second, "{named}");
-                assert!(
-                    [&first, &second].contains(&sentence),
-                    "{named}: {sentence:?} is the refusal of one of its two faults"
-                );
-                doubled += 1;
-            }
             continue;
         };
         assert!(expected(row).is_err(), "{:?} is refused", name(row));
@@ -377,11 +424,8 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
             .to_str()
             .is_some_and(|s| s.ends_with(" is off its shape"))
         {
-            let (refused, taken) = (pieces(&refused_line.detail), pieces(&taken_line.detail));
-            assert_eq!(refused.len(), taken.len(), "{:?}", name(row));
-            let changed = refused.iter().zip(&taken).filter(|(a, b)| a != b).count();
             assert_eq!(
-                changed,
+                changed(&refused_line.detail, &taken_line.detail).len(),
                 1,
                 "{:?} differs from its control in one text between spaces and slashes",
                 name(row)
@@ -394,7 +438,7 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         );
         paired += 1;
     }
-    assert_eq!((paired, doubled), (73, 48));
+    assert_eq!(paired, 73);
 }
 
 #[test]
@@ -421,10 +465,11 @@ fn new_a_shape_refuses_each_of_the_five_line_names() {
     );
 }
 
+/// On a 32-bit target, the test runs the 79 verdict rows whose positions fit in `usize`.
 #[test]
 fn new_each_row_of_verdicts_gives_the_recorded_verdicts() {
     let mut count = 0;
-    for row in rows("verdicts") {
+    for row in verdict_rows() {
         let given = judged(row);
         let kinds: Vec<&str> = given
             .iter()
@@ -440,14 +485,16 @@ fn new_each_row_of_verdicts_gives_the_recorded_verdicts() {
         agrees(row, Ok(Value::Object(given)));
         count += 1;
     }
-    assert_eq!(count, 80);
+    let wide = rows("verdicts").filter(|row| !fits(row)).count();
+    assert_eq!(count + wide, 81);
+    assert_eq!(wide, if usize::BITS < 64 { 2 } else { 0 });
 }
 
 #[test]
 fn new_each_rule_that_can_fail_fails_alone_beside_its_control_row() {
     let passing = r#"{"safety": "pass", "containment": "inconclusive", "retention": "pass", "progress": "pass", "residuals": "pass"}"#;
     let mut failed = BTreeSet::new();
-    for row in rows("verdicts") {
+    for row in verdict_rows() {
         let Some(control) = control(row) else {
             continue;
         };

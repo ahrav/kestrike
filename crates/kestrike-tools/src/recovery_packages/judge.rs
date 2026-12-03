@@ -373,6 +373,8 @@ fn campaign_reasons(
 /// `campaign_sha256` (`null` where it is `None`) and `judge_sha256` into the receipt as given. `judge`
 /// calls [`admit`] for each run with the run identity `<campaign>-<package>-r<repeat>` and `lane`.
 /// `document` and `campaign` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
+/// [`admit`] opens each run's receipt and its two raw artifacts by name and follows a link at each
+/// name, so the caller must trust every directory those paths lead through.
 pub fn judge(
     document: &Value,
     digest: &Text,

@@ -146,9 +146,10 @@ fn matched<'a>(name: &str, line: &'a Line, shape: &regex::Regex) -> Result<Captu
 /// order of [`Measurements::value`], nested members in their own order, so the checkpoint of the
 /// injection's line comes last.
 ///
-/// Line and checkpoint shape failures quote the offending text with [`Text::repr`], which writes an
-/// unassigned code point verbatim, where the script escapes each code point unassigned in its
-/// interpreter's Unicode, which is 13.0 under Python 3.9.
+/// A line shape failure quotes the offending detail with [`Text::repr`], which writes an unassigned
+/// code point verbatim, where the script escapes each code point unassigned in its interpreter's
+/// Unicode, which is 13.0 under Python 3.9. Before `measure` reads a checkpoint, the containing line
+/// has matched its shape.
 pub fn measure(injection: Injection, lines: &Lines) -> Result<Measurements, Refusal> {
     let retained = matched("retained", &lines.retained, &RETAINED)?;
     let residual = matched("residual", &lines.residual, &RESIDUAL)?;

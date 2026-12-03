@@ -14,7 +14,7 @@ use std::path::Path;
 use super::{Repeat, admit, carried, complete, complete_lines, copied, lines, named, parse, stem};
 use crate::hardware_lane::artifact_name;
 use crate::heap::asked;
-use crate::hit_gate::run_support::parsed;
+use crate::hit_gate::run_support::{as_object_mut, at_mut, parsed};
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, Refusal};
@@ -58,6 +58,8 @@ fn raises(
 /// One repeat the builder writes, with the inputs its row's name states changed: the run, the files
 /// behind the write, the manifest (also handed to the builder where `built` holds), the package, the
 /// lane, the receipt's path as given, the repeat written and the repeat whose identity `admit` takes.
+/// A `pinned` case's row records the digests of the manifest parts and of the package handed to
+/// `admit`.
 struct Case {
     name: &'static str,
     package: &'static str,
@@ -65,6 +67,7 @@ struct Case {
     after: fn(&Written),
     manifest: fn(&mut Value),
     built: bool,
+    pinned: bool,
     spec: fn(&mut Object),
     lane: &'static Lane<'static>,
     path: fn(&Path) -> String,
@@ -84,6 +87,7 @@ fn case_of(name: &'static str) -> Case {
         after: |_| {},
         manifest: |_| {},
         built: false,
+        pinned: false,
         spec: |_| {},
         lane: &stand_in,
         path: receipt_path,
@@ -111,6 +115,36 @@ fn digest(path: &Path) -> Value {
     }
 }
 
+fn held_files(name: &str, written: &Written) {
+    let files = object([
+        ("receipt", digest(&written.receipt)),
+        ("stdout", digest(&written.stdout)),
+        ("stderr", digest(&written.stderr)),
+    ]);
+    let recorded = member(row(name), "files").expect("the row records its files");
+    assert_eq!(
+        json::line(&files),
+        json::line(recorded),
+        "{name}: the written files"
+    );
+}
+
+/// `read_parts` returns the parts of `document` that `admit` reads for the package `spec`: the
+/// manifest's platforms and the profile the package names, or `None` where the manifest holds no
+/// such member.
+fn read_parts(document: &Value, spec: &Object) -> Option<Value> {
+    let Some(Value::String(profile)) = spec.get("profile") else {
+        return None;
+    };
+    let Some(Value::Object(profiles)) = member(document, "profiles") else {
+        return None;
+    };
+    Some(object([
+        ("platforms", member(document, "platforms")?.clone()),
+        ("profile", profiles.get_text(profile)?.clone()),
+    ]))
+}
+
 /// `admitted` returns the outcome of admitting the repeat `case` writes into a new scratch directory,
 /// and that directory's path.
 fn admitted(case: &Case, name: &str) -> (Result<Repeat, Refusal>, String) {
@@ -127,25 +161,16 @@ fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Re
     }
     let written = write_run(&scratch.0, campaign(case.package), case.repeat, &run);
     (case.after)(&written);
-    let files = object([
-        ("receipt", digest(&written.receipt)),
-        ("stdout", digest(&written.stdout)),
-        ("stderr", digest(&written.stderr)),
-    ]);
-    let recorded = member(row(name), "files").expect("the row records its files");
-    assert_eq!(
-        json::line(&files),
-        json::line(recorded),
-        "{name}: the written files"
-    );
+    held_files(name, &written);
     let mut spec = package(&document, case.package);
     (case.spec)(&mut spec);
-    for (key, handed) in [
-        ("manifest", &document),
-        ("spec", &Value::Object(spec.clone())),
-    ] {
-        if let Some(pinned) = member(row(name), key) {
-            let digest = crate::python::hexdigest(json::line_sorted(handed).as_bytes());
+    let handed = [("manifest", read_parts(&document, &spec)), ("spec", Some(Value::Object(spec.clone())))];
+    for (key, handed) in handed {
+        let pinned = member(row(name), key);
+        assert_eq!(pinned.is_some(), case.pinned, "{name}: a pinned row holds its {key}");
+        if let Some(pinned) = pinned {
+            let handed = handed.expect("a pinned row's package names a profile of the manifest");
+            let digest = crate::python::hexdigest(json::line_sorted(&handed).as_bytes());
             assert_eq!(
                 string(&digest),
                 *pinned,
@@ -265,8 +290,8 @@ fn each_placeholder_of_a_sentence_takes_the_directory() {
     assert_eq!(expanded(sentence, "/d"), "at /d/a and '/d/b' and /d/c");
 }
 
-/// `display` would write U+FFFD for the byte 0xFF, and a fixture would then name another path than
-/// the one its files stand at.
+/// `spelled` returns a UTF-8 path's own text and panics for a path that holds the byte 0xFF, so a
+/// fixture names the path its files stand at.
 #[test]
 #[should_panic(expected = "is a path in UTF-8")]
 fn a_path_outside_utf8_has_no_spelling() {
@@ -731,6 +756,7 @@ fn further_shapes() -> Vec<Case> {
             manifest: |document| listed_roles(document, 2),
             spec: |spec| spec.insert("role", parsed("-1")),
             build: |run| run.edit = Some(|section| start(section, "role", parsed("-1"))),
+            pinned: true,
             ..case_of("a list of three roles read by -1")
         },
         Case {
@@ -789,6 +815,7 @@ fn further_shapes() -> Vec<Case> {
             build: |run| {
                 run.edit = Some(|section| start(section, "role", Value::Integer(0_u64.into())));
             },
+            pinned: true,
             ..case_of("an integer role over an object of roles")
         },
         Case {
@@ -800,9 +827,7 @@ fn further_shapes() -> Vec<Case> {
             ..case_of("a summary line behind a unit separator at the start of stderr")
         },
         Case {
-            manifest: |document| {
-                witnesses(document).extend([string("out=\u{fffd}"), string("err=\u{fffd}")]);
-            },
+            manifest: replaced,
             built: true,
             build: |run| {
                 run.edit = Some(|section| {
@@ -815,6 +840,7 @@ fn further_shapes() -> Vec<Case> {
                 appended(&written.stdout, b"out=\xff\n");
                 appended(&written.stderr, b"err=\xff\n");
             },
+            pinned: true,
             ..case_of("a replacement character in each artifact counted as a witness")
         },
         Case {
@@ -930,18 +956,21 @@ fn follow() -> Vec<Case> {
                 appended(&written.stdout, b"out=\xff\n");
                 appended(&written.stderr, b"err=\xff\n");
             },
+            pinned: true,
             ..case_of("a replacement character counted twice by the receipt")
         },
         Case {
             manifest: |document| {
                 absent_witnesses(document, ["an absent witness", "another absent witness"]);
             },
+            pinned: true,
             ..case_of("witnesses that are an object of two absent witnesses")
         },
         Case {
             manifest: |document| {
                 absent_witnesses(document, ["another absent witness", "an absent witness"]);
             },
+            pinned: true,
             ..case_of("witnesses that are an object of two absent witnesses in the other order")
         },
         Case {
@@ -952,12 +981,14 @@ fn follow() -> Vec<Case> {
                     mappings(section).remove("volume");
                 });
             },
+            pinned: true,
             ..case_of("a package case of null and no bound volume")
         },
         Case {
             spec: |spec| spec.insert("case", Value::Null),
             build: |run| run.edit = Some(start_without_case),
             after: |written| std::fs::remove_file(&written.stdout).expect("stdout is removed"),
+            pinned: true,
             ..case_of("a package case of null and no raw stdout artifact")
         },
     ]
@@ -1136,14 +1167,7 @@ fn manifest_faults() -> Vec<Case> {
         },
         Case {
             spec: |spec| spec.insert("case", Value::Null),
-            build: |run| {
-                run.edit = Some(|section| match entry(section).get_mut("start") {
-                    Some(Value::Object(start)) => {
-                        start.remove("case");
-                    }
-                    other => panic!("the start event is an object, not {other:?}"),
-                });
-            },
+            build: |run| run.edit = Some(start_without_case),
             ..case_of("a package case of null and a start without a case")
         },
         Case {
@@ -1378,20 +1402,34 @@ fn a_refused_reservation_is_a_fault_that_names_its_text() {
     }
 }
 
+fn under<'a>(rows: &'a Object, prefix: &str) -> Vec<(&'a str, &'a Value)> {
+    rows.iter()
+        .filter_map(|(name, value)| {
+            let name = name
+                .to_str()
+                .unwrap_or_else(|| panic!("a recorded row's name is no UTF-8 text: {name:?}"));
+            name.strip_prefix(prefix).map(|name| (name, value))
+        })
+        .collect()
+}
+
 fn recorded_rows(prefix: &str) -> Vec<(&'static str, &'static Value)> {
     let Some(Value::Object(rows)) = member(&RECORDED, "rows") else {
         panic!("the recorded document holds its rows");
     };
-    let rows: Vec<_> = rows
-        .iter()
-        .filter_map(|(name, value)| {
-            name.to_str()?
-                .strip_prefix(prefix)
-                .map(|name| (name, value))
-        })
-        .collect();
+    let rows = under(rows, prefix);
     assert!(!rows.is_empty(), "{prefix}");
     rows
+}
+
+#[test]
+#[should_panic(expected = "a recorded row's name is no UTF-8 text")]
+fn a_row_name_with_a_lone_surrogate_fails_every_read_of_the_rows() {
+    let mut rows = Object::new();
+    rows.insert("admit/a row", Value::Null);
+    let surrogate = Text::from_code_points([0x61, 0xd800]).expect("code points");
+    rows.insert(surrogate, Value::Null);
+    under(&rows, "lines/");
 }
 
 fn text_of(value: &Value) -> &Text {
@@ -1579,8 +1617,9 @@ fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_bre
 }
 
 /// The byte total detects allocation requests that exceed the range's byte length in aggregate. The
-/// last range is `usize::MAX` bytes long, above a reservation's capacity limit, so `copied` returns
-/// `Kind::Fault` before calling the allocator.
+/// range `0..usize::MAX` is above a reservation's capacity limit, so `copied` returns `Kind::Fault`
+/// before calling the allocator. With no reservation granted, `copied` returns the same fault for a
+/// range of three bytes, and with one granted it returns the copy.
 #[test]
 fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let codes = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, u32::from(b'b')];
@@ -1615,6 +1654,7 @@ fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
         bytes
     };
     let one = asked_by("abc\n", &["abc"]);
+    assert_eq!(asked_by("abcdefghi\n", &["abcdefghi"]), one + 6);
     let two = asked_by("abc\nabcdefghi\n", &["abc", "abcdefghi"]);
     let three = asked_by("abc\nabcdefghi\nabcde\n", &["abc", "abcdefghi", "abcde"]);
     assert_eq!(
@@ -1819,10 +1859,16 @@ fn the_events_of_one_name_are_counted_in_the_same_bytes_whatever_their_count() {
     let Some(Value::Array(events)) = entry.get("observed") else {
         panic!("the row holds its observed events");
     };
-    let retained = events.last().expect("the row ends with a retained event");
+    let further = |at: usize| {
+        object([
+            ("kind", string("observed")),
+            ("name", string("retained")),
+            ("detail", string(&format!("another detail {at}"))),
+        ])
+    };
     let with = |count: usize| {
         let mut events = events[..4].to_vec();
-        events.extend(std::iter::repeat_n(retained.clone(), count - 1));
+        events.extend((1..count).map(further));
         let mut entry = entry.clone();
         entry.insert("observed", Value::Array(events));
         let (found, bytes) = measured(&entry, &stdout, &stderr);
@@ -2470,24 +2516,11 @@ fn the_receipt_digest_is_of_the_bytes_the_lane_judged() {
 /// `case_id`, which names the run's raw artifacts.
 fn cased(case_id: &str) -> Run {
     let mut document = MANIFEST.clone();
-    package_mut(&mut document).insert("case", string(case_id));
+    let packages = at_mut(at_mut(&mut document, "packages"), "packages");
+    as_object_mut(at_mut(packages, "CR-1")).insert("case", string(case_id));
     let mut run = Run::new("CR-1");
     run.document = Some(document);
     run
-}
-
-fn package_mut(document: &mut Value) -> &mut Object {
-    let mut value = document;
-    for key in ["packages", "packages", "CR-1"] {
-        let Value::Object(object) = value else {
-            panic!("{key} is read from an object");
-        };
-        value = object.get_mut(key).expect("the manifest holds the key");
-    }
-    match value {
-        Value::Object(package) => package,
-        other => panic!("the package is an object, not {other:?}"),
-    }
 }
 
 /// `write_run` refuses a case ID whose artifact name leaves its directory before it writes a file. In
@@ -2586,12 +2619,7 @@ fn a_nested_receipt_reaches_the_lane_within_the_readers_depth() {
         if let Some(depth) = depth {
             nested(&written.receipt, depth);
         }
-        let recorded = member(row(&row_name), "files").expect("the row records its files");
-        assert_eq!(
-            member(recorded, "receipt"),
-            Some(&digest(&written.receipt)),
-            "{name}"
-        );
+        held_files(&row_name, &written);
         CALLS.with(|count| count.set(0));
         let outcome = admit(
             &counting,
@@ -2689,6 +2717,8 @@ fn each_decoded_text_fills_the_capacity_reserved_for_it() {
         (&b"a\xffb"[..], "a\u{fffd}b"),
         (b" x\xff ", " x\u{fffd} "),
         (b"\xff\xfe", "\u{fffd}\u{fffd}"),
+        (b"abc", "abc"),
+        ("a\u{e9}\u{20ac}".as_bytes(), "a\u{e9}\u{20ac}"),
     ] {
         let (found, bytes) = asked(|| super::lossy(raw, "the raw bytes"));
         let found = found.expect("the reservation is granted");

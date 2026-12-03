@@ -416,9 +416,11 @@ fn occurrences(output: &str, witness: &Text) -> usize {
         .map_or(0, |witness| output.matches(witness).count())
 }
 
-/// `start` checks that `entry`'s start event holds the `kind` `start`, `run` as its `episode`,
-/// `profile`, `role` and the package's case, and an integer `ordinal` of 1, and returns the package's
-/// case. `profile` is the package's profile name, which `admit` has read as a text.
+/// `start` compares five members of `entry`'s start event, an absent member read as `null`: the
+/// `kind` with the text `start`, the `episode` with `run`, and the `profile`, the `role` and the
+/// `case` with `profile`, `role` and the package's case. It then requires an integer `ordinal` of 1
+/// and returns the package's case. `profile` is the package's profile name, which `admit` has read as
+/// a text.
 fn start<'p>(
     entry: &Object,
     run: &Value,
@@ -666,9 +668,11 @@ fn identity(section: &Object) -> Result<Object, Refusal> {
 /// repeat, and as `revision` the campaign's revision. `document` must satisfy the JSON reader's nesting
 /// limit of [`json::MAX_DEPTH`] levels.
 ///
-/// `admit` opens the receipt and the two raw artifacts by name and follows a link at each name. The
-/// caller must trust the receipt's directory: a link there makes `admit` read, hash and record the
-/// link's target.
+/// `admit` opens three files by name and follows a link at each name: the receipt at `path`, and the
+/// two raw artifacts at the paths above, which can resolve outside the receipt's directory when the
+/// case's artifact name is absolute or holds `..`. The caller must trust every directory those three
+/// paths lead through. `admit` reads and hashes the bytes a link's target holds; the record keeps
+/// `path` as given and the digests of the two artifacts.
 ///
 /// An admitted repeat's record holds its verdicts, each `pass`, `fail <rule>` or `inconclusive`.
 ///
