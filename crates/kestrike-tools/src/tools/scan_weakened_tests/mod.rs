@@ -16,4 +16,6 @@ mod tests;
 
 use failure::Failure;
 use finding::{Change, Class, Finding, Shown};
+#[cfg(test)]
+pub(crate) use scan::uncaught;
 pub use scan::{run, scan_range};

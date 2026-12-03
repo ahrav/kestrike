@@ -512,6 +512,49 @@ fn a_search_selects_the_first_executable_file_then_a_denied_entry_then_the_first
     );
 }
 
+/// On drop, `Shut` attempts to set its directory's mode to 0700 before scratch cleanup and ignores
+/// any error.
+struct Shut(PathBuf);
+
+impl Drop for Shut {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// The test runs its assertions only if `fs::metadata(&shut)` returns `PermissionDenied`; a
+/// privileged process can traverse a mode-0000 directory. The control isolates `PermissionDenied` as
+/// the reason the second candidate outranks the first.
+#[test]
+fn a_search_selects_a_candidate_whose_directory_denies_the_lookup_ahead_of_the_first() {
+    let scratch = Scratch::new("git-denied");
+    let top = &scratch.0;
+    let runs = tool(&top.join("runs"), 0o755);
+    let shut = tool(&top.join("shut"), 0o755);
+    fs::set_permissions(top.join("shut"), fs::Permissions::from_mode(0o000))
+        .expect("the mode is set");
+    let _shut = Shut(top.join("shut"));
+    let lookup = fs::metadata(&shut).map_err(|error| error.kind()).err();
+    if lookup != Some(std::io::ErrorKind::PermissionDenied) {
+        println!(
+            "skipped: this process looks up an entry of a directory of mode 0000 ({lookup:?}), so \
+             no lookup is denied"
+        );
+        return;
+    }
+    let joined = |entries: &[&str]| {
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|entry| top.join(entry).to_string_lossy().into_owned())
+            .collect();
+        OsString::from(entries.join(":"))
+    };
+    let found = |entries: &[&str]| resolved(OsStr::new("tool"), &joined(entries), None);
+    assert_eq!(found(&["none", "shut", "gone"]), shut);
+    assert_eq!(found(&["none", "absent", "gone"]), top.join("none/tool"));
+    assert_eq!(found(&["none", "shut", "runs"]), runs);
+}
+
 #[cfg(target_os = "linux")]
 mod drain {
     use std::fs;

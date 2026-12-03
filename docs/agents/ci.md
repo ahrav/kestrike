@@ -1208,6 +1208,8 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
+`crates/kestrike-tools/src/restart/` or `crates/kestrike-tools/tests/restart/`
+(the helper its unit cases start their test executable through), to
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -2269,7 +2271,9 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, or to
+  cases read, at or under `crates/kestrike-tools/src/restart/` or
+  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
+  cases start their test executable again, or to
   `crates/kestrike-tools/src/links_tests.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
@@ -2363,7 +2367,10 @@ require:
   `cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
   tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
-  at or under `crates/kestrike-tools/src/gameday/`, to
+  at or under `crates/kestrike-tools/src/gameday/`, at or under
+  `crates/kestrike-tools/src/restart/` or
+  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
+  cases start their test executable again, to
   `crates/kestrike-tools/src/tools/gameday_judge.rs`,
   `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a
   path under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -2717,13 +2724,27 @@ require:
   `host_stop_support/` and `restart/` runs them at any tip (the cases of
   `restart/` itself run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
-  scan reports the removal. A change to a path under
+  scan reports the removal. The row's cases stand in the `tools` test
+  executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
+  no file of `crates/kestrike-tools/src/restart/`. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`) runs them at a tip that holds
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
+
+The three rows that run Rust cases name their inputs by one rule: the
+directories the row's cases are written in, the files those cases read from the
+tree, and the directories of the helper through which its cases start a test
+executable again, as the row's test executables compile them. The library's
+unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
+of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
+game-day row, which run with `--lib`, name both directories, and the host stop
+row, which runs the `tools` test executable alone, names the second. The other
+library modules those cases compile against (`text`, `json`, `paths` and the
+like) select no row of cases: the `workspace` job runs every case of the crate
+on a change to them.
 
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
@@ -2862,7 +2883,11 @@ cut to 12 characters. Every
 nonzero scan exit is a failed check, named
 `scripts/tool.sh scan-weakened-tests --base FROM --head TIP` with both ids in
 full, and the
-worktree checks still run after it. A ref line with no comparison base prints
+worktree checks still run after it. A scan that exits 120, because its own
+write to that stream failed, is such a failed check: the tool goes on to the
+guard and the worktree checks, and it ends with exit 120 at its next line the
+stream does not take, or with the scan's `pre-push: failed: ` line and exit 1
+where the stream takes writes again, and never with exit 0. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
 at a tip that holds the registry or the tool's root
 `crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
@@ -2922,7 +2947,13 @@ failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
 and each check start with SIGXFSZ at its default action, whatever disposition
 the tool inherited. The scan started alone catches the signal the same way:
 it exits 2 for a step summary it cannot append and 120 for a failed write to
-a standard stream.
+a standard stream. Where the handler cannot be installed, each of the two
+tools blocks SIGXFSZ in its one thread, writes its diagnostic
+(`pre-push-checks: the signal handlers: ERROR` or
+`scan-weakened-tests: the SIGXFSZ handler: ERROR`) and exits 2, or 120 where
+that write fails, as it does on a standard error at the limit; `sigaction`
+has no known input that fails this installation, so the cases call the step
+behind it with an error of their own.
 
 The tool records the first of SIGTERM, SIGHUP, SIGINT and SIGQUIT that
 reaches it, whatever disposition or mask it inherited: it blocks the four

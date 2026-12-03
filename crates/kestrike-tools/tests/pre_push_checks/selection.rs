@@ -336,8 +336,8 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
 }
 
 /// A change under the directory of the helper the host stop cases start a test executable through runs
-/// them, with no other path changed and at a tip that lacks the cases; the same file in a directory
-/// whose name only starts like the helper's runs nothing.
+/// both `Check::HostStop` and `Check::LinksSelfTest` at every tip because both suites use the helper
+/// to start tests. Both checks match `restart` as a complete path component.
 #[test]
 fn a_change_to_the_start_helper_alone_runs_the_host_stop_cases() {
     if child().is_some() {
@@ -355,7 +355,7 @@ fn a_change_to_the_start_helper_alone_runs_the_host_stop_cases() {
             "a_change_to_the_start_helper_alone_runs_the_host_stop_cases",
         ),
         &[(&helper, &base), (&beside, &helper)],
-        &[(&helper, &[Check::HostStop])],
+        &[(&helper, &[Check::LinksSelfTest, Check::HostStop])],
     );
 }
 
