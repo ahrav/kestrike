@@ -69,8 +69,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
-/// `records` and `log` are what [`load`](super::load) returns; `document` passed the hit gate's
-/// check, and `manifest_sha256` is the SHA-256 of its bytes. `campaign_sha256` and `judges.frame`
+/// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
+/// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
+/// [`check`](crate::hit_gate::check), and `manifest_sha256` is the SHA-256 of its bytes.
+/// `campaign_sha256` and `judges.frame`
 /// stand in the receipt as given, the second as `judge_sha256`, and `ids`, `lane` and
 /// `judges.hit_gate` reach the hit gate's judgment through [`hit_gate()`]. `log`, `campaign` and
 /// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
@@ -82,7 +84,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each Python,
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
 /// (default: 600 seconds; a limit past what `Instant`
-/// holds sets no deadline), and the byte limit of each blob [`git_show`] reads. `report` waits with
+/// holds sets no deadline), and the byte limit of each blob [`git_show`] reads and of each source
+/// file of the working tree that [`check`] reads. `report` waits with
 /// no bound to reap a child killed at its limit, and the Git children of [`git_show`] run with no
 /// time limit, so the
 /// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
@@ -99,9 +102,11 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// another frame or statistics. Under the records' policy: another frame or statistics pin, header
 /// keys other than those of [`HEADER`], and a refusal of the binding.
 ///
-/// `report` returns the faults of its callees, except those of [`per_request`], which become the
-/// cell's reason, and faults where a member it reads is missing or of another type than the shape
-/// check admits; a header value off its type is a reason of the receipt. A fault while reading a
+/// `report` returns the faults of its callees, with two exceptions: a fault of [`per_request`]
+/// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
+/// admits a gate cell's runs, a fault of `lane` among them, becomes that gate cell's reason in
+/// `hit_gate.gate.cells`. `report` faults where a member it reads is missing or of another type than
+/// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in
 /// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
 /// [`per_request`], are reasons of the receipt or of its cell, and the binding and [`cited`] write
@@ -676,7 +681,9 @@ struct Samples<'s> {
 impl Samples<'_> {
     /// `summarized` checks `reference` with [`evidence_problem`] on every call, ahead of the digest
     /// cache. On an evidence problem, `summarized` returns `(None, vec![problem])` and leaves the
-    /// cache unchanged. On a cache hit, `summarized` returns the cached result for `sha256`. On a
+    /// cache unchanged. On a cache hit, `summarized` returns the cached result for `sha256`. The
+    /// digest alone keys the cache: each cell passes the workload of the one run that the report's
+    /// bound runs hold for its samples digest, so every call under one digest passes one workload. On a
     /// miss, `workload` must be a text, and `summarized` caches the reader's result: each field's
     /// summary paired with that field's reasons, with an empty list of reasons, or, where the reader
     /// refuses or faults, no summary and that refusal's reason. `summarized` faults where
