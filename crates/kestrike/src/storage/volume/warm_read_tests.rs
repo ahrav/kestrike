@@ -3560,6 +3560,35 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
     }
 }
 
+#[test]
+fn a_root_at_another_layout_s_position_ends_a_labeled_warm_attach_at_an_8192_byte_unit() {
+    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::volume_fixture::root_of_unit;
+    let refused = |outcome| Warmed {
+        outcome,
+        restored: 0,
+        writes: 0,
+        past: false,
+    };
+    let own = imaged(8192).3;
+    for (format, ended) in [
+        (FormatId([0x5a; 16]), MetadataOutcome::OtherDevice),
+        (own, MetadataOutcome::FormatMismatch),
+    ] {
+        for old in [4096u32, 16_384] {
+            let plant = |bytes: &mut [u8]| {
+                let at = old as usize;
+                bytes[at..2 * at].copy_from_slice(&root_of_unit(old, format, 3, Slot::B));
+            };
+            assert_eq!(
+                warmed(8192, plant, None),
+                refused(ended),
+                "a root in slot B of the {old}-byte layout"
+            );
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Cut {
     Fault(super::super::super::device::sim::Fault),

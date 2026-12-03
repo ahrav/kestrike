@@ -657,7 +657,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   `storage/volume/metadata.rs`). A warm attach records the failed probe as unread and, on a shard of shared reach, ends the same way only where
   the other slot holds a whole root of another version (`warm_gate` in `storage/recovery/root.rs`): that pair is
   undecided, since the unread slot may hold a valid root of this version. On a shard of single reach a warm attach
-  also ends `slot-unreadable` where the label's check of the other root positions, over an atomic area, needs a
+  also ends `slot-unreadable` where the label's gate reads an unreadable slot beside an invalid one under a
+  committed label (`warm_gate_under`), where the label's check of the other root positions, over an atomic area, needs a
   byte that no read returned and no whole candidate of the same check verifies, whose typed refusal comes first,
   and where a read of a wider root, over a sealed area, fails or would end past the device's usable capacity. In
   each case the attach writes nothing,
@@ -1188,7 +1189,9 @@ validation of the sections above and ahead of any device write (`decide_under` a
 `storage/recovery/root.rs`). On an atomic metadata area, an open that would format or reset, a warm open over
 two invalid slots, and a warm open whose nominal pair the label admits, first checks the other root positions on
 the bytes of the two nominal probes and then reads the root area's other blocks (the root area is the device's
-first 32,768 bytes) one block at a time as needed, behind each read checking the positions newly covered. The
+first 32,768 bytes) one block at a time as needed, behind each read checking the positions newly covered. Each
+block is read whole, so at a unit of 12,288 bytes the third block's read covers bytes 24,576 to 36,864 and with
+them the whole activation unit; at the other units the reads end inside the root area. The
 positions are the root slots of every other layout and unit: the sealed layout's at bytes 0 and 4,096, and an
 atomic layout's at bytes 0 and `u` for each unit `u` of 4,096, 8,192, 12,288 and 16,384 bytes (`elsewhere` in
 `storage/recovery/root.rs`). A position is ruled out by its returned framing bytes, or its slot is verified once
