@@ -189,7 +189,9 @@ fn staged_history() -> Staged {
     };
     let mut out = Vec::with_capacity(16);
     if seen.waiting.outcome.is_err() {
-        step(&mut volume, &control, &mut out);
+        // The poll runs alone, with no device tick beside it in a round, so the command it submits is
+        // pending when the hold below names it.
+        let _ = volume.poll_storage(0, &mut out);
         let after_poll = volume.report().metadata_submitted;
         seen.submitted.2 = Some(after_poll);
         if after_poll == after_writes + 1 {

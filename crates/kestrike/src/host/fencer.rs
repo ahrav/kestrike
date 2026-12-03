@@ -247,13 +247,11 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     ///
     /// # Errors
     ///
-    /// Before running `connect`, `single_reach` runs three checks in order. It returns
+    /// Before running `connect`, `single_reach` runs two checks in order. It returns
     /// `SingleReachCheck::Statement(Statement::Limits)` when `mechanism(mapped.kind, mapped.pci, Supply::Ownership)` is
     /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
-    /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it returns
-    /// `SingleReachCheck::Statement(Statement::Neither)` when `identity_reach` classifies the entry's kind and PCI
-    /// identity as `Shared`. It then returns `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)`
-    /// is false for the build.
+    /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it then returns
+    /// `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)` is false for the build.
     pub fn single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
@@ -268,9 +266,6 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
         }
         let reach = identity_reach(mapped.kind, mapped.pci);
-        if reach == Reach::Shared {
-            return Err(SingleReachCheck::Statement(Statement::Neither));
-        }
         if !attaches_kind(mapped.kind, mapped.pci) {
             return Err(SingleReachCheck::Unsupplied);
         }

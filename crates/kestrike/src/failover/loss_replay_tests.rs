@@ -631,7 +631,7 @@ impl Replay {
                 fence: 0,
                 pairs: Vec::new(),
                 events: Vec::new(),
-                shard: None,
+                shard: Some(shard_of(s)?),
             };
             self.put(Key::Volume(held.volume), held.encode())?;
         }
