@@ -10,7 +10,7 @@
 //! without that final lookup.
 //!
 //! The walk records each link it is resolving under the path that reached it. [`resolve`], [`realpath`],
-//! [`resolve_strict`], `walks_whole`, [`within`], [`reached`] and [`confined`] key that record by the
+//! `walks_whole`, [`within`], [`reached`] and [`confined`] key that record by the
 //! path's bytes, so paths with identical bytes share a key. [`resolve_spelled`], [`realpath_spelled`] and
 //! `walks_whole_spelled` key it by the path's [`Text`]. A text that spells valid UTF-8 bytes by
 //! surrogate escapes is a different key from the decoded text, and the decoded text is the spelling the
@@ -37,6 +37,13 @@ use crate::text::Text;
 /// the next.
 pub const DEPTH: usize = 993;
 
+/// `resolve` walks a path as `Path.resolve()` of Python 3.9.23 and of each later release of Python
+/// 3.9 walks it: with the steps of `os.path.realpath` and one lookup of the result. Up to Python
+/// 3.9.22 that method walks with another resolver, whose results can differ. The walk takes a
+/// component whose lookup fails as a plain name, one that holds a NUL included, where Python raises
+/// for the NUL; a caller that needs such a path refused refuses it itself. Links nest [`DEPTH`] deep
+/// here and as deep as the interpreter's recursion limit allows there.
+///
 /// # Errors
 ///
 /// `resolve` returns an error when reading the working directory fails for a relative `path`, when a link
@@ -355,11 +362,6 @@ pub(crate) fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
     joined
 }
 
-/// `resolve_strict` returns an absolute, lexically normalized path whose every component exists.
-pub fn resolve_strict(path: &Path) -> io::Result<PathBuf> {
-    walked(path.as_os_str().as_bytes(), Mode::Whole)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     /// [`walk`] takes each component whose `lstat` fails as a plain name.
@@ -367,8 +369,6 @@ enum Mode {
     /// [`walk`] takes a missing component, or one below a file, as a plain name and returns every other
     /// `lstat` error.
     Strict,
-    /// [`walk`] returns every `lstat` error and reports symlink loops.
-    Whole,
 }
 
 impl Mode {
@@ -376,7 +376,6 @@ impl Mode {
         match self {
             Self::Lenient => false,
             Self::Strict => !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)),
-            Self::Whole => true,
         }
     }
 }
@@ -492,12 +491,6 @@ fn walk(
             Some(Some(target)) => {
                 path = target.clone();
                 continue;
-            }
-            Some(None) if mode == Mode::Whole => {
-                return Err(io::Error::other(format!(
-                    "symlink loop from {}",
-                    String::from_utf8_lossy(&next)
-                )));
             }
             Some(None) => return Ok((join(&next, rest), false)),
             None => {}

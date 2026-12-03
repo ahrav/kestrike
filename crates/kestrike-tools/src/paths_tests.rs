@@ -178,6 +178,28 @@ fn a_walk_reads_every_component_up_to_a_link_that_leads_back_to_itself() {
     assert!(super::walks_whole(b"").expect("the empty path is walked"));
 }
 
+/// The walk takes a component whose lookup fails as a name that is no link and reads on: behind a
+/// component of 256 bytes, which the lookup refuses as a name too long, a `..` leaves it, the path
+/// that follows is read whole, and a link whose target leads back to itself still ends the walk.
+#[test]
+fn a_walk_reads_on_behind_a_component_whose_lookup_fails() {
+    let scratch = tree();
+    let long = "n".repeat(256);
+    let refused = fs::symlink_metadata(scratch.0.join(&long)).expect_err("the name is too long");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENAMETOOLONG));
+    let whole = |rest: &str| {
+        let mut path = scratch.0.as_os_str().as_bytes().to_vec();
+        path.extend_from_slice(format!("/{long}{rest}").as_bytes());
+        super::walks_whole(&path).expect("the path is walked")
+    };
+    for rest in ["", "/x", "/../real", "/../link/new"] {
+        assert!(whole(rest), "{rest}");
+    }
+    for rest in ["/../loop", "/../loop/x", "/../loop/x\0y/.."] {
+        assert!(!whole(rest), "{rest:?}");
+    }
+}
+
 #[test]
 fn links_nested_past_the_depth_are_refused() {
     assert_eq!(DEPTH, 993);
