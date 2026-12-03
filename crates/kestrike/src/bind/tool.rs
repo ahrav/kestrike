@@ -356,6 +356,12 @@ impl Running {
     /// a released one as unreaped. A wait that fails with `ECHILD` records
     /// the reap as incomplete, and so does a repeated open of the descriptor
     /// refused after a kill by PID.
+    ///
+    /// Where [`Tool::terminate`] fails, and where the wait for the reap
+    /// leaves the tool in [`Process::Unwaited`], `stop` returns the error
+    /// [`unstopped`] builds: the kind of the failed signal or wait, and a
+    /// text that names the PID, `bound` and that failure. It holds no
+    /// [`Stopped`].
     fn stop(&mut self, bound: Bound) -> io::Error {
         let Some(mut tool) = self.tool.take() else {
             return io::ErrorKind::Other.into();
