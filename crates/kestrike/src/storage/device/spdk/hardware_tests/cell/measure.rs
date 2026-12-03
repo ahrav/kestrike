@@ -26,6 +26,7 @@ use super::tools::{
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;
 pub(crate) const NODE_POLL: Duration = Duration::from_millis(50);
@@ -1411,6 +1412,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         limit_reached: false,
         teardown: None,
         unstopped: false,
+        install_run: warm_cycle::install_run(),
         io: None,
         cpus,
     };
@@ -1523,6 +1525,6 @@ fn measure() {
 #[test]
 #[ignore = "started by the cell's recipe by exact name: passes only when built with KESTRIKE_MEASURE_INSTALL_RUN=shipped"]
 fn built_at_the_shipped_tick() {
-    let found = crate::storage::warm_cycle::install_run();
+    let found = warm_cycle::install_run();
     assert!(found == SHIPPED_INSTALL_RUN, "install_run found {found}");
 }

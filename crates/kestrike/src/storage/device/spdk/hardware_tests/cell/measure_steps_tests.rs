@@ -20,7 +20,7 @@ use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh,
 use super::owner::{Refused, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
-use super::record::{Binding, Unjudged, ended, identity};
+use super::record::{Binding, Unjudged, ended, identity, membered};
 use super::state;
 use super::tape::Tape;
 use super::tools::{TAPE as STAGED, sha256_of, sha256_through, taped, tool};
@@ -1551,7 +1551,7 @@ fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#.to_owned(),
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#.to_owned(),
     ];
-    let first = format!("\n{}\n", lines[0]);
+    let first = format!("\n{}\n", membered(&lines[0], 1 << 20));
     let judge = || Ok::<_, Unjudged>(lines.clone());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 2));

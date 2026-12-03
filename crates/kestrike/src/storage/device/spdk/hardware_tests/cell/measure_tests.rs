@@ -7,12 +7,14 @@ use sha2::{Digest, Sha256};
 
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
-use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
+use super::measure::{
+    SHIPPED_INSTALL_RUN, checked, finished, guarded, load_figures, published, sealed, sealed_by,
+};
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
-use super::record::{Provenance, Released, Unjudged, ended, identity};
+use super::record::{Provenance, Released, Unjudged, ended, identity, membered};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
@@ -509,6 +511,7 @@ pub(crate) fn provenance() -> Provenance {
         unstopped: false,
         io: None,
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
+        install_run: 1 << 20,
     }
 }
 
@@ -557,7 +560,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, lines.map(str::to_owned).as_slice())
+        (0, lines.map(|line| membered(line, 1 << 20)).as_slice())
     );
     let handed = std::fs::read(&seen).unwrap();
     assert_eq!(handed, ran.samples.text().as_bytes());
@@ -598,6 +601,11 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         record["cpus"],
         serde_json::json!({"owner": 5, "recovery": 3})
     );
+    assert_eq!(record["warm"], serde_json::json!({"install_run": 1 << 20}));
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    assert_eq!(command.matches("install_run()").count(), 1);
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
@@ -649,7 +657,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     let end = ended((&inputs, "made"), Ok(&ran), unread, judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, [line.to_owned()].as_slice())
+        (0, [membered(line, 1 << 20)].as_slice())
     );
     assert_eq!(end.record["kernel_read"], "Uncategorized");
     assert_eq!(
@@ -1363,7 +1371,8 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
-    let expected = format!("\n{}\n\n{}\n\nRECORD {}\n", lines[0], lines[1], end.record);
+    let [first, second] = lines.map(|line| membered(line, 1 << 20));
+    let expected = format!("\n{first}\n\n{second}\n\nRECORD {}\n", end.record);
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 
     state::remove(scratch.path(), "cell-record").unwrap();
@@ -1687,7 +1696,7 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, lines.map(str::to_owned).as_slice())
+        (0, lines.map(|line| membered(line, 1 << 20)).as_slice())
     );
     assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
     assert_eq!(
@@ -1695,4 +1704,105 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
         (&0.into(), &2.into())
     );
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+}
+
+/// Each `MEASURE` line ends with `members.warm_install_run`, which matches `RECORD`'s `warm.install_run`, at the
+/// measure executable's tick and at the test build's.
+#[test]
+fn each_measure_line_carries_the_install_tick_that_the_record_states() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let line = r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#;
+    let lead =
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": "#;
+    for (install_run, member) in [
+        (16, r#"{"warm_install_run": 16}}"#),
+        (1 << 20, r#"{"warm_install_run": 1048576}}"#),
+    ] {
+        let judge = || Ok::<_, Unjudged>(vec![line.to_owned()]);
+        let run = Provenance {
+            install_run,
+            ..provenance()
+        };
+        let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run);
+        let printed = format!("{lead}{member}");
+        assert_eq!(end.measures, std::slice::from_ref(&printed));
+        assert_eq!(
+            end.record["warm"],
+            serde_json::json!({"install_run": install_run})
+        );
+        let mut out = Vec::new();
+        assert_eq!(finished(&inputs, end, true, &mut out), 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with(&format!("\n{printed}\n\nRECORD ")), "{out}");
+        state::remove(scratch.path(), "cell-record").unwrap();
+    }
+}
+
+/// The usage text states `RECORD`'s `warm.install_run`, the line's member and the measure executable's build, each
+/// sentence once on whole lines; the test reads the names and numbers from `warm.rs`, `RECORD` and a `MEASURE` line.
+#[test]
+fn the_usage_states_the_install_tick_of_the_record_the_lines_and_the_measure_executable() {
+    let warm = include_str!("../../../../volume/warm.rs");
+    let after = |from: &str, to: &str| -> String {
+        let at = warm.find(from).unwrap_or_else(|| panic!("{from}")) + from.len();
+        warm[at..][..warm[at..].find(to).unwrap()].to_owned()
+    };
+    let variable = after("option_env!(\"", "\")");
+    let value = after("match value.as_bytes() {\n        b\"", "\" =>");
+    let tick = after("\n    None => ", ",\n");
+    let publish = after("#[cfg(test)]\nconst PUBLISH_RUN: usize = ", ";\n");
+    let bits = after("#[cfg(test)]\nconst RUN_BITS: u32 = ", ";\n");
+    let shipped = "#[cfg(not(test))]\npub(super) const INSTALL_RUN: usize = 1 << 20;\n";
+    assert!(warm.contains(shipped) && SHIPPED_INSTALL_RUN == 1 << 20);
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&whole(&scratch)),
+        released(),
+        judge,
+        provenance(),
+    );
+    let keys = |value: &serde_json::Value| -> Vec<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    };
+    let [key] = keys(&end.record["warm"]).try_into().unwrap();
+    let line = membered(
+        r#"MEASURE {"target": "made.x", "value": 1, "low": 1, "high": 1}"#,
+        0,
+    );
+    let line: serde_json::Value =
+        serde_json::from_str(line.strip_prefix("MEASURE ").unwrap()).unwrap();
+    let [member] = keys(&line["members"]).try_into().unwrap();
+    let sentences = [
+        format!(
+            "RECORD's warm.{key} is the warm load's install tick the test executable was built with: the entries a \
+             lane installs, and the pairs a destination publishes, in one tick."
+        ),
+        format!(
+            "A measured run starts the cell recipe's measure executable, built with {variable}={value}, whose RECORD \
+             reads {SHIPPED_INSTALL_RUN} there; the publication's run of {publish} and the group bits of {bits} stay \
+             the test build's, so the result is no timing of a shipped build."
+        ),
+        format!(
+            "Each MEASURE line carries the same number as members.{member}, its last member: {SHIPPED_INSTALL_RUN} \
+             from the measure executable and {tick} from any other test executable."
+        ),
+    ];
+    let lines: Vec<&str> = USAGE.lines().collect();
+    for sentence in sentences {
+        let whole_lines = (0..lines.len())
+            .flat_map(|from| (from + 1..=lines.len()).map(move |to| (from, to)))
+            .filter(|&(from, to)| lines[from..to].join(" ") == sentence)
+            .count();
+        assert_eq!(whole_lines, 1, "{sentence}");
+        assert_eq!(
+            USAGE.replace('\n', " ").matches(&sentence).count(),
+            1,
+            "{sentence}"
+        );
+    }
 }

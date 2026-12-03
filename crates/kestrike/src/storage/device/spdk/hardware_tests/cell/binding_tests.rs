@@ -651,7 +651,19 @@ fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
     }
 }
 
-/// `warmed.patch` carries the function `warmed` into a checkout of the start commit. Its added lines, in order, stand as one contiguous run of lines in this tree's `storage/volume/warm_cycle_tests.rs`, so the case fails where that function and the patch differ in a line.
+/// `digest_stated` reads the digest for `name` from the recipe line `<digest>  $tree/$cell/<name>`.
+fn digest_stated(name: &str) -> &'static str {
+    let recipe = include_str!("start-commit-recipe.md");
+    let suffix = format!("  $tree/$cell/{name}");
+    let mut digests = (recipe.lines()).filter_map(|line| line.strip_suffix(suffix.as_str()));
+    let digest = digests
+        .next()
+        .unwrap_or_else(|| panic!("no digest of {name}"));
+    assert!(digests.next().is_none(), "{name} has two digests");
+    digest
+}
+
+/// The test requires the added lines of `warmed.patch` to appear as one contiguous block in `storage/volume/warm_cycle_tests.rs`.
 #[test]
 fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
     let patch = include_str!("warmed.patch");
@@ -661,11 +673,66 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
         .filter_map(|line| line.strip_prefix('+'))
         .collect();
     assert_eq!(added.len(), 11, "{added:#?}");
-    let named = |line: &&&str| line.starts_with("pub(crate) fn warmed(");
-    assert_eq!(added.iter().filter(named).count(), 1);
+    for name in ["pub(crate) fn warmed(", "pub(crate) fn install_run("] {
+        let named = |line: &&&str| line.starts_with(name);
+        assert_eq!(added.iter().filter(named).count(), 1, "{name}");
+    }
     let lines: Vec<&str> = file.lines().collect();
     let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
     assert_eq!(runs.count(), 1, "{added:#?}");
+    assert_eq!(sha256_of(patch.as_bytes()), digest_stated("warmed.patch"));
+}
+
+/// `one_hunk` requires one hunk whose changes follow `#[cfg(test)]` and end with one blank context line. The added lines must form one contiguous block in `file`. Any removed line found in `file` causes `one_hunk` to return `Err`.
+fn one_hunk(patch: &str, file: &str) -> Result<(), String> {
+    let lines: Vec<&str> = patch.lines().collect();
+    let heads: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].starts_with("@@ "))
+        .collect();
+    let [head] = heads.as_slice() else {
+        return Err(format!("{} hunks", heads.len()));
+    };
+    let body = &lines[head + 1..];
+    let changed = |line: &&str| line.starts_with('+') || line.starts_with('-');
+    let first = body.iter().position(changed).ok_or("no changed line")?;
+    let last = body.iter().rposition(changed).ok_or("no changed line")?;
+    if first == 0 || body[first - 1] != " #[cfg(test)]" {
+        return Err("the changed lines do not follow #[cfg(test)]".to_owned());
+    }
+    if body[last + 1..] != [" "] || !body[first..=last].iter().all(changed) {
+        return Err("the hunk does not end ahead of the next item".to_owned());
+    }
+    let side = |sign: char| -> Vec<&str> {
+        (body[first..=last].iter())
+            .filter_map(|line| line.strip_prefix(sign))
+            .collect()
+    };
+    let (added, removed) = (side('+'), side('-'));
+    let file: Vec<&str> = file.lines().collect();
+    let runs = (file.windows(added.len())).filter(|run| *run == added.as_slice());
+    if added.is_empty() || runs.count() != 1 {
+        return Err("the added lines are not one run of the file".to_owned());
+    }
+    match removed.iter().find(|line| file.contains(line)) {
+        Some(line) => Err(format!("{line:?} stands in the file")),
+        None => Ok(()),
+    }
+}
+
+/// The test requires `tick.patch` to satisfy `one_hunk` against `storage/volume/warm.rs`.
+#[test]
+fn the_patch_of_the_tick_holds_one_hunk_under_cfg_test_of_this_tree_s_file() {
+    let patch = include_str!("tick.patch");
+    let file = include_str!("../../../../volume/warm.rs");
+    assert_eq!(one_hunk(patch, file), Ok(()));
+    assert_eq!(sha256_of(patch.as_bytes()), digest_stated("tick.patch"));
+    let removed = "pub(super) const INSTALL_RUN: usize = 16;";
+    assert_eq!(patch.matches(&format!("\n-{removed}\n")).count(), 1);
+    let changed = patch.replacen("b\"shipped\" => 1 << 20,", "b\"shipped\" => 1 << 19,", 1);
+    assert_ne!(changed, patch);
+    assert!(one_hunk(&changed, file).is_err());
+    let restored = file.replacen("#[cfg(test)]\n", &format!("#[cfg(test)]\n{removed}\n"), 1);
+    assert!(one_hunk(patch, &restored).is_err());
 }
 
 #[test]
