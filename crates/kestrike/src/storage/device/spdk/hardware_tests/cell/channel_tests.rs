@@ -1289,18 +1289,37 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 #[test]
 fn a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit() {
     let scratch = Scratch::new();
-    let hit = |bytes: &str| {
-        let line = told(0, 9, "hit").replace('}', "");
+    let read = |outcome: &str, bytes: &str| {
+        let line = told(0, 9, outcome).replace('}', "");
         format!("{line},\"version\":1,\"bytes\":\"{bytes}\"}}\n").into_bytes()
     };
-    let peer = peer(scratch.path(), vec![hit(""), hit("0a")]);
+    let judged_error = read("error", "0a");
+    let replies = vec![
+        read("hit", ""),
+        read("hit", "0a"),
+        judged_error.clone(),
+        judged_error,
+    ];
+    let peer = peer(scratch.path(), replies);
     let mut ended = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let mut read = remote(scratch.path());
         assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
         read.step(&mut ended);
     }
-    assert_eq!(ended, [(0, Outcome::Error), (0, Outcome::Hit)]);
+    assert_eq!(
+        ended,
+        [(0, Outcome::Error), (0, Outcome::Hit), (0, Outcome::Error)],
+        "a hit with no bytes, a hit with one byte, an error with that byte"
+    );
+    let completed = remote(scratch.path()).call(asked(Op::Get, 1, 0));
+    let judged = Replied::Hit {
+        version: 1,
+        bytes: vec![0x0a],
+        at_us: None,
+        judged_error: true,
+    };
+    assert_eq!(completed.map(|reply| reply.replied), Ok(judged));
     peer.join().unwrap();
 }
 
