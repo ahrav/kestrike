@@ -2763,6 +2763,11 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             matching,
             "{arm}: premise"
         );
+        assert_eq!(
+            storage.with_suffix_attached(|log, attached| (log.block_write(), attached)),
+            Ok((verdict.unwrap_or(BlockWrite::Atomic), verdict.and(pair))),
+            "{arm}: the unused log packs under the verdict, and the pair reads `None` while the verdict does"
+        );
         let (records, mut possible) = named_store();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(record).unwrap();
