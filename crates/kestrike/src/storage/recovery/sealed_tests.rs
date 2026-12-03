@@ -658,6 +658,15 @@ fn a_candidate_fed_under_an_area_that_places_its_block_at_another_byte_offset_pa
             "{case}: the feed panicked with {message:?}"
         );
     }
+    for (built, under) in [(&sealed, &wider), (&wider, &sealed)] {
+        let bytes = first(under.layout().unit as usize);
+        let fed = Wide::candidate(built, 1 << 20).feed(crc, under, &bytes);
+        assert!(
+            matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+            "two offsets past 32 bits, built under a unit of {}: {fed:?}",
+            built.layout().unit
+        );
+    }
 }
 
 #[test]
@@ -672,7 +681,7 @@ fn a_wide_read_panics_on_a_continuation_of_another_length_than_the_area_unit() {
         other => panic!("the candidate at block 2 begins no fold: {other:?}"),
     };
     for (slot, wide) in [("A", &slot_a as &dyn Fn() -> Wide), ("B", &slot_b)] {
-        for len in [4095, 4097] {
+        for len in [4095, 4097, 8192] {
             let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 wide().feed(crc, &sealed, &vec![0; len])
             }));
@@ -753,6 +762,19 @@ fn a_warm_probe_decodes_slot_a_on_the_bytes_held_where_a_cold_probe_starts_the_w
     let warm = super::root::probe(crc, &sealed, &first, Slot::A, false);
     assert!(
         matches!(warm, Probe::Decoded(Err(Undecodable::Invalid))),
+        "{warm:?}"
+    );
+    let mut whole = recording(8192);
+    whole[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    reseal(&mut whole);
+    let cold = super::root::probe(crc, &sealed, &whole, Slot::A, true);
+    assert!(matches!(cold, Probe::Read(_)), "{cold:?}");
+    let warm = super::root::probe(crc, &sealed, &whole, Slot::A, false);
+    assert!(
+        matches!(
+            warm,
+            Probe::Decoded(Err(Undecodable::Foreign { version: 0x8003 }))
+        ),
         "{warm:?}"
     );
 }

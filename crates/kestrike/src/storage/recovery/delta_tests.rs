@@ -538,6 +538,13 @@ fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
         Err(BlockHole::Unread),
         "a unit and one byte"
     );
+    let mut double = unit.to_vec();
+    double.extend_from_slice(&unit[..]);
+    assert_eq!(
+        read(&mut double),
+        Err(BlockHole::Unread),
+        "two whole units, the first as sealed"
+    );
     assert_eq!(
         read(&mut unit[..UNIT_LEN - 1]),
         Err(BlockHole::Unread),

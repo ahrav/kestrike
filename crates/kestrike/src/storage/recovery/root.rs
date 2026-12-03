@@ -258,7 +258,7 @@ impl Wide {
     ///
     /// # Panics
     ///
-    /// Every continuation `bytes` must be exactly `layout.unit` bytes, the size [`Fold::begin`] saved; a slice of any other length panics in [`Fold::piece`]. A candidate's first block panics when `area` places [`block`](Self::block) at another byte offset than [`candidate`](Self::candidate) stored.
+    /// Every continuation `bytes` must be exactly `layout.unit` bytes, the size [`Fold::begin`] saved; a slice of any other length panics in [`Fold::piece`]. A candidate's first block panics when `area` places [`block`](Self::block) at another byte offset than [`candidate`](Self::candidate) computed and at least one of the two offsets fits `u32`; when neither fits, `feed` returns `Invalid`.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let folded = match (self.fold, self.expect) {
             (Some(fold), _) => fold.piece(bytes),

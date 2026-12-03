@@ -1154,8 +1154,7 @@ fn a_slice_shorter_than_the_head_reads_invalid_through_the_sealed_opener_at_ever
 }
 
 /// With the root magic and version 1, `open_sectored` returns `Invalid` at 144 to 151 bytes, where the 8-byte trailer
-/// overlaps the 144-byte head. For a 152-byte block with a zero crc field, `open_sectored` returns
-/// `Unsupported { version: 1 }`.
+/// overlaps the 144-byte head.
 #[test]
 fn a_block_of_144_to_151_bytes_with_the_root_magic_and_another_version_reads_invalid_through_the_sealed_opener()
  {
