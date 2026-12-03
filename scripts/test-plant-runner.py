@@ -22,6 +22,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -503,6 +504,30 @@ def handled_signals():
         signal.signal(number, signal.SIG_DFL)
 
 
+# The exit of a stand-in that sends no signal because the process ID recorded for it is not its parent's.
+REFUSED = 97
+# What a case says of a stand-in that left its refusal.
+NO_SIGNAL = "the Git stand-in's parent is not the runner this test started"
+
+
+def recorded_start(record, argv):
+    """`argv` behind a shell that writes its own process ID to the file `record` and then becomes `argv[0]` in the
+    same process, so `record` names the process the test started."""
+    return ["sh", "-c", 'echo "$$" > "$0" && exec "$@"', str(record), *argv]
+
+
+def signal_recorded(record, name="TERM"):
+    """Shell text for a stand-in the runner starts: it sends the signal `name` to the process ID in the file
+    `record`, and only where the kernel names that ID as the stand-in's parent at that moment. A stand-in whose
+    runner has ended has another parent, the process that adopted it, and that process gets no signal: the text
+    writes both IDs to `record`.refused and ends the stand-in with REFUSED, so the case that expected the signal
+    fails."""
+    record = shlex.quote(str(record))
+    return (f'recorded=$(cat {record}); parent=$(sed "s/.*) //" /proc/$$/stat | cut -d" " -f2); '
+            f'if [ "$recorded" = "$parent" ]; then kill -{name} "$recorded"; '
+            f'else echo "recorded $recorded, parent $parent" > {record}.refused; exit {REFUSED}; fi')
+
+
 def clean_environment(scratch):
     """The caller's environment without its Git variables, with the fixture's own Git configuration files."""
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
@@ -567,6 +592,7 @@ class Fixture(unittest.TestCase):
         self.log.touch()
         self.score = self.store / "score.json"
         self.work = self.scratch / "work"
+        self.recorded = self.scratch / "runner.pid"
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True,
@@ -604,6 +630,37 @@ class Fixture(unittest.TestCase):
     def run_plants(self, *names, extra=(), env=(), work=None):
         return subprocess.run(self.argv(*names, extra=extra, work=work), cwd=self.repo, env=self.environment(env),
                               capture_output=True, text=True, check=False)
+
+    def run_recorded(self, name, env, parent=None):
+        """Runs the plant `name` as `run_plants` does, with a process ID in `self.recorded` for a Git stand-in of
+        `env` to signal: the ID the runner writes of itself as it starts, or else `parent`."""
+        argv = self.argv(name)
+        if parent is None:
+            argv = recorded_start(self.recorded, argv)
+        else:
+            self.recorded.write_text(f"{parent}\n")
+        return subprocess.run(argv, cwd=self.repo, env=self.environment(env), capture_output=True, text=True,
+                              check=False)
+
+    def refusal(self):
+        """What a stand-in that sent no signal left: the process ID recorded for it and its parent's, or else None."""
+        left = Path(f"{self.recorded}.refused")
+        return left.read_text() if left.exists() else None
+
+    def assert_a_process_that_is_not_the_parent_gets_no_signal(self, case):
+        """Runs `case` with a sleeping child of this test recorded in place of the runner. The stand-in's parent is
+        the runner and not the recorded process, so the stand-in signals neither and leaves its refusal, and `case`,
+        which expects the signal, fails."""
+        bystander = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        failure = ""
+        try:
+            case(parent=bystander.pid)
+        except AssertionError as failed:
+            failure = str(failed)
+        self.assertIsNone(bystander.poll(), "the stand-in signalled a process that is not its parent")
+        self.assertIn(NO_SIGNAL, failure, "the case did not fail by the stand-in's refusal")
+        self.assertEqual(self.refusal().split(",")[0], f"recorded {bystander.pid}")
 
     def results(self):
         try:
@@ -1992,27 +2049,41 @@ class Checkout(Fixture):
         self.assertIn(f"plant-runner cannot tell whether the worktree {tree} remains", done.stderr)
         self.assertFalse(self.score.exists())
 
-    def test_a_worktree_the_run_cannot_remove_after_a_signal_is_named_before_the_signal_s_exit(self):
+    def removal_refused_after_a_signal(self, parent=None):
         # The signal lands during the add, so the cleanup that follows it runs with the signal pending.
-        action = ("case \" $* \" in *\" add \"*) kill -TERM $PPID; sleep 0.5;; "
+        action = ("case \" $* \" in *\" add \"*) " + signal_recorded(self.recorded) + "; sleep 0.5;; "
                   "*\" remove \"*) echo 'a refused removal' >&2; exit 1;; esac")
-        done = self.run_plants("p-miss", env=self.git_shim("worktree", action))
+        done = self.run_recorded("p-miss", self.git_shim("worktree", action), parent)
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stderr)
         self.assertIn(f"plant-runner left the worktree {self.work / 'plants' / 'p-miss' / 'tree'}", done.stderr)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.score.exists())
 
-    def test_a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree(self):
+    def test_a_worktree_the_run_cannot_remove_after_a_signal_is_named_before_the_signal_s_exit(self):
+        self.removal_refused_after_a_signal()
+
+    def test_the_stand_in_of_the_refused_removal_signals_no_process_that_is_not_its_parent(self):
+        self.assert_a_process_that_is_not_the_parent_gets_no_signal(self.removal_refused_after_a_signal)
+
+    def add_finishes_after_a_signal(self, parent=None):
         before = self.state()
         started, finished = self.scratch / "started", self.scratch / "finished"
-        add = (f"touch {started}; kill -TERM $PPID; sleep 0.5; \"$real\" \"$@\"; code=$?; touch {finished}; "
-               "exit $code")
-        done = self.run_plants("p-miss", env=self.git_shim("add", add))
+        add = (f"touch {started}; {signal_recorded(self.recorded)}; sleep 0.5; \"$real\" \"$@\"; code=$?; "
+               f"touch {finished}; exit $code")
+        done = self.run_recorded("p-miss", self.git_shim("add", add), parent)
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stderr)
         self.assertTrue(started.exists() and finished.exists(), "the signal ended the worktree add")
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.score.exists())
         self.assertEqual(self.state(), before)
+
+    def test_a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree(self):
+        self.add_finishes_after_a_signal()
+
+    def test_the_stand_in_of_the_finishing_add_signals_no_process_that_is_not_its_parent(self):
+        self.assert_a_process_that_is_not_the_parent_gets_no_signal(self.add_finishes_after_a_signal)
 
     def signal_run(self, name, first, second, group=False):
         """Starts the runner on the plant `name`, sends `first` once the stand-in is ready and `second` while the

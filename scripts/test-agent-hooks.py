@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -20,6 +21,24 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = "commentlin" + "t: allow(JUDGE)"
 ZERO = "0" * 40
 DELETION = f"(delete) {ZERO} refs/heads/gone {'1' * 40}\n"
+
+# The exit of a stand-in that sends no signal because the process ID recorded for it is not its parent's.
+REFUSED = 97
+# What a case says of a stand-in that left its refusal.
+NO_SIGNAL = "the Git stand-in's parent is not the checks program the hook started"
+
+
+def signal_recorded(record, name="TERM"):
+    """Shell text for a stand-in the checks program starts: it sends the signal `name` to the process ID in the file
+    `record`, and only where the kernel names that ID as the stand-in's parent at that moment. A stand-in whose
+    program has ended has another parent, the process that adopted it, and that process gets no signal: the text
+    writes both IDs to `record`.refused and ends the stand-in with REFUSED, so the case that expected the signal
+    fails."""
+    record = shlex.quote(str(record))
+    return (f'recorded=$(cat {record}); parent=$(sed "s/.*) //" /proc/$$/stat | cut -d" " -f2); '
+            f'if [ "$recorded" = "$parent" ]; then kill -{name} "$recorded"; '
+            f'else echo "recorded $recorded, parent $parent" > {record}.refused; exit {REFUSED}; fi')
+
 
 # Each stub records its run in $STUB_LOG and exits with the status its
 # STUB_<NAME> variable names, so a test can fail one check and see which ran.
@@ -1065,26 +1084,56 @@ class PrePushChecks(unittest.TestCase):
         self.assertIn("failed: python3 scripts/verify-receipts.py admit", result.stderr)
         self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
 
-    def test_a_signal_during_worktree_creation_leaves_no_worktree(self):
-        real_git = shutil.which("git")
+    def worktree_creation_signalled(self, parent=None):
+        """Pushes through the hook with a `git` that signals the checks program once its `worktree add` has
+        returned. The hook starts that program as `python3`, and the `python3` here writes a process ID to
+        `checks.pid` as the program starts, its own or else `parent`, and becomes the interpreter in the same
+        process. A `git` that sends no signal leaves `checks.pid.refused`, and the case fails on that file."""
+        real_git, real_python = shutil.which("git"), shutil.which("python3")
         binaries = Path(self.temp.name) / "bin"
         binaries.mkdir()
-        wrapper = binaries / "git"
-        wrapper.write_text(
+        recorded = Path(self.temp.name) / "checks.pid"
+        (binaries / "python3").write_text(
+            "#!/bin/sh\n"
+            f'case " $* " in *"/scripts/pre-push-checks.py "*) echo "{parent or "$$"}" > "{recorded}";; esac\n'
+            f'exec "{real_python}" "$@"\n'
+        )
+        (binaries / "git").write_text(
             "#!/bin/sh\n"
             'if [ "$1" = worktree ] && [ "$2" = add ]; then shift 2; set -- worktree add --lock "$@"; fi\n'
             f'"{real_git}" "$@"\n'
             'status=$?\n'
-            'if [ "$1" = worktree ] && [ "$2" = add ]; then kill -TERM "$PPID"; fi\n'
+            f'if [ "$1" = worktree ] && [ "$2" = add ]; then {signal_recorded(recorded)}; fi\n'
             'exit "$status"\n'
         )
-        wrapper.chmod(0o755)
+        for stand_in in ("python3", "git"):
+            (binaries / stand_in).chmod(0o755)
         self.env["PATH"] = f"{binaries}{os.pathsep}{self.env['PATH']}"
         head = self.commit({"scripts/test-inventory.json": '{"rows": []}'})
         result = self.push(head, self.base)
+        refused = Path(f"{recorded}.refused")
+        self.assertFalse(refused.exists(), NO_SIGNAL)
         self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
         self.assertEqual(self.ran(), [])
         self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
+
+    def test_a_signal_during_worktree_creation_leaves_no_worktree(self):
+        self.worktree_creation_signalled()
+
+    def test_the_stand_in_of_the_worktree_creation_signals_no_process_that_is_not_its_parent(self):
+        """With a sleeping child of this test recorded in place of the checks program, the `git` stand-in, whose
+        parent is that program, signals neither and leaves its refusal, and the case that expects the signal fails."""
+        bystander = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        failure = ""
+        try:
+            self.worktree_creation_signalled(parent=bystander.pid)
+        except AssertionError as failed:
+            failure = str(failed)
+        self.assertIsNone(bystander.poll(), "the stand-in signalled a process that is not its parent")
+        self.assertIn(NO_SIGNAL, failure, "the case did not fail by the stand-in's refusal")
+        refused = Path(self.temp.name) / "checks.pid.refused"
+        self.assertEqual(refused.read_text().split(",")[0], f"recorded {bystander.pid}")
 
     def test_the_diff_starts_at_the_remote_commit(self):
         first = self.commit({"scripts/test-inventory.json": '{"rows": []}'})

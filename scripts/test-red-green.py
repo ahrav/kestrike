@@ -52,6 +52,28 @@ TWO_LINES = "first payload line\nsecond payload line"
 NO_EVIDENCE = "left no readable artifact.json or attempt output of its own in the receipt"
 # The arguments that lead each Git step that builds a leg tree.
 HOOKLESS = "-c core.hooksPath=/dev/null "
+# The exit of a stand-in that sends no signal because the process ID recorded for it is not its parent's.
+REFUSED = 97
+# What a case says of a stand-in that left its refusal.
+NO_SIGNAL = "the Git stand-in's parent is not the command this test started"
+
+
+def recorded_start(record, argv):
+    """`argv` behind a shell that writes its own process ID to the file `record` and then becomes `argv[0]` in the
+    same process, so `record` names the process the test started."""
+    return ["sh", "-c", 'echo "$$" > "$0" && exec "$@"', str(record), *argv]
+
+
+def signal_recorded(record, name="TERM"):
+    """Shell text for a stand-in the command starts: it sends the signal `name` to the process ID in the file
+    `record`, and only where the kernel names that ID as the stand-in's parent at that moment. A stand-in whose
+    command has ended has another parent, the process that adopted it, and that process gets no signal: the text
+    writes both IDs to `record`.refused and ends the stand-in with REFUSED, so the case that expected the signal
+    fails."""
+    record = shlex.quote(str(record))
+    return (f'recorded=$(cat {record}); parent=$(sed "s/.*) //" /proc/$$/stat | cut -d" " -f2); '
+            f'if [ "$recorded" = "$parent" ]; then kill -{name} "$recorded"; '
+            f'else echo "recorded $recorded, parent $parent" > {record}.refused; exit {REFUSED}; fi')
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -202,6 +224,7 @@ class RedGreen(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.state, self.repo, self.tmp = self.root / "state", self.root / "repo", self.root / "tmp"
+        self.recorded = self.state / "command.pid"
         for directory in (self.state, self.repo, self.tmp):
             directory.mkdir(mode=0o700)
         for name, text in (("kestrike", EXECUTABLE), ("cargo", CARGO),
@@ -256,6 +279,34 @@ class RedGreen(unittest.TestCase):
     def red_green(self, *extra, env=None, cwd=None, input=None, **options):
         return subprocess.run(self.command(*extra, **options), cwd=cwd or self.repo, env=env or self.env, text=True,
                               capture_output=True, input=input)
+
+    def recorded_command(self, parent=None):
+        """The command line of `command` with a process ID in `self.recorded` for a Git stand-in to signal: the ID
+        the command writes of itself as it starts, or else `parent`."""
+        if parent is None:
+            return recorded_start(self.recorded, self.command())
+        self.recorded.write_text(f"{parent}\n")
+        return self.command()
+
+    def refusal(self):
+        """What a stand-in that sent no signal left: the process ID recorded for it and its parent's, or else None."""
+        left = Path(f"{self.recorded}.refused")
+        return left.read_text() if left.exists() else None
+
+    def assert_a_process_that_is_not_the_parent_gets_no_signal(self, case):
+        """Runs `case` with a sleeping child of this test recorded in place of the command. The stand-in's parent is
+        the command and not the recorded process, so the stand-in signals neither and leaves its refusal, and
+        `case`, which expects the signal, fails."""
+        bystander = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        failure = ""
+        try:
+            case(parent=bystander.pid)
+        except AssertionError as failed:
+            failure = str(failed)
+        self.assertIsNone(bystander.poll(), "the stand-in signalled a process that is not its parent")
+        self.assertIn(NO_SIGNAL, failure, "the case did not fail by the stand-in's refusal")
+        self.assertEqual(self.refusal().split(",")[0], f"recorded {bystander.pid}")
 
     def module(self):
         spec = importlib.util.spec_from_file_location("red_green", SCRIPT)
@@ -1189,14 +1240,16 @@ class RedGreen(unittest.TestCase):
                 self.assertEqual([build["leg"] for build in self.builds()], legs)
                 self.assert_checkout_unchanged()
 
-    def test_a_signal_during_the_final_cleanup_lets_the_run_finish(self):
+    def cleanup_signalled(self, parent=None):
         delivered = self.state / "delivered"
         env = self.git_wrapper(
-            f'case "$*" in "worktree remove "*) [ -e "{delivered}" ] || {{ touch "{delivered}"; kill -TERM "$PPID"; '
-            'echo "fatal: refused" >&2; exit 1; };;\n'
+            f'case "$*" in "worktree remove "*) [ -e "{delivered}" ] || {{ touch "{delivered}"; '
+            f'{signal_recorded(self.recorded)}; echo "fatal: refused" >&2; exit 1; }};;\n'
             'esac\nexec GIT "$@"\n')
-        result = self.red_green(env=env)
+        result = subprocess.run(self.recorded_command(parent), cwd=self.repo, env=env, text=True, capture_output=True)
         self.assertTrue(delivered.exists())
+        # The run ends the same with no signal, so the stand-in's refusal is what tells the two apart.
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(result.stdout.startswith("red-green: "), result.stdout)
         _, receipt = self.receipt(result)
@@ -1204,6 +1257,9 @@ class RedGreen(unittest.TestCase):
         # The removal that failed is repeated once the temporary directory is gone, and it drops the registration.
         self.assertNotIn("could not remove worktree", result.stderr)
         self.assert_checkout_unchanged()
+
+    def test_a_signal_during_the_final_cleanup_lets_the_run_finish(self):
+        self.cleanup_signalled()
         always = self.git_wrapper('case "$*" in "worktree remove "*/base) echo "fatal: refused" >&2; exit 1;;\n'
                                   'esac\nexec GIT "$@"\n')
         result = self.red_green(env=always)
@@ -1212,9 +1268,12 @@ class RedGreen(unittest.TestCase):
         self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 2)
         self.assertEqual(list(self.tmp.iterdir()), [])
 
-    def interrupt(self, ready, plan=None, env=None, signum=signal.SIGTERM, again=False):
+    def test_the_stand_in_of_the_final_cleanup_signals_no_process_that_is_not_its_parent(self):
+        self.assert_a_process_that_is_not_the_parent_gets_no_signal(self.cleanup_signalled)
+
+    def interrupt(self, ready, plan=None, env=None, signum=signal.SIGTERM, again=False, command=None):
         self.plan(**(plan or {}))
-        process = subprocess.Popen(self.command(), cwd=self.repo, env=env or self.env, text=True,
+        process = subprocess.Popen(command or self.command(), cwd=self.repo, env=env or self.env, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for _ in range(300):
             if ready.exists():
@@ -1339,31 +1398,50 @@ class RedGreen(unittest.TestCase):
             receipt.leg("base", str(self.repo))
         self.assertEqual((raised.exception.code, receipt.child), (128 + signal.SIGTERM, None))
 
-    def test_a_sigterm_during_the_overlay_waits_for_it_and_starts_no_leg(self):
+    def overlay_signalled(self, parent=None):
         marker, done = self.state / "overlay.txt", self.state / "overlay-finished"
         env = self.git_wrapper(
             'GIT "$@"\n'
             "status=$?\n"
             f'case "$*" in "{HOOKLESS}--literal-pathspecs checkout "*)\n'
-            f'  touch "{marker}"; kill -TERM "$PPID"; sleep 1; touch "{done}" ;;\n'
+            f'  touch "{marker}"; {signal_recorded(self.recorded)}; sleep 1; touch "{done}" ;;\n'
             "esac\n"
             'exit "$status"\n')
-        self.interrupt(marker, env=env)
+        try:
+            self.interrupt(marker, env=env, command=self.recorded_command(parent))
+        finally:
+            self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertTrue(done.exists())
         self.assertEqual(self.builds(), [])
 
-    def test_a_sigterm_between_legs_starts_no_head_leg_and_removes_the_worktrees(self):
+    def test_a_sigterm_during_the_overlay_waits_for_it_and_starts_no_leg(self):
+        self.overlay_signalled()
+
+    def test_the_stand_in_of_the_overlay_signals_no_process_that_is_not_its_parent(self):
+        self.assert_a_process_that_is_not_the_parent_gets_no_signal(self.overlay_signalled)
+
+    def head_worktree_signalled(self, parent=None):
         marker, done = self.state / "between.txt", self.state / "add-finished"
         env = self.git_wrapper(
             'GIT "$@"\n'
             "status=$?\n"
             f'case "$*" in "{HOOKLESS}worktree add --quiet --detach "*/head" "*)\n'
-            f'  GIT worktree lock "$7"; touch "{marker}"; kill -TERM "$PPID"; sleep 1; touch "{done}" ;;\n'
+            f'  GIT worktree lock "$7"; touch "{marker}"; {signal_recorded(self.recorded)}; sleep 1; '
+            f'touch "{done}" ;;\n'
             "esac\n"
             'exit "$status"\n')
-        self.interrupt(marker, env=env)
+        try:
+            self.interrupt(marker, env=env, command=self.recorded_command(parent))
+        finally:
+            self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertTrue(done.exists())
         self.assertEqual([build["leg"] for build in self.builds()], ["base"])
+
+    def test_a_sigterm_between_legs_starts_no_head_leg_and_removes_the_worktrees(self):
+        self.head_worktree_signalled()
+
+    def test_the_stand_in_of_the_head_worktree_signals_no_process_that_is_not_its_parent(self):
+        self.assert_a_process_that_is_not_the_parent_gets_no_signal(self.head_worktree_signalled)
 
 
 class PlantRunnerLoad(unittest.TestCase):
