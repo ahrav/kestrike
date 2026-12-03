@@ -2014,6 +2014,61 @@ fn a_failure_behind_the_first_listed_stop_leaves_the_live_ids_unnamed_and_the_en
 }
 
 #[test]
+fn a_reconciliation_that_fails_at_its_first_reading_leaves_the_fault_s_end_unconfirmed() {
+    let requested = Aws {
+        experiment_pages: Some(vec![page("", &[])]),
+        ..lost_start()
+    };
+    let unstarted = "the experiment did not start";
+    let rows = [
+        (
+            "an acknowledged experiment",
+            Aws::default(),
+            STOP,
+            None,
+            false,
+        ),
+        ("a requested start", requested, LIST, Some(unstarted), true),
+    ];
+    for (name, aws, reconciles_by, ran_failure, unlisted) in rows {
+        for fails in [true, false] {
+            let mut scene = Scene::new("clean-reading-failed", LATENCY);
+            let run = Run {
+                phase: Phase::Neither,
+                aws: aws.clone(),
+                ..Run::default()
+            };
+            let cleaned = scene.cleaned_with(run, |_, clock| {
+                if fails {
+                    clock.fail_behind(1);
+                }
+            });
+            settled(&cleaned);
+            let first = cleaned.during().first().map(String::as_str);
+            let status = cleaned.text("status");
+            if !fails {
+                assert_eq!(first, Some(reconciles_by), "{name}");
+                assert_eq!(cleaned.get("cleanup_failure"), None, "{name}");
+                assert_ne!(status, "CONTROLLER_LOST", "{name}");
+                assert_eq!(cleaned.unconfirmed(), unlisted, "{name}");
+                continue;
+            }
+            assert_eq!(first, Some(DELETE), "{name}: {:?}", cleaned.during());
+            let failure = cleaned.text("cleanup_failure");
+            assert!(failure.contains("[Errno 5]"), "{name}: {failure}");
+            let recorded = format!("cleanup failed: {failure}");
+            assert_eq!(
+                cleaned.text("first_failure"),
+                ran_failure.unwrap_or(&recorded),
+                "{name}"
+            );
+            assert_eq!(status, "CONTROLLER_LOST", "{name}");
+            assert!(cleaned.unconfirmed(), "{name}: {:?}", cleaned.section);
+        }
+    }
+}
+
+#[test]
 fn a_listing_that_names_the_start_s_id_again_under_another_tag_keeps_the_fault_s_end_unconfirmed() {
     let mut scene = Scene::new("clean-retagged", LATENCY);
     let cleaned = scene.cleaned(Run {

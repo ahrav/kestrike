@@ -628,6 +628,26 @@ fn the_fake_clock_keeps_the_contract_the_system_s_clock_keeps() {
     });
 }
 
+#[test]
+fn the_fake_clock_fails_the_one_reading_a_case_chooses() {
+    let clock = Clock::at(100.0);
+    clock.step(Duration::from_secs(1));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(100.0)));
+    clock.fail_behind(2);
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(101.0)));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(102.0)));
+    let failed = clock.monotonic_ns().expect_err("the chosen reading fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert_eq!(
+        clock.now(),
+        nanoseconds(103.0),
+        "a failed reading takes no step"
+    );
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(103.0)));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(104.0)));
+    assert_eq!(clock.readings(), 6);
+}
+
 /// What a case of a phase does, run over the fake case and over the real case: a running case is
 /// not ended, a wait within a bound it outlives returns none, and a kill under a stored signal and an
 /// armed record sends SIGKILL before the record's read raises, so a wait behind it reads `-9`; a
