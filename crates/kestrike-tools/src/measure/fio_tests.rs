@@ -3238,8 +3238,9 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
     assert_eq!(read.names().len(), DEVICES_MAX);
     assert_eq!(read.names()[63], "/dev/d63");
     let past = format!("{most}/dev/d64\n");
-    let cases: [(&[u8], &str); 11] = [
+    let cases: [(&[u8], &str); 12] = [
         (b"", "holds no name"),
+        (b"/dev/a${N}\n", "line 1: \"/dev/a${N}\" holds a $"),
         (b"/dev/a", "its last line ends with no line feed"),
         (b"/dev/a\n/dev/b", "its last line ends with no line feed"),
         (b"/dev/a\n/dev/a\n", "line 2: \"/dev/a\" repeats a name"),
@@ -3308,6 +3309,25 @@ fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
     let least = shape_of("\"read_commands\": 3", "\"read_commands\": 4");
     assert_eq!(shape_fit(&made(), &least), Ok(()));
     assert_eq!(shape_fit(&made(), &shape_of("8192", "1073741824")), Ok(()));
+    let two = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 2")]);
+    assert_eq!(shape_fit(&two, &shape_of("8192", "2147418112")), Ok(()));
+    let Err(Refusal::Unfit(text)) = shape_fit(&two, &shape_of("8192", "2147422208")) else {
+        panic!("a block above the block limit and below the span is admitted");
+    };
+    assert!(
+        text.starts_with("shape: buffer_bytes of 2147422208 is above"),
+        "{text}"
+    );
+    let most = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 8589934591")]);
+    assert_eq!(shape_fit(&most, &shape()), Ok(()));
+    let past = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 8589934592")]);
+    let Err(Refusal::Unfit(text)) = shape_fit(&past, &shape()) else {
+        panic!("a span above the largest size fio reads is admitted");
+    };
+    assert!(
+        text.starts_with("sizes: the span of 9223372036854775808 bytes is above"),
+        "{text}"
+    );
 }
 
 /// `sections` reads a job file's text into each job's name and its options in order.
@@ -3400,8 +3420,11 @@ fn each_job_at_a_shape_holds_its_section_s_block_and_depth_its_device_and_both_d
         assert_eq!(options.len(), keys + random.len(), "{name}: {options:?}");
     }
     let wide = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 32768")]);
-    let wide = shape_job_file(&wide, &shape_of("8192", "4096"), &devices()).expect("derives");
-    assert_eq!(wide.matches("random_generator=tausworthe64\n").count(), 2);
+    for (block, generators) in [("8192", 2), ("16384", 0)] {
+        let text = shape_job_file(&wide, &shape_of("8192", block), &devices()).expect("derives");
+        let found = text.matches("random_generator=tausworthe64\n").count();
+        assert_eq!(found, generators, "{block}");
+    }
     let one = Devices::read(b"/dev/one\n").expect("one name reads");
     let one = sections(&shape_job_file(&made(), &shape(), &one).expect("derives"));
     assert_eq!(one.len(), 3);
@@ -3460,6 +3483,14 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
     }
     assert_eq!(verdict.notes(), notes);
     assert_eq!(verdict.kind(), "made");
+    let narrow = member(SHAPED, "read-rate-0", "read", "bw_min", 41000);
+    let narrow = member(&narrow, "read-rate-0", "read", "bw_max", 41000);
+    let judged = shape_judge(&made(), &shape(), &devices(), narrow.as_bytes()).expect("judged");
+    let read = &judged.lines()[0];
+    assert_eq!(
+        (read.value(), read.low(), read.high()),
+        (84849805, 84254720, 84849805)
+    );
     let one = shape_judge(&made(), &shape(), &devices(), SHAPED.as_bytes()).expect("judged");
     assert_eq!(one, verdict);
 }
@@ -3548,6 +3579,26 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
         (
             SHAPED.replacen(global, named, 1),
             Refusal::Global("filename".to_owned()),
+        ),
+        (
+            moved(SHAPED, "prefill-0", "write", 1023, 1023 * MIB),
+            Refusal::Prefill("prefill-0".to_owned(), 1023 * MIB),
+        ),
+        (
+            member(SHAPED, "write-rate-1", "write", "bw_samples", 0),
+            Refusal::Windows("write-rate-1".to_owned()),
+        ),
+        (
+            member(SHAPED, "read-rate-1", "read", "bw_min", 41761),
+            Refusal::Bandwidth("read-rate-1".to_owned()),
+        ),
+        (
+            whole(SHAPED, "read-rate-1", "job_runtime", 998),
+            Refusal::Short("read-rate-1".to_owned()),
+        ),
+        (
+            member(SHAPED, "write-rate-1", "read", "total_ios", 1),
+            Refusal::Idle("write-rate-1".to_owned()),
         ),
     ];
     for (at, (output, refusal)) in cases.into_iter().enumerate() {

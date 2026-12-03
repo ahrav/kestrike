@@ -114,22 +114,23 @@ regular file that is shorter than the span. DEVICE and every directory of its pa
 starts: fio makes the missing directories of the path, with mode 0700 less the bits that the
 process's umask clears, before it fails on an absent file, and no option of the job file prevents
 that.
-measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job for the
-same workload, shape and devices files and prints raw-shape-read-rate and raw-shape-write-rate,
-each the sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and
-high the sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each
-job's least and greatest window, no measured bound of the sum. Standard error holds one note for
-each device and section with the device's word and its rate. The output is the file fio writes
-under --output, with no --filename: each job names its own device, in
+measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job for the same
+workload, shape and devices files and prints raw-shape-read-rate and raw-shape-write-rate, each the
+sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
+sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
+least and greatest window, no measured bound of the sum. Standard error holds one note for each
+device and section with the device's word and its rate. The output is the file fio writes under
+--output, with no --filename: each job names its own device, in
   fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
-measure-judge fio-shape refuses another release than fio-3.32, global options other than size
-alone at the span, a filename among them, jobs other than the job file's in count, order or name,
-a job whose error is not 0 or whose options differ from the job file's in count, order, key or
-value, a short or dropped transfer, an undriven side that moved a request, a prefill job whose
-bytes are not the span and a timed job outside the run-time bounds of measure-judge fio. It checks
-each name as a word and no identity of the device behind it. It takes no --targets, exits with the
-statuses of measure-judge fio and refuses with exit 1 what measure-tape fio-shape-job refuses,
-a table_depth - read_commands below 1, and a workload whose raw_flush is true among them.
+measure-judge fio-shape refuses another release than fio-3.32, global options other than size alone
+at the span, a filename among them, jobs other than the job file's in count, order or name, a job
+whose error is not 0 or whose options differ from the job file's in count, order, key or value, a
+short or dropped transfer, an undriven side that moved a request, a prefill job whose bytes are not
+the span and a timed job outside the run-time bounds of measure-judge fio. It checks each name as a
+word and no identity of the device behind it. It takes no --targets, exits with the statuses of
+measure-judge fio, reads the shape and devices files up to 1 MiB each, and refuses with exit 1 what
+measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
+raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports

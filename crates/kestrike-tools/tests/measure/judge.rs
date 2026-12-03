@@ -1228,12 +1228,28 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             "--x",
         ],
     ];
+    let faults = [
+        "--devices is missing",
+        "--shape is missing",
+        "--workload is missing",
+        "\"--devices\" takes a value",
+        "unknown argument \"--seed\"",
+        "\"--shape\" repeats",
+        "--output is missing",
+        "--devices is missing",
+        "--shape is missing",
+        "--workload is missing",
+        "unknown argument \"--targets\"",
+        "\"--output\" takes a value",
+    ];
     let runs = printed.iter().map(|args| (*args, tool(args)));
     let runs = runs.chain(judged.iter().map(|args| (*args, judge(args))));
-    for (args, run) in runs {
+    for ((args, run), fault) in runs.zip(faults) {
         assert_eq!(run.status.code(), Some(2), "{args:?}: {}", stderr(&run));
         assert!(run.stdout.is_empty(), "{args:?}");
         let text = stderr(&run);
+        let first = text.lines().next().unwrap_or_default();
+        assert!(first.ends_with(&format!(": {fault}")), "{args:?}: {first}");
         let usage = match args[0] {
             "fio-shape-job" => {
                 "measure-tape fio-shape-job --workload FILE --shape FILE --devices FILE"
@@ -1274,6 +1290,54 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
             }
+        }
+    }
+}
+
+#[test]
+fn both_shape_words_refuse_a_shape_or_devices_file_past_1_mib_or_absent_with_exit_1() {
+    let scratch = Scratch::new();
+    let large = scratch.sparse("large", (1 << 20) + 1);
+    let absent = format!("{}/absent", scratch.0.display());
+    let (workload, shape, devices) = (
+        path("workload.json"),
+        path("shape.json"),
+        path("devices.txt"),
+    );
+    let output = path("fio-shape.json");
+    let cases = [
+        (
+            shape.clone(),
+            large.clone(),
+            "the file is longer than 1048576 bytes",
+        ),
+        (
+            large.clone(),
+            devices.clone(),
+            "the file is longer than 1048576 bytes",
+        ),
+        (absent.clone(), devices.clone(), "No such file or directory"),
+        (shape.clone(), absent.clone(), "No such file or directory"),
+    ];
+    for (shape, devices, reason) in &cases {
+        let printed = shape_job(&workload, shape, devices);
+        let judged = shape_lines(&workload, shape, devices, &output);
+        for (word, run) in [("fio-shape-job", printed), ("fio-shape", judged)] {
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "{word} {reason}: {}",
+                stderr(&run)
+            );
+            assert!(run.stdout.is_empty(), "{word} {reason}");
+            let text = stderr(&run);
+            assert!(text.contains(reason), "{word} {reason}: {text}");
+            let named = if text.contains(&format!("{large:?}")) {
+                &large
+            } else {
+                &absent
+            };
+            assert!(text.contains(&format!("{named:?}")), "{word}: {text}");
         }
     }
 }

@@ -281,13 +281,10 @@ pub struct Shape {
 }
 
 impl Shape {
-    accessors! {
-        copied {
-            read_ops: u32, read_commands: u32, read_ahead: u8, buffer_bytes: u32,
-            table_depth: u16, metadata_commands: u32,
-        }
-        borrowed { sha256: str }
-    }
+    accessors! { copied {
+        read_ops: u32, read_commands: u32, read_ahead: u8, buffer_bytes: u32, table_depth: u16,
+        metadata_commands: u32,
+    } borrowed { sha256: str } }
 
     /// `read` requires a single JSON object whose members are exactly those in `SHAPE_MEMBERS`,
     /// each appearing once with an integer value in its field's type range.

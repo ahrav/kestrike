@@ -365,6 +365,9 @@ impl Devices {
             if !one_device(name) {
                 return Err(listed(format!("line {line}: {name:?} names no one device")));
             }
+            if name.contains('$') {
+                return Err(listed(format!("line {line}: {name:?} holds a $")));
+            }
             if names.iter().any(|known| known == name) {
                 return Err(listed(format!("line {line}: {name:?} repeats a name")));
             }
@@ -415,16 +418,14 @@ fn shape_jobs(workload: &Workload, shape: &Shape, devices: &Devices) -> Vec<Job>
     let digest = format!("workload_sha256={} shape_sha256={}", digests.0, digests.1);
     let span = u128::from(workload.volume_gib()) << 30;
     let block = u128::from(shape.buffer_bytes());
-    let writes = u32::from(shape.table_depth()) - shape.read_commands();
+    let writes = u32::from(shape.table_depth()).checked_sub(shape.read_commands());
+    let writes = writes.expect("shape_fit holds read_commands below table_depth");
     let mut read = vec![("rw", "randread".to_owned())];
     read.extend(random(span, block));
     read.push(("bs", block.to_string()));
     read.push(("iodepth", shape.read_commands().to_string()));
-    let write = vec![
-        ("rw", "write".to_owned()),
-        ("bs", block.to_string()),
-        ("iodepth", writes.to_string()),
-    ];
+    let mut write = vec![("rw", "write".to_owned()), ("bs", block.to_string())];
+    write.push(("iodepth", writes.to_string()));
     let prefill = vec![("rw", "write".to_owned()), ("bs", "1048576".to_owned())];
     let saturation = Some(workload.saturation_s());
     let sections = [
@@ -793,8 +794,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
 
 /// `shape_judge` holds an output to the jobs of `shape_job_file`: global options of `size` alone,
 /// matching job names and options in `shape_job_file` order, and the run-time bounds of `judge`.
-/// It returns one line a section, the sum of its devices' rates, and one note a device and
-/// section.
+/// It returns one line per section summing its devices' rates and one note per device per section.
 pub fn shape_judge(
     workload: &Workload,
     shape: &Shape,
@@ -1050,14 +1050,16 @@ fn judged(
     if let Mode::Shape(devices) = mode {
         let mut lines = Vec::new();
         let mut notes = Vec::new();
-        let sections = [("read-rate", "read"), ("write-rate", "write")];
-        for (measure, (section, word)) in SHAPE_MEASURES.into_iter().zip(sections) {
+        let sections = expected.chunks(devices.names.len()).skip(1);
+        for (measure, jobs) in SHAPE_MEASURES.into_iter().zip(sections) {
             let (mut value, mut low, mut high) = (0, 0, 0);
-            for (at, device) in devices.names.iter().enumerate() {
-                let job = format!("{section}-{at}");
-                let (members, path) = side(&job, word)?;
-                let (rate, least, most) = rate(&job, members, &path)?;
-                notes.push(format!("job {job} on {device:?}: {rate} bytes a second"));
+            for (job, device) in jobs.iter().zip(&devices.names) {
+                let (members, path) = side(&job.name, driven(job))?;
+                let (rate, least, most) = rate(&job.name, members, &path)?;
+                notes.push(format!(
+                    "job {} on {device:?}: {rate} bytes a second",
+                    job.name
+                ));
                 value += rate;
                 low += least;
                 high += most;
