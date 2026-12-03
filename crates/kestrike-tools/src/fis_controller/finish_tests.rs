@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{abandon, last_receipt, read_receipt, receipt_line, regular_closed, string};
 use crate::fis_controller::{
@@ -468,13 +468,17 @@ fn named(directory: &Path, kind: Named, receipt: &[u8]) -> PathBuf {
     path
 }
 
-/// `release` attempts a nonblocking writer open on `path` to let a reader blocked in its own
-/// open return.
-fn release(path: &Path) {
-    let _ = OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path);
+/// `release` attempts a nonblocking write-open on `path`, sleeping 10 ms between attempts until
+/// `worker` finishes or 20 seconds pass, to let a worker blocked in its own open return.
+fn release(path: &Path, worker: &thread::JoinHandle<()>) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !worker.is_finished() && Instant::now() < end {
+        let _ = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -496,11 +500,11 @@ fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
         };
         let found = done.recv_timeout(Duration::from_secs(20));
         if found.is_err() {
-            release(&path);
+            release(&path, &reader);
         }
-        reader.join().expect("the reader returns");
         let (read, closed, reading) =
             found.unwrap_or_else(|_| panic!("{kind:?}: the read returns within its deadline"));
+        reader.join().expect("the reader returns");
         assert_eq!(closed, 1, "{kind:?}: the descriptor is closed once");
         if kind == Named::Regular {
             assert_eq!(read, Ok(receipt.to_vec()), "{kind:?}");
@@ -549,11 +553,11 @@ fn a_fifo_a_directory_or_a_device_named_as_the_receipt_ends_the_case_with_no_rea
         if found.is_err()
             && let Ok(path) = path.try_recv()
         {
-            release(&path);
+            release(&path, &ender);
         }
-        ender.join().expect("the case's end returns");
         let ((ended, lane_receipt, first_failure, digest, judged), path, sha256) =
             found.unwrap_or_else(|_| panic!("{kind:?}: the case ends within its deadline"));
+        ender.join().expect("the case's end returns");
         assert_eq!(ended, Ok(()), "{kind:?}");
         let name = string(&path.display().to_string());
         assert_eq!(lane_receipt, Some(name), "{kind:?}");
