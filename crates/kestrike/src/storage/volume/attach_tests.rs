@@ -2,14 +2,14 @@
 //! session, a medium holding a valid root at or above it refuses with no device write, and no medium command runs
 //! before the attach gate's Report shows the own pair as sole holder and registrant; every gate refusal ends the
 //! attach with none.
-//! Attach's charge covers the registrant arrays that a driver's reservation limits size, and a read's command after
-//! its first is submitted only while the serving authority admits it on a reading taken for that submit.
+//! Attach's charge covers the registrant arrays that a driver's reservation limits size: under limits of 1, 3, 4
+//! and 40 registrants, and over a driver without limits, `Volume::attach_charge` states the total the test adds
+//! up, a budget one byte below it refuses `Envelope` and charges nothing, and a budget of that total attaches and
+//! is charged in full. A read's command after its first is submitted only while the serving authority admits it
+//! on a reading taken for that submit.
 
 use super::super::super::device::sim::{SimDisk, media};
-use super::super::super::device::{
-    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange,
-    Operation, QuiesceStatus, ReservationLimits, SubmitRefusal,
-};
+use super::super::super::device::{Disk, Operation, ReservationLimits};
 use super::super::super::recovery::{MetadataOutcome, Root, Session, Slot};
 use super::super::super::volume_fixture::{MEDIA, TestVolume, fixture_format};
 use super::super::authority_tests::Clock;
@@ -1244,84 +1244,6 @@ fn no_device_read_or_write_before_fb() {
     );
 }
 
-/// The fixture's reserving driver under reservation limits the test chooses.
-struct Limited {
-    inner: Reserving,
-    limits: ReservationLimits,
-}
-
-// SAFETY: every command passes unchanged to the reserving fixture driver, which keeps the contract; the reservation limits, and the Report check made under them, are the test's.
-unsafe impl Disk for Limited {
-    fn geometry(&self) -> DeviceGeometry {
-        self.inner.geometry()
-    }
-
-    unsafe fn submit_read(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_read(token, device, memory) }
-    }
-
-    unsafe fn submit_write(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_write(token, device, memory) }
-    }
-
-    fn admit_medium(&mut self, gate: &super::super::Fenced) {
-        self.inner.admit_medium(gate);
-    }
-
-    fn reservation_limits(&self) -> Option<ReservationLimits> {
-        Some(self.limits)
-    }
-
-    fn check_reservation_report(
-        &self,
-        bytes: &[u8],
-    ) -> Result<(), super::super::super::device::ReportError> {
-        super::super::super::device::check_report_identity(
-            bytes,
-            self.limits,
-            super::super::gate_fixture::own(),
-        )
-    }
-
-    unsafe fn submit_reservation(
-        &mut self,
-        token: CommandToken,
-        command: super::super::super::device::ReservationCommand,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_reservation(token, command, memory) }
-    }
-
-    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.inner.pick_completions(sink);
-    }
-
-    fn quiesce(&mut self) -> QuiesceStatus {
-        self.inner.quiesce()
-    }
-
-    fn service(&mut self) {
-        self.inner.service();
-    }
-
-    fn attach_facts(&self) -> Option<&AttachFacts> {
-        self.inner.attach_facts()
-    }
-}
-
 /// The bytes attach holds per registrant the driver allows: its entry in the registrant scratch array and its room in the pending vector of pairs with their times.
 const PER_REGISTRANT: usize = size_of::<crate::failover::evidence::Registrant>()
     + size_of::<(crate::failover::evidence::Pair, u64)>();
@@ -1346,53 +1268,60 @@ fn charge_without_limits() -> usize {
     .expect("the fixture's inputs pass attach's checks")
 }
 
-/// Attaches over a reserving driver whose limits allow `registrants` registrants, first with one byte less than the total the test computes and then with exactly that total.
-/// The total is the charge of the same attach over a driver without limits, the command table's reservation slots, and one registrant entry and one pending pair's room per registrant: the smaller budget refuses `Envelope` and charges nothing, and the exact one attaches and is charged in full.
-fn the_total_attaches_and_one_byte_less_refuses(registrants: u32) {
-    use super::super::super::device::CommandTable;
+/// Checks the attach of `disk`, named `what` in the messages, against `total`, the charge the caller computed: `Volume::attach_charge` states that total, a budget one byte below it refuses `Envelope` and charges nothing, and a budget of exactly the total attaches the driver the refusal returned and is charged in full.
+fn the_total_attaches_and_one_byte_less_refuses<D: Disk>(
+    disk: D,
+    authority: impl Fn() -> super::super::ServingAuthority,
+    total: usize,
+    what: &str,
+) {
     use super::super::super::ledger::EngineBudget;
     use super::super::super::portable::scripted::ScriptedClock;
-    use super::super::super::volume_fixture::{BUFFER, DEPTH, TICK, device_with};
-    use super::super::gate_fixture::{arena, reserving, storage};
-    use super::super::{AttachError, ServingAuthority, Volume};
-    let limits = ReservationLimits::new(registrants, 2, 100, 100).expect("valid limits");
+    use super::super::super::volume_fixture::{DEPTH, TICK};
+    use super::super::gate_fixture::{arena, storage};
+    use super::super::{AttachError, Volume};
     let (storage, arena) = (storage(), arena());
-    let (disk, _control) = device_with(7, BUFFER);
-    let (inner, _registry) = reserving(disk);
-    let disk = Limited { inner, limits };
-    // The table charges one reservation slot per command the limits allow, whatever their registrant count; the registrant term comes from the element sizes alone.
-    let total = charge_without_limits()
-        + CommandTable::<Limited>::reservation_metadata_bytes(&disk)
-        + registrants as usize * PER_REGISTRANT;
+    let stated = Volume::attach_charge(
+        &storage,
+        &arena,
+        &disk,
+        &*ScriptedClock::trusted(),
+        &authority(),
+        DEPTH,
+        TICK,
+    )
+    .expect("the fixture's inputs pass attach's checks");
+    assert_eq!(
+        stated, total,
+        "attach_charge over {what} states the total of the charges the test adds up"
+    );
 
     let mut short = EngineBudget::new(total - 1);
-    let Err((refusal, disk)) = Volume::<TestPlatform, Limited>::attach(
+    let Err((refusal, disk)) = Volume::<TestPlatform, D>::attach(
         &storage,
         &arena,
         disk,
         ScriptedClock::trusted(),
-        ServingAuthority::fixture_limits(limits),
+        authority(),
         DEPTH,
         TICK,
         &mut short,
     ) else {
-        panic!(
-            "a budget one byte below the arrays of {registrants} registrants must refuse the attach"
-        );
+        panic!("a budget one byte below the total over {what} must refuse the attach");
     };
     assert!(
         matches!(refusal, AttachError::Envelope(_)),
-        "one byte below the total for {registrants} registrants refused {refusal:?}"
+        "one byte below the total over {what} refused {refusal:?}"
     );
     assert_eq!(short.used(), 0, "a refused attach charges nothing");
 
     let mut exact = EngineBudget::new(total);
-    let attached = Volume::<TestPlatform, Limited>::attach(
+    let attached = Volume::<TestPlatform, D>::attach(
         &storage,
         &arena,
         disk,
         ScriptedClock::trusted(),
-        ServingAuthority::fixture_limits(limits),
+        authority(),
         DEPTH,
         TICK,
         &mut exact,
@@ -1400,26 +1329,78 @@ fn the_total_attaches_and_one_byte_less_refuses(registrants: u32) {
     .map_err(|(refusal, _)| refusal);
     assert!(
         attached.is_ok(),
-        "the total for {registrants} registrants refused {:?}",
+        "the total over {what} refused {:?}",
         attached.err()
     );
     assert_eq!(
         exact.used(),
         total,
-        "attach charges the arrays of {registrants} registrants"
+        "the attach over {what} is charged in full"
     );
+}
+
+/// Runs the two attaches over the fixture's reserving driver under limits that allow `registrants` registrants. The total is the charge of the same attach over a driver without limits, the command table's reservation slots, and one registrant entry and one pending pair's room per registrant.
+fn limited(registrants: u32) {
+    use super::super::super::device::CommandTable;
+    use super::super::super::volume_fixture::{BUFFER, device_with};
+    use super::super::ServingAuthority;
+    use super::super::gate_fixture::reserving;
+    let limits = ReservationLimits::new(registrants, 2, 100, 100).expect("valid limits");
+    let (disk, _control) = device_with(7, BUFFER);
+    let (inner, _registry) = reserving(disk);
+    let disk = inner.with_limits(limits);
+    // The table charges one reservation slot per command the limits allow, whatever their registrant count; the registrant term comes from the element sizes alone.
+    let total = charge_without_limits()
+        + CommandTable::<Reserving>::reservation_metadata_bytes(&disk)
+        + registrants as usize * PER_REGISTRANT;
+    the_total_attaches_and_one_byte_less_refuses(
+        disk,
+        || ServingAuthority::fixture_limits(limits),
+        total,
+        &format!("a driver under a registrant limit of {registrants}"),
+    );
+}
+
+/// Under limits of one registrant, attach charges one registrant entry and one pending pair's room beside its other arrays: that total attaches, and one byte less refuses `Envelope`.
+#[test]
+fn attach_charges_the_arrays_of_one_registrant() {
+    limited(1);
 }
 
 /// Under limits of three registrants, attach charges three registrant entries and three pending pairs' room beside its other arrays: that total attaches, and one byte less refuses `Envelope`.
 #[test]
 fn attach_charges_the_arrays_of_three_registrants() {
-    the_total_attaches_and_one_byte_less_refuses(3);
+    limited(3);
+}
+
+/// The same under limits of four registrants, one more than three: the charge an attach states and uses grows by one registrant's entry and pending room.
+#[test]
+fn attach_charges_the_arrays_of_four_registrants() {
+    limited(4);
 }
 
 /// The same under limits of forty registrants: the charge follows the driver's registrant limit.
 #[test]
 fn attach_charges_the_arrays_of_forty_registrants() {
-    the_total_attaches_and_one_byte_less_refuses(40);
+    limited(40);
+}
+
+/// The same steps over the simulated driver, which states no reservation limits: its charge alone is the exact budget, with no reservation slots and no registrant term. The total here is that driver's own stated charge, so the refusal one byte below it and the full charge under it are the checks that decide.
+#[test]
+fn a_driver_without_limits_attaches_under_its_own_charge() {
+    use super::super::super::volume_fixture::{BUFFER, device_with};
+    use super::super::ServingAuthority;
+    let (disk, _control): (SimDisk, _) = device_with(7, BUFFER);
+    assert!(
+        disk.reservation_limits().is_none(),
+        "premise: the simulated driver states no reservation limits"
+    );
+    the_total_attaches_and_one_byte_less_refuses(
+        disk,
+        ServingAuthority::fixture,
+        charge_without_limits(),
+        "a driver without limits",
+    );
 }
 
 /// Raising the driver's registrant limit raises the charge by the entry and pending room of each added registrant.
@@ -1437,7 +1418,7 @@ fn each_allowed_registrant_adds_its_entry_and_pending_room_to_the_charge() {
         Volume::attach_charge(
             &storage,
             &arena,
-            &Limited { inner, limits },
+            &inner.with_limits(limits),
             &*ScriptedClock::trusted(),
             &ServingAuthority::fixture_limits(limits),
             DEPTH,
@@ -1463,10 +1444,7 @@ fn driver_limits_that_disagree_with_the_serving_bounds_refuse_attach() {
         Volume::attach_charge(
             &storage,
             &arena,
-            &Limited {
-                inner,
-                limits: driver,
-            },
+            &inner.with_limits(driver),
             &*ScriptedClock::trusted(),
             &ServingAuthority::fixture_limits(serving),
             DEPTH,

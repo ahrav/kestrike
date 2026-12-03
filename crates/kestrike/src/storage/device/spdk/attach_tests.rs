@@ -210,6 +210,8 @@ pub(super) fn configure_binding<'l>(
     let expected = recorded_identity(binding).unwrap();
     // SAFETY: `Scripted` must treat the dangling handle as opaque and run callbacks on the calling thread; the
     // caller must mark `binding.bdf` attached before calling `configure_binding`.
+    // `configured` requires `disable_read_changed_ns_list_log_page` at 1 where the admin poll runs SPDK's notice
+    // handler.
     unsafe {
         SpdkDisk::<Scripted>::configured(
             NonNull::dangling(),
@@ -816,7 +818,23 @@ pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
 }
 
 fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_tests::Setup {
-    let setup = crate::bind::authority_tests::Setup::new();
+    recorded_in(crate::bind::authority_tests::Setup::new(), recorded, bdf)
+}
+
+pub(crate) fn recorded_owner_attach(row: usize, bdf: &str) -> crate::bind::authority_tests::Setup {
+    let recorded = RECORDED[row];
+    let setup = recorded_in(crate::bind::authority_tests::owner_setup(), &recorded, bdf);
+    SCRIPT.take();
+    script_recorded(bdf, &recorded, super::super::identify_fixture::SECTORS);
+    assert!(attached().remove(bdf));
+    setup
+}
+
+fn recorded_in(
+    setup: crate::bind::authority_tests::Setup,
+    recorded: &Recorded,
+    bdf: &str,
+) -> crate::bind::authority_tests::Setup {
     let mut mappings = setup.lock.mappings().unwrap();
     let nvme = mappings.nvme.as_mut().unwrap();
     nvme.bdf = bdf.into();
@@ -1311,7 +1329,7 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
     );
 }
 
-fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistration<'_>) {
+pub(super) fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistration<'_>) {
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     let mut registration = registration;
@@ -1368,18 +1386,7 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
     );
     assert_eq!(
         order,
-        [
-            Call::ControllerData,
-            Call::Pci,
-            Call::ActiveNamespace,
-            Call::Namespace,
-            Call::NamespaceData,
-            Call::NamespaceFacts,
-            Call::GetFeature,
-            Call::Admin,
-            Call::AllocQpair,
-            Call::RegisterTimeout,
-        ],
+        EBS_ATTACH[2..],
         "the baseline's native call order of an ebs attach"
     );
     stop(disk, registration);
@@ -1857,17 +1864,19 @@ fn an_inspection_s_driver_refuses_a_reservation_command_before_the_native_layer(
     stop(disk, registration);
 }
 
-#[test]
-fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
+/// A matching checked read reaches `control`, and a read that differs in instance, boot or binding reaches the
+/// binding refusal with no native call and no lock entry. With `locked`, the test holds the device's lock across the
+/// control and a second round of the differing reads.
+fn checked_reads_refuse_ahead_of(bdf: &str, driver: &str, locked: bool, control: SpdkAttachError) {
     use crate::failover::admission::AdmissionError;
     use crate::storage::Provenance;
     let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.6";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
     let host = setup.host().clone();
-    bind_driver(&host, bdf, "nvme");
+    bind_driver(&host, bdf, driver);
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
@@ -1887,16 +1896,11 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_dr
     };
     let (instance, boot) = (mappings.instance.as_str(), mappings.boot.as_str());
     let nvme = mappings.nvme.as_ref().unwrap();
-    assert_eq!(
-        inspected(instance, boot, nvme),
-        (Some(SpdkAttachError::KernelBinding), vec![], false),
-        "the checked read reaches the driver check"
-    );
     let renamed = NvmeBinding {
         volume: "vol-0fedcba9876543210".into(),
         ..nvme.clone()
     };
-    for (name, instance, boot, nvme) in [
+    let differing = [
         ("instance", "i-0fedcba9876543210", boot, nvme),
         (
             "boot",
@@ -1905,17 +1909,52 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_dr
             nvme,
         ),
         ("binding", instance, boot, &renamed),
-    ] {
-        assert_eq!(
-            inspected(instance, boot, nvme),
-            (
-                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
-                vec![],
-                false
-            ),
-            "{name}"
-        );
+    ];
+    let mut held = None;
+    for round in ["unlocked", "locked"] {
+        if round == "locked" {
+            held = locked.then(|| DeviceLock::acquire(&locks, bdf).unwrap());
+            assert_eq!(
+                inspected(instance, boot, nvme),
+                (Some(control.clone()), vec![], false),
+                "the checked read reaches its control"
+            );
+            if !locked {
+                break;
+            }
+        }
+        for (name, instance, boot, nvme) in differing {
+            assert_eq!(
+                inspected(instance, boot, nvme),
+                (
+                    Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+                    vec![],
+                    false
+                ),
+                "{name}, {round}"
+            );
+            if round == "unlocked" {
+                assert!(!locks.join(format!("{bdf}.lock")).exists(), "{name}");
+            }
+        }
     }
+    drop(held);
+}
+
+#[test]
+fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
+    checked_reads_refuse_ahead_of(
+        "0000:ab:1f.6",
+        "nvme",
+        false,
+        SpdkAttachError::KernelBinding,
+    );
+}
+
+#[test]
+fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_device_lock() {
+    let control = SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock);
+    checked_reads_refuse_ahead_of("0000:ab:1f.7", crate::bind::VFIO, true, control);
 }
 
 #[test]
@@ -2621,12 +2660,12 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.lookups.clone()),
-        [7],
+        [7, 7],
         "the lookup names the recorded namespace"
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.cursors.clone()),
-        [3],
+        [3, 3],
         "the next call names the first active ID"
     );
     assert_eq!(disk.acceptance().identity().nsid, 7);
@@ -2669,7 +2708,7 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
         SCRIPT.with_borrow(|script| script.submits.iter().map(|submit| submit.ns).collect());
     assert_eq!(
         named,
-        [namespace_handle(7); 2],
+        [namespace_handle(7) + 1; 2],
         "the read and the reservation command name the handle the lookup of namespace 7 answered"
     );
     stop(disk, registration);
@@ -2892,7 +2931,7 @@ fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_pers
     stop(disk, registration);
 }
 
-const EBS_ATTACH: [Call; 12] = [
+const EBS_ATTACH: [Call; 17] = [
     Call::ConnectOptions,
     Call::Connect,
     Call::ControllerData,
@@ -2903,6 +2942,11 @@ const EBS_ATTACH: [Call; 12] = [
     Call::NamespaceFacts,
     Call::GetFeature,
     Call::Admin,
+    Call::ControllerData,
+    Call::ActiveNamespace,
+    Call::Namespace,
+    Call::NamespaceData,
+    Call::NamespaceFacts,
     Call::AllocQpair,
     Call::RegisterTimeout,
 ];

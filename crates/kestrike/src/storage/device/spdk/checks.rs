@@ -18,7 +18,7 @@ pub enum IdentityPart {
     SerialRule,
     /// SPDK returned no controller Identify data.
     Controller,
-    /// The controller holds no namespace of the recorded ID.
+    /// The namespace of the recorded ID is absent from the controller, or differs between the attach's two reads.
     Namespace,
     /// `read: Some` holds a serial that differs from the recorded serial; `read: None` means the serial failed to
     /// decode as text.

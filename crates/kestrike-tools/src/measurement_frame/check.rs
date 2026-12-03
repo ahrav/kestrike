@@ -17,8 +17,10 @@ use crate::text::Text;
 /// must satisfy the JSON reader's nesting limit of [`crate::json::MAX_DEPTH`] levels.
 ///
 /// [`check_frame`] reads the population manifest the frame names. The check of a term's source can
-/// start Git, the lister's build, the lister and the Python command of `sources`, on the conditions
-/// [`resolve`](super::resolve) states.
+/// start Git's listing of the tracked files, the lister's build, the lister and the Python command
+/// of `sources`, each under the limit of `sources` and on the conditions
+/// [`resolve`](super::resolve) states. [`tracked`](super::tracked) refuses a listing that passes
+/// the limit.
 ///
 /// # Errors
 ///

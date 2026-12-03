@@ -1353,9 +1353,11 @@ impl Config {
     /// any of them takes a new tag. The report's lines the tag stands for are those a record holds and those of a run
     /// with no plant armed: a pinned digest, a cataloged scenario digest, a scheduled line, and every line of a report
     /// under `Profile::Legal` or `Profile::Arm`. The report of a run under a plant (`Profile::Hostile`) that no such
-    /// record holds says by its `planted` field whether the plant changed the run, and a change that moves lines of
-    /// those reports alone keeps the tag: a recording of such a run replays under the same identity to the moved
-    /// report.
+    /// record holds says by its `planted` field whether the plant changed the run. A slot-moved run is the exception:
+    /// its field reads true from the slot's move on, whether or not the plant was made ([`Report::planted`]). A change
+    /// that moves lines of those reports alone keeps the tag: a recording of such a run made ahead of the change
+    /// carries the same identity. It replays to the moved report where the run takes the recorded decisions, and stops
+    /// by [`Stopped::Choice`] where the run's decisions leave the tape.
     pub(crate) fn identity(&self) -> String {
         self.identity_tagged(IDENTITY_TAG)
     }
@@ -1604,10 +1606,12 @@ pub(crate) struct Report {
     pub(crate) crashes: u32,
     pub(crate) rounds: u64,
     pub(crate) reconciled: Reconciled,
-    /// Whether the profile's plant changed the run. A plant armed inside the deploy gate counts from the first verdict
-    /// of a gate rule that its branch changed. A plant under which the wave's sink withholds requests
-    /// (`RequestDropped`, and `UnrestartedHealthy` beside its gate branch) counts from the first request the sink
-    /// withheld.
+    /// Whether the profile's plant changed the run, or the simulated writer of `Scenario::SlotMoved` moved the slot.
+    /// A slot-moved run counts from the commit of that move under every profile, so under a hostile profile it reads
+    /// planted from the move on and its profile's plant shows by its own effect in the log. A plant armed inside the
+    /// deploy gate counts from the first verdict of a gate rule that its branch changed. A plant under which the wave's
+    /// sink withholds requests (`RequestDropped`, and `UnrestartedHealthy` beside its gate branch) counts from the
+    /// first request the sink withheld.
     pub(crate) planted: bool,
     pub(crate) decisions: u64,
     /// The decisions of `decisions` that record a host scenario's runnable actors, one a round from the hosts' start
@@ -5609,9 +5613,12 @@ impl<'c> Fleet<'c> {
             // `LostProbersCounted` counts as planted where a reconciler runs the zone loop that reads its control,
             // `AckOnUnknown` from the first unknown reply to a duty coverage write, an agent mutant from the first
             // agent decision its hook changed, `IgnoredShare` from the first charge the armed bypass admitted
-            // above its room, and `DroppedFence` where a coverage page's history holds one of its write-backs.
+            // above its room, and `DroppedFence` where a coverage page's history holds one of its write-backs. The
+            // slot move of `Scenario::SlotMoved` counts from its witness and leaves the fleet's flag to the profile's
+            // plants, whose one-shot gates read that flag.
             planted: self.planted
                 || self.uncommitted.get()
+                || self.recon.slot_moved.is_some()
                 || (self.config.planted(Plant::DroppedFence) && self.fence_dropped())
                 || (self.repairs() && self.config.planted(Plant::LostProbersCounted))
                 || (self.config.planted(Plant::AckOnUnknown)

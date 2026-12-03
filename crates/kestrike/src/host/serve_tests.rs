@@ -59,6 +59,19 @@ fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
 }
 
 fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
+    warm_volume_from(certified, |session, lsn, records| {
+        let mut block = suffix_block(session, lsn, records);
+        if damaged {
+            block.iter_mut().for_each(|byte| *byte = !*byte);
+        }
+        block
+    })
+}
+
+pub(crate) fn warm_volume_from(
+    certified: u64,
+    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
+) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
     let (a, replace) =
@@ -73,10 +86,7 @@ fn warm_volume_of(damaged: bool, certified: u64) -> (Shared, Media, u32) {
         end: lap + 1,
     }];
     let records = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let mut block = suffix_block(before, lap, &[replace]);
-    if damaged {
-        block.iter_mut().for_each(|byte| *byte = !*byte);
-    }
+    let block = encode(before, lap, &[replace]);
     let at = block_unit(lap) as usize * IO_UNIT;
     a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
     (records, a.media, new_unit)
@@ -330,6 +340,58 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
         0,
         "no medium command"
     );
+}
+
+/// On `Basis::Report` a closed authority leaves the turn's initializing check as it was: while the bootstrap
+/// initializes, a turn returns `Rising::Initializing` under an authority that closed with no cause.
+#[test]
+fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority() {
+    use crate::failover::serving::{Event, State};
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let (disk, control) = host_over(&registry, &media, own());
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let tenure = tenure(recovered(Role::Restart, &store, disk, &arena, &clock));
+    let gate = HostGate::qualified();
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+    inline(|| {
+        let mut time = 0;
+        let mut now = || {
+            control.tick(64);
+            time += 100;
+            time
+        };
+        for _ in 0..64 {
+            if owner.authority_state() == State::Recovering {
+                break;
+            }
+            assert_eq!(stepped(&gate, &mut owner, &mut now), Rising::Initializing);
+        }
+        assert_eq!(owner.authority_state(), State::Recovering, "premise");
+        assert_eq!(owner.window_basis(), Some(crate::storage::Basis::Report));
+        assert!(owner.readiness().initializing(), "premise: loading");
+        owner.authority_event(Event::Close, 0);
+        assert_eq!(owner.authority_state(), State::Closed, "premise: closed");
+        let turned = stepped(&gate, &mut owner, &mut now);
+        assert!(
+            owner.readiness().initializing(),
+            "premise: the bootstrap still initializes: {:?}",
+            owner.readiness()
+        );
+        assert_eq!(turned, Rising::Initializing);
+    });
 }
 
 /// `start_up` draws the owner's boot nonce from the operating system, so two starts carry two nonces, and
@@ -741,7 +803,10 @@ fn earlier_format(media: &Media) {
 
 /// A same-host restart's bring-up over `store`'s record and `media`: its exit, the tenure's `(g, owner, E)`, the
 /// volume's metadata outcome and the device writes the attach made.
-fn restart_over(store: &Shared, media: &Media) -> (Exit, Target, Option<MetadataOutcome>, usize) {
+pub(crate) fn restart_over(
+    store: &Shared,
+    media: &Media,
+) -> (Exit, Target, Option<MetadataOutcome>, usize) {
     let registry = own_holds();
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let (acquired, control) = restarted((store, &registry, media), &arena, &clock);

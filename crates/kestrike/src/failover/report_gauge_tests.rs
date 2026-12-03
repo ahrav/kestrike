@@ -11,8 +11,12 @@
 //! `Owner::refuse_recovery_io` made refuse.
 //!
 //! - `a_record_naming_another_volume_active_reports_frontier_and_full_unavailable`: the later record names
-//!   `vol-0b` active. Both gauges then read `Gauge::Unavailable`, with and without a refused share window, and
-//!   the ancestry gauge is still known.
+//!   `vol-0b` active and `vol-0a` its spare at the first record's generation and attempt count, which the owner
+//!   reads as a Replacement. Both gauges then read `Gauge::Unavailable`, with and without a refused share
+//!   window, and the ancestry gauge is still known.
+//! - `a_flipped_record_reports_frontier_and_full_unavailable`: the later record is the one a flip of the first
+//!   record writes, at the next generation with `vol-0b` active and no spare. Both gauges read
+//!   `Gauge::Unavailable` in both windows, and the ancestry gauge reads the flipped record's empty chain.
 //! - `a_record_naming_the_own_volume_active_keeps_frontier_and_full_known`: the later record changes the
 //!   owner and keeps `vol-0a` active, and both gauges keep the readings of the first record.
 //!
@@ -21,6 +25,7 @@
 
 use std::num::NonZeroU64;
 
+use super::flip::flipped;
 use super::records::{Ancestry, NamedCheckpoint, ShardRecord, Suffix, VolumeId, VolumeState};
 use super::report::{Gauge, Observed, Pressure, RecordedRole};
 use super::sim::host;
@@ -55,10 +60,14 @@ fn known(used: u64, limit: u64) -> Gauge {
 /// The later record a run observes.
 #[derive(Clone, Copy)]
 enum Later {
-    /// Names `vol-0b` active under another owner, with `vol-0a` as its spare.
+    /// Names `vol-0b` active under another owner, with `vol-0a` as its spare, at the first record's generation
+    /// and attempt count: the owner's view of a Replacement at the serving generation.
     AnotherVolume,
     /// Names `vol-0a` active under another owner.
     OwnVolume,
+    /// The record a flip of the first record writes: the next generation, `vol-0b` active under the spare's
+    /// host, `E = 0` and no spare, checkpoint, cut or ancestry.
+    Flipped,
 }
 
 /// What one run read from the owner's entries.
@@ -99,8 +108,9 @@ fn run(later: Later) -> Run {
         };
         let own = VolumeId::new("vol-0a").unwrap();
         let volume = volume_record("vol-0a", VolumeState::Active);
-        // Reads the pressure at `at` in a window that refused nothing, then refuses a charge in the window
-        // open one interval of the share's clock later and reads there.
+        // Reads the pressure at `clear`, where the share's window refused nothing, then refuses a charge at
+        // `refused`, 500,000 ticks later, and reads at that tick. The scene's share interval is one tick, so a
+        // refused window reads full at its own tick alone, and the next call's `clear` lies past it.
         let mut window = 0;
         let mut read = |scene: &mut crate::net::put_tests::Scene<'_, '_>| {
             window += 1;
@@ -131,6 +141,7 @@ fn run(later: Later) -> Run {
                 spare: None,
                 ..record
             },
+            Later::Flipped => flipped(&record).expect("premise: the first record names a spare"),
         };
         scene.turn += 1;
         observe(&mut scene, Some(next), None, token.exhid);
@@ -156,7 +167,7 @@ fn own_active(share_refused: bool) -> Pressure {
     }
 }
 
-/// Premises of both tests: the owner accepted the first record as its own, and its entry then carries the
+/// Premises of every test: the owner accepted the first record as its own, and its entry then carries the
 /// gauges of that record in a clear and in a refused window.
 fn first_record_is_reported(run: &Run) {
     assert_eq!(
@@ -199,14 +210,37 @@ fn a_record_naming_another_volume_active_reports_frontier_and_full_unavailable()
 fn a_record_naming_the_own_volume_active_keeps_frontier_and_full_known() {
     let run = run(Later::OwnVolume);
     first_record_is_reported(&run);
-    assert_ne!(
+    assert_eq!(
         run.later_role,
-        Some(RecordedRole::Owner),
+        Some(RecordedRole::Unrecorded),
         "premise later-record-accepted: the entry's role after the record that names another owner"
     );
     assert_eq!(
         run.later,
         [own_active(false), own_active(true)],
         "a later record that still names the own volume active keeps frontier and full known"
+    );
+}
+
+#[test]
+fn a_flipped_record_reports_frontier_and_full_unavailable() {
+    let run = run(Later::Flipped);
+    first_record_is_reported(&run);
+    assert_eq!(
+        run.later_role,
+        Some(RecordedRole::Unrecorded),
+        "premise later-record-accepted: the entry's role after the record a flip wrote"
+    );
+    let unavailable = Pressure {
+        frontier: Gauge::Unavailable,
+        ancestry: known(0, CHAIN),
+        quarantine: Gauge::Unavailable,
+        full: Gauge::Unavailable,
+    };
+    assert_eq!(
+        run.later,
+        [unavailable, unavailable],
+        "an owner whose shard record a flip moved to another volume reports frontier and full unavailable, \
+         in a clear and in a refused share window, and its ancestry gauge reads the flipped record's empty chain"
     );
 }

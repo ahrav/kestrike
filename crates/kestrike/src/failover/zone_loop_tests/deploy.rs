@@ -1853,7 +1853,7 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         .map(|(to, _)| *to)
         .collect();
     assert_eq!(to, [outgoing]);
-    assert_eq!(cell.breaks, Vec::<String>::new());
+    cell.clean();
 }
 
 #[test]

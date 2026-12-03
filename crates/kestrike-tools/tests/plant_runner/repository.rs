@@ -232,8 +232,7 @@ fn tree(root: &Path, skip: &Path, found: &mut Vec<PathBuf>) {
 impl Repository {
     /// `new` builds the fixture with both plants committed.
     pub fn new() -> Self {
-        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(base).unwrap_or_else(|error| panic!("{}: {error}", base.display()));
+        let base = crate::scratch_support::scratch_root();
         let base = base.canonicalize().expect("the scratch base resolves");
         let shared = shared_directories(&base).expect("the scratch base's ancestors stat");
         assert!(

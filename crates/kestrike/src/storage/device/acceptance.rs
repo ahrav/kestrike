@@ -343,6 +343,9 @@ const _: () = {
     let _ = <Assumed as AmbiguousIfSend<_>>::item;
 };
 
+/// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
+/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
+/// unit below [`UNIT_BYTES`] bytes.
 pub(crate) fn mechanism(kind: DeviceKind, pci: (u16, u16), supply: Supply) -> Option<Mechanism> {
     mechanisms(kind, pci)[supply.index()]
 }
@@ -583,6 +586,8 @@ pub struct Provenance<'r> {
     pub boot: &'r str,
 }
 
+/// When provenance is present, the report escapes control and non-ASCII characters in `instance` and `boot` on its
+/// first line.
 pub struct AcceptanceReport<'r> {
     record: &'r DeviceAcceptance,
     provenance: Option<Provenance<'r>>,
@@ -606,7 +611,8 @@ impl fmt::Display for AcceptanceReport<'_> {
             write!(
                 f,
                 "instance={} boot={} ",
-                provenance.instance, provenance.boot
+                provenance.instance.escape_default(),
+                provenance.boot.escape_default()
             )?;
         }
         writeln!(

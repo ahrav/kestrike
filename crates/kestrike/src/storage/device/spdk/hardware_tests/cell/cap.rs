@@ -88,6 +88,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.reservation_limits()
     }
 
+    super::binding::forward_single_reach!();
+
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
         self.disk.check_reservation_report(bytes)
     }

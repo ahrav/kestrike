@@ -463,7 +463,7 @@ impl<'s, P: Platform> Builder<'s, P> {
     /// the charge refunds without the gate. A slot the hold does not
     /// return goes to the park for service. After teardown the call does
     /// nothing. Returns false when the park found the slot word malformed
-    /// or naming another incarnation, as [`park`] reports, so the slot is never returned and the caller
+    /// or naming another incarnation, as `park` reports, so the slot is never returned and the caller
     /// keeps its record occupied.
     pub fn cancel(self) -> bool {
         let mut this = std::mem::ManuallyDrop::new(self);

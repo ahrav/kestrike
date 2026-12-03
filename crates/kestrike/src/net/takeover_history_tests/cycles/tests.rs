@@ -226,6 +226,12 @@ fn the_run_identity_is_a_fixed_encoding_of_every_field() {
     let reuse = Config::slot_reuse(1, 24);
     assert_eq!(reuse.identity(), "9f73e8a4174670b8");
     assert_ne!(reuse.identity(), Config::discovery(1, 24).identity());
+    let torn = Config {
+        torn: true,
+        ..Config::discovery(1, 6)
+    };
+    assert_eq!(torn.identity(), "a7cf6b64d59c1df4");
+    assert_ne!(torn.identity(), Config::discovery(1, 6).identity());
     let plants = [
         Plant::AlwaysMiss,
         Plant::RestoredEntryMiss,
@@ -250,6 +256,10 @@ fn the_run_identity_is_a_fixed_encoding_of_every_field() {
         Plant::EndedRole,
         Plant::EarlyReturn,
         Plant::UnsettledRelease,
+        Plant::RecordedTear,
+        Plant::TearBesideFlip,
+        Plant::IntactDamagedRow,
+        Plant::MendedTear,
     ];
     let mut identities: BTreeSet<String> = (plants.iter())
         .map(|plant| {
@@ -480,6 +490,421 @@ fn control_an_unreported_row_flip_fails_containment_by_the_loss_report() {
         report.summary()
     );
     assert!(report.cycles[1].failed_units > 0);
+}
+
+#[test]
+fn control_a_tear_recorded_on_a_whole_unit_fails_safety_by_the_exposure_rule() {
+    let report = planted(Plant::RecordedTear, 2);
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 1: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
+    let named = (at["cycle 1: object ".len()..].split(' ').next()).and_then(|n| n.parse().ok());
+    let world = World::new(report.config.objects, false);
+    let siblings: Vec<u8> = (world.rows_on(torn.unit).map(|object| object.n))
+        .filter(|n| *n != torn.object)
+        .collect();
+    assert!(
+        named.is_some_and(|n: u8| siblings.contains(&n)),
+        "the entry the rule names is a sibling of the recorded object {} on unit {}: {at}",
+        torn.object,
+        torn.unit
+    );
+    assert_eq!(torn.before, 1);
+    assert!(torn.entries > 0, "{torn:?}");
+    assert_eq!(report.composed.torn, 0, "the tape tore no unit");
+    assert!(report.containment.passed(), "{}", report.summary());
+    assert_eq!(
+        one_tear(&report),
+        Err(format!(
+            "seed 27: the recoveries counted [0, 0] failed units around a tear of object {}'s row unit {} before \
+             cycle 1",
+            torn.object, torn.unit
+        ))
+    );
+}
+
+#[test]
+fn control_a_tear_recorded_beside_a_reported_flip_fails_safety_by_the_exposure_rule() {
+    let report = planted(Plant::TearBesideFlip, 2);
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 1: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
+    assert_eq!(torn.before, 1);
+    assert_eq!(report.cycles[1].failed_units, 1);
+    assert!(report.containment.passed(), "{}", report.summary());
+}
+
+#[test]
+fn control_a_tear_recorded_beside_a_standing_row_flip_fails_safety_by_the_exposure_rule() {
+    let report = run(&Config {
+        plant: Some((Plant::TearBesideFlip, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert!(report.planted, "{}", report.summary());
+    let loss: Vec<u32> = (report.cycles.iter())
+        .map(|cycle| cycle.failed_units)
+        .collect();
+    assert_eq!(
+        loss[..3],
+        [0, 1, 1],
+        "seed 1 flips a row unit before cycle 1"
+    );
+    assert!(report.containment.passed(), "{}", report.summary());
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 2: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
+    assert_eq!(torn.before, 2);
+}
+
+#[test]
+fn control_a_damage_row_on_an_intact_row_unit_fails_containment_by_the_loss_report() {
+    let report = planted(Plant::IntactDamagedRow, 2);
+    assert_eq!(
+        report.containment.rule(),
+        Some("the recovery's loss report differs from the injected row units"),
+        "{}",
+        report.summary()
+    );
+    let Verdict::Fail(_, at) = &report.containment else {
+        panic!("{}", report.summary());
+    };
+    assert_eq!(at, "cycle 1: 0 failed units");
+    assert_eq!(report.cycles[1].failed_units, 0);
+    let recorded = planted(Plant::RecordedTear, 2);
+    let [drawn] = recorded.torn[..] else {
+        panic!("one recorded tear: {:?}", recorded.torn);
+    };
+    assert_eq!(
+        report.damage_rows,
+        [Some(drawn.unit)],
+        "the history's damage rows against the row unit both plants draw at cycle 1"
+    );
+    assert!(report.safety.passed(), "{}", report.summary());
+    assert!(report.torn.is_empty(), "{:?}", report.torn);
+}
+
+#[test]
+fn control_a_mended_tear_fails_safety_by_the_exposure_rule_at_the_second_recovery() {
+    let report = planted(Plant::MendedTear, 3);
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 2: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
+    assert_eq!(torn.before, 1);
+    let loss: Vec<u32> = (report.cycles.iter())
+        .map(|cycle| cycle.failed_units)
+        .collect();
+    assert_eq!(loss, [0, 1, 0]);
+    let chunk = Some(UnitDamage::Chunk {
+        unit: torn.slot_unit,
+    });
+    let damage: Vec<Option<UnitDamage>> = (report.cycles.iter())
+        .map(|cycle| cycle.first_damage)
+        .collect();
+    assert_eq!(
+        damage,
+        [None, chunk, None],
+        "each recovery's first damage around the torn unit, the one failed row unit of cycle 1"
+    );
+    assert_eq!(
+        one_tear(&report),
+        Err(format!(
+            "seed 27: the recoveries counted [0, 1, 0] failed units around a tear of object {}'s row unit {} before \
+             cycle 1",
+            torn.object, torn.unit
+        ))
+    );
+}
+
+#[test]
+fn a_mend_lands_the_plants_own_tear_alone_and_a_tape_tear_stays_failed_at_every_later_recovery() {
+    let report = run(&Config {
+        torn: true,
+        plant: Some((Plant::MendedTear, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert!(!report.planted, "{}", report.summary());
+    let torn = one_tear(&report).expect("the tape's tear alone, failed at every later recovery");
+    assert_eq!((torn.before, report.composed.torn), (1, 1));
+}
+
+#[test]
+fn a_mended_tear_stays_unapplied_without_an_intact_second_row_unit_or_a_later_cycle() {
+    let loss = |report: &Report| {
+        (report.cycles.iter())
+            .map(|cycle| cycle.failed_units)
+            .collect::<Vec<_>>()
+    };
+    let behind_a_flip = run(&Config {
+        plant: Some((Plant::MendedTear, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert_eq!(
+        loss(&behind_a_flip),
+        [0, 1, 1, 1, 1, 1],
+        "seed 1 flips a row unit before cycle 1, and every later load opens"
+    );
+    let one_row = run(&Config {
+        objects: 30,
+        plant: Some((Plant::MendedTear, 1)),
+        ..Config::discovery(CONTROL_SEED, 3)
+    });
+    assert_eq!(loss(&one_row), [0, 0, 0]);
+    let last = run(&Config {
+        plant: Some((Plant::MendedTear, 1)),
+        ..Config::discovery(CONTROL_SEED, 2)
+    });
+    assert_eq!(loss(&last), [0, 0]);
+    for report in [&behind_a_flip, &one_row, &last] {
+        assert!(!report.planted, "{}", report.summary());
+        assert!(report.torn.is_empty(), "{:?}", report.torn);
+        assert!(report.progress.passed(), "{}", report.summary());
+    }
+}
+
+#[test]
+fn a_mended_tear_planted_at_the_largest_cycle_stays_unplanted() {
+    let sibling = run(&Config::discovery(CONTROL_SEED, 2));
+    let report = run(&Config {
+        plant: Some((Plant::MendedTear, u32::MAX)),
+        ..Config::discovery(CONTROL_SEED, 2)
+    });
+    assert!(!report.planted, "{}", report.summary());
+    assert!(report.torn.is_empty(), "{:?}", report.torn);
+    let unplanted = Report {
+        identity: sibling.identity.clone(),
+        config: sibling.config,
+        ..report.clone()
+    };
+    assert_eq!(unplanted, sibling);
+}
+
+#[test]
+fn a_tear_beside_a_tape_tear_adds_no_tear_and_no_planted_credit() {
+    let report = run(&Config {
+        torn: true,
+        plant: Some((Plant::TearBesideFlip, 2)),
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    assert!(!report.planted, "{}", report.summary());
+    let torn = one_tear(&report).expect("the tape's tear alone");
+    assert_eq!((torn.before, report.composed.torn), (1, 1));
+}
+
+#[test]
+fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
+    let flipped = run(&Config::discovery(1, TORN_CYCLES));
+    let report = run(&Config {
+        torn: true,
+        ..Config::discovery(1, TORN_CYCLES)
+    });
+    let undamaged = |report: &Report| {
+        let mut report = report.clone();
+        for cycle in &mut report.cycles {
+            cycle.first_damage = None;
+        }
+        report
+    };
+    let sibling = Report {
+        identity: flipped.identity.clone(),
+        config: Config {
+            torn: false,
+            ..report.config
+        },
+        composed: Composed {
+            torn: 0,
+            ..report.composed
+        },
+        torn: Vec::new(),
+        ..undamaged(&report)
+    };
+    assert_eq!(
+        sibling,
+        undamaged(&flipped),
+        "the torn run against its flipped sibling; the identity, the torn switch, the tear's count and its records \
+         are left out, since they are the tear's own, and each recovery's first damage, since a tear fails the \
+         chunk checksum where a flip fails the header"
+    );
+    assert!(flipped.torn.is_empty(), "{:?}", flipped.torn);
+    assert_eq!(flipped.composed.torn, 0);
+    assert_eq!(report.composed.torn, 1);
+    let torn = one_tear(&report).expect("seed 1 tears one row unit");
+    let pinned = Torn {
+        unit: 10,
+        slot_unit: 1,
+        object: 40,
+        before: 1,
+        entries: 41,
+    };
+    assert_eq!((torn, &report.torn[..]), (pinned, &[pinned][..]));
+    let damage = |report: &Report| {
+        (report.cycles.iter())
+            .map(|cycle| cycle.first_damage)
+            .collect::<Vec<_>>()
+    };
+    let chunk = Some(UnitDamage::Chunk { unit: 1 });
+    assert_eq!(
+        damage(&report),
+        [None, chunk, chunk, chunk, chunk, chunk],
+        "each recovery behind the tear names a failed chunk checksum of the torn unit"
+    );
+    let header =
+        |damage: &Option<UnitDamage>| matches!(damage, Some(UnitDamage::Header { unit: 1, .. }));
+    let whole = damage(&flipped);
+    assert!(
+        whole[0].is_none() && whole[1..].iter().all(header),
+        "each recovery behind the sibling's whole-unit flip names a failed header: {whole:?}"
+    );
+    for at in [1, TORN_CYCLES as usize - 1] {
+        let mut headed = report.clone();
+        headed.cycles[at].first_damage = whole[at];
+        assert_eq!(
+            one_tear(&headed),
+            Err(format!(
+                "seed 1: the recoveries named {:?} as their first damage around a tear of object 40's row unit \
+                 10, unit 1 of its slot, before cycle 1",
+                damage(&headed)
+            ))
+        );
+    }
+    let Torn {
+        unit,
+        object,
+        before,
+        ..
+    } = torn;
+    let mut twice = report.clone();
+    twice.torn.push(torn);
+    let refused = one_tear(&twice).expect_err("two tears");
+    assert!(
+        refused.starts_with(&format!(
+            "seed 1: the run tore 2 row units: {:?}",
+            twice.torn
+        )),
+        "{refused}"
+    );
+    let mut empty = report.clone();
+    empty.torn[0].entries = 0;
+    assert_eq!(
+        one_tear(&empty),
+        Err(format!(
+            "seed 1: the torn unit {unit} of object {object} holds no captured entry"
+        ))
+    );
+    let mut late = report.clone();
+    late.torn[0].before = TORN_CYCLES;
+    for cycle in &mut late.cycles {
+        cycle.failed_units = 0;
+    }
+    assert_eq!(
+        one_tear(&late),
+        Err(format!(
+            "seed 1: the recoveries counted {:?} failed units around a tear of object {object}'s row unit {unit} \
+             before cycle {TORN_CYCLES}",
+            [0; TORN_CYCLES as usize]
+        ))
+    );
+    let mut short = report.clone();
+    short.cycles.pop();
+    let refused = one_tear(&short).expect_err("a cycle without its count");
+    assert!(
+        refused.ends_with(&format!("row unit {unit} before cycle {before}")),
+        "{refused}"
+    );
+    assert!(before > 0, "seed 1 recovers once before its tear");
+    let mut early = report.clone();
+    early.cycles[0].failed_units = 1;
+    assert_eq!(
+        one_tear(&early),
+        Err(format!(
+            "seed 1: the recoveries counted {:?} failed units around a tear of object {object}'s row unit {unit} \
+             before cycle {before}",
+            [1; TORN_CYCLES as usize]
+        ))
+    );
+    let mut later = report.clone();
+    later.cycles[before as usize + 1].failed_units = 0;
+    assert_eq!(admitted(&later), Ok(()));
+    let refused = one_tear(&later).expect_err("a later recovery that counts no failed unit");
+    assert_eq!(
+        refused,
+        format!(
+            "seed 1: the recoveries counted {:?} failed units around a tear of object {object}'s row unit {unit} \
+             before cycle {before}",
+            [0, 1, 0, 1, 1, 1]
+        )
+    );
+    assert_eq!(torn_lines(&later), Err(refused));
+    let lines = torn_lines(&report).expect("seed 1 passes its verdicts");
+    assert_eq!(lines[0], report.summary());
+    let mut failed = report.clone();
+    failed.safety = Verdict::Fail("a failed verdict", "cycle 0".to_owned());
+    assert_eq!(one_tear(&failed), Ok(torn));
+    let unadmitted = admitted(&failed).expect_err("a failed verdict is refused admission");
+    assert_eq!(torn_lines(&failed), Err(unadmitted));
+}
+
+#[test]
+fn a_torn_row_unit_is_counted_failed_and_exposes_none_of_its_entries() {
+    let lines = torn_discovery(&[1]).expect("seed 1 tears one row unit and passes");
+    assert_eq!(
+        lines[1..],
+        [
+            "cycles: torn: seed 1 tore one row unit before cycle 1; every later recovery counted 1 failed unit and \
+             exposed none of its 41 entries",
+            "cycles: torn: 1 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation",
+        ]
+    );
+    assert!(lines[0].starts_with("cycles: seed 1 cycles 6: safety pass; containment pass;"));
+    let refused =
+        torn_discovery(&[4]).expect_err("seed 4 damages a payload unit and tears no row unit");
+    assert!(
+        refused.starts_with("seed 4: the run tore 0 row units"),
+        "{refused}"
+    );
+    for seeds in [&[][..], &[1, 1]] {
+        assert_eq!(
+            torn_discovery(seeds),
+            Err(format!(
+                "torn discovery needs one or more distinct seeds: {seeds:?}"
+            ))
+        );
+    }
 }
 
 /// The leak control: one coverage entry no INVALIDATE accounts for is written before every cycle. Under a
@@ -955,6 +1380,7 @@ fn a_cut_reaches_response_only_when_its_owner_held_a_get() {
         eligible: 0,
         served: 0,
         failed_units: 0,
+        first_damage: None,
         suffix: true,
         fills: 1,
         invalidations: 1,
@@ -1479,14 +1905,20 @@ fn control_an_attach_of_an_ended_host_on_a_full_history_fails_containment() {
     assert!(report.safety.passed(), "{}", report.summary());
 }
 
-/// A no-effect-preempt run turns the listed-drop defect off at its reclaim step, whatever an earlier history on the
-/// thread left armed.
+/// A no-effect-preempt run turns the listed-drop defect off on entry to its reclaim step, whatever an earlier
+/// history on the thread left armed. The plant falls at cycle 0, the run's first reclaim call, so no earlier call's
+/// `Defect` has dropped and turned the defect off. Under a defect still armed there, the owner counts the no-effect
+/// status as the receipt that the key left and returns the pair while its poll's Report lists the key, which fails
+/// containment at cycle 0.
 #[test]
 fn an_unplanted_reclaim_turns_off_a_defect_the_thread_left_armed() {
-    crate::storage::reclaim_plant::arm(true);
-    let report = slot_planted(Plant::NoEffectPreempt, 3);
+    let _armed = Defect::set(true);
+    let report = slot_planted_at(Plant::NoEffectPreempt, (SLOT_SEEDS[0], 0), 2);
     assert!(
-        report.containment.passed() && report.progress.passed(),
+        report.safety.passed()
+            && report.retention.passed()
+            && report.containment.passed()
+            && report.progress.passed(),
         "{}",
         report.summary()
     );

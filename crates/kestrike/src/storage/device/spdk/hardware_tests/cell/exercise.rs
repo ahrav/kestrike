@@ -1,8 +1,9 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, SOCKET, Server};
+use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -10,9 +11,8 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, admitted, follows, unjudged};
+use super::rules::{Answer, Case, Event, Opening, Peer, admitted, follows, unjudged};
 use super::state;
-use crate::bind::{Mappings, MappingsError, mappings_path};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
@@ -23,17 +23,23 @@ start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prin
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
-the ledger and reads those keys again, so a later check reads the ledger an earlier one extended.
+the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
+whose session is below the ledger's last row's gets no refill, and check judges the ledger as read.
+The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
+which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
+limit for the unit's end.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
   KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name>
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run
+  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
+                             /var/run as spelled and as resolved;
+                             its path with /owner.sock fits a Unix socket address, 107 bytes at most
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
-  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights
+  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
   KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset
@@ -47,16 +53,39 @@ Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the ledger already holds an
+a unit of the cycle still active. start refuses a state directory that does not exist with exit 2 and
+creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
-reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
-IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
-and a proven stop removes. stop exits 1 otherwise.
-check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
-RESULT's first_hit_ms and refill_s are null where check runs under another boot than the start or outside the
-host's time namespace.";
+reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
+while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
+owner writes it ahead of its attach on a host with no IOMMU and
+behind an unproven driver stop on every host, and a proven stop removes it. A state directory whose records
+the commands refuse ends stop with 1 behind the unit's end and the release. Over a state directory of another
+identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
+end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
+runs, stop ends the cycle's units
+and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
+nothing. stop exits 1 otherwise.
+check exits 0 where it printed RESULT, whether its ok reads true or false: a rule that fails stands in RESULT's
+reason_code and leaves the exit at 0. Behind inputs it took, check exits 1 where it printed no RESULT: the
+last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
+or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
+reaches the limit; the owner answers another run or cycle, answers an accepted open under another session than
+its open record's, acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's
+lines are not the pattern's; a ledger append fails; or standard output refuses RESULT or CLOCK.
+A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
+records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
+reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
+refill_s, from the start's reading to check's, are null where check or a reading they subtract was under another
+boot than check's or outside the host's time namespace, or where a reading carries no such statement. A kernel
+with no time namespaces counts as the host's.";
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SNAPSHOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -69,24 +98,24 @@ pub(crate) struct Exercise {
 }
 
 impl Exercise {
-    pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
         if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
             return Err(Reader::name("STATE"));
         }
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
-        let once = |text: String| move |_: &str| Some(text.clone());
-        let keys = match reader.set("KEYS") {
+        let once = |text: String| move |_: &str| Some(OsString::from(text.clone()));
+        let keys = match reader.set("KEYS")? {
             Some(text) => Reader(&once(text)).number("KEYS")?,
             None => DEFAULT_KEYS,
         };
-        let event = Event::parse(reader.set("EVENT").as_deref()).ok_or(Reader::name("EVENT"))?;
+        let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
         let successor = event == Event::Successor;
         let peer = match (
             successor,
-            reader.set("PEER_OPEN"),
-            reader.set("PEER_LEDGER"),
+            reader.set("PEER_OPEN")?,
+            reader.set("PEER_LEDGER")?,
         ) {
             (true, Some(open), Some(ledger)) => Some((
                 Reader(&once(open)).path("PEER_OPEN")?,
@@ -112,10 +141,18 @@ impl Exercise {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
     }
 
+    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        SNAPSHOTS.set(SNAPSHOTS.get() + 1);
+        super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))
+    }
+
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes =
-            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
-        let workload = Workload::parse(&bytes)
+        self.shaped(&self.snapshot()?)
+    }
+
+    pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
+        let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
@@ -144,9 +181,8 @@ impl Exercise {
     }
 }
 
-/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
-/// in `dir`, if present, names the same NVMe serial.
-pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+/// `identity_serial` returns the identity record's serial only if the record matches `base`.
+pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
         .ok_or("the state directory holds no identity record")?;
@@ -158,24 +194,26 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
-    match Mappings::read_regular(&mappings_path(dir)) {
-        Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("the mappings record: {error:?}")),
-        Ok(mappings)
-            if mappings
-                .nvme
-                .as_ref()
-                .is_some_and(|nvme| nvme.serial == serial) => {}
-        Ok(_) => return Err("the mappings record names another device".to_owned()),
-    }
     Ok(serial.to_owned())
+}
+
+/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
+/// in `dir`, if present, names the same NVMe serial.
+pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+    let serial = identity_serial(dir, base)?;
+    match super::binding::recorded_serial(dir)? {
+        None => {}
+        Some(recorded) if recorded == serial => {}
+        Some(_) => return Err("the mappings record names another device".to_owned()),
+    }
+    Ok(serial)
 }
 
 pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
@@ -220,6 +258,7 @@ pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
 pub(crate) struct Started {
     pub(crate) boot_id: String,
     pub(crate) monotonic_us: u64,
+    pub(crate) host_time: bool,
 }
 
 pub(crate) fn start_record(
@@ -227,6 +266,7 @@ pub(crate) fn start_record(
     ordinal: u64,
     boot_id: &str,
     (monotonic_us, boottime_us, wall_us): (u64, Option<u64>, Option<u64>),
+    host_time: bool,
 ) -> String {
     let value = json!({
         "form": FORM,
@@ -235,6 +275,7 @@ pub(crate) fn start_record(
         "ordinal": ordinal,
         "boot_id": boot_id,
         "monotonic_us": monotonic_us,
+        "host_time": host_time,
         "boottime_us": boottime_us,
         "wall_us": wall_us,
     });
@@ -256,23 +297,32 @@ pub(crate) enum Ended {
     Failed,
 }
 
-pub(crate) fn end_record(ordinal: u64, ended: Ended) -> String {
+pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
     let status = match ended {
         Ended::Clean => 0,
         Ended::Failed => 1,
     };
-    format!(
-        "{}\n",
-        json!({"form": FORM, "ordinal": ordinal, "status": status})
-    )
+    let value = json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "status": status,
+    });
+    format!("{value}\n")
 }
 
-fn held(
-    dir: &Path,
-    kind: &str,
-    ordinal: u64,
-    base: Option<&Base>,
-) -> Result<Option<Value>, String> {
+pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
+    let value = json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+    });
+    format!("{value}\n")
+}
+
+fn held(dir: &Path, kind: &str, ordinal: u64, base: &Base) -> Result<Option<Value>, String> {
     let name = record_name(kind, ordinal);
     let Some(text) =
         state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?
@@ -285,21 +335,30 @@ fn held(
         .ok_or(format!("{name} is no record"))?;
     let own = value["form"].as_u64() == Some(FORM)
         && value["ordinal"].as_u64() == Some(ordinal)
-        && base.is_none_or(|base| {
-            value["run"].as_str() == Some(&base.run) && value["cycle"].as_u64() == Some(base.cycle)
-        });
+        && value["run"].as_str() == Some(&base.run)
+        && value["cycle"].as_u64() == Some(base.cycle);
     own.then_some(Some(value))
         .ok_or(format!("{name} is of another form, run, cycle or ordinal"))
 }
 
-pub(crate) fn end_status(dir: &Path, ordinal: u64) -> Result<Option<i64>, String> {
-    match held(dir, "end", ordinal, None)? {
-        None => Ok(None),
-        Some(value) => (value["status"].as_i64())
-            .filter(|status| matches!(status, 0 | 1))
-            .map(Some)
-            .ok_or("the end record's status".to_owned()),
-    }
+/// `one_of` returns the index of the line of `lines` that the record `name` holds byte for byte, `None` for a missing record, and an error for any other content.
+fn one_of(dir: &Path, name: &str, lines: &[String]) -> Result<Option<usize>, String> {
+    let read = state::read(dir, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let Some(text) = read else {
+        return Ok(None);
+    };
+    (lines.iter().position(|line| *line == text))
+        .map(Some)
+        .ok_or(format!(
+            "{name} is no record of this run, cycle and ordinal"
+        ))
+}
+
+/// `end_status` accepts only the two lines `end_record` writes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
+pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
+    let lines = [Ended::Clean, Ended::Failed].map(|ended| end_record(base, ordinal, ended));
+    let status = one_of(dir, &record_name("end", ordinal), &lines)?;
+    Ok(status.map(|status| status as i64))
 }
 
 pub(crate) fn opening(
@@ -307,7 +366,7 @@ pub(crate) fn opening(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<(Opening, String)>, String> {
-    let Some(value) = held(dir, "open", ordinal, Some(base))? else {
+    let Some(value) = held(dir, "open", ordinal, base)? else {
         return Ok(None);
     };
     let line = format!("{value}\n");
@@ -316,7 +375,7 @@ pub(crate) fn opening(
 }
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
-    let value = held(dir, "start", ordinal, Some(base))?.ok_or("no start record stands")?;
+    let value = held(dir, "start", ordinal, base)?.ok_or("no start record stands")?;
     let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
     if !reading("boottime_us") || !reading("wall_us") {
         return Err("the start record's clocks".to_owned());
@@ -326,33 +385,56 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
             .ok_or("the start record's boot id")?
             .to_owned(),
         monotonic_us: (value["monotonic_us"].as_u64()).ok_or("the start record's clock")?,
+        host_time: match value.get("host_time") {
+            None => false,
+            Some(stated) => stated
+                .as_bool()
+                .ok_or("the start record's time namespace")?,
+        },
     })
 }
 
-/// `start_reading` returns the start record's `CLOCK_MONOTONIC` reading where the reader shares its time base: the
-/// same boot and the host's time namespace (`host_time`).
+/// A span subtracts readings only when `boot` matches the start record's boot id and both `host_time` flags are `true`, placing both readings in the same boot and the host's time namespace.
 pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bool) -> Option<u64> {
-    (host_time && boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
+    let shared = host_time && started.host_time && boot == Some(started.boot_id.as_str());
+    shared.then_some(started.monotonic_us)
 }
 
 /// `in_host_time` reports whether this process reads the host's clocks. Each time namespace offsets
 /// `CLOCK_MONOTONIC` by its own amount under one boot id, and the kernel gives the initial time namespace's
-/// `ns/time` file under `proc` the fixed inode `PROC_TIME_INIT_INO`. A kernel with no `ns/time` file has no time
-/// namespaces, so every process there reads the host's clocks.
+/// `ns/time` file under `proc` the fixed inode `PROC_TIME_INIT_INO`. A kernel with no time namespaces lists `uts`
+/// and no `time` entry in `self/ns`, and every process there reads the host's clocks.
+///
+/// # Errors
+///
+/// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `uts` entry is `NotFound`.
 pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
     use std::os::unix::fs::MetadataExt;
     const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
-    match std::fs::metadata(proc.join("self/ns/time")) {
-        Ok(meta) => Ok(meta.ino() == PROC_TIME_INIT_INO),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
+    let ns = proc.join("self/ns");
+    let time = ns.join("time");
+    match std::fs::metadata(&time) {
+        Ok(meta) => return Ok(meta.ino() == PROC_TIME_INIT_INO),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
+    match std::fs::symlink_metadata(&time) {
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::symlink_metadata(ns.join("uts")).map(|_| true)
 }
 
 /// `clean` reads whether the tenure before `ordinal` ended in a clean stop: the judged open's owner-file note, or
 /// the end record of the latest earlier start whose open was not refused. A start with neither an open record nor a
 /// tenure record lets the search continue; a start with a tenure record and no open record ends the search with
 /// `false`.
+///
+/// # Errors
+///
+/// `clean` returns an error if a visited open or tenure record lacks a start record for the same ordinal.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -367,12 +449,12 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     before.sort_unstable_by(|a, b| b.cmp(a));
     before.dedup();
     for before in before {
+        started(dir, before, base)?;
         match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => {}
-            Some(_) => return Ok(end_status(dir, before)? == Some(0)),
+            Some(_) => return Ok(end_status(dir, before, base)? == Some(0)),
             None => {
-                started(dir, before, base)?;
-                if entered(dir, before)? {
+                if entered(dir, before, base)? {
                     return Ok(false);
                 }
             }
@@ -381,21 +463,18 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     Ok(false)
 }
 
-fn entered(dir: &Path, ordinal: u64) -> Result<bool, String> {
+pub(crate) fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
     let name = record_name("tenure", ordinal);
-    match state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))? {
-        None => Ok(false),
-        Some(text) if text == format!("{ordinal}\n") => Ok(true),
-        Some(_) => Err(format!("{name} is no record")),
-    }
+    Ok(one_of(dir, &name, &[tenure_record(base, ordinal)])?.is_some())
 }
 
 /// The drain budget is one quarter of the command limit.
 pub(crate) const DRAIN_US_PER_LIMIT_S: u64 = 250_000;
 
-/// When `requested()` returns true, `serve` stops accepting requests and drains operations already in flight within
-/// the drain budget measured by `clock`. A drain that ends with nothing in flight makes the clean stop; every other
-/// exit cuts the tenure behind `stop`'s outcome.
+/// The checkpoint budget spans three eighths of the command limit and starts at the same clock reading as the drain budget.
+pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
+
+/// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. An empty drain enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline.
 pub(crate) fn serve<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -403,13 +482,13 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     (run, cycle): (&str, u64),
     mut tenure: Tenure<'_, 'a, R::Disk>,
     mut requested: impl FnMut() -> bool,
-    (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
+    (mut clock, mut timed, limit_s): (impl FnMut() -> Option<u64>, impl FnMut() -> bool, u64),
 ) -> Result<OwnerFile, Cut> {
-    if dir != tenure.dir {
+    if dir != tenure.marks().dir() {
         let cut = Cut::new("the socket's directory is not the tenure's");
         return Err(cut.behind(stop(rig, tenure)));
     }
-    let desk = Desk::new(run, cycle, tenure.volume.session());
+    let desk = Desk::new(run, cycle, tenure.volume().session());
     let mut server = match Server::bind(dir, desk) {
         Ok(server) => server,
         Err(error) => {
@@ -417,7 +496,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(cut.behind(stop(rig, tenure)));
         }
     };
-    let drained = match Local::new(rig, &mut tenure, seed, &shape.classes) {
+    let (drained, checkpoint) = match Local::new(rig, &mut tenure, seed, &shape.classes) {
         None => {
             drop(server);
             return Err(Cut::new("reader").behind(stop(rig, tenure)));
@@ -432,18 +511,25 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 let at_us = clock();
                 ops.settle(&mut ended);
                 for (_, outcome) in ended.drain(..) {
-                    server.ended(outcome, ops.verified.take(), at_us);
+                    let verified = ops.verified.take();
+                    let stamp = (at_us.filter(|_| verified.is_some())).map(|at_us| Stamp {
+                        at_us,
+                        host_time: timed(),
+                    });
+                    server.ended(outcome, verified, stamp);
                 }
             };
             while !requested() {
                 turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
-            let window = limit_s.checked_mul(DRAIN_US_PER_LIMIT_S);
-            let deadline = window
-                .zip(clock())
-                .and_then(|(window, now)| now.checked_add(window));
-            loop {
+            let seen = clock();
+            let end = |us_per_limit_s: u64| {
+                let window = limit_s.checked_mul(us_per_limit_s);
+                (window.zip(seen)).and_then(|(window, seen)| seen.checked_add(window))
+            };
+            let deadline = end(DRAIN_US_PER_LIMIT_S);
+            let drained = loop {
                 if ops.in_flight() == 0 {
                     break true;
                 }
@@ -454,7 +540,8 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                     break false;
                 }
                 turn(&mut ops, &mut server, &mut clock);
-            }
+            };
+            (drained, end(CHECKPOINT_US_PER_LIMIT_S))
         }
     };
     drop(server);
@@ -462,7 +549,12 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         let cut = Cut::new("an operation stayed in flight");
         return Err(cut.behind(stop(rig, tenure)));
     }
-    clean_stop(rig, tenure, &mut || Ok(()))
+    clean_stop(rig, tenure, &mut || match (checkpoint, clock()) {
+        (None, _) => Err(Cut::new("the checkpoint's deadline is unknown")),
+        (Some(_), None) => Err(Cut::new("the clock is unreadable at the checkpoint")),
+        (Some(deadline), Some(now)) if now < deadline => Ok(()),
+        (Some(_), Some(_)) => Err(Cut::new("the checkpoint's deadline passed")),
+    })
 }
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
     Request {
@@ -473,24 +565,46 @@ fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
     }
 }
 
+/// For an accepted open, `pinned` requires `reply.session` to match the session in the open record. For a refused open, `pinned` accepts any reply session.
+fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
+    match session {
+        Some(session) if session != reply.session => Err(format!(
+            "the owner answers under session {}, and the open record names session {session}",
+            reply.session
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `fill` records acknowledgments for the caller-supplied `session`. A session mismatch returns an error before `fill` appends the act's ledger row.
 pub(crate) fn fill(
     call: &mut dyn Call,
     dir: &Path,
-    header: &Header,
+    (header, session): (&Header, u64),
     pattern: &Pattern,
 ) -> Result<(), String> {
-    let mut book = match Book::open(dir, header)? {
-        None => Book::create(dir, header)?,
-        Some((ledger, book)) if ledger.lines.is_empty() => book,
-        Some(_) => {
-            return Err("the ledger holds acts: a cycle's pattern is written once".to_owned());
-        }
-    };
+    fill_through(call, &mut blank_book(dir, header)?, (pattern, session))
+}
+
+pub(crate) fn blank_book(dir: &Path, header: &Header) -> Result<Book, String> {
+    match Book::open(dir, header)? {
+        None => Book::create(dir, header),
+        Some((ledger, book)) if ledger.lines.is_empty() => Ok(book),
+        Some(_) => Err("the ledger holds acts: a cycle's pattern is written once".to_owned()),
+    }
+}
+
+pub(crate) fn fill_through(
+    call: &mut dyn Call,
+    book: &mut Book,
+    (pattern, session): (&Pattern, u64),
+) -> Result<(), String> {
     for act in pattern.acts() {
         let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
         if reply.replied != Replied::Acked {
             return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
         }
+        pinned(Some(session), &reply)?;
         book.append(act.op, act.key, act.version, reply.session)?;
     }
     Ok(())
@@ -503,19 +617,18 @@ pub(crate) fn fill(
 pub(crate) fn successor_pattern(
     pattern: Pattern,
     open: &Opening,
-    peer: Option<(&Opening, &Ledger)>,
+    peer: Option<Peer<'_>>,
 ) -> Result<Pattern, String> {
-    let former = peer.filter(|(peer, _)| {
-        peer.session
+    let former = peer.filter(|peer| {
+        (peer.open.session)
             .zip(open.session)
             .is_some_and(|(peer, own)| peer < own)
     });
-    let Some((_, ledger)) = former else {
+    let Some(Peer { ledger, base, .. }) = former else {
         return Ok(pattern);
     };
-    let theirs = (ledger.lines.first()).map_or(Ok(pattern.clone()), |line| {
-        pattern.clone().starting_at(line.version)
-    })?;
+    let base = ledger.lines.first().map_or(base, |line| line.version);
+    let theirs = pattern.clone().starting_at(base)?;
     let next = unjudged(&theirs, ledger).map(|key| theirs.issued(key));
     let highest = (ledger.lines.iter().map(|line| line.version))
         .chain(next)
@@ -536,7 +649,7 @@ pub(crate) struct Scene<'c> {
     pub(crate) open: &'c Opening,
     pub(crate) clean: bool,
     pub(crate) event: Event,
-    pub(crate) peer: Option<(&'c Opening, &'c Ledger)>,
+    pub(crate) peer: Option<Peer<'c>>,
     pub(crate) start_us: Option<u64>,
 }
 
@@ -546,6 +659,11 @@ fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
         Answer::Hit(hit) if hit.intact() && Some(hit.version()) == fill => Some(hit.at_us()),
         _ => None,
     }
+}
+
+/// Ledger rows record sessions in nondecreasing order.
+fn rises(tail: Option<u64>, session: u64) -> bool {
+    tail.is_none_or(|tail| session >= tail)
 }
 
 pub(crate) fn check(
@@ -567,7 +685,6 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
         boundary: None,
-        refilled: 0,
     };
     history.history()?;
     let admitted = admitted(open, scene.clean, scene.event);
@@ -578,7 +695,6 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
-    let mut refill_lines = 0;
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
@@ -587,9 +703,10 @@ pub(crate) fn check(
     };
     if let Some(call) = call {
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
-            let replied = call.call(asked(pattern, Op::Get, key, 0))?.replied;
+            let reply = call.call(asked(pattern, Op::Get, key, 0))?;
+            pinned(open.session, &reply)?;
             let received = clock();
-            let answer = match replied {
+            let answer = match reply.replied {
                 Replied::Hit {
                     version,
                     bytes,
@@ -609,11 +726,12 @@ pub(crate) fn check(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
+        let tail = |ledger: &Ledger| ledger.lines.last().map(|line| line.session);
+        let refills = admitted && (open.session).is_some_and(|own| rises(tail(&ledger), own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
-            .filter(|&key| admitted && answers[key as usize] == Answer::Miss)
+            .filter(|&key| refills && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
-        let unrefilled = ledger.lines.len();
         for &(key, version) in &missed {
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
             if reply.replied != Replied::Acked {
@@ -622,10 +740,13 @@ pub(crate) fn check(
                     reply.replied
                 ));
             }
+            pinned(open.session, &reply)?;
+            if !rises(tail(&ledger), reply.session) {
+                return Err("the refill's session is below the ledger's last row's".to_owned());
+            }
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }
-        refill_lines = ledger.lines.len() - unrefilled;
         for &(key, _) in &missed {
             answers[key as usize] = read(call, key)?;
         }
@@ -639,7 +760,6 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
         boundary: None,
-        refilled: refill_lines,
     };
     let failed = case.verdict()?;
     let timed = open.open == Opened::Warm || admitted;
