@@ -426,6 +426,7 @@ fn a_live_run_holds_its_artifacts_directory() {
 #[test]
 fn revision_output_that_is_not_utf_8_is_refused() {
     let fx = Fixture::new("bad-revision");
+    fx.git(&["update-ref", "refs/remotes/origin/main", &fx.base]);
     let mutants = listed(&lib_rs(), &[format!("{SOURCE}/lib.rs:1:1: m")]);
     fx.plan(&Plan::new(&mutants, &[]));
     let head = fx.head.clone();
