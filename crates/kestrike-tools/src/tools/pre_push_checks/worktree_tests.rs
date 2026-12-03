@@ -35,6 +35,7 @@ pub(crate) fn held(path: &std::path::Path) -> std::io::Result<Held> {
     Kernel.open(None, path.as_os_str())
 }
 
+#[cfg(target_os = "linux")]
 fn held_at(path: &std::path::Path) -> Held {
     held(path).expect("the entry opens")
 }
@@ -5083,7 +5084,13 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
     for errno in [libc::EPERM, libc::EACCES, libc::EIO] {
         assert_eq!(result(vec![(request, error(errno))]), Err(Some(errno)));
     }
-    let root = held_at("/".as_ref());
+    let root = held_at(
+        ["/proc", "/"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|path| path.is_dir())
+            .expect("the root is a directory"),
+    );
     let entry = std::os::fd::AsRawFd::as_raw_fd(&root);
     let probe = |dir| {
         super::statx(dir, None, 0, 0)
@@ -5190,67 +5197,6 @@ fn the_entry_open_uses_the_probe_only_after_enotdir() {
             .map_err(|error| error.raw_os_error());
         assert_eq!((found, calls), (expected, actions));
     }
-}
-
-/// The first arm's open waits until the case releases it, as an open does at an automount point
-/// whose daemon gives no answer: the wait ends at its bound with an error that names the bound, and
-/// the value the open returns once it is released is dropped, as a descriptor would be closed. The
-/// controls return at once: an open that succeeds gives its value and one that fails its error.
-#[cfg(target_os = "linux")]
-#[test]
-fn an_open_that_does_not_return_ends_the_wait_at_its_bound() {
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
-    struct Opened(mpsc::Sender<()>);
-    impl Drop for Opened {
-        fn drop(&mut self) {
-            let _ = self.0.send(());
-        }
-    }
-    let (release, released) = mpsc::channel::<()>();
-    let (dropped, drops) = mpsc::channel();
-    let bound = Duration::from_millis(100);
-    let start = Instant::now();
-    let waited = super::timed(bound, move || {
-        let _ = released.recv();
-        Ok(Opened(dropped))
-    });
-    let took = start.elapsed();
-    let error = waited.err().expect("the wait ends with no value");
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(
-        error
-            .to_string()
-            .starts_with("the open has not returned within 0 seconds, as at an automount point"),
-        "{error}"
-    );
-    assert!(took >= bound, "{took:?}");
-    assert_eq!(
-        drops.try_recv(),
-        Err(mpsc::TryRecvError::Empty),
-        "the open has not returned"
-    );
-    release.send(()).expect("the open still waits");
-    assert_eq!(
-        drops.recv_timeout(Duration::from_secs(60)),
-        Ok(()),
-        "the value of the late open is dropped"
-    );
-    let long = Duration::from_secs(600);
-    assert_eq!(super::timed(long, || Ok(7)).ok(), Some(7));
-    let refused = super::timed(long, || {
-        Err::<u8, _>(std::io::Error::from_raw_os_error(libc::ELOOP))
-    });
-    assert_eq!(
-        refused.err().and_then(|error| error.raw_os_error()),
-        Some(libc::ELOOP)
-    );
-    let entry = super::timed(long, || Kernel.open(None, "/".as_ref()));
-    assert!(
-        entry.is_ok_and(|entry| Kernel.status(&entry).is_ok_and(|found| found.inode != 0)),
-        "an open through the kernel returns its descriptor across the thread"
-    );
 }
 
 /// `Untriggered` reads through [`Kernel`]. Its open of the name in the field answers the attempt

@@ -48,6 +48,8 @@
 //! When the soft file size limit keeps a write from transferring any byte, the write returns `EFBIG`.
 //! Each Git child and each check starts with SIGXFSZ at its default action, which `execve` restores.
 
+#[cfg(target_os = "linux")]
+mod apart;
 mod cancel;
 mod lock;
 mod place;

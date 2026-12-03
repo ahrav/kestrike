@@ -81,8 +81,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Stdio};
-#[cfg(target_os = "linux")]
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -93,6 +91,8 @@ use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
+#[cfg(target_os = "linux")]
+use super::apart;
 use super::cancel::{self, Lingering, Unwaited};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
@@ -123,12 +123,13 @@ const MAX_LINKS: usize = 40;
 #[cfg(target_os = "linux")]
 const LINK_TEXT_LIMIT: usize = 65_536;
 
-/// The longest the walk waits for one open of an entry: thirty seconds. An open of an automount
-/// point waits in the kernel until the automount daemon has mounted it, and a lookup on a network
-/// or FUSE filesystem until its server answers. A mount that a daemon brings up answers within a
-/// few seconds in ordinary use, and thirty seconds leave room for a slow server while a person at
-/// the prompt still learns which entry the push waits on. The mount request stays with the daemon
-/// past the bound, so a second push finds the mount in place once the daemon has finished.
+/// The longest the walk waits for one `openat` of an entry: thirty seconds. An open of an
+/// automount point waits in the kernel until the automount daemon has mounted it, and a lookup on a
+/// network or FUSE filesystem until its server answers. A mount that a daemon brings up answers
+/// within a few seconds in ordinary use, and thirty seconds leave room for a slow server while a
+/// person at the prompt still learns which entry the push waits on. The mount request stays with
+/// the daemon past the bound, so a second push finds the mount in place once the daemon has
+/// finished.
 #[cfg(target_os = "linux")]
 const OPEN_WAIT: Duration = Duration::from_secs(30);
 
@@ -1176,22 +1177,37 @@ enum Open {
     Read,
 }
 
+#[cfg(target_os = "linux")]
+impl Open {
+    /// The flags of the `openat` for this kind: each leaves a last name that is a link unfollowed.
+    fn flags(self) -> libc::c_int {
+        let kind = match self {
+            Self::Directory => libc::O_PATH | libc::O_DIRECTORY,
+            Self::Probe => libc::O_PATH,
+            Self::Read => libc::O_NONBLOCK | libc::O_NOCTTY,
+        };
+        kind | libc::O_NOFOLLOW | libc::O_CLOEXEC
+    }
+}
+
+/// `opened_apart` is [`opened`] with the `openat` run in a child process, for which it waits at most
+/// [`OPEN_WAIT`]: the form of the walk's opens, which can wait in the kernel with no limit.
+#[cfg(target_os = "linux")]
+fn opened_apart(dir: Option<BorrowedFd<'_>>, name: &CStr, open: Open) -> io::Result<OwnedFd> {
+    let dir = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
+    apart::opened(OPEN_WAIT, dir, name, open.flags())
+}
+
 /// `opened` resolves a relative `name` from `dir`, or from the working directory when `dir` is
 /// `None`. An absolute `name` starts at the filesystem root. `Open::Probe` returns a descriptor
 /// for a final symlink; `Open::Directory` and `Open::Read` reject it.
 #[cfg(target_os = "linux")]
 fn opened(dir: Option<BorrowedFd<'_>>, name: &CStr, open: Open) -> io::Result<OwnedFd> {
-    let kind = match open {
-        Open::Directory => libc::O_PATH | libc::O_DIRECTORY,
-        Open::Probe => libc::O_PATH,
-        Open::Read => libc::O_NONBLOCK | libc::O_NOCTTY,
-    };
-    let flags = kind | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let dir = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
     // SAFETY: `name` is NUL-terminated and outlives the call, and a descriptor in `dir` is open
     // for its borrow. Each flag set opens an existing entry, so `openat` takes only `dirfd`,
     // `path`, and `flags`.
-    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), open.flags()) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1572,15 +1588,12 @@ impl Entries for Kernel {
     /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file, and
     /// a directory from it is an error.
     ///
-    /// The opens run on a thread of their own for at most [`OPEN_WAIT`], with a duplicate of
-    /// `above`'s descriptor, which that thread closes when the opens return.
+    /// Each of the two opens runs in a child process, for which the walk waits at most
+    /// [`OPEN_WAIT`].
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
-        let above = above.map(File::try_clone).transpose()?;
-        timed(OPEN_WAIT, move || {
-            let above = above.as_ref().map(File::as_fd);
-            directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
-        })
+        let above = above.map(File::as_fd);
+        directory_or_entry(|kind| opened_apart(above, &name, kind).map(File::from))
     }
 
     fn status(&self, held: &File) -> io::Result<Status> {
@@ -1600,48 +1613,12 @@ impl Entries for Kernel {
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
-    /// The open asks for no directory, so it mounts nothing at an automount point. It runs on a
-    /// thread of its own for at most [`OPEN_WAIT`], as the opens of [`Kernel::open`] do.
+    /// The open asks for no directory, so it mounts nothing at an automount point. It runs in a
+    /// child process for at most [`OPEN_WAIT`], as the opens of [`Kernel::open`] do.
     fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
         let name = CString::new(path.as_os_str().as_bytes())?;
-        let entry = timed(OPEN_WAIT, move || opened(None, &name, Open::Probe))?;
+        let entry = opened_apart(None, &name, Open::Probe)?;
         mount_id(entry.as_fd())
-    }
-}
-
-/// `timed` runs `open` on a thread of its own and returns its result once the thread has sent it.
-/// Where `timed` returns ahead of `open`, the thread stays in its open until the kernel answers or
-/// the process ends, and it closes a descriptor it then gets. The tool's process ends once the
-/// kernel lets that thread go: at once for a wait a fatal signal ends, as the wait for an automount
-/// daemon is, and at the answer for a wait the kernel holds against every signal.
-///
-/// # Errors
-///
-/// The error of `open`; one of the kind `TimedOut` where `open` has not returned within `limit`;
-/// the error of a thread that does not start.
-#[cfg(target_os = "linux")]
-fn timed<T: Send + 'static>(
-    limit: Duration,
-    open: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    let (sent, received) = mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        let _ = sent.send(open());
-    })?;
-    match received.recv_timeout(limit) {
-        Ok(opened) => opened,
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(
-            "the thread of the open ended with no result",
-        )),
-        Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!(
-                "the open has not returned within {} seconds, as at an automount point whose \
-                 daemon gives no answer or on a filesystem whose server gives none; push again \
-                 once the entry is mounted, or set TMPDIR to a directory on another file system",
-                limit.as_secs()
-            ),
-        )),
     }
 }
 

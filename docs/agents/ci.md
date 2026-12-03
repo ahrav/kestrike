@@ -1707,19 +1707,21 @@ with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
 automount daemon, and an open on a network or FUSE filesystem on its
-server. The tool runs each open of the walk on a thread of its own and
-waits for it at most thirty seconds: a mount that a daemon brings up
-answers within a few seconds in ordinary use, and thirty seconds leave room
-for a slow server. At that bound the push ends with exit 1 and
+server. The tool runs each `openat` of the walk in a child process, which
+hands the descriptor back over a socket, and waits for it at most thirty
+seconds: a mount that a daemon brings up answers within a few seconds in
+ordinary use, and thirty seconds leave room for a slow server. An open that
+does not return within 30 seconds ends the push with exit 1 and
 `pre-push-checks: ENTRY: the open has not returned within 30 seconds, as at an automount point whose daemon gives no answer or on a filesystem whose server gives none; push again once the entry is mounted, or set TMPDIR to a directory on another file system`.
-The mount request stays with the daemon, so a second push finds the mount
-in place once the daemon has finished. A signal recorded while an open
-waits ends the push once that open returns or reaches its bound. The
-thread stays in its open past the bound, and the tool's process ends once
-the kernel lets it go: at once where a fatal signal ends the wait, as it
-does the wait for an automount daemon, and at the answer where the kernel
-holds the wait against every signal, as for a FUSE request its server has
-read and not answered. The walk
+That was measured on a FUSE mount whose server gives no answer, inside a
+user namespace, and on no automount unit. The mount request stays with the
+daemon, so a second push finds the mount in place once the daemon has
+finished. At the bound the tool sends the child SIGKILL and waits one more
+second for its end. A child that the kernel holds against every signal, as
+for a FUSE request its server has read and not answered, stays in its open
+with none of the tool's three standard streams, and the tool ends without
+it. A signal recorded while an open waits ends the push once that open
+returns or reaches its bound. The walk
 reads an entry's mount id, and the listing where the mount is new to it,
 ahead of the entry's status, so a mount that the listing refuses is asked
 for no status. A
