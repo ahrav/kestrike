@@ -1120,3 +1120,79 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     );
     drop(claim);
 }
+
+#[test]
+fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
+    use super::bound::receipted;
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let rows = [
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
+    ];
+    for (kind, device, reach) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, kind, (0x1d0f, device));
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            Ok(())
+        });
+        let expected = Refused {
+            kind: kind.name(),
+            code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+        };
+        assert_eq!(ended.map(drop), Err(expected.to_string()), "{kind}");
+        assert!(
+            !called.get(),
+            "{kind} on {device:04x}: the callback is unreached"
+        );
+        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+    }
+}
+
+#[test]
+fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_mappings_error() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let state = setup.state.clone();
+    let (stored, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
+        assert_eq!(locked, state);
+        Ok(store_files(&state))
+    })
+    .unwrap();
+    assert_eq!(stored, None, "the callback runs ahead of the store's open");
+    assert_eq!(reach, Reach::Shared);
+    assert!(
+        store_files(&setup.state).is_some(),
+        "the run opened its store"
+    );
+
+    let before = store_files(&setup.state);
+    fs::remove_file(setup.state.join("mappings")).unwrap();
+    let mut refused = |receipt: Result<(), String>| {
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            receipt
+        });
+        (ended.map(drop), called.get())
+    };
+    let (ended, called) = refused(Err("the receipt".to_owned()));
+    assert_eq!((ended, called), (Err("the receipt".to_owned()), true));
+    let (ended, called) = refused(Ok(()));
+    assert!(called, "a mappings error follows the receipt's callback");
+    assert!(ended.unwrap_err().starts_with("mappings: "));
+    assert_eq!(store_files(&setup.state), before);
+}

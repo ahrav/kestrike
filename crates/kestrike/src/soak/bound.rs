@@ -478,8 +478,7 @@ pub fn soak_bound<W: Write>(
         operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
-    let receipt = receipt(lock.state_dir())?;
-    let (nvme, reach, opened, claim) = store_opened(&Host::system(), &mut lock)?;
+    let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
     let Opened {
         session,
         mut client,
@@ -562,11 +561,32 @@ pub(super) fn composed<'c>(
     (records, reservations.filter(|_| reach == Reach::Shared))
 }
 
-pub(super) fn store_opened(
+type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
+
+/// `receipted` reads the mappings under the lock once. A mapping [`admitted`](super::policy::admitted) refuses
+/// ends the run before `receipt` is called. A failed mappings read returns its error after `receipt` returned
+/// `Ok`.
+pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
-) -> Result<(NvmeBinding, Reach, Opened, Option<DeviceClaim>), String> {
+    receipt: impl FnOnce(&Path) -> Result<W, String>,
+) -> Result<(W, StoreOpened), String> {
+    let read = recorded(host, lock);
+    if let Ok(Recorded { nvme, .. }) = &read {
+        super::policy::admitted(nvme, super::store::reach(nvme))
+            .map_err(|refused| refused.to_string())?;
+    }
+    let receipt = receipt(lock.state_dir())?;
+    let Recorded { nvme, .. } = read?;
+    Ok((receipt, opened_for(host, lock, nvme)?))
+}
+
+pub(super) fn store_opened(host: &Host, lock: &mut OwnerLock) -> Result<StoreOpened, String> {
     let Recorded { nvme, .. } = recorded(host, lock)?;
+    opened_for(host, lock, nvme)
+}
+
+fn opened_for(host: &Host, lock: &mut OwnerLock, nvme: NvmeBinding) -> Result<StoreOpened, String> {
     let reach = super::store::reach(&nvme);
     super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)
