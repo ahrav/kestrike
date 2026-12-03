@@ -10,7 +10,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
 
-use super::cuts::{Cut, Region, SURROGATE, Step, cut_all, cut_element};
+use super::cuts::{Cut, Fault, Region, Step, cut_all, cut_element};
 use super::read::{Form, Keys, Row, read_file};
 use super::{shown, top};
 
@@ -89,7 +89,7 @@ impl<'a> Documents<'a> {
                 let value = read
                     .parsed()
                     .map_err(|reason| format!("{first}: {reason}"))?;
-                cut_element(value, region)
+                cut_element(value, region).map_err(|failure| failure.line)
             }
             _ => cut_all(text, region),
         }
@@ -293,8 +293,8 @@ fn entries(
         };
         let found = match cut_element(item, region) {
             Ok(found) => found,
-            Err(failure) if failure.ends_with(SURROGATE) => {
-                failures.push(format!("each {each}: element {at}: {failure}"));
+            Err(failure) if failure.fault == Fault::Surrogate => {
+                failures.push(format!("each {each}: element {at}: {}", failure.line));
                 continue;
             }
             Err(_) => continue,

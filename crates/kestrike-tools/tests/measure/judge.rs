@@ -464,7 +464,7 @@ fn a_refused_input_exits_1_with_no_line() {
 #[test]
 fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     let (workload, file) = (path("workload.json"), path("samples.jsonl"));
-    let cases: [&[&str]; 9] = [
+    let cases: [&[&str]; 10] = [
         &[],
         &["judge", "--workload", &workload],
         &["samples", "--workload", &workload],
@@ -481,6 +481,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         &["samples", "--workload", &workload, "--output", &file],
         &["fio", "--workload", &workload, "--samples", &file],
         &["fio", "--workload", &workload, "--output"],
+        &["fio", "--workload", &workload, "--output", "--fio.json"],
         &["samples", "--workload", &workload, "--samples"],
     ];
     for args in cases {
@@ -511,12 +512,34 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              ahead of the JSON",
             "measure-judge fio reads past exactly those four lines, or past none, and refuses any \
              other text ahead of the JSON",
-            "DEVICE and every directory of its path exist before fio",
+            "DEVICE and every directory of its path exist before fio starts: fio makes the missing \
+             directories of the path, with mode 0700 less the bits that the process's umask \
+             clears, before it fails on an absent file, and no option of the job file prevents \
+             that.",
             "hold randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",
             "less than its rate less 1 percent and its slack",
             "below its job_runtime by",
-            "the file that fio writes under --output",
+            "the file that fio writes under --output in fio --filename='DEVICE' --size=BYTES \
+             --output-format=json --output='FILE' './JOBFILE' where BYTES is sizes.volume_gib * \
+             2^30 in decimal digits and JOBFILE is the path of the file that holds the fio-job \
+             text. That path stands with ./ ahead of it, or as an absolute path without the ./, \
+             so that fio reads no option and no standard input in it. FILE stands with ./ ahead \
+             of it, or as an absolute path, as JOBFILE does: measure-judge fio refuses a value of \
+             its own --output that begins with two dashes.",
+            "DEVICE is the word fio takes as its file name, and it names one path: each colon \
+             of the path takes one added backslash right before it, also where the path already \
+             holds a backslash there, and fio takes out the added one alone. The word \
+             holds no colon without that backslash, no ';', '#' or control byte, no white space \
+             at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the word \
+             into its JSON as it is, with one backslash added ahead of a backslash and a double \
+             quote, and measure-judge fio refuses an output that is not UTF-8. \
+             measure-judge fio refuses an output whose file name breaks these rules of form. It \
+             checks that one name alone and no identity of the device behind it.",
+            "The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which \
+             fio receives each quoted word byte for byte, a backslash of DEVICE included. In such \
+             a shell a single quote inside a word is written as '\\'' (the quote closed, an \
+             escaped quote, the quote opened again).",
             "no identity of the device behind it",
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
@@ -537,8 +560,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a prefill whose requests do not give the span in 1 MiB blocks",
             "a timed job whose driven side moved no request",
             "a count of latency samples other than its requests",
-            "lacks one of the three percentiles or holds them out of order",
-            "a side of one latency sample holds one value in its three percentiles",
+            "a job whose driven side lacks one of the three percentiles or holds them out of \
+             order; a driven side of one latency sample holds one value in its three \
+             percentiles; a sync side's percentiles are not judged;",
             "for a split a total other than a sum of exactly as many of the split's sizes as the \
              side has requests",
             "a split of three or more sizes whose table for the check of a byte total would hold \
@@ -566,6 +590,13 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
             assert!(flat.contains(sentence), "{sentence}: {text}");
         }
+        let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' \
+                       './JOBFILE'";
+        let whole = |line: &str| line.strip_prefix("  ") == Some(command);
+        assert!(
+            text.split('\n').any(whole),
+            "one line holds {command}: {text}"
+        );
     }
     let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
     assert!(run.stdout.is_empty());

@@ -171,9 +171,21 @@ fn forms(sealed: &str) -> BTreeMap<String, Option<String>> {
     }
 }
 
-pub(crate) fn miswritten_gate_states(text: &str) -> Vec<(String, String)> {
+/// `gate_text` returns `text` as the gate-state rule reads it: each run of white space as one blank,
+/// each code span between single backticks with its inner backticks as `'`, and each link without
+/// its destination.
+fn gate_text(text: &str) -> String {
     let short = short_spans(&blanked(text));
-    let read = LINK_TARGET.replace_all(&short, "]");
+    LINK_TARGET.replace_all(&short, "]").into_owned()
+}
+
+/// Whether [`miswritten_gate_states`] reads a state field in `text`.
+pub(crate) fn reads_a_state_field(text: &str) -> bool {
+    !state_fields(&gate_text(text)).is_empty()
+}
+
+pub(crate) fn miswritten_gate_states(text: &str) -> Vec<(String, String)> {
+    let read = gate_text(text);
     let (plain, sealed_forms) = (forms(""), forms(SEALED));
     let mut found = Vec::new();
     for (sealed, sentence) in state_fields(&read) {

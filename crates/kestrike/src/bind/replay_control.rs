@@ -103,10 +103,21 @@ impl Control {
     }
 }
 
-/// Connects this thread to the supervisor listening at `socket`. `root` is
-/// the fixture tree and `mode` the binder call the thread runs.
+/// The address of the entry `socket` in the fixture tree open as `tree`. A
+/// socket address holds a path shorter than 108 bytes, and the tree lies
+/// under the temporary directory, whose path alone can be longer. The
+/// supervisor and its child therefore each name the tree through a
+/// descriptor of their own, and the address's length follows from the
+/// descriptor's digits and `socket` wherever the tree lies.
+pub(super) fn address(tree: &File, socket: &str) -> String {
+    format!("/proc/self/fd/{}/{socket}", tree.as_raw_fd())
+}
+
+/// Connects this thread to the supervisor listening at the entry `socket`
+/// of the fixture tree `root`. `mode` is the binder call the thread runs.
 pub(super) fn connect(root: PathBuf, socket: &str, mode: &str) {
-    let stream = UnixStream::connect(socket).unwrap();
+    let tree = File::open(&root).unwrap();
+    let stream = UnixStream::connect(address(&tree, socket)).unwrap();
     CONTROL.set(Some(Control {
         stream: BufReader::new(stream),
         root,

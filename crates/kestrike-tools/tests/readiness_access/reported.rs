@@ -1,8 +1,12 @@
+//! Cases that hold each rule of [`scans`](super::scans) to texts written for it: the escalation and
+//! step-effect rules, each branch of the three matchers written as code, and each refusal of the
+//! access and escalation scans.
+
 use std::collections::BTreeMap;
 
 use super::scans::{
     commands, inherited_access, miswritten_gate_states, not_read_only, owned, pairs,
-    step_reads_undeclared, undeclared, unescalated, unprofiled,
+    reads_a_state_field, step_reads_undeclared, undeclared, unescalated, unprofiled,
 };
 
 #[test]
@@ -139,20 +143,27 @@ fn each_branch_of_the_matchers_written_as_code_gives_the_result_of_its_pattern()
             ]),
         ]
     );
-    for (text, wrong) in [
-        ("`gate.stateX`held` reads", &[][..]),
-        ("`zones.other` reads `Held`.", &[][..]),
-        ("`zones.gate.stateX`Held` reads", &[][..]),
+    for (text, field, wrong) in [
+        ("`gate.stateX`held` reads", false, &[][..]),
+        ("`zones.other` reads `Held`.", false, &[][..]),
+        ("`zones.gate.stateX`Held` reads", false, &[][..]),
         (
             "`gate.state` reads `halted`, `held` or `done",
+            true,
             &[("gate.state", "halted"), ("gate.state", "held")][..],
         ),
-        ("`gate.state` reads `held`", &[("gate.state", "held")][..]),
+        (
+            "`gate.state` reads `held`",
+            true,
+            &[("gate.state", "held")][..],
+        ),
         (
             "`zones.gate.state` reads `Held`",
+            true,
             &[("zones.gate.state", "Held")][..],
         ),
     ] {
+        assert_eq!(reads_a_state_field(text), field, "{text:?}");
         assert_eq!(miswritten_gate_states(text), pairs(wrong), "{text:?}");
     }
     for (heading, lacks, place) in [
