@@ -390,6 +390,11 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let bound =
         format!("the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}");
     assert_eq!(refused(&large), named(&bound));
+    let many = member(&record(4_500_000), "buffer_bytes", "4096");
+    let [backing, records] = with(&plan().shape, &many).pools().unwrap().charges();
+    assert!(records > edge as usize && backing > DRY_BACKING);
+    let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
+    assert_eq!(refused(&many), named(&bound));
     let half = member(DEFAULT, "buffer_bytes", "524288");
     let window = crate::storage::checkpoint::READ_LEN as usize;
     assert_eq!(recovery(&with(&plan().shape, &half)), (window, 24 * window));

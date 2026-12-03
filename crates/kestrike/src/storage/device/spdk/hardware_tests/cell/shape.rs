@@ -224,7 +224,12 @@ unsafe impl Disk for Dry {
 pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let values = shape.values();
     shape.admitted()?;
-    let [backing, _records] = shape.pools()?.charges();
+    let [backing, bookkeeping] = shape.pools()?.charges();
+    if bookkeeping > ENGINE_BUDGET {
+        return Err(format!(
+            "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
+        ));
+    }
     if backing > DRY_BACKING {
         return Err(format!(
             "the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}"
