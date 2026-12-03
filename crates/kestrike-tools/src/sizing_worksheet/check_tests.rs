@@ -80,40 +80,54 @@ fn answer(planted: &Planted, records: &Records, worksheet: &Value) -> Value {
     Value::Object(answer)
 }
 
-/// `expected` returns the recorded `script` answer unless the row supplies `library`. A row whose
-/// script raised supplies `library`, and `library` comes with a non-empty `differs`.
-fn expected(row: &Object) -> &Value {
-    let script = row
-        .get("script")
-        .expect("each row holds the script's answer");
-    match row.get("library") {
-        None => {
-            assert!(
-                members(script).get("raises").is_none(),
-                "a row whose script raises states the library's fault: {row:?}"
-            );
-            script
-        }
-        Some(library) => {
-            assert!(
-                matches!(row.get("differs"), Some(Value::String(named)) if !named.is_empty()),
-                "a library answer names its difference: {row:?}"
-            );
-            assert_ne!(json::dump(library), json::dump(script), "{row:?}");
-            if members(library).get("fault").is_some() {
-                let raised = word(
-                    row.get("raises")
-                        .expect("a fault row names the script's exception"),
-                );
-                assert_eq!(
-                    json::dump(script),
-                    format!("{{\"raises\":\"{raised}\"}}\n"),
-                    "{row:?}"
-                );
-            }
-            library
-        }
+/// `paired` returns the answer a row expects of the library: the recorded `script` answer, or the
+/// row's `library` beside a non-empty `differs`. A fault pairs with a raised exception in both
+/// directions: a `script` that raised comes with a `library` of the one member `fault`, a
+/// non-empty text, and such a `library` comes with a `script` that raised. The row's `raises` then
+/// names the exception, `TypeError` or `KeyError`, and its `differs` holds that name.
+fn paired(row: &Object) -> Result<&Value, String> {
+    let script = row.get("script").ok_or("a row holds the script's answer")?;
+    let raised = match script {
+        Value::Object(answer) => answer.get("raises"),
+        _ => None,
+    };
+    let Some(library) = row.get("library") else {
+        return match raised {
+            None => Ok(script),
+            Some(_) => Err("a row whose script raises states the library's fault".to_owned()),
+        };
+    };
+    let Some(Value::String(differs)) = row.get("differs").filter(|named| is_filled(named)) else {
+        return Err("a library answer names its difference".to_owned());
+    };
+    if json::dump(library) == json::dump(script) {
+        return Err("a library answer differs from the script's".to_owned());
     }
+    let fault = matches!(library, Value::Object(answer)
+        if answer.len() == 1 && answer.get("fault").is_some_and(is_filled));
+    match (raised, row.get("raises")) {
+        (None, None) if !fault => Ok(library),
+        (Some(Value::String(raised)), Some(Value::String(named)))
+            if fault
+                && raised == named
+                && members(script).len() == 1
+                && ["TypeError", "KeyError"]
+                    .iter()
+                    .any(|name| *raised == *name)
+                && differs.to_string().contains(&raised.to_string()) =>
+        {
+            Ok(library)
+        }
+        _ => Err("a fault pairs with the exception the script raised".to_owned()),
+    }
+}
+
+fn is_filled(value: &Value) -> bool {
+    matches!(value, Value::String(text) if !text.is_empty())
+}
+
+fn expected(row: &Object) -> &Value {
+    paired(row).unwrap_or_else(|problem| panic!("{problem}: {row:?}"))
 }
 
 fn passes(answer: &Value) -> bool {
@@ -334,12 +348,14 @@ fn every_row_that_names_a_control_differs_from_it_in_one_member() {
     for row in &named {
         beside(row);
     }
-    assert_eq!(named.len(), 81, "the rows name their controls");
+    assert_eq!(named.len(), 86, "the rows name their controls");
 }
 
-/// Each triple names a test's line in the script, a part of its refusal's sentence and a row that
-/// breaks that test beside a passing control. Each row keeps the later tests but for 395's, whose
-/// tables the later tests read.
+/// Each triple holds a rule's number in the order the rules run, a part of its refusal's sentence
+/// and a row that breaks that rule beside a passing control. Behind its own rule a row keeps every
+/// later rule, with four exceptions: the row of 395 leaves the later rules no tables to read, the
+/// row of 414 names an input the later rules look up and the worksheet lacks, the row of 437
+/// breaks the same rule in a second scenario, and the row of 454 also breaks rule 461.
 const ALONE: [(u32, &str, &str); 26] = [
     (383, "the worksheet keys are not", "version 0"),
     (386, "the worksheet pins another", "T844 row 47"),
@@ -451,7 +467,7 @@ fn named_rows(names: &[&str]) -> Vec<Value> {
 
 #[test]
 fn every_new_row_answers_as_recorded() {
-    assert_eq!(answers("new"), 134);
+    assert_eq!(answers("new"), 145);
 }
 
 #[test]
@@ -492,11 +508,10 @@ fn a_float_floor_equal_to_the_value_passes_and_a_null_value_under_a_floor_stays_
         "a value below a float floor",
         "a null value under its floor",
     ]);
-    let open = |found: &Value| open_of(found);
     let unrecorded = "owner input checkpoint_slots is unrecorded (fleet owners (#91 Q11))";
-    assert!(!open(&found[0]).iter().any(|item| item == unrecorded));
+    assert!(!open_of(&found[0]).iter().any(|item| item == unrecorded));
     assert!(members(&found[1]).get("refused").is_some());
-    assert!(open(&found[2]).iter().any(|item| item == unrecorded));
+    assert!(open_of(&found[2]).iter().any(|item| item == unrecorded));
 }
 
 #[test]
@@ -506,14 +521,13 @@ fn a_scenario_reads_an_input_through_an_at_and_a_floor_one_step_deep() {
         "a floor read through an at input is followed no further",
         "a floor read through a row",
     ]);
-    let refused = |found: &Value| refused_with(found).to_owned();
     assert_eq!(
-        refused(&found[0]),
+        refused_with(&found[0]),
         "malformed sizing worksheet: scenario standby-takeover of class warm-takeover reads \
          concurrent_volume_losses, bound to volume-loss-control"
     );
     assert_eq!(
-        refused(&found[1]),
+        refused_with(&found[1]),
         "malformed sizing worksheet: inputs ['min_slots'] are read by no scenario"
     );
     assert!(passes(&found[2]));
@@ -616,6 +630,121 @@ fn the_constants_are_the_scripts() {
 }
 
 #[test]
+fn a_fault_pairs_with_the_exception_the_script_raised_in_both_directions() {
+    let text = |word: &str| Value::String(Text::from(word));
+    let raises = |name: &str| {
+        let mut raised = Object::new();
+        raised.insert("raises", text(name));
+        Value::Object(raised)
+    };
+    let fault = row("a list class");
+    assert!(paired(fault).is_ok());
+    let changed = |row: &Object, edits: &[(&str, Value)]| {
+        let mut row = row.clone();
+        for (key, value) in edits {
+            row.insert(*key, value.clone());
+        }
+        paired(&row).map(|_| ())
+    };
+    let another = [
+        ("raises", text("ValueError")),
+        ("script", raises("ValueError")),
+    ];
+    assert!(changed(fault, &another).is_err());
+    assert!(changed(fault, &[("raises", text("KeyError"))]).is_err());
+    let mut refused = Object::new();
+    refused.insert("refused", text("a sentence"));
+    assert!(changed(fault, &[("script", Value::Object(refused))]).is_err());
+    let refusal = row("T844 row 32");
+    assert!(paired(refusal).is_ok());
+    assert!(changed(refusal, &[("script", raises("TypeError"))]).is_err());
+    let both = [
+        ("script", raises("TypeError")),
+        ("raises", text("TypeError")),
+    ];
+    assert!(changed(refusal, &both).is_err());
+}
+
+#[test]
+fn a_fault_for_an_absent_member_names_the_input_that_lacks_it() {
+    let records = records();
+    let name = |name: &str| Text::from(name);
+    let dropped = |edits: &str| {
+        let mut edited = worksheet();
+        apply(
+            &mut edited,
+            &json::parse(edits).expect("the edits are JSON"),
+        );
+        edited
+    };
+    let fault = |result: Result<(), Refusal>| {
+        let refusal = result.expect_err("the absent member is a fault");
+        assert_eq!(refusal.kind(), Kind::Fault);
+        refusal.sentence().to_string()
+    };
+    let floor = |worksheet: &Value| {
+        let tables = super::tables(worksheet, &records).expect("the tables are read");
+        let slots = name("checkpoint_slots");
+        super::floor(&tables, &slots, tables.input(&slots).expect("the input"))
+    };
+    let ratios = |worksheet: &Value| {
+        let tables = super::tables(worksheet, &records).expect("the tables are read");
+        let scenario = members(tables.scenarios.get("standby-takeover").expect("it"));
+        let steps = items(scenario.get("steps").expect("the scenario's steps"));
+        super::ratios(&tables, &name("standby-takeover"), steps).map(|_| ())
+    };
+    let open_item = |worksheet: &Value, input: &str| {
+        let tables = super::tables(worksheet, &records).expect("the tables are read");
+        let input = name(input);
+        super::open_item(&tables, &input, tables.input(&input).expect("the input")).map(|_| ())
+    };
+    let committed = worksheet();
+    assert_eq!(floor(&committed), Ok(()));
+    assert_eq!(ratios(&committed), Ok(()));
+    assert_eq!(open_item(&committed, "checkpoint_slots"), Ok(()));
+    assert_eq!(open_item(&committed, "recovery_ops"), Ok(()));
+    assert_eq!(
+        fault(floor(&dropped(
+            r#"[["drop", ["inputs", "checkpoint_slots", "unit"]]]"#
+        ))),
+        "input checkpoint_slots holds no member unit"
+    );
+    assert_eq!(
+        fault(floor(&dropped(
+            r#"[["drop", ["inputs", "checkpoint_slots", "value"]]]"#
+        ))),
+        "input checkpoint_slots holds no member value"
+    );
+    assert_eq!(
+        fault(floor(&dropped(
+            r#"[["set", ["inputs", "checkpoint_slots", "value"], 3],
+                ["drop", ["inputs", "min_slots", "value"]]]"#
+        ))),
+        "input min_slots holds no member value"
+    );
+    assert_eq!(
+        fault(ratios(&dropped(
+            r#"[["drop", ["inputs", "l_data_ratio", "unit"]]]"#
+        ))),
+        "input l_data_ratio holds no member unit"
+    );
+    assert_eq!(
+        fault(open_item(
+            &dropped(r#"[["drop", ["inputs", "checkpoint_slots", "owner"]]]"#),
+            "checkpoint_slots"
+        )),
+        "input checkpoint_slots holds no member owner"
+    );
+    assert_eq!(
+        fault(open_item(
+            &dropped(r#"[["drop", ["inputs", "recovery_ops", "draft"]]]"#),
+            "recovery_ops"
+        )),
+        "input recovery_ops holds no member draft"
+    );
+}
+
+#[test]
 fn a_document_without_its_recorder_is_refused_beside_the_recorded_one() {
     let recorded = Value::Object(DOCUMENT.clone());
     assert!(checked(recorded.clone()).is_ok());
@@ -696,31 +825,109 @@ fn refused_with(found: &Value) -> &str {
     word(members(found).get("refused").expect("the row is refused"))
 }
 
+fn refused_by(rows: &[(&str, &str)]) {
+    let names: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+    for (found, (name, part)) in named_rows(&names).iter().zip(rows) {
+        assert!(refused_with(found).contains(part), "{name}: {found:?}");
+    }
+}
+
 #[test]
 fn the_first_of_two_broken_rules_in_the_scripts_order_decides() {
-    let found = named_rows(&[
-        "two broken rules: properties and assumptions",
-        "both pins off",
-        "an at refused behind a later input's own rule",
-        "an undeclared name ahead of a later row's shape",
-        "a row rule ahead of a scenario rule",
-        "an earlier scenario's rule ahead of a later one's",
-        "a ratio of no measured input ahead of a store ratio",
-        "an unplaced row ahead of an unread input",
+    refused_by(&[
+        (
+            "two broken rules: properties and assumptions",
+            "the property map does not name",
+        ),
+        ("both pins off", "pins another frame"),
+        (
+            "an at refused behind a later input's own rule",
+            "owner input mutation_rate names no owner",
+        ),
+        (
+            "an undeclared name ahead of a later row's shape",
+            "row detection reads undeclared inputs",
+        ),
+        (
+            "a row rule ahead of a scenario rule",
+            "row host_ram breaks the row shape",
+        ),
+        (
+            "an earlier scenario's rule ahead of a later one's",
+            "scenario standby-takeover quantile is none of",
+        ),
+        (
+            "a ratio of no measured input ahead of a store ratio",
+            "scales a step by no measured ratio input",
+        ),
+        (
+            "an unplaced row ahead of an unread input",
+            "rows ['spare'] belong to no scenario",
+        ),
     ]);
-    let parts = [
-        "the property map does not name",
-        "pins another frame",
-        "owner input mutation_rate names no owner",
-        "row detection reads undeclared inputs",
-        "row host_ram breaks the row shape",
-        "scenario standby-takeover quantile is none of",
-        "scales a step by no measured ratio input",
-        "rows ['spare'] belong to no scenario",
+}
+
+#[test]
+fn a_step_s_shape_is_refused_ahead_of_another_step_s_ratio_in_either_order() {
+    let shape = "has a step that is no list of time rows";
+    let ratio = "scales a step by no measured ratio input";
+    let pairs = [
+        (
+            "an earlier step's ratio of unit s ahead of a later step of no row",
+            "an earlier step's ratio of unit s ahead of a later step of the detection row",
+        ),
+        (
+            "an earlier step of no row ahead of a later step's ratio of unit s",
+            "an earlier step of the detection row ahead of a later step's ratio of unit s",
+        ),
     ];
-    for (found, part) in found.iter().zip(parts) {
-        assert!(refused_with(found).contains(part), "{found:?}");
+    for (broken, control) in pairs {
+        refused_by(&[(broken, shape), (control, ratio)]);
+        assert_eq!(
+            differences(&edited(row(broken)), &edited(row(control))),
+            1,
+            "{broken}"
+        );
     }
+}
+
+/// A measured input whose `at` is a list gets the refusal of the input's own rule, which runs
+/// ahead of the rule that reads the values of an `at`.
+#[test]
+fn an_at_that_is_no_object_is_refused_by_the_input_s_own_rule() {
+    let found = named_rows(&["peak_ram at a list"]);
+    assert_eq!(
+        refused_with(&found[0]),
+        "malformed sizing worksheet: measured input peak_ram holds `at` keys outside the frame \
+         header of its evidence kinds"
+    );
+}
+
+/// The second `at` value must name an envelope, structural, or owner input. A scenario reads the
+/// input that the second value of a ratio's `at` names.
+#[test]
+fn each_value_of_an_at_is_held_to_its_rule_and_read_by_the_scenario() {
+    let found = named_rows(&[
+        "peak_ram at two envelope inputs",
+        "peak_ram at an envelope input and a measured input",
+        "an owner input reached through a ratio's second at alone",
+        "an owner input unread beside a ratio's second at",
+    ]);
+    assert!(passes(&found[0]));
+    assert_eq!(
+        refused_with(&found[1]),
+        "malformed sizing worksheet: input peak_ram is measured at no \
+         envelope/structural/owner input"
+    );
+    assert!(
+        open_of(&found[2])
+            .iter()
+            .any(|item| item == "owner input ratio_objects is unrecorded (x)")
+    );
+    assert_eq!(
+        refused_with(&found[3]),
+        "malformed sizing worksheet: inputs ['ratio_objects'] are read by no scenario"
+    );
 }
 
 /// The pins compare by Python's equality: a version of `4.0` and the pin's keys in another order
@@ -797,21 +1004,24 @@ fn the_open_items_follow_the_inputs_document_order_across_kinds() {
 
 #[test]
 fn a_listed_sentence_sorts_by_code_point_and_writes_each_name_by_repr() {
-    let found = named_rows(&[
-        "two unplaced rows in reverse code point order",
-        "two rows of both families in reverse code point order",
-        "two cold inputs read in other than code point order",
-        "unread inputs whose names repr writes apart",
+    refused_by(&[
+        (
+            "two unplaced rows in reverse code point order",
+            "rows ['aa_spare', 'zz_spare'] belong",
+        ),
+        (
+            "two rows of both families in reverse code point order",
+            "rows ['aa_share', 'zz_share'] serve",
+        ),
+        (
+            "two cold inputs read in other than code point order",
+            "reads concurrent_volume_losses, bound to",
+        ),
+        (
+            "unread inputs whose names repr writes apart",
+            "inputs [\"o'k\", '\u{e9}'] are read",
+        ),
     ]);
-    let parts = [
-        "rows ['aa_spare', 'zz_spare'] belong",
-        "rows ['aa_share', 'zz_share'] serve",
-        "reads concurrent_volume_losses, bound to",
-        "inputs [\"o'k\", '\u{e9}'] are read",
-    ];
-    for (found, part) in found.iter().zip(parts) {
-        assert!(refused_with(found).contains(part), "{found:?}");
-    }
 }
 
 fn load_row(name: &str) -> &'static Object {
@@ -878,6 +1088,21 @@ fn load_reads_a_worksheet_nested_to_the_readers_depth_that_the_script_refuses() 
     let directory = Scratch::new("worksheet-deep");
     let path = directory.0.join("deep.json");
     let (bytes, script) = loads("a worksheet nested 1,000 levels deep");
+    let (mut depth, mut deepest, mut quoted, mut escaped) = (0_usize, 0, false, false);
+    for byte in &bytes {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b'{' | b'[' if !quoted => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b'}' | b']' if !quoted => depth -= 1,
+            _ => {}
+        }
+    }
+    assert_eq!((deepest, depth), (json::MAX_DEPTH, 0));
     fs::write(&path, bytes).expect("the file is written");
     assert!(
         word(script.get("refused").expect("the script refuses it"))
@@ -893,9 +1118,11 @@ fn open_of(found: &Value) -> Vec<String> {
     texts(members(found).get("open").expect("the worksheet passes"))
 }
 
+/// Each row breaks one conjunct of a rule and names a passing control that differs from it in
+/// that one member.
 #[test]
 fn each_conjunct_of_a_rule_refuses_beside_its_control() {
-    for found in named_rows(&[
+    let names = [
         "a row of resource gpu",
         "a step with a third key",
         "a step of empty rows",
@@ -906,44 +1133,65 @@ fn each_conjunct_of_a_rule_refuses_beside_its_control() {
         "a row that is no object",
         "the assumptions without host-loss-keeps-volume",
         "the assumptions without actual-volume-loss",
-        "a property map of R14 and R18",
+        "a property map without R17",
+        "a property map with R18 beside R14 and R17",
         "a floor naming an absent input",
         "a floor naming an owner input of its unit",
         "an at naming an absent input",
         "a step scaled by an absent input",
         "a step scaled by a measured input of unit s",
-    ]) {
+    ];
+    for name in names {
+        assert!(
+            row(name).get("beside").is_some(),
+            "{name} names its control"
+        );
+    }
+    for found in named_rows(&names) {
         assert!(members(&found).get("refused").is_some(), "{found:?}");
     }
 }
 
 #[test]
 fn the_rule_that_comes_first_in_the_scripts_order_decides_within_a_pass() {
-    let found = named_rows(&[
-        "a floor refused ahead of a later input's at",
-        "an at refused ahead of a later input's floor",
-        "an undeclared name ahead of a missing store assumption in one row",
-        "a quantile refused ahead of a capacity in one scenario",
-        "an unread input ahead of rows of both families",
-        "a null ratio ahead of a list ratio",
-        "a time row in the capacity ahead of a list",
-        "two rows broken in document order apart from code point order",
-        "a frame pin off beside a statistics record without its version",
+    refused_by(&[
+        (
+            "a floor refused ahead of a later input's at",
+            "owner input checkpoint_slots is below its floor",
+        ),
+        (
+            "an at refused ahead of a later input's floor",
+            "input peak_ram is measured at no",
+        ),
+        (
+            "an undeclared name ahead of a missing store assumption in one row",
+            "row store_load reads undeclared inputs",
+        ),
+        (
+            "a quantile refused ahead of a capacity in one scenario",
+            "quantile is none of",
+        ),
+        (
+            "an unread input ahead of rows of both families",
+            "inputs ['spare'] are read by no scenario",
+        ),
+        (
+            "a null ratio ahead of a list ratio",
+            "scales a step by no measured ratio input",
+        ),
+        (
+            "a time row in the capacity ahead of a list",
+            "has a capacity row that is no ratio row",
+        ),
+        (
+            "two rows broken in document order apart from code point order",
+            "row volume_read breaks the row shape",
+        ),
+        (
+            "a frame pin off beside a statistics record without its version",
+            "pins another frame",
+        ),
     ]);
-    let parts = [
-        "owner input checkpoint_slots is below its floor",
-        "input peak_ram is measured at no",
-        "row store_load reads undeclared inputs",
-        "quantile is none of",
-        "inputs ['spare'] are read by no scenario",
-        "scales a step by no measured ratio input",
-        "has a capacity row that is no ratio row",
-        "row volume_read breaks the row shape",
-        "pins another frame",
-    ];
-    for (found, part) in found.iter().zip(parts) {
-        assert!(refused_with(found).contains(part), "{found:?}");
-    }
     let fault = named_rows(&["a list ratio ahead of a null ratio"]);
     assert!(members(&fault[0]).get("fault").is_some());
 }
