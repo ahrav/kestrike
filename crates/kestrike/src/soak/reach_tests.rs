@@ -2965,61 +2965,111 @@ fn readings_of_one_window_sample(scene: &mut Scene<'_, '_, '_, '_>) -> u32 {
     ARMED - left
 }
 
+fn label_write_armed() {
+    super::open::AT_LABEL_WRITE.with_borrow_mut(|hook| *hook = Some(Box::new(|| {})));
+}
+
+fn label_write_reached() -> bool {
+    super::open::AT_LABEL_WRITE
+        .with_borrow_mut(Option::take)
+        .is_none()
+}
+
 #[test]
 fn a_window_that_closes_behind_the_first_sample_writes_no_pending_label() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-pending-resample");
-    let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        unformatted_under_an_open_window(scene);
-        let sample = readings_of_one_window_sample(scene);
-        STEP_AT.set(Some((sample + 1, WINDOW)));
-        let formatted = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
-        assert_eq!(STEP_AT.take(), None, "the format samples the window twice");
-        assert_eq!(formatted, Ok(()));
-        assert_eq!(shard_now(lock).label, None, "no label write");
-        assert_eq!(
-            scene.soak.volume.metadata_outcome(),
-            MetadataOutcome::Unformatted
-        );
-    })
-    .unwrap();
-    drop(run);
-    drop(lock);
-    remove(&state);
+    for second_sample_open in [false, true] {
+        let (state, mut lock) = scratch(&format!("reach-pending-resample-{second_sample_open}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            unformatted_under_an_open_window(scene);
+            let sample = readings_of_one_window_sample(scene);
+            let closing = match second_sample_open {
+                false => sample + 1,
+                true => 2 * sample + 1,
+            };
+            STEP_AT.set(Some((closing, WINDOW)));
+            label_write_armed();
+            let formatted = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+            assert_eq!(formatted, Ok(()));
+            let label = shard_now(lock).label.map(|label| label.state);
+            if second_sample_open {
+                assert!(
+                    STEP_AT.take().is_some_and(|(left, _)| left == 1),
+                    "control: the write follows the second sample with no further reading"
+                );
+                assert!(label_write_reached(), "control: the label write");
+                assert_eq!(label, Some(LabelState::Pending), "control: written");
+                return;
+            }
+            assert_eq!(STEP_AT.take(), None, "the format samples the window twice");
+            assert!(
+                !label_write_reached(),
+                "the second sample stands ahead of the write"
+            );
+            assert_eq!(label, None, "no label write");
+            assert_eq!(
+                scene.soak.volume.metadata_outcome(),
+                MetadataOutcome::Unformatted
+            );
+        })
+        .unwrap();
+        drop(run);
+        drop(lock);
+        remove(&state);
+    }
 }
 
 #[test]
 fn a_window_that_closes_behind_the_first_sample_commits_no_label() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-commit-resample");
-    let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        unformatted_under_an_open_window(scene);
-        let formatted = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
-        assert_eq!(formatted, Ok(()));
-        let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
-        for _ in 0..400 {
-            if loaded(&scene.soak) {
-                break;
+    for second_sample_open in [false, true] {
+        let (state, mut lock) = scratch(&format!("reach-commit-resample-{second_sample_open}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            unformatted_under_an_open_window(scene);
+            let formatted = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+            assert_eq!(formatted, Ok(()));
+            let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
+            for _ in 0..400 {
+                if loaded(&scene.soak) {
+                    break;
+                }
+                let _ = scene.soak.step_with(None);
             }
-            let _ = scene.soak.step_with(None);
-        }
-        assert!(loaded(&scene.soak), "premise: loaded");
-        let pending = shard_now(lock).label;
-        assert_eq!(pending.map(|label| label.state), Some(LabelState::Pending));
-        let sample = readings_of_one_window_sample(scene);
-        STEP_AT.set(Some((sample + 1, WINDOW)));
-        let replayed = super::open::begin_replay(&mut scene.soak.volume, Some(&mut *scene.records));
-        assert_eq!(STEP_AT.take(), None, "the replay samples the window again");
-        assert_eq!(replayed, Ok(None));
-        assert_eq!(shard_now(lock).label, pending, "no commit");
-        assert!(loaded(&scene.soak), "the volume starts no replay");
-    })
-    .unwrap();
-    drop(run);
-    drop(lock);
-    remove(&state);
+            assert!(loaded(&scene.soak), "premise: loaded");
+            let pending = shard_now(lock).label;
+            assert_eq!(pending.map(|label| label.state), Some(LabelState::Pending));
+            let sample = readings_of_one_window_sample(scene);
+            let closing = match second_sample_open {
+                false => sample + 1,
+                true => 2 * sample + 1,
+            };
+            STEP_AT.set(Some((closing, WINDOW)));
+            label_write_armed();
+            let replayed =
+                super::open::begin_replay(&mut scene.soak.volume, Some(&mut *scene.records));
+            assert_eq!(STEP_AT.take(), None, "the replay samples the window again");
+            assert_eq!(replayed, Ok(None));
+            assert!(loaded(&scene.soak), "the volume starts no replay");
+            let label = shard_now(lock).label;
+            if second_sample_open {
+                assert!(label_write_reached(), "control: the commit's write");
+                let state = label.map(|label| label.state);
+                assert_eq!(state, Some(LabelState::Committed), "control: committed");
+                return;
+            }
+            assert!(
+                !label_write_reached(),
+                "the second sample stands ahead of the write"
+            );
+            assert_eq!(label, pending, "no commit");
+        })
+        .unwrap();
+        drop(run);
+        drop(lock);
+        remove(&state);
+    }
 }
 
 fn failed_write(kind: i32) -> crate::storage::device::sim::Fault {
