@@ -27,15 +27,29 @@
 //!   acknowledged (NoEpochReuse)
 //!   (`tests::the_fresh_crash_table_runs_fresh_at_e_zero_and_the_restart_at_e_one_with_no_marker`).
 //! - NamedAtStepOne: the fresh sequence refuses `SingleReachCheck::Named` before any write when its step-1 record names
-//!   a checkpoint, so `E` stays 0 and every start refuses again
+//!   a checkpoint, so `E` stays 0
 //!   (`tests::a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write`). A checkpoint that appears
 //!   after the fresh sequence bumps `E` to 1 causes the sequence to return `SingleReachCheck::Named` at `E = 1`
-//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). That refusal parks the incarnation under the
-//!   restart role the record names at `E = 1`, since a restart would take the refused checkpoint as its warm source
-//!   (`host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). `Named` parks the incarnation at `E = 0` and at
+//!   `E = 1`; at `E = 1` a restart loads the checkpoint the record names
+//!   (`host::recover_reach_tests::a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write`,
+//!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//! - RereadJudges: the fresh sequence rereads the shard record.
+//!   A later tenure yields `Superseded`, a named checkpoint yields
+//!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
+//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`. A restart loads the checkpoint named by the
+//!   shard record, if any
+//!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
+//!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
+//! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
+//!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page. Both sequences return
+//!   the refusal before any write or device call
+//!   (`tests::a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
-//!   checkpoint whose session belongs to another generation or whose epoch is zero, odd, or greater than `2E`
-//!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`).
+//!   checkpoint whose session belongs to another generation, whose epoch is zero, odd, or greater than `2E`, or
+//!   whose unit count is zero
+//!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
+//!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
 
 use sha2::{Digest, Sha256};
 
@@ -46,8 +60,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Lineage, Reach, Record, ShardRecord,
-    TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, NamedCheckpoint, Reach,
+    Record, ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -55,6 +69,7 @@ use crate::failover::restart::{
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::host::Acquired;
 use crate::net::ownership::Shard;
+use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{
     Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
@@ -122,6 +137,9 @@ pub enum SingleReachCheck {
     Bump(StoreError),
     Mint,
     Confirm(StoreError),
+    /// The fresh sequence failed to reread the shard record during confirmation.
+    Reread(StoreError),
+    Unsupplied,
     Superseded,
     Named,
     Coverage(FenceRefused),
@@ -182,9 +200,10 @@ impl Restart<'_> {
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(refuse(SingleReachCheck::SuffixOnly));
         }
-        if !possible(&record) {
+        if !possible(&record, &volume.layout) {
             return Err(refuse(SingleReachCheck::Named));
         }
+        page_cap(&record).map_err(refuse)?;
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
         connect(device, own, record.reach).map_err(refuse)?;
@@ -217,15 +236,39 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
     }
 }
 
-/// A checkpoint the record names is possible when its capturing session is of the record's generation with an even
-/// epoch in `2..=2E`. A record that names no checkpoint passes.
-fn possible(record: &ShardRecord) -> bool {
+fn possible(record: &ShardRecord, layout: &Layout) -> bool {
     record.checkpoint.is_none_or(|named| {
         let epoch = u64::from(named.session as u32);
-        named.session >> 32 == record.generation.get()
+        named.slot < layout.slots
+            && named.capture != 0
+            && (1..=layout.slot_units).contains(&named.units)
+            && addressable(&named, layout)
+            && named.session >> 32 == record.generation.get()
             && epoch % 2 == 0
             && (2..=2 * u64::from(record.attempts)).contains(&epoch)
     })
+}
+
+/// `addressable` returns true exactly when `layout.check_floor()` succeeds and both the named checkpoint's end byte
+/// offset and the layout's end byte offset are at most `u64::MAX - READ_LEN`.
+fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
+    let unit = crate::storage::IO_UNIT as u64;
+    let fits = |units: u64| {
+        units
+            .checked_mul(unit)
+            .is_some_and(|end| end.checked_add(READ_LEN).is_some())
+    };
+    let end = layout
+        .prefix_unit(named.slot, 0)
+        .and_then(|first| first.checked_add(u64::from(named.units)));
+    layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
+}
+
+/// A page-cap refusal stops the record step before the bump.
+fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
+    Fencing::page_bytes(record)
+        .map(drop)
+        .map_err(|refusal| SingleReachCheck::Coverage(FenceRefused::Fencing(refusal)))
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
@@ -377,6 +420,7 @@ impl Fresh {
             };
             return Err(refuse(SingleReachCheck::EnrollRefused(refusal)));
         };
+        page_cap(&record).map_err(refuse)?;
         let persisted = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| refuse(SingleReachCheck::Persist(error)))?;
@@ -455,6 +499,8 @@ impl Fresh {
         Ok((Acquired::new(activated), confirmed))
     }
 
+    /// Confirms the bumped record by an exact-version write of its own value and returns the read that write
+    /// acknowledged, enrolled.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -463,22 +509,27 @@ impl Fresh {
     ) -> Result<Enrolled, SingleReachCheck> {
         if bumped.value().checkpoint.is_none() {
             match client.confirm_shard(bumped) {
+                Ok(enrolled) => return Ok(enrolled),
                 Err(StoreError::Refused(Refusal::Condition)) => {}
-                result => return result.map_err(SingleReachCheck::Confirm),
+                Err(error) => {
+                    self.reread(client, own, bumped)?;
+                    return Err(SingleReachCheck::Confirm(error));
+                }
             }
         }
         let read = self.reread(client, own, bumped)?;
         match client.confirm_shard(&read) {
-            Err(error @ StoreError::Refused(Refusal::Condition)) => {
+            Ok(enrolled) => Ok(enrolled),
+            Err(error) => {
                 self.reread(client, own, bumped)?;
                 Err(SingleReachCheck::Confirm(error))
             }
-            result => result.map_err(SingleReachCheck::Confirm),
         }
     }
 
     /// Reads the shard record again and judges it against the bumped record: a record that moved the tenure ends
-    /// `Superseded`, one that names a checkpoint `Named` and one that names journal ancestry `SuffixOnly`.
+    /// `Superseded`, one that names a checkpoint `Named` and one that names journal ancestry `SuffixOnly`. If the
+    /// store read fails, `reread` returns `SingleReachCheck::Reread` with the store error.
     fn reread<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -487,14 +538,18 @@ impl Fresh {
     ) -> Result<Read<ShardRecord>, SingleReachCheck> {
         let read = client
             .read::<ShardRecord>(Key::Shard(self.shard))
-            .map_err(SingleReachCheck::Confirm)?;
+            .map_err(SingleReachCheck::Reread)?;
         let record = *read.value();
-        let succeeds = record == *bumped.value() || record.succeeds(bumped.value()).is_ok();
-        if Target::of(&record) != own || record.active != self.holder.volume || !succeeds {
+        if Target::of(&record) != own || record.active != self.holder.volume {
             return Err(SingleReachCheck::Superseded);
         }
         if record.checkpoint.is_some() {
             return Err(SingleReachCheck::Named);
+        }
+        match record.succeeds(bumped.value()) {
+            Ok(()) => {}
+            Err(SuccessorRule::Tenure) => return Err(SingleReachCheck::Superseded),
+            Err(rule) => return Err(SingleReachCheck::Reread(StoreError::Successor(rule))),
         }
         if !record.ancestry.as_slice().is_empty() {
             return Err(SingleReachCheck::SuffixOnly);

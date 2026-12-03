@@ -273,7 +273,8 @@ pub(crate) fn tenure_a_on(
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
-    tenure_on(shard, predecessor_session(), count, content, None).0
+    let session = crate::storage::session_on(shard, 3, 3);
+    tenure_on(shard, session, count, content, None).0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -430,7 +431,7 @@ fn tenure_on(
 }
 
 /// A suffix record.
-type SuffixRecord = super::super::super::recovery::delta::Record;
+pub(crate) type SuffixRecord = super::super::super::recovery::delta::Record;
 
 /// The suffix record of `entry`'s eviction.
 pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
@@ -521,6 +522,15 @@ pub(crate) fn append_suffix_as(
     records: &[SuffixRecord],
     certify: bool,
 ) -> Appended {
+    append_suffix_to(store, (start, write), records, certify.then_some(u64::MAX))
+}
+
+pub(crate) fn append_suffix_to(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certified: Option<u64>,
+) -> Appended {
     use super::super::super::checkpoint::{
         certify as certify_suffix, reserve_suffix, settled_floor,
     };
@@ -579,8 +589,8 @@ pub(crate) fn append_suffix_as(
         appended.blocks.push((lsn, unit.to_vec()));
         log.written(lsn);
     }
-    if certify {
-        let end = (session, log.durable());
+    if let Some(blocks) = certified {
+        let end = (session, log.durable().min(start.saturating_add(blocks)));
         certify_suffix(&mut client, &mut possible, (&reserved, own), end).unwrap();
     }
     appended
@@ -609,6 +619,21 @@ pub(crate) fn suffix_block(
         lsn,
     };
     let blocks = super::super::super::recovery::delta_tests::packed_as(block, records);
+    assert_eq!(blocks.len(), 1);
+    blocks[0].to_vec()
+}
+
+pub(crate) fn sealed_suffix_block(
+    session: u64,
+    lsn: u64,
+    records: &[super::super::super::recovery::delta::Record],
+) -> Vec<u8> {
+    let block = super::super::super::recovery::delta::Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_sectored_at(block, 0, records);
     assert_eq!(blocks.len(), 1);
     blocks[0].to_vec()
 }
@@ -930,7 +955,7 @@ pub(crate) fn warm_device<'s, 'a>(
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and
 /// restores the flag's prior value when `body` returns or unwinds.
-fn inline<R>(body: impl FnOnce() -> R) -> R {
+pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {

@@ -569,9 +569,9 @@ fn without_refused_takeovers(report: &Report, rounds: std::ops::Range<u64>) -> R
 /// A sweep row fills the one longer gap between the outage's refused takeovers
 /// (`takeover-refused-in-store-outage`) only for a takeover the report bears out whole. On root 1 the gap holds the
 /// sweeps of s0 and s1, each the recovery sweep of H3's takeover of that shard, and the run passes. Four copies each
-/// change one fact of s1's takeover and read the witness missing. `twice` logs the takeover a second time, its
-/// requests added to its actor's whole-run counts, and splits its sweep row in two, so two takeovers returned one
-/// tenure. `unactivated` removes that tenure from s1's activations. `misreturned` raises by one the attempt count
+/// change one fact of s1's takeover and read the witness missing. `twice` logs the takeover a second time a round
+/// later, with a returned row of its own in the hosts' log and its requests added to its actor's whole-run counts,
+/// and splits its sweep row in two, so two takeovers returned one tenure. `unactivated` removes that tenure from s1's activations. `misreturned` raises by one the attempt count
 /// of the target the takeover's recovery returned, the fact that ties the tenure it served to its one write of the
 /// shard record: the target keeps its generation, which the record clause of the row's judgment reads
 /// (`oracles::admitted`), so the copy stops at the write clause alone. `elsewhere` files the tenure's recovery
@@ -605,7 +605,21 @@ fn a_sweep_row_fills_the_refused_takeovers_gap_only_for_a_takeover_the_report_be
         total.writes += sent.writes;
         total.stopped += sent.stopped;
     }
-    log.incarnations.push(take.clone());
+    // The second log stands a round later with a returned row of its own, logged after the window's firing: the
+    // firing judgment binds one run that acquired a tenure to one returned row of its round, shard and host, so a
+    // copy at the takeover's own round stops there, ahead of the sweep row's judgment.
+    let mut again = take.clone();
+    again.round += 1;
+    log.incarnations.push(again);
+    let of_s1 = (take.round, take.shard, take.host);
+    let mut rows = report.hosts.takeovers.iter();
+    let row = rows.find(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of_s1);
+    let returned = hosts::Attempt {
+        round: take.round + 1,
+        firings: report.degraded.firings.len(),
+        ..row.expect("the returned takeover of s1").clone()
+    };
+    twice.hosts.takeovers.push(returned);
     let half = then + (to - then) / 2;
     assert!(then < half && half < to);
     (twice.hosts.sweeps).splice(1..2, [(2, then, half), (2, half, to)]);
@@ -699,9 +713,11 @@ fn a_sweep_row_fills_the_refused_takeovers_gap_only_under_the_record_its_takeove
 /// taken off the taker's counts of the whole run and of the store window's two closing snapshots, the one gap is
 /// wider than the sweeps of s0 and s1, and the witness `takeover-refused-in-store-outage` is missing. `partitioned`
 /// replaces s0's row in that report with four rows that divide the wider gap and logs s0's takeover three times
-/// more, each copy with an empty request list, so every row has a takeover at its place. `foreign` renames s1's
+/// more, each copy with an empty request list, a round after the one before it and with a returned row of its own
+/// in the hosts' log, so every row has a takeover at its place. `foreign` renames s1's
 /// row of the passing report to s5, which H4 serves for the whole run, and adds a takeover of s5 on its standby,
-/// H1, with an empty request list, and the recovery of its tenure on that host. Each made row lasts at most the
+/// H1, with an empty request list, its returned row in the hosts' log with a witness addressed for it, and the
+/// recovery of its tenure on that host. Each made row lasts at most the
 /// rounds a sweep may. Both copies read the witness missing.
 #[test]
 fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_hand() {
@@ -752,9 +768,24 @@ fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_h
         "{rows:?}"
     );
     partitioned.hosts.sweeps.splice(0..1, rows);
+    // Each copy stands a round after the one before it with a returned row of its own, logged after the window's
+    // firing: the firing judgment binds one run that acquired a tenure to one returned row of its round, shard and
+    // host.
     let mut copy = take_of(1);
     copy.sent.clear();
-    (partitioned.degraded.restarts.incarnations).extend([copy.clone(), copy.clone(), copy]);
+    let of_s0 = (copy.round, copy.shard, copy.host);
+    let mut rows = report.hosts.takeovers.iter();
+    let row = rows.find(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of_s0);
+    let row = row.expect("the returned takeover of s0");
+    for _ in 0..3 {
+        copy.round += 1;
+        partitioned.hosts.takeovers.push(hosts::Attempt {
+            round: copy.round,
+            firings: report.degraded.firings.len(),
+            ..row.clone()
+        });
+        (partitioned.degraded.restarts.incarnations).push(copy.clone());
+    }
 
     let mut foreign = report.clone();
     let (standby, host) = (
@@ -771,6 +802,25 @@ fn the_refused_takeovers_gap_stays_open_under_takeovers_and_sweep_rows_made_by_h
     made.volume = report.shards[S5].placement.volume;
     made.sent.clear();
     foreign.hosts.sweeps[1].0 = made.shard;
+    // The made takeover's returned row, logged after the window's firing as the cell's third is, and a witness
+    // addressed on its host by its round, counted as the fleet counts each witness it writes a row for: the firing
+    // judgment binds each takeover that acquired a tenure to a returned row, and each returned row to a witness.
+    let of_s1 = (made.round, 2, H3);
+    let mut rows = report.hosts.takeovers.iter();
+    let row = rows.find(|row| row.refused.is_none() && (row.round, row.shard, row.host) == of_s1);
+    let returned = hosts::Attempt {
+        shard: made.shard,
+        host: made.host,
+        firings: report.degraded.firings.len(),
+        ..row.expect("the returned takeover of s1").clone()
+    };
+    foreign.hosts.takeovers.push(returned);
+    let mut witnesses = report.hosts.addressed_witnesses.iter();
+    let witness =
+        witnesses.find(|&&(at, host, shard, _)| at <= made.round && (shard, host) == (2, H3));
+    let &(at, .., target) = witness.expect("a witness addressed for s1's takeover by its round");
+    (foreign.hosts.addressed_witnesses).push((at, made.host, made.shard, target));
+    foreign.hosts.addressed += 1;
     foreign.degraded.restarts.incarnations.push(made);
     let recoveries = &report.shards[1].recoveries;
     let recovery = recoveries.iter().find(|of| of.tenure == tenure);
@@ -5035,8 +5085,10 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 /// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:
 /// the restart reads the restart role at `E = 1`, bumps to `E = 2`, carries no warm source, formats the volume in
 /// its bring-up and serves an empty index. That tenure is the first that serves the replacement, so it counts the
-/// cold start, once. The scenario's outcome holds with every witness reached and every verdict but one passes: the
-/// dropped tenure activated and swept nothing, so the retained-set verdict reads unrun and the run earns no credit.
+/// cold start, once. The crash dropped the fresh activation's tenure before its client session opened, so that
+/// tenure owes no sweep: the retained-set check counts the boot tenure and the restart's, which both swept, every
+/// verdict passes and the lone loss earns its credit. Control: the report with the dropped tenure counted again
+/// reads the retained-set check, and so the credit, `Unrun`.
 #[test]
 fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
     let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
@@ -5069,15 +5121,19 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
         "{}",
         report.summary()
     );
-    let unswept = Verdict::Unrun(oracles::UNSWEPT);
     for (name, verdict) in report.verdicts.named() {
-        let required = match name {
-            "retained set" => &unswept,
-            _ => &Verdict::Pass,
-        };
-        assert_eq!(verdict, required, "{name}");
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
-    assert_eq!(report.credit(), unswept, "{}", report.summary());
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let s3 = &report.evidence.retention[hosts::FAULTED];
+    let logged = report.shards[hosts::FAULTED].activated.len();
+    assert_eq!((logged, s3.activations, s3.sweeps.len()), (3, 2, 2));
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let mut counted = report.clone();
+    counted.evidence.retention[hosts::FAULTED].activations += 1;
+    counted.verdicts = counted.judged();
+    assert_eq!(counted.verdicts.retained, unswept);
+    assert_eq!(counted.credit(), unswept);
 }
 
 /// The controls of the zone rule over a replaced shard. The report of the restart over a replacement
@@ -5281,10 +5337,13 @@ fn a_restart_whose_own_record_read_fails_reruns_through_its_production_exit_and_
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
-/// A crash that drops a bring-up in progress counts no withdrawal: on the host-loss scenario H3 crashes, and returns
-/// five rounds later, while its takeover loads of s0 and s1 are rising. Its dropped tenures had not served, so the
-/// settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with s0, s1 and s2
-/// taken over.
+/// A crash that drops a bring-up in progress counts no withdrawal and leaves no sweep due: on the host-loss scenario
+/// H3 crashes, and returns five rounds later, while its takeover load of s0 is rising. Its dropped tenure had not
+/// served, so the settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with
+/// s0, s1 and s2 taken over. The crash dropped that tenure before its client session opened, so it activated nothing
+/// in s0's history and owes no sweep: the retained-set check counts every other activation, each of which swept, and
+/// passes. The tenure H3 served s3 under dropped in the same crash and stays counted, as do the three H0's crash
+/// dropped. Control: the report with the dropped tenure counted again reads the check `Unrun`.
 #[test]
 fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     fn rising_on_h3(fleet: &Fleet<'_>) -> bool {
@@ -5316,6 +5375,69 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
         Verdict::Unrun(oracles::NO_RECONCILER)
     );
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    // s0's tenures in activation order: its boot tenure, the takeover's that the crash dropped, and the takeover's
+    // that served after H3's return. The dropped one reached no recovery.
+    let dropped = Tenure { g: 3, a: 12 };
+    let s0 = &report.shards[0];
+    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    assert_eq!(activated[1], dropped, "{activated:?}");
+    let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
+    assert_eq!(recovered, [activated[0], activated[2]]);
+    let retention = &report.evidence.retention;
+    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let mut logged: Vec<usize> = (report.shards.iter())
+        .map(|shard| shard.activated.len())
+        .collect();
+    assert_eq!(logged, [3, 2, 2, 2, 1, 1]);
+    logged[0] -= 1;
+    assert_eq!(owed, logged);
+    let mut counted = report.clone();
+    counted.evidence.retention[0].activations += 1;
+    assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+}
+
+/// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,
+/// with H3's crash held until a session of its takeover loads has opened and is not yet active: by then both loads,
+/// of s0 and of s1, opened theirs. Each of those tenures activated its load in its shard's history, which judges
+/// its retained set, so each stays a tenure that activated and did not sweep: the retained-set check counts every
+/// activation and reads `Unrun`, as it does for every such tenure.
+#[test]
+fn a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due() {
+    fn opened_on_h3(fleet: &Fleet<'_>) -> bool {
+        (fleet.rises.iter()).any(|rise| rise.opened && fleet.cells[rise.at].holder == 3)
+    }
+    let mut script = Scenario::HostLoss.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(opened_on_h3),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: Some(5),
+    });
+    let report = scripted(&Config::host_loss(1), script);
+    assert!(
+        report.hosts.fired.iter().all(Option::is_some),
+        "{:?}",
+        report.hosts.fired
+    );
+    let s0 = &report.shards[0];
+    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
+    assert_eq!(recovered, [activated[0], activated[2]], "{activated:?}");
+    let retention = &report.evidence.retention;
+    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let logged: Vec<usize> = (report.shards.iter())
+        .map(|shard| shard.activated.len())
+        .collect();
+    assert_eq!(logged, [3, 3, 2, 2, 1, 1]);
+    assert_eq!(owed, logged);
+    let unswept = Verdict::Unrun("the retained-set sweep did not run");
+    assert_eq!(report.verdicts.retained, unswept, "{}", report.summary());
 }
 
 /// The flat-progress gray owner: under plant `FlatProgress` (code 56) every tenure of H0 publishes flat device and

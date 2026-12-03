@@ -822,10 +822,24 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
             .all(|device| Rc::ptr_eq(&device.0.borrow().store, media)),
         "a named device is attached over the substituted medium"
     );
+    assert!(
+        devices.iter().enumerate().all(|(at, device)| {
+            devices[..at]
+                .iter()
+                .all(|prior| !Rc::ptr_eq(&prior.0, &device.0))
+        }),
+        "each device over the substituted medium is named once"
+    );
     assert_eq!(
         Rc::strong_count(media),
         1 + devices.len(),
         "every device over the substituted medium is named"
+    );
+    assert!(
+        devices.iter().all(|device| {
+            (device.0.borrow().pending.iter()).all(|command| command.progress != Progress::Waiting)
+        }),
+        "every named device has executed each command it accepted"
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {

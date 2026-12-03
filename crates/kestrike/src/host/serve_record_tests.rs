@@ -51,14 +51,14 @@ impl Store for Timed {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         let at = self.clock.get();
         let (from, until) = self.outage.get();
-        let answered = !(from..until).contains(&at);
-        self.reads.borrow_mut().push((at, answered));
         self.clock.set(at + self.latency.get());
-        if answered {
-            self.inner.read(key)
-        } else {
+        let read = if (from..until).contains(&at) {
             Err(Unavailable)
-        }
+        } else {
+            self.inner.read(key)
+        };
+        self.reads.borrow_mut().push((at, read.is_ok()));
+        read
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {

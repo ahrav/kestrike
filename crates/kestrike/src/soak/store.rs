@@ -24,11 +24,12 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::identity_reach;
 use crate::bind::{Mappings, NvmeBinding, OwnerLock};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
-use crate::storage::device::{attaches_kind, reach_of};
+use crate::storage::device::attaches_kind;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
     Version, Watermark, WatermarkLog, Write,
@@ -286,7 +287,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
             nvme.kind, nvme.serial, nvme.volume
         ));
     }
-    if reach_of(nvme.kind, nvme.pci) != Reach::Shared {
+    if identity_reach(nvme.kind, nvme.pci) != Reach::Shared {
         return Err(format!(
             "the mappings record kind {} on single reach, whose label the soak store does not hold",
             nvme.kind

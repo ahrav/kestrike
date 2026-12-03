@@ -2501,7 +2501,10 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         );
         assert_eq!(
             refused_attach(&zeroed, label, (named, layout), 8192),
-            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                scanned[..3].to_vec()
+            ),
             "{label:?}: a candidate read the device refuses for good at submit"
         );
     }
@@ -2526,6 +2529,24 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             }
             assert!(*medium.borrow() == before, "the medium is unchanged");
         }
+        for label in labels {
+            assert_eq!(
+                refused_attach(&at_a, label, (named, layout), 4096),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                    nominal.clone()
+                ),
+                "{label:?}: the wider slot A piece refused for good at submit stops the probes, another version {other_version}"
+            );
+            assert_eq!(
+                refused_attach(&at_b, label, (named, layout), 8192),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    scanned[..3].to_vec()
+                ),
+                "{label:?}: the continuation candidate refused for good at submit stops the probes, another version {other_version}"
+            );
+        }
         assert_eq!(
             attach(&at_b, Labeled::Shared, None),
             (MetadataOutcome::Open, nominal.clone()),
@@ -2534,14 +2555,12 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     }
 }
 
-/// A sealed warm attach under `label` whose device refuses for good the submit that follows the root read at byte
-/// `after`, with the same reach and write checks as [`labeled_attach`].
 fn refused_attach(
     store: &Media,
     label: super::super::super::recovery::Labeled,
     (named, layout): (NamedCheckpoint, Layout),
     after: u64,
-) -> MetadataOutcome {
+) -> (MetadataOutcome, Vec<(u64, u32)>) {
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     relaunched_under(
         sourced(),
@@ -2570,7 +2589,7 @@ fn refused_attach(
             );
             assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
             assert_eq!(writes(control), 0, "{label:?}: no write");
-            volume.metadata_outcome()
+            (volume.metadata_outcome(), root_reads(control))
         },
     )
 }
@@ -2910,6 +2929,61 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         );
         assert!(*store.borrow() == before, "the medium is unchanged");
     }
+    for (fault, slot) in [(0, Slot::A), (IO_UNIT as u64, Slot::B)] {
+        let mut bytes = clean.clone();
+        let peer = match slot {
+            Slot::A => IO_UNIT..2 * IO_UNIT,
+            Slot::B => 0..IO_UNIT,
+        };
+        bytes[peer].fill(0);
+        *store.borrow_mut() = bytes;
+        let before = store.borrow().clone();
+        let ended = relaunched_under(
+            sourced(),
+            (&store, 1, false),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                use super::super::super::device::DeviceStatus;
+                use super::super::super::device::sim::Fault;
+                let mut faulted = false;
+                for _ in 0..64 {
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    let reads = submitted(control, Operation::Read);
+                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start == fault) {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                        break;
+                    }
+                    control.tick(64);
+                }
+                assert!(faulted, "slot {slot:?}: the nominal read was faulted");
+                load(volume, control);
+                (
+                    volume.metadata_outcome(),
+                    root_reads(control),
+                    prefix_reads(control),
+                    resident(storage),
+                    writes(control),
+                )
+            },
+        );
+        assert_eq!(
+            ended,
+            (
+                MetadataOutcome::SlotUnreadable { slot },
+                blocks(2),
+                Vec::new(),
+                0,
+                0
+            ),
+            "a failed nominal read at slot {slot:?} beside a zeroed peer"
+        );
+        assert!(
+            *store.borrow() == before,
+            "slot {slot:?}: the medium is unchanged"
+        );
+    }
 }
 
 #[test]
@@ -3122,5 +3196,140 @@ fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_
             (0, Some(region + 1), unreadable),
         ],
         "the outcome of each checkpoint under each suffix end, over a region of {region} blocks"
+    );
+}
+
+fn restart_over_a_raced_name(slot: u32, capture: u32, units: u32) -> WarmSource {
+    use crate::failover::restart::tests as restart_fixture;
+    use crate::failover::single_reach::tests::{
+        Script, instance, restart_for, restart_store, single,
+    };
+    let base = single(restart_fixture::shard_record(1), instance());
+    let named = NamedCheckpoint {
+        slot,
+        session: crate::net::ownership::session_of(base.generation.get() as u32, 2),
+        capture,
+        units,
+    };
+    let raced = ShardRecord {
+        checkpoint: Some(named),
+        cut: 0,
+        ..base
+    };
+    let store = restart_store(raced);
+    let mut script = Script::new(restart_fixture::own());
+    let (restarted, _) = restart_for(restart_fixture::restart().holder, instance())
+        .run(
+            &mut super::super::super::store_tests::client(&store),
+            &restart_fixture::sample(),
+            &mut script,
+        )
+        .expect("the new process's restart reaches the fencing boundary");
+    assert_eq!(
+        restarted.session().target().attempts,
+        2,
+        "the restart bumps from E = 1"
+    );
+    let source = restarted
+        .warm()
+        .expect("the restart's warm source is the checkpoint the record names")
+        .clone();
+    assert_eq!(source.named, named);
+    source
+}
+
+fn load_of(
+    store: &Media,
+    named: NamedCheckpoint,
+    layout: Layout,
+) -> (MetadataOutcome, State, usize, (u64, u32)) {
+    relaunch_sourced(
+        store,
+        1,
+        |session| {
+            WarmSource::new(
+                &manifest(named, 0, &[], session.generation().get()),
+                layout,
+                session,
+                &fenced(&[]),
+            )
+        },
+        |storage, volume, control| {
+            load(volume, control);
+            let report = volume.recovery_report().warm;
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                resident(storage),
+                (report.installed, report.failed_units),
+            )
+        },
+    )
+}
+
+fn unwritten_name(held: NamedCheckpoint, layout: &Layout, units: u32) -> NamedCheckpoint {
+    NamedCheckpoint {
+        slot: (held.slot + 1) % layout.slots,
+        capture: held.capture + 1,
+        units,
+        ..held
+    }
+}
+
+#[test]
+fn a_raced_name_of_two_units_with_no_bytes_on_the_device_is_the_restart_s_warm_source_and_its_load_refuses()
+ {
+    let (store, _, held, layout, session, _) = checkpointed(0);
+    assert_eq!(session, crate::net::ownership::session_of(1, 2));
+    let raced = unwritten_name(held, &layout, 2);
+    let source = restart_over_a_raced_name(raced.slot, raced.capture, raced.units);
+    assert_eq!(source.named.units, 2);
+    let before = store.borrow().clone();
+    let (outcome, readiness, resident, counts) = load_of(&store, raced, layout);
+    assert_eq!(
+        outcome,
+        MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+        "every unit of the named slot fails its identity"
+    );
+    assert_eq!(readiness, State::Withheld);
+    assert_eq!((resident, counts.0), (0, 0), "no entry is installed");
+    assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+#[test]
+fn a_raced_name_of_one_unit_with_no_bytes_on_the_device_is_the_restart_s_warm_source_and_its_load_opens_empty()
+ {
+    let (store, _, held, layout, session, _) = checkpointed(0);
+    assert_eq!(session, crate::net::ownership::session_of(1, 2));
+    let raced = unwritten_name(held, &layout, 1);
+    let source = restart_over_a_raced_name(raced.slot, raced.capture, raced.units);
+    assert_eq!(source.named.units, 1);
+    let before = store.borrow().clone();
+    let (outcome, readiness, resident, counts) = load_of(&store, raced, layout);
+    assert_eq!(outcome, MetadataOutcome::Open, "unit 0 holds counts alone");
+    assert_eq!(readiness, State::Loaded);
+    assert_eq!(
+        (resident, counts),
+        (0, (0, 1)),
+        "the read returned, unit 0 failed its identity, and no entry is installed"
+    );
+    assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+#[test]
+fn a_raced_name_whose_identity_seeded_bytes_match_is_the_restart_s_warm_source_and_its_load_restores_an_entry()
+ {
+    let (store, entries, held, layout, session, _) = checkpointed(1);
+    assert_eq!(session, crate::net::ownership::session_of(1, 2));
+    assert_eq!(entries.len(), 1);
+    let source = restart_over_a_raced_name(held.slot, held.capture, held.units);
+    assert_eq!(source.named.capture, held.capture);
+    let (outcome, readiness, resident, counts) = load_of(&store, held, layout);
+    assert_eq!(outcome, MetadataOutcome::Open);
+    assert_eq!(readiness, State::Loaded);
+    assert_eq!(
+        (resident, counts),
+        (1, (1, 0)),
+        "the seeded unit passes the identity check and its entry is restored"
     );
 }

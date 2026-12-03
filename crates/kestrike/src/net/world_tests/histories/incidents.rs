@@ -1202,10 +1202,17 @@ fn fragment_dropped(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
 pub(crate) const LOST_SOURCE_RELEASED: &str =
     "a lost fragment's source was released before its receipt";
 
+/// The premise of the custody judgment on a lost fragment: a turn saw its
+/// source held.
+const LOST_SOURCE_SEEN: &str = "the lost fragment's source was seen held";
+
 /// A lost fragment retains its source bytes for resends until the cumulative
 /// receipt covers it. The witness needs an observed hold: a turn before the
 /// receipt that saw the source held, or a source still held after it. A first
-/// turn after the release observes no hold and advances unmarked.
+/// turn after the release observes no hold and cannot tell a source freed
+/// behind its receipt from one freed ahead of it, so the premise is unformed:
+/// the step notes that and advances unmarked, and `lost_source_seen` ends
+/// the run under the premise's name behind the history's other judgments.
 fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = long_b();
     let at = FRAGMENT_LEN as usize;
@@ -1213,6 +1220,7 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let held = source_kept(&world.scene.clients[0], lost);
     if receipt_base(world) >= 2 {
         if !held && !world.history.lost_held {
+            world.history.lost_unseen = true;
             return 1;
         }
         return mark(world, "the lost fragment's source stayed held");
@@ -1222,6 +1230,19 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
     world.history.lost_held = true;
     STAY
+}
+
+/// Ends a run in which no turn saw the lost fragment's source held
+/// unsuccessful under that premise. The step stands behind the history's
+/// other judgments, so a violation of one of them is recorded first. A run
+/// with an observed hold, and a history whose script replaces `lost-held`,
+/// passes it as a removed step.
+fn lost_source_seen(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if world.history.lost_unseen {
+        world.first.record(Failure::Unsuccessful(LOST_SOURCE_SEEN));
+        return 0;
+    }
+    1
 }
 
 fn mark_hole(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -1471,7 +1492,7 @@ const I3_PUT_HOLE: [Step; 16] = [
     step("later", past_retention, later_outcome),
     step("qualified-get", uploader_idle, fresh_get),
     step("qualified-read", fresh_decided, actual_exact),
-    step("pad", always, removed_step),
+    step("lost-seen", always, lost_source_seen),
     JUDGE,
 ];
 
@@ -2774,12 +2795,8 @@ fn judge_pressured_outcome(
             "a pressured request outlived its one deadline",
         );
     }
-    if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
-        return fail(
-            world,
-            Obligation::Resources,
-            "a GET past the share ended without a typed pressure outcome",
-        );
+    if pressured_outcome_untyped(world, outcome) {
+        return 0;
     }
     let _ = world.scene.clients[1].retire(id);
     world.history.ids.truncate(2);
@@ -2787,6 +2804,23 @@ fn judge_pressured_outcome(
         world,
         "the GET past the share ended typed within its deadline",
     )
+}
+
+/// Fails a GET past the share whose `outcome` is other than the refusal typed
+/// `Status::RequestPressure`. Whether it failed.
+pub(super) fn pressured_outcome_untyped(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<Outcome>,
+) -> bool {
+    if outcome == Some(Outcome::Pressure(Status::RequestPressure)) {
+        return false;
+    }
+    fail(
+        world,
+        Obligation::Resources,
+        "a GET past the share ended without a typed pressure outcome",
+    );
+    true
 }
 
 const I4_GET_SHARE: [Step; 13] = [
@@ -7600,7 +7634,8 @@ const I11: &[Obligation] = &[Obligation::Progress];
 /// readings with the session left as it is. A premise that does not form
 /// ends the run unsuccessful under its name. `i14-known-result-changed` is a
 /// control: the first history's steps, with the second reading judged as
-/// `Failed(TimedOut)`.
+/// `Failed(TimedOut)`. `i14-known-result-dropped` is a second control: the
+/// same steps, with the second reading judged as absent.
 const I14_FIRST_PUBLISHED: &str = "the first reading was Published";
 const I14_OPENED: &str = "a fresh session opened";
 const I14_REPLACED: &str = "the session was replaced";
@@ -8657,8 +8692,10 @@ fn i17_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I17_TAP_ARMED)
 }
 
-/// Begins the upload of the long object. The upload never publishes, so a
-/// reader sees the predecessor; the history's deadline is the instant the
+/// Begins the upload of the long object and admits the predecessor alone to
+/// a read: the history never supplies the last fragment, so the owner
+/// cannot publish the object. The retirement replaces the set for an upload
+/// that retires `Published`. The history's deadline is the instant the
 /// owner's retention of the request ends.
 fn i17_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let begun = long_begin(world, now);
@@ -8761,21 +8798,34 @@ fn i17_validated(world: &Mixed<'_, '_, '_>) -> Option<u64> {
     (!overflow).then_some(ours as u64)
 }
 
-/// Notes the owner's validation count at the moment the client's result is
-/// known, and sets the wait for the delayed DATA: every frame the link took
-/// before now has arrived once the delay and the slack have passed. An
-/// outcome of `Unknown` is no known result and leaves the premise unformed.
-/// With `delayed`, the noted count must be zero: the link still holds every
-/// DATA frame, so each reaches the owner after the result.
+/// Collects the client's outcome, if it has one, and judges it as the
+/// upload's result.
 fn i17_note_result(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
     let id = world.history.put.expect("a PUT");
     let outcome = world.collect_put(id);
+    i17_judge_result(world, outcome, now, delayed)
+}
+
+/// Notes `outcome` as the upload's known result, with the owner's
+/// validation count at this moment, and sets the wait for the delayed DATA:
+/// every frame the link took before now has arrived once the delay and the
+/// slack have passed. An outcome of `Unknown` is no known result and leaves
+/// the premise unformed. With `delayed`, the noted count must be zero: the
+/// link still holds every DATA frame, so each reaches the owner after the
+/// result.
+fn i17_judge_result(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<UploadOutcome>,
+    now: u64,
+    delayed: bool,
+) -> u64 {
     let Some(count) = i17_validated(world).filter(|_| i17_known(outcome)) else {
         return premised(world, false, I17_RESULT_KNOWN);
     };
     if delayed && premised(world, count == 0, I17_NONE_BEFORE) == 0 {
         return 0;
     }
+    world.history.noted = outcome;
     i17_await_data(world, count, now);
     mark(world, I17_RESULT_KNOWN)
 }
@@ -8798,7 +8848,7 @@ fn i17_await_data(world: &mut Mixed<'_, '_, '_>, count: u64, now: u64) {
 
 /// Notes the owner's validation count while the upload is undecided and the
 /// link holds a delayed DATA frame of each supplied fragment, and sets the
-/// wait `i17_note_result` sets.
+/// wait `i17_judge_result` sets.
 fn i17_note_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
     let (each, all_delayed, _) = i17_data_taken(world);
@@ -8834,19 +8884,37 @@ fn i17_judge_activity(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I17_QUIET)
 }
 
-/// Retires the request. Its outcome is still the known result the history
-/// noted. A request that stays live, since the device still holds a slot of
-/// it, leaves the retirement's premise unformed.
+/// Retires the request and judges the outcome it held.
 fn i17_retire(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
     let outcome = world.scene.clients[0].put_outcome(id);
     let retired = world.scene.clients[0].retire(id);
-    if !i17_known(outcome) {
+    i17_judge_retired(world, outcome, retired)
+}
+
+/// Judges `outcome`, the upload's outcome at its retirement. It is still
+/// the known result the history noted: any other outcome, or none, fails
+/// History. The result step notes only a known result, so an outcome that
+/// is no longer known differs from it. An upload that retires `Published`
+/// admits the uploaded object alone to the read that follows. The unrelated
+/// GET's read comes before the retirement in each I17 script, so it is
+/// judged against the predecessor. A request that stays live, since the
+/// device still holds a slot of it, leaves the retirement's premise
+/// unformed.
+fn i17_judge_retired(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<UploadOutcome>,
+    retired: bool,
+) -> u64 {
+    if outcome != world.history.noted {
         return fail(
             world,
             Obligation::History,
             "a known upload outcome regressed",
         );
+    }
+    if outcome == Some(UploadOutcome::Published) {
+        world.history.allowed = vec![long_b()];
     }
     premised(world, retired, I17_RETIRED)
 }
@@ -8857,12 +8925,13 @@ fn i17_retire(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// three-fragment object, supplies its first two fragments and keeps the
 /// last back. Once the link took a PUT DATA frame of each supplied fragment
 /// toward the owner, the client cancels the upload. When the client's
-/// outcome becomes `Failed` or `Published`, the history notes how many
-/// fragments of the key's fills the owner had validated, waits longer than
-/// the link's delay, and reads the count again: a count that rose fails
-/// History with the oracle's rule for attempt activity after a known
-/// result. The history then retires the request and reads the key back:
-/// the predecessor, since the upload did not publish.
+/// outcome becomes `Failed` or `Published`, the history notes that outcome
+/// and how many fragments of the key's fills the owner had validated, waits
+/// longer than the link's delay, and reads the count again: a count that
+/// rose fails History with the oracle's rule for attempt activity after a
+/// known result. The history then retires the request, whose outcome must
+/// still be the noted one, and reads the key back: the predecessor after a
+/// noted `Failed`, the uploaded object after a noted `Published`.
 ///
 /// `i17-put-cancelled-data-late` delays every PUT DATA frame toward the
 /// owner, so both fragments are still in the link when the client cancels
@@ -9050,6 +9119,13 @@ pub(crate) const INCIDENTS: [History; 117] = [
         ),
         &["the final DATA drop armed"],
     ),
+    // `lost-held` credits the custody witness from a turn that sees the lost
+    // fragment's source held, and the pass declared here is the ending of a
+    // run with such a turn. Under a root that gives the step its first turn
+    // after the receipt covered the fragment and the client freed the
+    // source, as 193, 274, 344 and 464 do, the run ends unsuccessful under
+    // the premise `LOST_SOURCE_SEEN`, which `lost-seen` records behind the
+    // history's other judgments.
     uploading(
         history(
             "i3-put-hole",
@@ -11740,12 +11816,79 @@ mod tests {
         assert_eq!(hole_at(8_865_281_517_519_135_030), (Outcome::Pass, None));
     }
 
+    /// The listed `i3-put-hole`, declared with the ending of a run in which no
+    /// turn saw the lost fragment's source held: unsuccessful under the
+    /// premise of the custody judgment.
+    fn unseen_hole() -> super::History {
+        let listed = INCIDENTS
+            .iter()
+            .find(|history| history.name == "i3-put-hole")
+            .expect("a listed history");
+        super::History {
+            expect: Expect::Unsuccessful(super::LOST_SOURCE_SEEN),
+            ..*listed
+        }
+    }
+
+    /// Under this root the first `lost-held` turn follows the release of the
+    /// lost fragment's source. The run ends unsuccessful under the premise
+    /// that a turn saw the source held, with an empty violation record, and
+    /// replays to an equal digest.
     #[test]
     fn a_lost_fragment_never_seen_held_leaves_its_custody_unwitnessed() {
-        assert_eq!(
-            hole_at(2_079_899_249_879_653_367),
-            (Outcome::Unsuccessful, None)
-        );
+        use super::super::tests::ends_as_declared_at;
+        ends_as_declared_at(&unseen_hole(), 2_079_899_249_879_653_367);
+    }
+
+    /// Under roots 193, 274, 344 and 464, the four of roots 1 to 500 with
+    /// this ending, the upload's receipt covers the lost fragment and the
+    /// client then frees its source before `lost-held` has its first turn, so
+    /// that turn finds the source free. Three of the four are pinned. Each run
+    /// ends unsuccessful under the premise that a turn saw the source held,
+    /// with an empty violation record, and replays to an equal digest. A step
+    /// that credited the witness unseen would pass these runs, one that judged
+    /// the unseen source as released early would end them in a violation, and
+    /// one that left them to end under the custody witness or another text
+    /// would record that text.
+    #[test]
+    fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
+        use super::super::tests::ends_as_declared_at;
+        let unseen = unseen_hole();
+        for root in [193, 274, 464] {
+            ends_as_declared_at(&unseen, root);
+        }
+    }
+
+    /// `i3-put-hole` with its qualified read judged against a version the
+    /// upload's outcome does not allow.
+    const I3_HOLE_READ_OTHER: [super::Step; 16] = super::replaced(
+        super::I3_PUT_HOLE,
+        "qualified-read",
+        super::step(
+            "qualified-read-other",
+            super::fresh_decided,
+            super::exact_against_other,
+        ),
+    );
+
+    /// The premise that a turn saw the lost fragment's source held is
+    /// recorded behind the history's other judgments. Under a root whose
+    /// first `lost-held` turn follows the release, a qualified read judged
+    /// against another version ends the run in that judgment's violation; a
+    /// premise recorded at `lost-held` would end it unsuccessful before the
+    /// read ran.
+    #[test]
+    fn a_later_judgment_s_violation_is_recorded_ahead_of_the_unseen_hold() {
+        for root in [193, 2_079_899_249_879_653_367] {
+            assert_eq!(
+                ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
+                Some(Failure::Violation(
+                    Obligation::Bytes,
+                    "a GET disagreed with the upload's judged outcome",
+                )),
+                "{root}"
+            );
+        }
     }
 
     /// A cancelled upload's supplied fragments reach the owner and are
@@ -11820,6 +11963,108 @@ mod tests {
             first_failure_under("i17-put-cancelled-data-prompt", &I17_NIC_HELD),
             Some(Failure::Unsuccessful(super::I17_RETIRED))
         );
+    }
+
+    /// I17's result step judging `Published` in place of the client's own
+    /// outcome, `Failed(Cancelled)`: the owner's answer to the PUT CANCEL.
+    fn i17_result_noted_published(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        super::i17_judge_result(world, Some(super::UploadOutcome::Published), now, false)
+    }
+
+    /// I17's result step judging `Failed` under a status the owner did not
+    /// answer the PUT CANCEL with.
+    fn i17_result_noted_another_status(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let failed = super::UploadOutcome::Failed(super::Status::DeviceError);
+        super::i17_judge_result(world, Some(failed), now, false)
+    }
+
+    const I17_NOTED_PUBLISHED: [super::Step; 13] = super::replaced(
+        super::I17_PUT_PROMPT,
+        "result",
+        super::step(
+            "result",
+            super::i17_result_known_or_late,
+            i17_result_noted_published,
+        ),
+    );
+
+    const I17_NOTED_ANOTHER_STATUS: [super::Step; 13] = super::replaced(
+        super::I17_PUT_PROMPT,
+        "result",
+        super::step(
+            "result",
+            super::i17_result_known_or_late,
+            i17_result_noted_another_status,
+        ),
+    );
+
+    /// History `i17-put-cancelled-data-prompt` run with `script` under each
+    /// sampled root ends in the regressed-outcome violation.
+    fn ends_regressed_at_each_root(script: &'static [super::Step]) {
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            assert_eq!(
+                ended_under_at("i17-put-cancelled-data-prompt", script, root).1,
+                Some(Failure::Violation(
+                    Obligation::History,
+                    "a known upload outcome regressed",
+                )),
+                "{root}"
+            );
+        }
+    }
+
+    /// The retirement compares the client's outcome with the result the
+    /// history noted: a noted `Published` beside the client's own
+    /// `Failed(Cancelled)` ends the run in the regressed-outcome violation.
+    #[test]
+    fn a_noted_publication_the_client_does_not_hold_at_retirement_fails_as_regressed() {
+        ends_regressed_at_each_root(&I17_NOTED_PUBLISHED);
+    }
+
+    /// The retirement compares the whole outcome, its status included: a
+    /// noted `Failed(DeviceError)` beside the client's own
+    /// `Failed(Cancelled)` ends the run in the regressed-outcome violation.
+    #[test]
+    fn a_noted_failure_under_another_status_at_retirement_fails_as_regressed() {
+        ends_regressed_at_each_root(&I17_NOTED_ANOTHER_STATUS);
+    }
+
+    /// I17's retirement judging `Published` in place of the client's own
+    /// outcome.
+    fn i17_retired_as_published(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let id = world.history.put.expect("a PUT");
+        let retired = world.scene.clients[0].retire(id);
+        super::i17_judge_retired(world, Some(super::UploadOutcome::Published), retired)
+    }
+
+    const I17_PUBLISHED_THROUGHOUT: [super::Step; 13] = super::replaced(
+        I17_NOTED_PUBLISHED,
+        "retire",
+        super::step("retire", super::always, i17_retired_as_published),
+    );
+
+    /// An upload that retires `Published` admits the uploaded object alone
+    /// to the read that follows, under each sampled root: with `Published`
+    /// judged at the result and at the retirement, the read of the
+    /// predecessor, which the owner still serves since the upload never
+    /// published, ends the run in the Bytes violation.
+    #[test]
+    fn an_upload_retired_as_published_admits_only_the_uploaded_object_to_the_read() {
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            assert_eq!(
+                ended_under_at(
+                    "i17-put-cancelled-data-prompt",
+                    &I17_PUBLISHED_THROUGHOUT,
+                    root
+                )
+                .1,
+                Some(Failure::Violation(
+                    Obligation::Bytes,
+                    "a GET disagreed with the upload's judged outcome",
+                )),
+                "{root}"
+            );
+        }
     }
 
     #[test]
@@ -12551,7 +12796,17 @@ mod tests {
     );
 
     fn ended_under(name: &str, script: &'static [super::Step]) -> (End, Option<Failure>) {
-        let (profile, mut plan, goal) = super::super::named(name, 3).expect(name);
+        ended_under_at(name, script, 3)
+    }
+
+    /// The end and the first failure of history `name` run under `root` with
+    /// `script` in place of its own.
+    fn ended_under_at(
+        name: &str,
+        script: &'static [super::Step],
+        root: u64,
+    ) -> (End, Option<Failure>) {
+        let (profile, mut plan, goal) = super::super::named(name, root).expect(name);
         plan.script = script;
         let chooser = profile.recorder(&super::super::super::sites_for(&plan));
         let (ran, first, _) = super::super::super::mixed_run(

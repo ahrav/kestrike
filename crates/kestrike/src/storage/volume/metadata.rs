@@ -25,7 +25,7 @@ use super::super::recovery::{
     decide_under, elsewhere, encode_in, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
-use super::fence::{Fenced, GateRefusal, GateStep};
+use super::fence::{Fenced, GateStep};
 use super::tick::{busy, lost};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 
@@ -51,7 +51,7 @@ pub(super) struct Metadata<'a> {
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
     pub(super) staged: u32,
     pub(super) phase: Phase,
-    /// When a cold root probe meets a longer recorded unit, `wider` holds its reads in progress; `phase` identifies the slot.
+    /// `wider` holds a cold probe's wider read while it awaits a read: slot A's fold once its first block begins one, and a slot B candidate from the step that stages its first read; `phase` identifies the slot.
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
@@ -60,6 +60,8 @@ pub(super) struct Metadata<'a> {
     pub(super) root_area: Option<Box<[u8]>>,
     /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
     pub(super) root_read: u64,
+    /// The gate samples the serving clock before submitting its pending command and stores the reading here. Read this value only while `phase` is a gate with a pending command.
+    pub(super) gate_since: u64,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -175,6 +177,16 @@ fn invalid(probe: &Probed) -> bool {
     matches!(probe, Some(Err(Undecodable::Invalid)))
 }
 
+/// A `None` return advances the slot B scan to the next candidate; `Some(outcome)` ends the bootstrap with `outcome`.
+pub(super) fn scan_step(pair: &(Probed, Probed), candidate: Probed) -> Option<MetadataOutcome> {
+    match candidate {
+        Some(Err(Undecodable::Invalid)) => None,
+        Some(Err(whole)) => Some(beside(&pair.0, &pair.1, (Slot::B, whole))),
+        Some(Ok(_)) => Some(MetadataOutcome::FormatMismatch),
+        None => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+    }
+}
+
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
 pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone> {
     match target {
@@ -244,6 +256,7 @@ impl<'a> Metadata<'a> {
             held: None,
             root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
             root_read: 0,
+            gate_since: 0,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -343,9 +356,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Whether the metadata step has a command to stage or submit, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage.
+    /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage.
     pub(super) fn metadata_ready(&self) -> bool {
-        if !self.closed && !self.lost && self.gate_authority_lost() {
+        if !self.closed && !self.lost && self.gate_refusal().is_some() {
             return true;
         }
         if self.readiness().stops_metadata() {
@@ -383,12 +396,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The tick's metadata step: before the gate, submits the gate's next reservation command, or passes a restart's fencing-boundary value, and nothing else; from the gate on, stages the bootstrap's next command, with the journal cell's suffix block write staged by `stage_delta` ahead of the checkpoint-unit command `stage_unit` stages, then submits staged cells in cell order, root and journal first, while fewer than `metadata_commands` are outstanding and at most `quota` a call; returns the commands it submitted.
     /// A submit refused `DeviceLost` or `DeviceGone` loses the volume.
+    /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
     pub(super) fn metadata_step(&mut self, quota: u32) -> u32 {
         if self.closed || self.lost || !self.scratch.is_empty() {
             return 0;
         }
-        if self.gate_authority_lost() {
-            self.end(MetadataOutcome::Unfenced(GateRefusal::AuthorityLost));
+        if let Some(refusal) = self.gate_refusal() {
+            self.end(MetadataOutcome::Unfenced(refusal));
             return 0;
         }
         if self.readiness().stops_metadata() {
@@ -486,8 +500,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return 0;
         }
-        // Probe I/O counts against the recovery I/O share only during wider recovery or scans.
-        // If the share has insufficient capacity, the command keeps its staged buffer.
+        // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
+        // At submission, slot and checkpoint-unit commands and probe reads staged from `wider` charge their byte counts
+        // against the recovery I/O share. If the share has insufficient capacity, the command keeps its staged buffer.
         // Device rejection releases the charge.
         let charged = match target {
             Target::Slot | Target::UnitWrite { .. } | Target::UnitRead { .. } => true,
@@ -887,7 +902,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// During `Phase::Scan`, a whole slot B candidate takes precedence over the pending decision for the nominal pair: the bootstrap ends with the refusal from `beside`. Every other result advances the scan.
+    /// A slot B candidate that yields an outcome from `scan_step` takes precedence over the pending decision for the nominal pair.
     fn scanned(&mut self, candidate: Probed) {
         let Phase::Scan { pair, block, warm } =
             std::mem::replace(&mut self.metadata.phase, Phase::Ended)
@@ -895,12 +910,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unreachable!("a candidate's probe follows the scan's start")
         };
         let atomic = self.metadata.area.block_write() == BlockWrite::Atomic;
-        match (atomic, candidate) {
-            (true, None) => self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
-            (false, Some(Err(whole))) if whole != Undecodable::Invalid => {
-                self.end(beside(&pair.0, &pair.1, (Slot::B, whole)));
-            }
-            _ => self.scan(pair, block, warm),
+        let step = match (atomic, candidate) {
+            (true, None) => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
+            (true, Some(_)) => None,
+            (false, candidate) => scan_step(&pair, candidate),
+        };
+        match step {
+            None => self.scan(pair, block, warm),
+            Some(outcome) => self.end(outcome),
         }
     }
 

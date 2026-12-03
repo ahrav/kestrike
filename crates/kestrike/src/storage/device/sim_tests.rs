@@ -2241,12 +2241,24 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
         };
         let mut read_back = |raw: u64| {
             let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+            next_control.write_host(read.offset(), &[0xe7; 4096]);
             submit(&mut next, Operation::Read, raw, range, &read).unwrap();
             next_control.tick(1);
+            let (done, refused) = pick(&mut next, 1);
             assert_eq!(
-                pick(&mut next, 1).0.len(),
-                1,
+                (done.len(), refused),
+                (1, 0),
                 "the successor's read completes"
+            );
+            assert_eq!(
+                done[0].token,
+                token(raw),
+                "the probe completes its own read"
+            );
+            assert_eq!(
+                done[0].status.classify(4096),
+                Classification::Success,
+                "reset {reset}: probe {raw} reads the whole range"
             );
             let bytes = next_control.host(read.offset(), 4096);
             drop(read);
@@ -2289,6 +2301,60 @@ fn a_substitute_copies_into_the_medium_every_attached_device_reads() {
 }
 
 #[test]
+fn a_substitute_refuses_a_device_holding_a_write_it_has_not_executed() {
+    use super::sim::{media, sim_over, substitute};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena();
+    let config = config(
+        5,
+        Mode::Modeled {
+            backing_len: TWO_MIB,
+        },
+    );
+    let held = media(config.capacity);
+    let (mut disk, control) = sim_over(config, Rc::clone(&held));
+    let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    control.write_host(write.offset(), &[0x22; LEN as usize]);
+    submit(&mut disk, Operation::Write, 1, block(0), &write).unwrap();
+    assert!(
+        control
+            .device(0, LEN as usize)
+            .iter()
+            .all(|&byte| byte == 0),
+        "premise: the accepted write has not executed"
+    );
+    let with = media(config.capacity);
+    with.borrow_mut().fill(0x5a);
+    let refused = catch_unwind(AssertUnwindSafe(|| {
+        substitute(&held, &with, &[&control]);
+    }));
+    assert!(
+        refused.is_err(),
+        "a device with an unexecuted write refuses the substitute"
+    );
+    assert!(
+        held.borrow()[..LEN as usize].iter().all(|&byte| byte == 0),
+        "a refused substitute leaves the medium as it stood"
+    );
+    control.tick(1);
+    let _ = pick(&mut disk, 1);
+    assert_eq!(
+        control.device(0, LEN as usize),
+        vec![0x22; LEN as usize],
+        "premise: the write lands on its own medium"
+    );
+    substitute(&held, &with, &[&control]);
+    assert_eq!(
+        control.device(0, LEN as usize),
+        vec![0x5a; LEN as usize],
+        "control: once the write executed, the substitute takes the replacement"
+    );
+    stop(&mut disk, &control);
+    drop(write);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
 #[should_panic(expected = "every device over the substituted medium is named")]
 fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
     use super::sim::{media, sim_over, substitute};
@@ -2296,6 +2362,25 @@ fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
     let held = media(config.capacity);
     let (_disk, _control) = sim_over(config, Rc::clone(&held));
     substitute(&held, &media(config.capacity), &[]);
+}
+
+#[test]
+fn a_substitute_refuses_one_device_named_twice_in_place_of_another() {
+    use super::sim::{media, sim_over, substitute};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let config = config(1, Mode::Direct);
+    let len = usize::try_from(config.capacity).unwrap();
+    let held = media(config.capacity);
+    let with = media(config.capacity);
+    with.borrow_mut().fill(0x5a);
+    let (_a_disk, a) = sim_over(config, Rc::clone(&held));
+    let (_b_disk, b) = sim_over(config, Rc::clone(&held));
+    let refused = catch_unwind(AssertUnwindSafe(|| substitute(&held, &with, &[&a, &a])));
+    assert!(refused.is_err(), "a list that omits a device is refused");
+    assert!(
+        b.device(0, len).iter().all(|&byte| byte == 0),
+        "a refused substitute leaves the medium as it stood"
+    );
 }
 
 #[test]

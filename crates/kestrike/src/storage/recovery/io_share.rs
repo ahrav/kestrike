@@ -26,8 +26,9 @@
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
-//! A sealed cold bootstrap reads the root area past its two slot probes: the later pieces of a longer root and the
-//! slot B candidates. The share charges each of those reads its 4096 bytes at submission, as it charges a slot read.
+//! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
+//! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
+//! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
 //! that scans the root area first probes both slots, then reads every later area block whose starting offset falls
 //! within the root area. The share charges each of those later reads its block length at submission.
@@ -67,7 +68,7 @@ pub struct HostShare {
     /// host polls with one nondecreasing clock of the same unit and rate; the owner's poll and the soak pass
     /// microseconds.
     pub interval: u64,
-    /// The owners the host runs, each under this share; 1 to [`MAX_OWNERS`] (128).
+    /// The owners the host runs, each under this share; 1 to `MAX_OWNERS` (128).
     pub owners: u32,
 }
 

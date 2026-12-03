@@ -294,7 +294,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let current = FormatSet::current();
     assert_eq!(compatible(&current, &current), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 3)));
+    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 3)));
     let one = |family| current.versions(family).writes;
@@ -326,15 +326,16 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
 }
 
-/// This build reads volume format 4 and writes none, so the gate admits it beside the build before it, which reads
-/// and writes formats 2 and 3, and beside a build that writes format 4, each in both directions. The build before it
+/// A build that reads volume format 4 and writes none is admitted beside the build before it, which reads and
+/// writes formats 2 and 3, and beside a build that writes format 4, each in both directions. The build before it
 /// beside that writer is refused, whichever of the two is the target: the writer's format-4 record is one it cannot
 /// read.
 #[test]
 fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
-    let reader = FormatSet::current();
-    let before = with_volume(reader, (2, 3), (2, 3));
-    let writer = with_volume(reader, (2, 4), (2, 4));
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 4), (2, 3));
+    let before = with_volume(current, (2, 3), (2, 3));
+    let writer = with_volume(current, (2, 4), (2, 4));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
         ("the reader as the target", before, reader, Ok(())),
@@ -358,39 +359,130 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     }
 }
 
+/// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
+/// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
+/// and admits it beside a build that reads format 4 and writes none, in both directions.
 #[test]
-fn a_writer_of_the_sealed_root_version_is_admitted_beside_this_build_in_both_directions() {
-    let reader = FormatSet::current();
-    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
-    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
-    let unread = Family::RecoveryBlock;
-    let with_recovery = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| reader.versions(family));
-        rows[unread.position()] = versions;
-        FormatSet::new(rows).unwrap()
-    };
-    let before = with_recovery(Versions::one(atomic));
-    let writer = with_recovery(Versions::both(atomic, sealed));
+fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 4), (2, 3));
+    let before = with_volume(current, (2, 3), (2, 3));
+    let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
-        ("the writer as the target", reader, writer, Ok(())),
-        ("the writer rolled back", writer, reader, Ok(())),
         (
-            "the writer over a reader of the atomic version alone",
+            "this build over a build that reads formats 2 to 3",
             before,
-            writer,
+            current,
             Err(FormatRefusal::PresentReads(unread)),
         ),
         (
-            "the writer rolled back to a reader of the atomic version alone",
-            writer,
+            "this build rolled back to a build that reads formats 2 to 3",
+            current,
             before,
             Err(FormatRefusal::TargetReads(unread)),
+        ),
+        ("this build over the reader", reader, current, Ok(())),
+        (
+            "this build rolled back to the reader",
+            current,
+            reader,
+            Ok(()),
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
 }
 
+fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
+    let mut rows = Family::ALL.map(|family| set.versions(family));
+    rows[Family::RecoveryBlock.position()] = versions;
+    FormatSet::new(rows).unwrap()
+}
+
+#[test]
+fn a_rollback_from_a_writer_of_sealed_roots_to_this_build_is_refused_before_any_action() {
+    let current = FormatSet::current();
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let writer = with_recovery(current, Versions::both(atomic, sealed));
+    let peer = with_recovery(current, Versions::one(atomic));
+    let refused = Decision::Refused(Reason::Incompatible);
+    for (what, present, expected) in [
+        ("a writer of sealed roots", writer, refused),
+        ("an atomic-only peer", peer, Decision::Accepted),
+    ] {
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, present), (NEW, current)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == refused,
+            "{what}: {:?}",
+            outcome.admitted
+        );
+    }
+}
+
+#[test]
+fn a_writer_of_the_sealed_root_version_is_refused_beside_this_build_in_both_directions() {
+    let current = FormatSet::current();
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let unread = Family::RecoveryBlock;
+    let with_recovery = |versions: Versions| with_recovery(current, versions);
+    let reader = with_recovery(Versions {
+        reads: (atomic, sealed),
+        writes: (atomic, atomic),
+    });
+    let writer = with_recovery(Versions::both(atomic, sealed));
+    let peer = with_recovery(Versions::one(atomic));
+    for (what, present, target, expected) in [
+        (
+            "the writer as the target",
+            current,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back",
+            writer,
+            current,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        ("an atomic-only peer as the target", current, peer, Ok(())),
+        ("an atomic-only peer rolled back", peer, current, Ok(())),
+        ("a reader of both as the target", current, reader, Ok(())),
+        ("a reader of both rolled back", reader, current, Ok(())),
+        ("the writer over a reader of both", reader, writer, Ok(())),
+        (
+            "the writer rolled back to a reader of both",
+            writer,
+            reader,
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+    assert_eq!(current.versions(unread), Versions::one(atomic));
+}
+
+/// Each family's read range and write range are its codec's versions, the volume record's from format 2 to the
+/// format that names a shard. The shard record's read range alone runs past its write range, to the single-reach
+/// format.
 #[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
@@ -407,7 +499,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::VolumeRecord,
             (
                 u32::from(records::VOLUME_VERSION),
-                u32::from(records::ENTRY_VERSION),
+                u32::from(records::STAMP_VERSION),
             ),
         ),
         (Family::CoveragePage, one(records::PAGE_VERSION.into())),
@@ -459,8 +551,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::ShardRecord => (range.0, u32::from(records::SINGLE_REACH_VERSION)),
-            Family::VolumeRecord => (range.0, u32::from(records::STAMP_VERSION)),
-            Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             _ => range,
         };
         assert_eq!(

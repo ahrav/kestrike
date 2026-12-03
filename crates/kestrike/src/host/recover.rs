@@ -26,7 +26,7 @@
 use super::agent::STALE_US;
 use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
-use super::fencer::{Fencer, Release};
+use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
@@ -57,7 +57,6 @@ use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
 use crate::storage::Labeled;
-use crate::storage::device::connect::Connected;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
@@ -111,10 +110,6 @@ pub struct Acquired<T>(T);
 impl<T> Acquired<T> {
     pub(crate) fn new(result: T) -> Self {
         Self(result)
-    }
-
-    pub fn result(&self) -> &T {
-        &self.0
     }
 }
 
@@ -265,12 +260,10 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) enrolled: Option<Enrollment>,
 }
 
-/// `Enrollment` carries the acknowledged shard write returned by a successful single-reach fresh or restart sequence.
 #[derive(Debug, Clone)]
 pub(crate) struct Enrollment(Enrolled);
 
 impl Enrollment {
-    /// The enrollment of a witness the store minted from an acknowledged write of the shard record.
     pub(crate) fn of(enrolled: Enrolled) -> Self {
         Self(enrolled)
     }
@@ -379,7 +372,7 @@ pub fn recover<'a, P, D, C, S, L, R, K>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
     S: Store,
     L: WatermarkLog,
     R: LocalSource + LocalRecords,
@@ -391,6 +384,12 @@ where
         plane,
         refusals,
     } = sources;
+    if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
+        fencer = match deviceless(fencer, "a single-reach sequence") {
+            Ok(fencer) => fencer,
+            Err(ended) => return Recovery::Ended(ended),
+        };
+    }
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
@@ -450,7 +449,7 @@ where
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
         (Role::Standby { .. } | Role::Unnamed, _) => {
-            return match deviceless(fencer) {
+            return match deviceless(fencer, "a waiting role") {
                 Ok(fencer) => {
                     let _ = fencer.release();
                     Recovery::Waits
@@ -476,7 +475,7 @@ fn finish<'a, P, D, C>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
@@ -513,17 +512,18 @@ where
 /// device with [`Exit::Fault`].
 fn deviceless<'a, P, D, C>(
     fencer: Fencer<'a, P, D, C>,
+    taker: &str,
 ) -> Result<Fencer<'a, P, D, C>, Box<Ended<'a, D>>>
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
 {
     if !fencer.holds_device() {
         return Ok(fencer);
     }
     Err(Box::new(Ended {
-        exit: Exit::Fault("a waiting role took a fencer that had connected".to_owned()),
+        exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
         device: fencer.release(),
         refusal: None,
     }))
@@ -582,7 +582,9 @@ pub struct Signals<'w, W, N, T> {
 ///   The takeover requires the enrolled pair, so the witness read from `signals.nominations` waits until after the
 ///   enrollment period.
 ///   For a named standby, a missing attach, an ended attach, or a live unenrolled attach that fails
-///   `records_admit_standby` makes the role read the period's last request, and `pending` keeps the latest witness.
+///   `records_admit_standby` makes the role read the period's last request, and the latest witness, taken by the
+///   wait or still unread in `signals.nominations`, waits for the first period whose role read shows the enrolled
+///   pair.
 ///   An enrolled named standby reads `signals.nominations` each period and runs the takeover a witness starts.
 /// - `Role::Standby`, when `signals.nominations` returns a witness that [`Takeover::nominated`] accepts at
 ///   `signals.now()`: [`Takeover::run`] in the same period through `fencer`, over the peers `instance` resolves in
@@ -647,7 +649,7 @@ pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
 where
     P: Platform,
     D: Disk,
-    C: FnOnce() -> Connected<D>,
+    C: Connect<D>,
     S: Store,
     L: WatermarkLog,
     R: LocalSource,
@@ -655,7 +657,7 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
-    let mut fencer = deviceless(fencer)?;
+    let mut fencer = deviceless(fencer, "a waiting role")?;
     let Signals {
         stop,
         mut period,
@@ -1059,6 +1061,7 @@ pub(crate) fn single_exit(
     role: Role,
 ) -> (Exit, Option<RecoveryRefusal>) {
     use single_reach::SingleReachCheck as C;
+    let bumped = refused.recovery.is_some_and(|target| target.attempts > 0);
     let parked = || Exit::Refused(Refusal::SingleReach(refused.check.clone()));
     let rerun = match (role, refused.recovery) {
         (Role::Restart, Some(recovery)) => Exit::Held { recovery },
@@ -1080,8 +1083,11 @@ pub(crate) fn single_exit(
         | C::SuffixOnly
         | C::Origin
         | C::Local(_)
-        | C::EnrollRefused(_) => parked(),
-        C::Named if refused.recovery.is_some_and(|target| target.attempts > 0) => parked(),
+        | C::EnrollRefused(_)
+        | C::Reread(_)
+        | C::Unsupplied
+        | C::Attach(crate::storage::SpdkAttachError::Config)
+        | C::Named => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1092,12 +1098,12 @@ pub(crate) fn single_exit(
         | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
-        | C::Confirm(_)
-        | C::Named => rerun,
+        | C::Confirm(_) => rerun,
     };
-    let next = match exit {
-        Exit::Held { .. } => RecoveryNext::Hold,
-        Exit::Rerun(Rerun::Unactivated) => RecoveryNext::Restart,
+    let next = match (&exit, &refused.check) {
+        (Exit::Held { .. }, _) => RecoveryNext::Hold,
+        (_, C::Restart) => RecoveryNext::Restart,
+        (Exit::Rerun(Rerun::Unactivated), _) if bumped => RecoveryNext::Restart,
         _ => RecoveryNext::Stop,
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);

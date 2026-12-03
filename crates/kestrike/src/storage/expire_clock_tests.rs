@@ -8,7 +8,8 @@
 //! budget and reads the same state again. Last it looks both later residents up at a good sample.
 //!
 //! - `a_missing_sample_skips_the_expiry_stage`: the queued sample is missing (`ticks(&[None])`). The call
-//!   returns `Ok` with `clock_unavailable`, no visit and no commit, the budget's counters equal an unspent
+//!   returns `Ok` with `clock_unavailable`, no visit and no commit, and a report whose other fields are the
+//!   default's beside the pending mark as it stood before the call; the budget's counters equal an unspent
 //!   budget's, the state read after the call equals the state read before it, and a lookup at 11 s serves
 //!   both unexpired residents.
 //! - `a_sample_at_a_deadline_visits_debits_and_removes`: the sibling. The queued sample is 50 s, the second
@@ -168,7 +169,7 @@ fn assert_premises(run: &Run) {
 }
 
 /// With no clock sample `expire_step` examines nothing, removes nothing, debits nothing, leaves
-/// the cursor unmoved and reports `clock_unavailable`.
+/// the cursor unmoved and reports `clock_unavailable`, the pending mark as it stood and no count.
 #[test]
 fn a_missing_sample_skips_the_expiry_stage() {
     let run = run(None, 11);
@@ -189,6 +190,16 @@ fn a_missing_sample_skips_the_expiry_stage() {
         report.map(|report| report.commit.is_none()),
         Some(true),
         "nothing removed: the call with a missing sample reports a commit: {run:?}"
+    );
+    assert_eq!(
+        run.report,
+        Some(ExpiryReport {
+            clock_unavailable: true,
+            mark_pending: run.before.mark.0,
+            ..ExpiryReport::default()
+        }),
+        "flag: the report of a skipped stage holds a count, a commit or a stop besides clock_unavailable \
+         and the mark as it stood: {run:?}"
     );
     assert_eq!(
         run.spent,

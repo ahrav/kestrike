@@ -197,18 +197,22 @@ impl FormatSet {
     }
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
-    /// writes and the floor its decoder accepts. A write range holds the versions this build's writers give a record
-    /// they originate. A writer that rewrites a record keeps the format the record needs, so a volume record that
-    /// names a shard stays in format 4 under this build. [`compatible`] reads these ranges and no stored record, so
-    /// it admits this build beside a build that reads volume formats 2 and 3 whatever the store holds: that build
-    /// refuses a stored volume record that names a shard at its length check, and the comparison does not show it.
+    /// writes and the floor its decoder accepts. The volume record's write range holds every version this build's
+    /// writers give a record: it runs to format 4, which a writer gives every record that names a shard.
+    /// [`compatible`] reads these ranges and no stored record, so it refuses a build that reads volume formats 2 and
+    /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
+    /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
+    /// length check, whichever builds a later comparison holds.
+    ///
+    /// The shard record's write range holds the versions this build's writers give a record they originate
+    /// (CREATE-WITHIN-WRITES in `records`), and a writer that rewrites a single-reach record keeps its format 4.
     /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
     /// writes 2 to 3 beside this one in both directions.
     ///
-    /// The recovery block family declares the atomic and the sealed root versions readable and the atomic version
-    /// writable, so the gate admits a peer that writes sealed roots. When a device's acceptance record yields the
-    /// sealed verdict, this build's attach returns `SpdkAttachError::Unsupplied`, so a volume of sealed roots stays
-    /// unattached under a rollback the gate accepts.
+    /// The recovery block family declares the atomic root version readable and writable alone. Its read range states
+    /// what an attach of this build recovers and its write range what a writer of this build originates: an area
+    /// admitted as atomic reads a whole sealed root as a root of another format, and under the sealed verdict this
+    /// build's attach returns `SpdkAttachError::Unsupplied` before any root read or write.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -222,33 +226,17 @@ impl FormatSet {
                     version(records::SHARD_CREATE_MAX),
                 ),
             },
-            // The read range runs to the format that names a shard; this build's writers originate formats 2 and 3.
-            Family::VolumeRecord => Versions {
-                reads: (
-                    version(records::VOLUME_VERSION),
-                    version(records::STAMP_VERSION),
-                ),
-                writes: (
-                    version(records::VOLUME_VERSION),
-                    version(records::ENTRY_VERSION),
-                ),
-            },
+            Family::VolumeRecord => Versions::both(
+                version(records::VOLUME_VERSION),
+                version(records::STAMP_VERSION),
+            ),
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions::one(version(loss::RECEIPT_VERSION)),
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
-            Family::RecoveryBlock => Versions {
-                reads: (
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
-                    version(crate::storage::RECOVERY_SEALED_VERSION),
-                ),
-                writes: (
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
-                ),
-            },
+            Family::RecoveryBlock => Versions::one(version(crate::storage::RECOVERY_BLOCK_VERSION)),
             Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),

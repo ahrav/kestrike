@@ -1,6 +1,6 @@
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::sim::{
-    Event, Fault, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
+    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
 };
 use super::super::device::{
     BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
@@ -24,8 +24,9 @@ use super::super::record::{
 };
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
+use super::super::volume_fixture::{attached, bootstrap, drive, drive_from, nothing_follows};
 use super::ready::{SlotSet, WaitingSet};
+use super::write_guard::{self, Guarded};
 use super::{
     AttachError, ControlRefusal, MAX_READ_AHEAD, RawRead, ReadEvent, ReadOp, ReadRefusal,
     ReadStatus, TickConfig, TickReport, Volume, VolumeConfig, WriteSet,
@@ -498,6 +499,11 @@ pub(super) fn last_submitted(control: &SimControl) -> CommandToken {
 
 pub(super) fn submits(control: &SimControl) -> usize {
     control.accepted(Operation::Read) + control.accepted(Operation::Write)
+}
+
+/// The submits the device refused so far, by its model or by a scripted refusal; a test takes the difference around a call.
+pub(super) fn refused(control: &SimControl) -> usize {
+    control.refused(Origin::Model) + control.refused(Origin::Script)
 }
 
 /// The bytes of every command the device executed so far; a test takes the difference around a read.
@@ -1011,7 +1017,9 @@ fn failed_and_short_reads_expose_nothing() {
         control.fault(last_submitted(&control), fault);
         let delivered = drive(&mut volume, &control, op);
         assert_eq!(delivered.status, expected, "{fault:?}");
+        assert_eq!(delivered.info, None, "{fault:?}: no header verified");
         assert!(delivered.bytes.is_empty(), "{fault:?}");
+        nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
@@ -2127,7 +2135,10 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
 /// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
 /// requires the refusal to change nothing: `TableFull` with the same buffer and every byte of it back, no
 /// right installed in the slot's word, no command at the device, and the table's free and pending slots,
-/// the token map's entries, the set's progress and the room as they were. Returns the buffer.
+/// the token map's entries, the set's progress, the volume's write charge, its counts of unwound, submitted
+/// and refused writes and the room as they were. The write guard, armed around the call, checked no
+/// write: it checks each write that reaches a device range, ahead of the install, so the refusal
+/// returned before a right could be installed and released. Returns the buffer.
 fn refused_for_room<'a>(
     storage: &Storage<TestPlatform>,
     volume: &mut TestVolume<'_, 'a>,
@@ -2145,9 +2156,21 @@ fn refused_for_room<'a>(
     // Each table slot's token, owner and units, in slot order.
     let mapped = format!("{:?}", volume.tokens);
     let progress = volume.write_progress(set).expect("live");
+    let charges = (volume.write_held, volume.unwound_writes);
+    let report = volume.report();
+    let counted = (report.writes_submitted, report.writes_refused);
     assert_eq!(volume.write_room(), 0, "no write room before the call");
-    let (buffer, refusal) = write(volume, set, buffer, 0).expect_err("no room");
+    assert_eq!(write_guard::take(), Guarded::default());
+    let prior = write_guard::arm(true);
+    let refused = write(volume, set, buffer, 0);
+    write_guard::arm(prior);
+    let guarded = write_guard::take();
+    let (buffer, refusal) = refused.expect_err("no room");
     assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
+    assert_eq!(
+        guarded.checked, 0,
+        "the refusal returned before the write reached a device range"
+    );
     assert!(
         buffer.bytes().as_ptr() == memory && buffer.bytes() == &bytes[..],
         "the same buffer comes back with every byte as it was"
@@ -2170,6 +2193,17 @@ fn refused_for_room<'a>(
         "every token keeps its owner and units"
     );
     assert_eq!(volume.write_progress(set).expect("live"), progress);
+    assert_eq!(
+        (volume.write_held, volume.unwound_writes),
+        charges,
+        "the refused write is charged against no share and counted as no unwound submit"
+    );
+    let report = volume.report();
+    assert_eq!(
+        (report.writes_submitted, report.writes_refused),
+        counted,
+        "neither a submit nor a table refusal was counted"
+    );
     assert_eq!(volume.write_room(), 0, "no write room after the call");
     buffer
 }
@@ -2452,13 +2486,6 @@ fn a_full_device_queue_ends_the_ticks_submit_attempts() {
     for op in &ops {
         volume.grant_read(*op).expect("live");
     }
-    let refused = |control: &SimControl| {
-        control
-            .events()
-            .iter()
-            .filter(|event| matches!(event, Event::Refused { .. }))
-            .count()
-    };
     let mut out = Vec::with_capacity(8);
     let (mut before, mut report, mut armed) = (0, None, false);
     turn_until(|| {

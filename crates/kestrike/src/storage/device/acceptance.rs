@@ -51,7 +51,7 @@ use std::fmt;
 
 use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
-use super::reach::reach_of;
+
 use crate::bind::{DeviceKind, format_pci};
 use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
@@ -288,7 +288,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
             Some(Mechanism::ControlPlaneListing),
         ],
         DeviceKind::Nvme | DeviceKind::Hdd => {
-            let reach = reach_of(kind, pci);
+            let reach = crate::bind::identity_reach(kind, pci);
             let ownership = match reach {
                 Reach::Instance | Reach::Attached => Some(Mechanism::SingleReach),
                 Reach::Shared => None,
@@ -503,7 +503,7 @@ impl DeviceAcceptance {
         let decoded = facts.identify.decoded();
         let loss = match (
             row[Supply::Loss.index()],
-            LossState::of(reach_of(kind, identity.pci)),
+            LossState::of(crate::bind::identity_reach(kind, identity.pci)),
         ) {
             (Some(Mechanism::LabelAtOpen), Some(state)) => LossReading::LabelAtOpen { state },
             _ => LossReading::NothingAtAttach,
@@ -615,6 +615,8 @@ pub struct Provenance<'r> {
     pub boot: &'r str,
 }
 
+/// When provenance is present, the report escapes control and non-ASCII characters in `instance` and `boot` on its
+/// first line.
 pub struct AcceptanceReport<'r> {
     record: &'r DeviceAcceptance,
     provenance: Option<Provenance<'r>>,
@@ -638,7 +640,8 @@ impl fmt::Display for AcceptanceReport<'_> {
             write!(
                 f,
                 "instance={} boot={} ",
-                provenance.instance, provenance.boot
+                provenance.instance.escape_default(),
+                provenance.boot.escape_default()
             )?;
         }
         writeln!(

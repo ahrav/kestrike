@@ -919,6 +919,70 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual((receipt["completion"], receipt["executed"]), ("correspondence drift", []))
         self.assertEqual((healthy["code"], healthy["verdict"]), (0, "credited"), healthy)
 
+    def test_a_declared_file_with_a_lone_carriage_return_is_refused_beside_its_line_feed_and_crlf_controls(self):
+        # The compiler ends a line comment at a line feed alone: in the production file its comment runs through
+        # `/*`, so the Relaxed load is code. With a line feed or CR LF in the carriage return's place the block
+        # comment holds that load. The kernel file ends in its carriage return, and its line 8 holds a form feed
+        # and U+2028, which stay inside that line.
+        production = ("fn weakened() {\n    // note\r/*\n    cell.load(Ordering::Relaxed);\n    // */\n"
+                      "    cell.load(Ordering::SeqCst);\n}\n")
+        kernel = ("struct Sequential;\n\nimpl ModelStrength for Sequential {\n    const LOAD: Ordering = Ordering::SeqCst;\n}\n\n"
+                  "fn read() {\n    // \x0c \u2028\n    CELL.load(Ordering::SeqCst);\n}\n\r")
+        texts = {"src/p.rs/": production, "kernels/src/k.rs": kernel}
+
+        def declared(side, site, strengths=()):
+            return {"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": list(strengths),
+                    "bindings": [{"id": "weakened", "kind": "load", "operands": [], "orderings": ["SeqCst"], side: site}]}
+
+        bound = {"file": "src/p.rs/", "scope": ["fn weakened"], "call": "cell.load"}
+        transcribed = {"file": "src/k.rs", "scope": ["fn read"], "call": "CELL.load"}
+        strength = {"file": "src/k.rs", "impl": "impl ModelStrength for Sequential"}
+        # Each row: the file that holds the carriage return, as the check names it; the declaration; the line of
+        # the carriage return; the drift of the two controls.
+        rows = (
+            ("src/p.rs/", declared("production", bound), 2, []),
+            ("kernels/src/k.rs", declared("kernel", transcribed), 11, []),
+            ("kernels/src/k.rs", declared("production", bound, [strength]), 11,
+             ["kernels/src/k.rs transcribes LOAD in its strength and no binding entry binds it"]),
+        )
+        # With the lone CR in its text, `transcription_drift` counts the Relaxed load between the two comments as
+        # code, as the compiler does.
+        self.assertEqual(JUDGE.transcription_drift(rows[0][1], lambda path: production),
+                         ["weakened: the production cell.load appears 2 times in fn weakened"])
+        root = Path(self.temp.name) / "checkout"
+        (root / "kernels/src").mkdir(parents=True)
+        (root / "src").mkdir()
+        with unittest.mock.patch.object(JUDGE, "ROOT", root):
+            for file, expected, line, fed in rows:
+                for end in ("\r", "\n", "\r\n"):
+                    with self.subTest(file=file, strengths=expected["strengths"], end=end):
+                        for path, text in texts.items():
+                            (root / path).write_bytes(text.replace("\r", end if path == file else "\n").encode())
+                        if end != "\r":
+                            self.assertEqual(JUDGE.read_source(file), texts[file].replace("\r", "\n"))
+                            self.assertEqual(JUDGE.transcription_drift(expected, JUDGE.read_source), fed)
+                            continue
+                        for refuses in (JUDGE.check_transcription, lambda given: JUDGE.judge(self.evidence, given, {}, "pr")):
+                            with self.assertRaises(JUDGE.Refusal) as refused:
+                                refuses(expected)
+                            refusal = refused.exception
+                            self.assertEqual((type(refusal), refusal.code, refusal.completion, str(refusal)),
+                                             (JUDGE.Refusal, 2, "tool failure", f"{file}:{line}: a carriage return with no line feed behind it"))
+            # Each expected outcome is the text with CR LF as a line feed, or the line of the first carriage return
+            # followed by a character other than a line feed or by the end of the text.
+            reads = (("", ""), ("a\nb\n", "a\nb\n"), ("a\r\nb\r\n", "a\nb\n"), ("\r\n", "\n"), ("\r", 1), ("a\r", 1),
+                     ("a\nb\r", 2), ("a\rb\n", 1), ("a\r\nb\rc\n", 2), ("a\r\r\nb\n", 1), ("a\r\n\rb\n", 2),
+                     ("a\n\n// b\r/*\n", 3), ("a\r\nb\r\nc\rd\n\re\n", 3), ("\u00e9\n\u2028\u0085\r", 2))
+            for text, outcome in reads:
+                with self.subTest(text=text):
+                    (root / "src/p.rs").write_bytes(text.encode())
+                    if isinstance(outcome, str):
+                        self.assertEqual(JUDGE.read_source("src/p.rs/"), outcome)
+                        continue
+                    with self.assertRaises(JUDGE.Refusal) as refused:
+                        JUDGE.read_source("src/p.rs/")
+                    self.assertEqual(str(refused.exception), f"src/p.rs/:{outcome}: a carriage return with no line feed behind it")
+
     def test_another_command_environment_or_case_set_is_refused(self):
         self.assertEqual(self.admit().returncode, 0)
         graph = f"--dump-error-graph={self.evidence / 'genmc-sb_sc.dot'}"

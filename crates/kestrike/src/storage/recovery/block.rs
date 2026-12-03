@@ -95,6 +95,12 @@ pub(crate) fn seal(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]
     block[CRC_AT..CRC_AT + 4].copy_from_slice(&sum.to_le_bytes());
 }
 
+/// Seals `block` as a root of the [`SECTORED`] encoding: frames `header` and `layout`, zeroes the bytes between the
+/// head and the trailer, stamps each sector with the header's write identity and seals the block with its crc32c.
+///
+/// # Panics
+///
+/// When `block.len()` differs from one checkpoint unit or from `layout.unit`.
 pub(crate) fn seal_sectored(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]) {
     assert_eq!(
         block.len(),
@@ -123,6 +129,15 @@ fn sectored(layout: Layout, block: &[u8]) -> bool {
         && u16::from_le_bytes(field(block, VERSION_AT)) == SECTORED
 }
 
+/// Opens `block` as [`open`] does; a block of one checkpoint unit that carries the root magic and [`SECTORED`] takes
+/// the sealed checks.
+///
+/// # Errors
+///
+/// `Invalid` for a block shorter than [`HEAD`] or of another length than `layout.unit`. For a sealed block:
+/// `ForeignLayout` for another recorded layout, then `Invalid` for a failed crc, for a sector whose write identity
+/// differs from the header's, and for a wrong role, zero format ID, zero generation or self-index. Every other block
+/// returns the refusal of [`open`].
 pub(crate) fn open_sectored(
     crc: Crc32c,
     layout: Layout,
@@ -307,6 +322,7 @@ pub(crate) enum Folded {
 
 impl Fold {
     /// Returns a fold when `first` has exactly `layout.unit` bytes, starts with the root magic, and records a multiple of `layout.unit` greater than `layout.unit` and at most [`WIDER_READ`]. If supplied, `unit` must equal the recorded unit. Otherwise returns `None`.
+    /// `Fold::begin` requires at least [`HEAD`] bytes in `first` to read the block header.
     pub(crate) fn begin(
         crc: Crc32c,
         layout: Layout,
@@ -314,7 +330,8 @@ impl Fold {
         role: Role,
         unit: Option<u32>,
     ) -> Option<Self> {
-        if first.len() != layout.unit as usize || first[..VERSION_AT] != MAGIC {
+        if first.len() != layout.unit as usize || first.len() < HEAD || first[..VERSION_AT] != MAGIC
+        {
             return None;
         }
         #[cfg(test)]
