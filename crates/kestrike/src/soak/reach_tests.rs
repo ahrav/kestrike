@@ -2939,6 +2939,63 @@ fn a_marked_fill_behind_a_renewal(
 }
 
 #[test]
+fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_s_refusal() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    for failing in [false, true] {
+        let (state, mut lock) = scratch(&format!("reach-mark-placement-{failing}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live));
+            let control = scene.soak.device.clone().unwrap();
+            let token = staged_fill(scene).expect("a staged fill's write");
+            control.hold(token);
+            if failing {
+                control.fault(token, failed_write(-5));
+            }
+            close_by_an_unavailable_read(scene, lock);
+            assert!(scene.soak.paused(), "premise: the window reads closed");
+            control.release(token);
+            let outstanding = |soak: &SimSoak<'_, '_>| {
+                let fill = soak
+                    .filling
+                    .as_ref()
+                    .expect("premise: the pause holds the fill");
+                fill.fill.outstanding_commands(&soak.volume)
+            };
+            for _ in 0..8 {
+                if outstanding(&scene.soak) == 0 {
+                    break;
+                }
+                control.tick(64);
+                let soak = &mut scene.soak;
+                let now = soak.now();
+                soak.volume.poll_storage(now, &mut soak.events);
+            }
+            assert_eq!(outstanding(&scene.soak), 0, "premise: the terminal arrived");
+            let fill = scene.soak.filling.as_ref().unwrap();
+            assert!(
+                fill.fill.progress(&scene.soak.volume).failed,
+                "failing={failing}: the device or the closed window failed the set"
+            );
+            assert_eq!(
+                fill.fill.terminal_failed(&scene.soak.volume),
+                failing,
+                "the mark is the device's verdict"
+            );
+            scene.step();
+            let fatal = matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. }));
+            assert_eq!(fatal, failing, "{:?}", scene.soak.failure());
+            assert!(scene.soak.filling.is_none() && scene.soak.aborted_fill);
+        })
+        .unwrap();
+        drop(run);
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
 fn a_marked_fill_s_failed_write_behind_a_renewal_fails_the_turn_whose_poll_collects_it() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-marked-last-turn");
