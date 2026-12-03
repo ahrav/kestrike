@@ -1458,9 +1458,29 @@ fn a_stepped_single_reach_bring_up_ends_where_the_whole_one_does_on_a_blank_and_
 fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_committed_label_reads_as_a_miss()
  {
     use crate::host::recover_reach_tests::{recovered, tenure};
-    use crate::host::serve::tests::{content, turns};
-    use crate::storage::warm_sim::object_key;
-    use crate::storage::{IO_UNIT, ReadStatus, WorkBudget};
+    use crate::host::serve::tests::{content, endpoint_on};
+    use crate::net::link::{Faults, network};
+    use crate::net::owner_tests::{collect, sourced_client};
+    use crate::net::{Outcome as Fetched, Releases, SessionState};
+    use crate::storage::warm_sim::{object_key, replacement_unit, tenure_replacing};
+    use crate::storage::{IO_UNIT, WorkBudget};
+    use std::cell::{Cell, RefCell};
+    let (earlier, replaced) = tenure_replacing(
+        crate::storage::session_at(2, 0),
+        2,
+        |n| content(n, n),
+        Some((1, content(1, 0x77))),
+    );
+    let target = replacement_unit(&replaced.expect("the replacement's record"));
+    let late = (earlier.attempts.iter())
+        .rfind(|attempt| attempt.covers(u64::from(target)))
+        .expect("the earlier session's write of its replacement")
+        .clone();
+    let at = u64::from(target) * IO_UNIT as u64;
+    assert!(
+        late.start >= at && late.start + late.bytes.len() as u64 <= at + IO_UNIT as u64,
+        "premise: the recorded write lies inside the unit it targeted"
+    );
     let (shared, _) = warm_run(Labeled::Shared);
     let own = shared.format.expect("the roots' format ID");
     let (store, device) = crate::host::serve::tests::warm_volume();
@@ -1483,15 +1503,40 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let gate = HostGate::qualified();
+    let client_wire = Wire::new();
+    let client_pool = client_wire.pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let client = RefCell::new(sourced_client(
+        0,
+        &client_pool,
+        &releases,
+        client_end,
+        Box::default(),
+        |nonce: &mut [u8; 16]| {
+            nonce[0] = 2;
+            Ok(())
+        },
+    ));
+    let turn = Cell::new(0_u64);
+    let round = || {
+        let now = turn.get() * 100;
+        assert!(turn.get() < 20_000, "the tenure never ended");
+        net.borrow_mut().advance(turn.get());
+        let _ = client.borrow_mut().poll(now);
+        control.tick(64);
+        turn.set(turn.get() + 1);
+        now
+    };
     let mut owner = inline(|| {
         crate::host::serve::bring_up(
             &gate,
             tenure,
             attachment(&storage),
-            endpoint(&wire, &receive),
+            endpoint_on(&wire, &receive, owner_end),
             &mut budget,
             Some(&mut renewal),
-            turns(&control),
+            &round,
         )
     })
     .unwrap_or_else(|unbrought| panic!("the warm open ended {:?}", unbrought.exit));
@@ -1501,57 +1546,69 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
         0,
         "a warm open writes nothing"
     );
-    let mut reader = storage.register().expect("a registration");
-    let mut facts = Vec::new();
-    storage.slot_facts_into(&mut facts).expect("a live pool");
-    let mut unit = |n: u8| {
-        let lease = reader
-            .lookup(&object_key(n), 4, &mut WorkBudget::new(1 << 16))
+    let restored = {
+        let mut reader = storage.register().expect("a registration");
+        let mut facts = Vec::new();
+        storage.slot_facts_into(&mut facts).expect("a live pool");
+        let lease = (reader.lookup(&object_key(3), 4, &mut WorkBudget::new(1 << 16)))
             .expect("a restored entry");
-        facts[lease.id().slot_index()].device_unit as usize
+        facts[lease.id().slot_index()].device_unit
     };
-    let (landed, source) = (unit(3), unit(1));
-    let earlier = crate::storage::device::sim::Attempt {
-        start: (landed * IO_UNIT) as u64,
-        bytes: device.borrow()[source * IO_UNIT..(source + 1) * IO_UNIT].to_vec(),
+    assert_eq!(
+        restored,
+        u64::from(target),
+        "premise: the earlier session's write targeted the unit the warm open restored for object 3"
+    );
+    client.borrow_mut().session(turn.get() * 100);
+    let mut get = |n: u8| {
+        while client.borrow().state() != SessionState::Active {
+            owner.poll(round());
+        }
+        let before = owner.report().false_positives;
+        let now = turn.get() * 100;
+        let id = (client.borrow_mut())
+            .get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000)
+            .expect("an admitted GET");
+        let mut bytes = Vec::new();
+        let outcome = loop {
+            owner.poll(round());
+            let mut client = client.borrow_mut();
+            collect(&mut client, id, &mut bytes);
+            if let Some(outcome) = client.outcome(id) {
+                let _ = client.retire(id);
+                break outcome;
+            }
+        };
+        (outcome, bytes, owner.report().false_positives - before)
     };
+    assert_eq!(
+        get(3),
+        (Fetched::Complete, content(3, 3), 0),
+        "premise: the restored object serves its own bytes"
+    );
+    let start = usize::try_from(late.start).unwrap();
     assert_ne!(
-        device.borrow()[landed * IO_UNIT..(landed + 1) * IO_UNIT],
-        earlier.bytes[..],
+        control.device(start, late.bytes.len()),
+        late.bytes,
         "premise: the landing changes the restored unit"
     );
-    earlier.land(&device);
+    control.land_attempt(&late);
     for (n, own_bytes) in [
         (1, content(1, 1)),
         (2, content(2, 0xee)),
-        (3, content(3, 3)),
         (4, content(4, 4)),
     ] {
-        let delivered = match reader.lookup(&object_key(n), 4, &mut WorkBudget::new(1 << 16)) {
-            Ok(lease) => {
-                crate::storage::owner_fixture::read_back(owner.volume_mut(), &control, &lease)
-            }
-            Err(miss) => {
-                assert_eq!(n, 3, "{n}: {miss:?}");
-                continue;
-            }
-        };
-        if n == 3 {
-            assert!(
-                matches!(delivered.status, ReadStatus::HeaderMismatch(_))
-                    && delivered.bytes.is_empty(),
-                "the landed unit is read as a miss: {:?} {:?}",
-                delivered.status,
-                delivered.bytes
-            );
-        } else {
-            assert_eq!(
-                (delivered.status, delivered.bytes),
-                (ReadStatus::Complete, own_bytes),
-                "{n}: the restored entry's own bytes"
-            );
-        }
+        assert_eq!(
+            get(n),
+            (Fetched::Complete, own_bytes, 0),
+            "{n}: the restored entry's own bytes"
+        );
     }
+    assert_eq!(
+        get(3),
+        (Fetched::Missing, Vec::new(), 1),
+        "the landed unit's header names another key, and the GET reads a miss with no byte"
+    );
 }
 
 const ROOT_SLOTS: usize = 8192;

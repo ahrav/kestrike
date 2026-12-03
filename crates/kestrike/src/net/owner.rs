@@ -1678,11 +1678,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.bound_tokens()
     }
 
-    #[cfg(test)]
-    pub(crate) fn volume_mut(&mut self) -> &mut Volume<'s, 'a, P, D> {
-        &mut self.volume
-    }
-
     /// See `PutCore::track_validated`.
     #[cfg(test)]
     pub(crate) fn track_put_validation(&mut self) {
