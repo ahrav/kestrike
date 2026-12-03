@@ -1200,8 +1200,12 @@ fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s
     let inputs = inputs(scratch.path());
     let unbound = Err("bind: Posture".to_owned());
     let judge = || Ok::<_, Unjudged>(Vec::new());
-    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
-    let pair = serde_json::json!({"owner": 5, "recovery": 3});
+    let own = Provenance {
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[4, 9]).unwrap()), Ok(9)).unwrap(),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), unbound, released(), judge, own);
+    let pair = serde_json::json!({"owner": 9, "recovery": 1});
     let record = end.record.as_object().unwrap();
     let keys: Vec<&String> = (record.iter())
         .filter(|(_, value)| **value == pair)
