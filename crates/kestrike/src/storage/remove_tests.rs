@@ -13,8 +13,9 @@ use super::budget::WorkBudget;
 use super::gate::{Gate, GateError};
 use super::owner::Storage;
 use super::publish_tests::{
-    PAGE, RETRIES, TRIES, budget, by_first_byte, candidates, completed, discard, index_config,
-    install_seam, key, one_chain, refs, report, resolved, spread, storage, storage_config,
+    PAGE, RESERVED_BIT, RETRIES, TRIES, budget, by_first_byte, candidates, completed, discard,
+    index_config, install_seam, key, one_chain, refs, report, resolved, spread, storage,
+    storage_config,
 };
 use super::register::PinError;
 use super::remove::RemoveError;
@@ -25,13 +26,7 @@ use super::word::ANCHORED;
 use super::{AllocationId, Completed, InvalidateError, PlacementConfig, PublishError, ShardReport};
 use crate::index::BucketView;
 use crate::index::OverflowLink;
-use crate::index::{
-    CONTROL_MASK, HASH_CHARGE, Key, PAIRS, ShardIndex, TERMINAL, ValidatedIndex, occupied_pairs,
-};
-
-/// A control bit outside every lane, which no store ever sets.
-const RESERVED_BIT: u64 = 1 << 60;
-const _: () = assert!(RESERVED_BIT & CONTROL_MASK == 0);
+use crate::index::{HASH_CHARGE, Key, PAIRS, ShardIndex, TERMINAL, ValidatedIndex, occupied_pairs};
 
 fn era(storage: &Storage<TestPlatform>) -> u64 {
     storage.era_report().unwrap().era
