@@ -1,0 +1,378 @@
+//! Runs the workspace suite, then judges the selection that run made.
+//!
+//! Usage: `suite-with-selection [CARGO-ARGUMENT...] [-- TEST-ARGUMENT...]`
+//!
+//! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
+//! root, with the environment it would give that command: the tool changes no variable, so the target
+//! directory, the profile and the toolchain are the caller's. It runs four commands in order, each with the
+//! caller's standard input:
+//!
+//! 1. `cargo test --workspace --no-fail-fast` with the tool's own arguments behind it. Both of the suite's
+//!    streams are one file, which Cargo and the test binaries write directly, and the tool copies what
+//!    stands in that file to its standard output every tenth of a second while the suite runs and once
+//!    more when it has ended. A caller's log therefore holds the suite's text as the suite wrote it, the
+//!    two streams in the order of their writes, and holds the lines a hung suite printed. The tool reads
+//!    the file [`PIECE`] bytes at a time, so its memory does not grow with what the suite prints.
+//! 2. `cargo test --workspace -- --list`, both streams into a second file.
+//! 3. `cargo test --workspace -- --list --ignored`, both streams into a third file. Each listing gets the
+//!    arguments the caller gave ahead of `--`, so that it reads the build the suite ran and builds
+//!    nothing, and none of those behind `--`: a filter on the run is then no filter on the listing, and
+//!    the judge refuses the run for the tests it filtered out. A test filter ahead of `--` filters the
+//!    listings as it filters the run, and the judge refuses that run too: each target's summary counts the
+//!    tests a filter left out, and the judge takes no count but 0. A listing that ends nonzero is printed
+//!    on standard error.
+//! 4. `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the three files and the
+//!    suite's status, ARCH being what `uname -m` prints. The judge's report goes to standard output as one
+//!    line behind the suite's text, and its own lines go to standard error.
+//!
+//! The last line on standard error names the four statuses. A status is a command's exit status, or 128
+//! plus the number of the signal that ended it. The tool ends with the first of the four that is nonzero,
+//! in the order above, and with 0 where each is 0: a failed suite ends it with the suite's status whatever
+//! the judge says, and a suite that passed ends it nonzero where a listing failed or the judge refused or
+//! could not judge.
+//!
+//! The three files and the judge's two outputs stand in a directory that the tool makes under `TMPDIR`,
+//! or under `/tmp` where `TMPDIR` is unset or empty, and the tool removes the directory before it ends. On
+//! SIGTERM, SIGINT or SIGHUP it sends that signal once to the command that runs, or to the next one it
+//! starts where none runs, waits for that command, removes the directory and ends with 128 plus the
+//! signal's number, with no report. It signals the one child it has not yet reaped and no other process:
+//! a test binary that outlives a stopped Cargo is left to the caller, as it is when the caller stops a
+//! plain `cargo test`.
+//!
+//! A caller that has stopped reading does not hold a stop back. The tool writes to its two streams in
+//! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, so a write to
+//! a pipe does not wait, and it looks for a stop signal ahead of each piece and every tenth of a second
+//! while the stream takes none. A stop then gives up what is left to write: it reaches the command that
+//! runs as above, and where it arrives behind the last command it ends the tool the same way. The line
+//! that names the signal is written where standard error takes data at once.
+//!
+//! A write that fails, as one does when the caller has closed standard output, ends the tool 1 behind a
+//! line that names the error. The tool first sends SIGTERM to the command that runs, waits for it and
+//! removes the directory. A command that cannot be started ends the tool the same way.
+//!
+//! The judgment is a caller's own and credits no record: only a lane's receipt does. Here a process of the
+//! suite holds a descriptor of the suite's file and the listings stand behind the run, where
+//! `scripts/rust-lane.sh workspace` judges its listings ahead of the suite and copies the suite's output
+//! through a pipe of its own.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::process::{INTERRUPT, install_handlers};
+use crate::temp_dir::make_temp_dir;
+
+pub const NAME: &str = "suite-with-selection";
+
+/// The descriptors of the caller's two streams.
+const OUT: libc::c_int = 1;
+const ERR: libc::c_int = 2;
+/// The most bytes of a file that the tool holds at once while it copies the file to a stream.
+const PIECE: usize = 1 << 16;
+/// The time between two looks at a running command's file and at the stop record.
+const TICK: Duration = Duration::from_millis(100);
+/// The pause between two polls of a running command inside one [`TICK`].
+const PAUSE: Duration = Duration::from_millis(5);
+const PREFIX: &str = "suite-with-selection.";
+
+/// Why the tool ends ahead of its last line.
+#[derive(Debug)]
+enum End {
+    /// A stop signal arrived, and the command that ran then has ended or no command ran.
+    Stop(i32),
+    /// A write to a caller's stream failed, a command did not start, or a file of the work directory could
+    /// not be made or read.
+    Fault(String),
+}
+
+/// The exit status of an ended command: its code, or 128 plus the number of the signal that ended it.
+fn status_of(status: ExitStatus) -> i32 {
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .expect("an ended command has a code or a signal")
+}
+
+/// Sends `signal` to `child`, which this process has not reaped, and to no other process.
+fn send(child: &Child, signal: i32) {
+    let Ok(pid) = libc::pid_t::try_from(child.id()) else {
+        return;
+    };
+    // SAFETY: `pid` is the id of a child that this process started and has not waited for, so the id names
+    // that child until the wait; `kill` reads its two arguments by value.
+    unsafe { libc::kill(pid, signal) };
+}
+
+/// `ended` runs `command`, calling `waiting` every [`TICK`] while it runs, and returns its status. The first stop
+/// signal to arrive is sent to the command once, and [`End::Stop`] is returned when the command has ended.
+/// Where `waiting` returns a fault, the command is sent SIGTERM and waited for ahead of the fault.
+fn ended(command: &mut Command, mut waiting: impl FnMut() -> Result<(), End>) -> Result<i32, End> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .spawn()
+        .map_err(|error| End::Fault(format!("cannot start {program}: {error}")))?;
+    let mut sent = false;
+    let mut next = Instant::now() + TICK;
+    loop {
+        let stopped = INTERRUPT.recorded();
+        if let (Some(signal), false) = (stopped, sent) {
+            send(&child, signal);
+            sent = true;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return stopped.map_or(Ok(status_of(status)), |signal| Err(End::Stop(signal)));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                send(&child, libc::SIGTERM);
+                let _ = child.wait();
+                return Err(End::Fault(format!("cannot wait for {program}: {error}")));
+            }
+        }
+        if Instant::now() < next {
+            thread::sleep(PAUSE);
+            continue;
+        }
+        next = Instant::now() + TICK;
+        match waiting() {
+            // The stop that ended the write is sent to the command at the loop's head.
+            Ok(()) | Err(End::Stop(_)) => {}
+            Err(fault) => {
+                send(&child, libc::SIGTERM);
+                let _ = child.wait();
+                return Err(fault);
+            }
+        }
+    }
+}
+
+/// Whether the descriptor `sink` takes data within `wait` milliseconds.
+fn takes(sink: libc::c_int, wait: libc::c_int) -> bool {
+    let mut polled = libc::pollfd {
+        fd: sink,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let ready = unsafe { libc::poll(&mut polled, 1, wait) };
+    ready > 0
+}
+
+/// Writes `data` to the descriptor `sink`, and returns [`End::Stop`] where a stop signal has arrived before
+/// the sink took all of it. A piece is at most `PIPE_BUF` bytes and is written once `poll` reports that the
+/// sink takes data: a pipe that takes data takes that many bytes whole, so the write does not wait, and a
+/// stop that arrives behind the look for one is seen ahead of the next piece.
+fn put(sink: libc::c_int, data: &[u8]) -> Result<(), End> {
+    let mut left = data;
+    while !left.is_empty() {
+        if let Some(signal) = INTERRUPT.recorded() {
+            return Err(End::Stop(signal));
+        }
+        if !takes(sink, 100) {
+            continue;
+        }
+        let piece = &left[..left.len().min(libc::PIPE_BUF)];
+        // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
+        let wrote = unsafe { libc::write(sink, piece.as_ptr().cast(), piece.len()) };
+        match usize::try_from(wrote) {
+            Ok(wrote) => left = &left[wrote..],
+            Err(_) => {
+                let error = io::Error::last_os_error();
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) {
+                    return Err(End::Fault(format!(
+                        "cannot write to descriptor {sink}: {error}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes what `source` holds from its position onward to the descriptor `sink`, with at most [`PIECE`]
+/// bytes of it in memory at a time.
+fn copy(source: &mut File, sink: libc::c_int) -> Result<(), End> {
+    let mut piece = vec![0; PIECE];
+    loop {
+        let read = match source.read(&mut piece) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(End::Fault(format!("cannot read the work file: {error}"))),
+        };
+        put(sink, &piece[..read])?;
+    }
+}
+
+fn made(path: &Path) -> Result<File, End> {
+    File::create(path)
+        .map_err(|error| End::Fault(format!("cannot make {}: {error}", path.display())))
+}
+
+fn opened(path: &Path) -> Result<File, End> {
+    File::open(path).map_err(|error| End::Fault(format!("cannot read {}: {error}", path.display())))
+}
+
+/// `command` with `sink` as both of its streams.
+fn into(command: &mut Command, sink: &File) -> Result<(), End> {
+    let cloned = |file: &File| {
+        file.try_clone()
+            .map(Stdio::from)
+            .map_err(|error| End::Fault(format!("cannot share a work file: {error}")))
+    };
+    command.stdout(cloned(sink)?).stderr(cloned(sink)?);
+    Ok(())
+}
+
+/// What `uname -m` prints, without the space around it.
+fn architecture() -> Result<String, End> {
+    let printed = Command::new("uname")
+        .arg("-m")
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| End::Fault(format!("cannot start uname: {error}")))?;
+    Ok(String::from_utf8_lossy(&printed.stdout).trim().to_owned())
+}
+
+/// Runs the suite, the listings and the judge with their files under `work`, and returns the tool's status.
+fn judged(top: &Path, work: &Path, arguments: &[OsString]) -> Result<i32, End> {
+    let [output, listing, ignored, report, lines] = [
+        "run.txt",
+        "list.txt",
+        "ignored.txt",
+        "report.json",
+        "judge.txt",
+    ]
+    .map(|name| work.join(name));
+    let cut = arguments
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(arguments.len());
+    let mut statuses = Vec::with_capacity(4);
+    {
+        let sink = made(&output)?;
+        let mut written = opened(&output)?;
+        let mut suite = Command::new("cargo");
+        suite
+            .args(["test", "--workspace", "--no-fail-fast"])
+            .args(arguments);
+        into(&mut suite, &sink)?;
+        statuses.push(ended(&mut suite, || copy(&mut written, OUT))?);
+        copy(&mut written, OUT)?;
+    }
+    for (path, last) in [(&listing, None), (&ignored, Some("--ignored"))] {
+        let sink = made(path)?;
+        let mut listed = Command::new("cargo");
+        listed
+            .args(["test", "--workspace"])
+            .args(&arguments[..cut])
+            .args(["--", "--list"])
+            .args(last);
+        into(&mut listed, &sink)?;
+        let status = ended(&mut listed, || Ok(()))?;
+        statuses.push(status);
+        if status != 0 {
+            copy(&mut opened(path)?, ERR)?;
+        }
+    }
+    let arch = architecture()?;
+    {
+        let mut judge = Command::new("python3");
+        judge
+            .arg(top.join("scripts/select-tests.py"))
+            .args(["run", "--cfg", "ordinary", "--arch"])
+            .arg(&arch)
+            .arg("--list")
+            .arg(&listing)
+            .arg("--ignored")
+            .arg(&ignored)
+            .arg("--output")
+            .arg(&output)
+            .arg("--exit")
+            .arg(statuses[0].to_string())
+            .stdout(Stdio::from(made(&report)?))
+            .stderr(Stdio::from(made(&lines)?));
+        statuses.push(ended(&mut judge, || Ok(()))?);
+    }
+    for (path, sink) in [(&report, OUT), (&lines, ERR)] {
+        copy(&mut opened(path)?, sink)?;
+    }
+    let code = statuses
+        .iter()
+        .copied()
+        .find(|&status| status != 0)
+        .unwrap_or(0);
+    put(
+        ERR,
+        format!(
+            "{NAME}: exit {code}: the suite ended {}, the listing {}, the ignored listing {}, the selection \
+             judge {}\n",
+            statuses[0], statuses[1], statuses[2], statuses[3]
+        )
+        .as_bytes(),
+    )?;
+    Ok(code)
+}
+
+/// The directory the work directory is made in: `TMPDIR` where it is set and not empty, else `/tmp`.
+fn parent(tmpdir: Option<&OsStr>) -> PathBuf {
+    tmpdir
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+}
+
+/// The tool's exit code for the status `code`: a status is 0 to 255, and any other reads 1.
+fn exit(code: i32) -> u8 {
+    u8::try_from(code).unwrap_or(1)
+}
+
+pub fn run_tool(top: &Path, arguments: &[OsString], tmpdir: Option<&OsStr>) -> u8 {
+    if let Err(error) = install_handlers() {
+        let _ = put(
+            ERR,
+            format!("{NAME}: cannot handle the stop signals: {error}\n").as_bytes(),
+        );
+        return 1;
+    }
+    let work = match make_temp_dir(PREFIX, &parent(tmpdir)) {
+        Ok(work) => work,
+        Err(error) => {
+            let _ = put(ERR, format!("{NAME}: {error}\n").as_bytes());
+            return 1;
+        }
+    };
+    let ended = judged(top, &work, arguments);
+    let _ = fs::remove_dir_all(&work);
+    match ended {
+        Ok(code) => exit(code),
+        Err(End::Stop(signal)) => {
+            if takes(ERR, 0) {
+                let line = format!("{NAME}: stopped by signal {signal}\n");
+                // SAFETY: `line` is a live buffer, and the call reads at most `line.len()` bytes from it.
+                let _ = unsafe { libc::write(ERR, line.as_ptr().cast(), line.len()) };
+            }
+            exit(128 + signal)
+        }
+        Err(End::Fault(fault)) => {
+            if takes(ERR, 0) {
+                let line = format!("{NAME}: {fault}\n");
+                // SAFETY: `line` is a live buffer, and the call reads at most `line.len()` bytes from it.
+                let _ = unsafe { libc::write(ERR, line.as_ptr().cast(), line.len()) };
+            }
+            1
+        }
+    }
+}
+
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    run_tool(top, args, std::env::var_os("TMPDIR").as_deref())
+}
