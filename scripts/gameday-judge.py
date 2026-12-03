@@ -553,7 +553,9 @@ def check_order(ev, p):
         last = sum(later(roles["time"], v["time"], error) is True for v in rows) - 1
         read = [i for i, v in enumerate(rows) if (i == last or error and later(v["time"], roles["time"], error) is None)
                 and all(v[k] == pin[k] for k in VERSION)]
-        need(last < 0 or read, f"injection/roles.json reads shard {s} other than "
+        # A last version stamped before its file's span may be followed by one the collection lacks.
+        need(last < 0 or read or exact(rows[last]["time"]) < exact(ev["coverage.json"][f"records/{s}.jsonl"]["from"]),
+             f"injection/roles.json reads shard {s} other than "
              "its last version committed before the read or one within the clock error of it")
         ev["anchor"][s] = read[0] if read else -1
     witness, stop, abort = ev["witness.jsonl"], ev["injection/stop.json"], ev["injection/abort.json"]
@@ -629,18 +631,65 @@ def observed(ev):
     return {**ev, **cut, "end": end, "restored": back is not None, "cut": back is not None, "short": short}
 
 
+def unnamed(ev, facts, s):
+    """Whether the roles read names a version that what is read of the file of shard `s` may lack: no version of the
+    file is one the read can have seen and equals it (the anchor is -1), and the version it names, stamped at most
+    the clock error after the read, may lie past the collection's end or at or after the end of observation."""
+    past = exact(ev["injection/roles.json"]["time"]) + facts["error"]
+    return ev["anchor"][s] < 0 and (exact(ev["coverage.json"][f"records/{s}.jsonl"]["to"]) < past
+                                    or exact(ev["end"]) <= past)
+
+
+def unread_reference(ev, facts, s):
+    """Why what is read of the file of shard `s` leaves its reference undecided, or None. The file may lack the
+    version the roles read names (`unnamed`). It may lack the version the search for that version starts from, the
+    last one surely before the read: with none in the file, the first version that equals the read may follow
+    versions the read saw none of. Behind a read at or after the stop it may lack the last version surely before the
+    stop, the shard's state at the stop. Each may be stamped before any collection starts, and a version stamped
+    before its file's span is neither: between it and the span's start a later one may be missing."""
+    roles, rows, stop, error = ev["injection/roles.json"], ev[f"records/{s}.jsonl"], facts["stop"], facts["error"]
+    lo = exact(ev["coverage.json"][f"records/{s}.jsonl"]["from"])
+    if unnamed(ev, facts, s):
+        return (f"records/{s}.jsonl may lack the version of {s} the roles read names, which may be stamped up to "
+                f"{shown(exact(roles['time']) + error)}")
+    if stop is not None and roles["time"] >= stop and ev["anchor"][s] >= 0:
+        return None if any(later(v["time"], stop, error) is False and exact(v["time"]) >= lo for v in rows) else (
+            f"records/{s}.jsonl covers no version of {s} surely before the stop, so the shard's state at the stop is "
+            "not read")
+    last = sum(later(roles["time"], v["time"], error) is True for v in rows) - 1
+    return None if ev["anchor"][s] <= last + 1 or last >= 0 and exact(rows[last]["time"]) >= lo else (
+        f"records/{s}.jsonl covers no version of {s} surely before the roles read, so a version ahead of the one the "
+        "read names may follow the read")
+
+
 def history(ev, facts, s):
     """(the versions of shard `s` its rules may read from, in commit order; the versions surely after them, before the
     end of observation). After a roles read before the stop the reference is the version of `roles.json` and the
     later versions are those committed after the one the read names (`ev["anchor"]`), so commit order decides for a
-    version stamped within the clock error of the read. After a read at or after the stop the reference is the last
-    version before the stop, which may be the last version surely before it or any version within the clock error
-    of it: with candidates `refs`, each place of the stop gives (refs[i], refs[i + 1:] + the later versions). A
-    shard with no version before the stop reads from its first version."""
-    roles, rows, stop = ev["injection/roles.json"], ev[f"records/{s}.jsonl"], facts["stop"]
-    if stop is None or roles["time"] < stop:
-        return [roles["shards"][s]], rows[ev["anchor"][s] + 1:]
-    sides = [later(v["time"], stop, facts["error"]) for v in rows]
+    version stamped within the clock error of the read. A read at or after the stop that names no version of the
+    file it can have seen (the anchor is -1) reads the same way: every version follows the read, and the read
+    follows the stop on the controller's own clock, so `roles.json` is the shard's state at the stop. Where the
+    file may lack the version such a read names (`unnamed`), a version of it may precede that one, and none is
+    read as later. After any other
+    read at or after the stop the reference is the last version before the stop, which may be the last version
+    surely before it or any version within the clock error of it: with candidates `refs`, each place of the stop
+    gives (refs[i], refs[i + 1:] + the later versions). Such a shard with no version before the stop reads from its
+    first version, and from `roles.json` alone where the end of observation precedes every version. A version
+    stamped before its file's span is no version of the stop's state unless it surely follows the stop: such a
+    version is left out. Behind a read before the stop, or one that names no version of the file, a version before
+    the span is later than the read only where its stamp surely follows it."""
+    roles, rows, stop, error = ev["injection/roles.json"], ev[f"records/{s}.jsonl"], facts["stop"], facts["error"]
+    lo = exact(ev["coverage.json"][f"records/{s}.jsonl"]["from"])
+    if stop is None or roles["time"] < stop or ev["anchor"][s] < 0:
+        # A version before the span follows the read only where its stamp surely does: the version the read names
+        # may lie between it and the span's start. That leaves out each version surely before a read that names none.
+        # The test is the complement of `check_order`'s, so a version at the read's stamp precedes the read here too.
+        return [roles["shards"][s]], [] if unnamed(ev, facts, s) else [
+            v for v in rows[ev["anchor"][s] + 1:]
+            if exact(v["time"]) >= lo or later(roles["time"], v["time"], error) is False]
+    # A version before the span that is not surely after the stop is no state at the stop: a later one may be missing.
+    rows = [v for v in rows if exact(v["time"]) >= lo or later(v["time"], stop, error) is True]
+    sides = [later(v["time"], stop, error) for v in rows]
     first = max(sides.count(False) - 1, 0)
     after = max(len(rows) - sides.count(True), first + 1)
     return (rows[first:after], rows[after:]) if rows else ([roles["shards"][s]], [])
@@ -685,10 +734,11 @@ def takeover(ev, facts):
     wrong = []
     for s in facts["owned"]:
         before = ev["injection/roles.json"]["shards"][s]
-        pinned, rows = (before["generation"], before["volume"]), ev[f"records/{s}.jsonl"]
-        last = rows[-1] if rows else None
-        if not ev["restored"] and (last is None or (last["owner"], last["generation"], last["volume"]) != (
-                before["standby"], *pinned)):
+        pinned, lo = (before["generation"], before["volume"]), exact(ev["coverage.json"][f"records/{s}.jsonl"]["from"])
+        # The end state is the last version the file's span covers, or with none the version `roles.json` names: a
+        # version stamped before the span may be followed by one the collection lacks.
+        last = next((v for v in reversed(ev[f"records/{s}.jsonl"]) if exact(v["time"]) >= lo), before)
+        if not ev["restored"] and (last["owner"], last["generation"], last["volume"]) != (before["standby"], *pinned):
             wrong.append(f"{s} ends the run window as {last}, not owned by {before['standby']} at generation "
                          f"{before['generation']} and volume {before['volume']}")
         wrong += [f"{s} names generation {v['generation']} and volume {v['volume']} at {v['time']}, from its takeover "
@@ -702,11 +752,12 @@ def others_keep_owner(ev, facts):
     """A shard changes owner at every place of the stop when a later version names another owner than its last
     candidate reference; the rule reads it when no candidate names the target owner, and its guardrail is met when
     none names the target standby either. Two candidates stand only under an unmet reach, which reads the guardrail
-    alone."""
+    alone. A shard whose file may lack a place of the stop (`facts["unplaced"]`) meets no guardrail."""
     changed, target = [], facts["target"]
     for s, (refs, after) in facts["history"].items():
         if all(r["owner"] != target for r in refs):
-            changed += [(all(r["standby"] != target for r in refs), f"{s} names owner {v['owner']} at {v['time']}, "
+            changed += [(all(r["standby"] != target for r in refs) and s not in facts["unplaced"],
+                         f"{s} names owner {v['owner']} at {v['time']}, "
                          f"not {refs[-1]['owner']}") for v in after if v["owner"] != refs[-1]["owner"]]
     return found_or_held([d for _, d in changed], "every shard the target did not own keeps its owner",
                          any(roleless for roleless, _ in changed))
@@ -818,7 +869,10 @@ def standby_again(ev, facts):
 def origin_load(ev, facts):
     """Clause 5 from the stop on: each interval's rate less the baseline's, compared exactly. The part of the stop's
     interval after the stop joins the next interval, unless the stop's interval is the last. A request within the
-    clock error of the stop counts as unsure in the first graded interval at the earliest."""
+    clock error of the stop counts as unsure in the first graded interval at the earliest. One stamped inside the
+    baseline window may be a request of the baseline or one after the stop, never both: the sure count of an
+    interval is compared above the baseline with every such request (`base_n`), and the count with the unsure ones
+    above the baseline without them (`base_n - blur`)."""
     bound, p = facts["bounds"]["origin-load"], ev["package"]
     if bound is None:
         return "unobserved", ["the origin-load budget has neither a catalog value nor a working value"], False
@@ -827,27 +881,30 @@ def origin_load(ev, facts):
     since = start if facts["stop"] is None else max(start, exact(facts["stop"]))
     cut = int((since - start) // step)
     fold = since > start + cut * step and start + (cut + 1) * step < end
-    base_n = sum(inside(r["time"], base) for r in ev["origin.jsonl"])
+    base_n = blur = 0
     base_len, limit = exact(base["end"]) - exact(base["start"]), exact(bound)
     counts, unsure = {}, {}
     for r in ev["origin.jsonl"]:
         side = True if facts["stop"] is None else later(r["time"], facts["stop"], facts["error"])
+        base_n += inside(r["time"], base)
+        blur += side is None and inside(r["time"], base)
         if side is not False and ((t := exact(r["time"])) >= start or side is None):
             i = max(int((t - start) // step), cut + fold)
             (counts if side else unsure)[i] = (counts if side else unsure).get(i, 0) + 1
     over, maybe = [], []
+    of_them = f", {blur} of them within the clock error of the stop" if blur else ""
     for i in sorted(set(counts) | set(unsure)):
         lo, hi, n = since if fold and i == cut + 1 else max(start + i * step, since), start + (i + 1) * step, \
             counts.get(i, 0)
         more = f", {unsure[i]} more within the clock error of the stop," if unsure.get(i) else ""
         text = (f"[{shown(lo)}, {shown(hi)}) holds {n} origin requests in {shown(hi - lo)} s{more} against the "
-                f"baseline's {base_n} in {shown(base_len)} s")
-        for k, into in ((n, over), (n + unsure.get(i, 0), maybe)):
-            if (k / (hi - lo) - fractions.Fraction(base_n) / base_len > limit if hi > lo else k > 0):
+                f"baseline's {base_n} in {shown(base_len)} s{of_them}")
+        for k, base_k, into in ((n, base_n, over), (n + unsure.get(i, 0), base_n - blur, maybe)):
+            if (k / (hi - lo) - fractions.Fraction(base_k) / base_len > limit if hi > lo else k > 0):
                 into.append(text)
                 break
     return found_or_held(over, f"each interval from {shown(since)} stays within {bound} requests/s above the "
-                         f"baseline's {base_n} requests in {shown(base_len)} s", True, maybe)
+                         f"baseline's {base_n} requests in {shown(base_len)} s{of_them}", True, maybe)
 
 
 def unhit(ev, facts):
@@ -1012,10 +1069,11 @@ def reach(ev, facts):
     elif roles["time"] < p["baseline"]["start"]:
         unshown.append("the baseline and run windows leave part of the span from the roles read to the stop unobserved")
     else:
+        # A version within the clock error of the roles read or of the stop request is read below.
         unshown += [f"the collection of records/{s}.jsonl spans [{c['from']}, {c['to']}], short of the span from the "
-                    "roles read to the stop" for s in p["shards"]
-                    if (c := ev["coverage.json"][f"records/{s}.jsonl"])["from"] > roles["time"]
-                    or c["to"] < stop["time"]]
+                    "roles read to the stop" + ", widened by the clock error" * bool(error) for s in p["shards"]
+                    if exact((c := ev["coverage.json"][f"records/{s}.jsonl"])["from"]) > exact(roles["time"]) - error
+                    or exact(c["to"]) < exact(stop["time"]) + error]
         unshown += [f"shard {s} names owner {v['owner']} and standby {v['standby']} at {v['time']}, between the roles "
                     "read and the stop or within the clock error of either" for s in p["shards"]
                     for v in ev[f"records/{s}.jsonl"]
@@ -1049,23 +1107,45 @@ def verdict_of(rules, unmet, abort):
 def graded(ev, facts, rule, unmet):
     """(result, detail, whether the guardrail is met) of `rule`: outside, unobserved under an unmet reach, or judged.
     A rule that reads a collection ending before the end of observation is judged as if observation ended at the
-    earliest such end."""
+    earliest such end. The two rules that read both windows need their collections from the earlier of the two
+    starts: the run window may start before the baseline window. The two witness rules need the witness and origin
+    logs, and origin-load the origin log, from the clock error before the stop where that precedes the start they
+    read from: they read each GET and origin request stamped from there on, and standby-again needs the blockers
+    from there as it reads each one. A shard's versions, and the
+    activations one-owner-per-tenure reads, are needed from the clock error before the reference's stamp
+    (`facts["mark"]`: the roles read, or the stop behind a late read) where that precedes their start: a version
+    or an activation stamped from there on may follow the reference. A contradiction the collected rows show
+    stands over a gap, except standby-again's over a collection that starts late and the witness rules' over a
+    witness log that does: the absence of a row contradicts the first, the others take a key's first collected hit
+    as its first, and such a collection may lack the row."""
     if rule.needs in ev["outside"]:
         return "outside", [f"the package names {rule.needs} outside its world: "
                            f"{ev['package']['outside'][rule.needs]}"], False
     if not unmet or rule.safety:
         p, end = ev["package"], ev["end"]
         both = rule.evaluate is one_owner_per_tenure
-        start = p["baseline" if both or rule.evaluate is origin_load else "run"]["start"]
+        start = min(p["baseline"]["start"], p["run"]["start"]) if both or rule.evaluate is origin_load else \
+            p["run"]["start"]
         since = min(start, ev["injection/roles.json"]["time"])
-        rels = [(f, since if both or n == "records" else start) for n in rule.reads
+        if (ahead := exact(facts["mark"]) - facts["error"]) < exact(since):
+            since = ahead
+        near = rule.text[0] == "witness" or rule.evaluate in (origin_load, standby_again)
+        beside = exact(facts["stop"]) - facts["error"] if near else None
+        early = beside is not None and beside < exact(start)
+        rels = [(f, since if both or n == "records" else beside if early else start) for n in rule.reads
                 for f in ([f"records/{s}.jsonl" for s in p["shards"]] if n == "records" else [n])]
-        gaps = [f"the collection of {f} spans [{c['from']}, {c['to']}], short of [{lo}, {shown(exact(end))})"
-                for f, lo in rels if (c := ev["coverage.json"][f])["from"] > lo or f in ev["short"]] + [
-            f"observation ends on the restoration at {shown(exact(end))}"] * (ev["restored"] and not rule.closes)
+        gaps = [f"the collection of {f} spans [{c['from']}, {c['to']}], short of "
+                f"[{shown(lo) if isinstance(lo, fractions.Fraction) else lo}, {shown(exact(end))})"
+                for f, lo in rels if exact((c := ev["coverage.json"][f])["from"]) > exact(lo) or f in ev["short"]] + [
+            f"observation ends on the restoration at {shown(exact(end))}"] * (ev["restored"] and not rule.closes) + [
+            gap for s in p["shards"] if "records" in rule.reads and (gap := unread_reference(ev, facts, s))]
         ends = [ev["short"][f] for f, _ in rels if f in ev["short"]]
         word, detail, met = rule.evaluate({**ev, "end": min(ends), "restored": True} if ends else ev, facts)
-        return (word, detail, met) if word == "disproven" or not gaps else ("unobserved", gaps, False)
+        # standby-again is contradicted by the absence of a row alone, and the witness rules take a key's first
+        # collected hit as its first: a collection that starts late may lack the row.
+        late = any(exact(ev["coverage.json"][f]["from"]) > exact(lo) for f, lo in rels
+                   if rule.evaluate is standby_again or rule.text[0] == "witness" and f == "witness.jsonl")
+        return (word, detail, met) if word == "disproven" and not late or not gaps else ("unobserved", gaps, False)
     reads = rule.unmet == "any" or rule.unmet == "shown" and facts["shown"]
     _, found, met = rule.evaluate(ev, facts) if reads else (None, [], False)
     return "unobserved", ["the reach oracle is unmet, so the phase grades none of its clauses",
@@ -1083,8 +1163,11 @@ def judge(ev, catalog, fis, readiness):
     stopped, error, seen = ev["injection/stopped.json"], exact(p["clock_error_seconds"]), observed(ev)
     effect = stopped["time"] if stopped and (stopped["instance"], stopped["state"]) == (p["target"]["instance"],
                                                                                           "stopped") else None
-    budgets, first, rows = bounds(catalog, p), {}, in_run(seen, seen["witness.jsonl"])
-    side = {id(r): True if effect is None else later(r["time"], effect, error) for r in rows}
+    budgets, first = bounds(catalog, p), {}
+    side = {id(r): True if effect is None else later(r["time"], effect, error) for r in seen["witness.jsonl"]}
+    # The GETs read are those of the run window and, before its start, each within the clock error of the stop,
+    # which may follow the stop.
+    rows = [r for r in seen["witness.jsonl"] if inside(r["time"], p["run"]) or side[id(r)] is None]
     asked = [r for r in rows if side[id(r)]]
     surely = {r["key"] for r in asked}
     # A GET within the clock error of the stop leaves its key undecided when it is a hit, which may be the first hit
@@ -1100,10 +1183,19 @@ def judge(ev, catalog, fis, readiness):
                        and w["key"] not in blurred] + [f"witness key {k} has a hit, or its only GETs, within the "
                                                        "clock error of the stop" for k in sorted(blurred)],
              "write": {s: takeover_write(seen, s) for s in owned},
-             "after_ref": (lambda t: later(t, roles["time"], error) and t > roles["time"]) if effect is None
-             or roles["time"] < effect else (lambda t: later(t, effect, error))}
+             "mark": roles["time"] if effect is None or roles["time"] < effect else effect}
+    facts["after_ref"] = lambda t: later(t, facts["mark"], error)
     facts["history"] = {s: history(seen, facts, s) for s in p["shards"]}
-    held = [s for s in p["shards"] if all(r["owner"] == target for r in facts["history"][s][0]) and s not in keyed]
+    # Behind a late read whose file covers no version surely before the stop, the stop may follow a version the
+    # history leaves out or the file lacks: what holds at every place the history gives need not hold at every place.
+    # A late read that names no version of the file names one the file lacks, which is the state at the stop only
+    # where it surely precedes the stop: it lies ahead of a span that starts at or before the clock error before
+    # the stop, and not behind the file's end (`unnamed`).
+    facts["unplaced"] = {s for s in p["shards"] if effect is not None and roles["time"] >= effect and (
+        unread_reference(seen, facts, s) if seen["anchor"][s] >= 0 else unnamed(seen, facts, s)
+        or exact(seen["coverage.json"][f"records/{s}.jsonl"]["from"]) > exact(effect) - error)}
+    held = [s for s in p["shards"] if all(r["owner"] == target for r in facts["history"][s][0]) and s not in keyed
+            and s not in facts["unplaced"]]
     need(not held, f"owned shards {held} have no witness key")
     unmet, facts["shown"] = reach(ev, facts)
     need(unmet or keyed <= set(owned), f"witness keys name shards {sorted(keyed - set(owned))} the target did not own")

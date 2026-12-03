@@ -1591,6 +1591,14 @@ def late_read(*versions, **pinned):
     return plant
 
 
+def stop_at_the_run_windows_start(ev):
+    """The roles read at 95, the stop request and its record at 100.25 and the stopped report at 100.5, so a stamp of
+    another writer within the clock error of the stop may precede the run window's start at 100."""
+    ev.roles["time"] = 95
+    ev["injection/stop.json"]["time"] = ev["injection/stopped.json"]["request"]["time"] = 100.25
+    ev["injection/stopped.json"]["time"] = 100.5
+
+
 def short_run(ev):
     """The run window ends at 190, inside each shard's drain, and s4 has no version after the roles read."""
     ev.package["run"]["end"] = 190
@@ -1763,9 +1771,11 @@ class ClockAndCoverage(Judging):
         self.assert_disproven(planted(witness_rows("img/k1", ("h2", 113, "hit"))), {"witness-first-hit"})
         self.assert_refused(planted(simulation, error(1)), "a simulation package names a clock error")
 
-        def burst_near_the_stop(ev):
-            ev["origin.jsonl"] = sorted(ev["origin.jsonl"] + [{"time": 111.5, "key": f"img/near-{i}"}
-                                                             for i in range(80)], key=lambda r: r["time"])
+        def burst_near_the_stop(rows=80):
+            def plant(ev):
+                ev["origin.jsonl"] = sorted(ev["origin.jsonl"] + [{"time": 111.5, "key": f"img/near-{i}"}
+                                                                 for i in range(rows)], key=lambda r: r["time"])
+            return plant
 
         def blocker_at_the_drains_end(past=0):
             def plant(ev):
@@ -1801,22 +1811,38 @@ class ClockAndCoverage(Judging):
             return lambda ev: ev.activations(host).append({"shard": "s5", "generation": 5, "attempt": epoch,
                                                            "time": time})
 
-        def burst_before_a_stop_at_the_run_windows_start(time):
+        def burst_before_a_stop_at_the_run_windows_start(time, rows=200):
             def plant(ev):
-                ev.roles["time"] = 95
-                ev["injection/stop.json"]["time"] = ev["injection/stopped.json"]["request"]["time"] = 100.25
-                ev["injection/stopped.json"]["time"] = 100.5
+                stop_at_the_run_windows_start(ev)
                 ev["origin.jsonl"] = sorted(ev["origin.jsonl"] + [{"time": time, "key": f"img/near-{i}"}
-                                                                 for i in range(200)], key=lambda r: r["time"])
+                                                                 for i in range(rows)], key=lambda r: r["time"])
             return plant
 
+        def burst_and_a_later_flood(ev):
+            burst_before_a_stop_at_the_run_windows_start(99.75, 150)(ev)
+            flood(190, 70)(ev)
+
         self.assert_pair(planted(error(1), burst_before_a_stop_at_the_run_windows_start(99.25)), "COMPLETED", "HELD")
+        # The stopped report stands at 100.5. A request stamped 99.25 precedes it beyond the clock error and counts
+        # in the baseline alone. One stamped 99.75 may follow it, and where it counts as a request after the stop it
+        # is no request of the baseline: the 11 others in 100 s put the bound at 1.11 requests/s over the 59.5 s of
+        # [100.5, 160), which 62 such requests beside the 4 others of that span stay within and 63 pass.
+        for time, rows in ((99.25, 150), (99.75, 62)):
+            with self.subTest(requests_in_the_baseline_window_at=time, count=rows):
+                self.assert_pair(planted(error(1), burst_before_a_stop_at_the_run_windows_start(time, rows)),
+                                 "COMPLETED", "HELD")
+        # A request within the clock error of the stop and stamped after the baseline window is none of the
+        # baseline's either way: 40 at 111.5 beside the 3 others of [112, 160) stay within the bound over the
+        # baseline's 11.
+        record = self.assert_pair(planted(error(1), burst_near_the_stop(40)), "COMPLETED", "HELD")
+        self.assertEqual(record["rules"]["origin-load"]["detail"], [
+            "each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s"])
         self.assert_pair(planted(error(1), requests_around_the_stops_interval(0)), "COMPLETED", "HELD")
         self.assert_pair(planted(error(1), activation("h4", 3, 103.5)), "COMPLETED", "HELD")
         self.assert_disproven(planted(error(1), activation("h4", 3, 106.5)), {"one-owner-per-tenure"})
         for name, plant, rules in (("a first hit beside the takeover write",
                                     witness_rows("img/k1", ("h2", 124, "hit")), {"witness-first-hit"}),
-                                   ("origin requests beside the stop", burst_near_the_stop, {"origin-load"}),
+                                   ("origin requests beside the stop", burst_near_the_stop(), {"origin-load"}),
                                    ("a blocker beside the drain's end", blocker_at_the_drains_end(), {"standby-again"}),
                                    ("a blocker beside the drain's start", blocker_at_the_drains_start(),
                                     {"standby-again"}),
@@ -1832,6 +1858,13 @@ class ClockAndCoverage(Judging):
                                     requests_around_the_stops_interval(1), {"origin-load"}),
                                    ("origin requests beside the stop, stamped before the run window",
                                     burst_before_a_stop_at_the_run_windows_start(99.75), {"origin-load"}),
+                                   ("origin requests beside the stop, stamped in the baseline window, that pass "
+                                    "the bound only over the baseline without them",
+                                    burst_before_a_stop_at_the_run_windows_start(99.75, 150), {"origin-load"}),
+                                   ("the fewest such requests that pass the bound over the baseline without them",
+                                    burst_before_a_stop_at_the_run_windows_start(99.75, 63), {"origin-load"}),
+                                   ("such requests, and a later interval that passes the bound only over the "
+                                    "baseline without them", burst_and_a_later_flood, {"origin-load"}),
                                    ("an activation by a host no version names owner, beside the roles read",
                                     activation("h4", 3, 104.5), {"one-owner-per-tenure"}),
                                    ("a tenure activated a second time beside the roles read",
@@ -1839,6 +1872,12 @@ class ClockAndCoverage(Judging):
             with self.subTest(within_the_clock_error=name):
                 record = self.assert_pair(planted(error(1), plant), "COMPLETED", "INCONCLUSIVE")
                 self.assertEqual(self.results(record, "unobserved"), rules)
+        # Each span is stated against the baseline's whole count, and names the requests of it that may follow the
+        # stop.
+        baseline = "against the baseline's 161 in 100 s, 150 of them within the clock error of the stop"
+        self.assertEqual(self.record(planted(error(1), burst_and_a_later_flood))[1]["rules"]["origin-load"]["detail"], [
+            f"[100.5, 160) holds 3 origin requests in 59.5 s, 151 more within the clock error of the stop, {baseline}",
+            f"[190, 220) holds 71 origin requests in 30 s {baseline}"])
 
         def read_beside_a_version(ev):
             ev.records("s5").append({**ev.records("s5")[0], "time": 105.5, "attempts": 2})
@@ -1924,14 +1963,25 @@ class ClockAndCoverage(Judging):
         self.assert_refused(planted(error, standby_moved_at(103.75)), "other than its last version")
         self.assert_refused(planted(standby_moved_at(104.5)), "other than its last version")
 
-        # s5's two versions both lie within the clock error before the read, which names the second: commit order
-        # places the first, of another owner, before the reference, so it changes no owner after it.
+        # s5's last two versions both lie within the clock error before the read, which names the second: commit
+        # order places the first, of another owner, before the reference, so it changes no owner after it. The
+        # version at 50, of that other owner, is the last one surely before the read, and the read does not name it.
         def owned_by_h4_then_h3(ev):
-            last = ev.records("s5")[0]
-            ev["records/s5.jsonl"] = [{**last, "time": 104.3, "owner": "h4", "standby": "h3"}, {**last, "time": 104.6}]
+            last, moved = ev.records("s5")[0], {"owner": "h4", "standby": "h3"}
+            ev["records/s5.jsonl"] = [{**last, **moved}, {**last, "time": 104.3, **moved}, {**last, "time": 104.6}]
 
         record = self.assert_pair(planted(error, owned_by_h4_then_h3), "FAILED_TO_INJECT", "INCONCLUSIVE")
         self.assertEqual(self.results(record, "held"), set(SAFETY))
+        self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
+        # Without the version at 50 the file holds none surely before the read, which may then name a version
+        # ahead of the file that equals the one at 104.6: the version at 104.3 would follow the read. The three
+        # safety rules that read the versions are unobserved, and no guardrail is named.
+        record = self.assert_pair(planted(error, owned_by_h4_then_h3, lambda ev: ev.records("s5").pop(0)),
+                                  "FAILED_TO_INJECT", "INCONCLUSIVE")
+        self.assertEqual(self.results(record, "held"), {"no-volume-created", "no-replacement-receipt"})
+        self.assertEqual(record["rules"]["no-generation-change"]["detail"], [
+            "records/s5.jsonl covers no version of s5 surely before the roles read, so a version ahead of the one "
+            "the read names may follow the read"])
         self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
 
     def test_a_blocker_stamped_the_clock_error_inside_a_drains_end_is_undecided(self):
@@ -1957,6 +2007,30 @@ class ClockAndCoverage(Judging):
         for time in (112, end):
             with self.subTest(a_blocker_at_the_drains_end=time):
                 self.assert_pair(planted(s4_blocked_at(time)), "COMPLETED", "HELD")
+
+        # The rule is contradicted by the absence of an enrollment and a blocker alone, and a log that starts late
+        # may lack the blocker. s4's blocker at 130 lies inside its drain: a log collected from 140 cannot hold it.
+        # With the stopped report at 100.5 the rule reads each blocker stamped from 99.5 on, and a blocker at 99.7
+        # may lie inside the drain: a log collected from the run window's start, 100, cannot hold it.
+        def blockers_from(start):
+            def plant(ev):
+                ev["blockers.jsonl"] = [b for b in ev["blockers.jsonl"] if b["time"] >= start]
+                collected("blockers.jsonl", **{"from": start})(ev)
+            return plant
+
+        for name, plants, start, whole, low in (
+                ("a blocker inside the drain", (s4_blocked_at(130),), 140, "HELD", 100),
+                ("a blocker the clock error before the stop", (error, stop_at_the_run_windows_start,
+                                                               s4_blocked_at(99.7)), 100, "INCONCLUSIVE", 99.5)):
+            with self.subTest(a_blocker_log_that_starts_behind=name):
+                self.assert_pair(planted(*plants), "COMPLETED", whole)
+                record = self.assert_pair(planted(*plants, blockers_from(start)), "COMPLETED", "INCONCLUSIVE")
+                self.assertEqual(self.results(record, "unobserved"), {"standby-again"})
+                self.assertEqual(record["rules"]["standby-again"]["detail"], [
+                    f"the collection of blockers.jsonl spans [{start}, 400], short of [{low}, 400)"])
+        # A log from the clock error before the stop is whole, and with no blocker in it the rule is contradicted.
+        self.assert_disproven(planted(error, stop_at_the_run_windows_start, blockers_from(99.5),
+                                      lambda ev: ev.records("s4").pop()), {"standby-again"})
 
     def test_a_takeover_write_within_the_clock_error_of_the_stop_leaves_the_drains_start_undecided(self):
         def error(ev):
@@ -2051,6 +2125,90 @@ class ClockAndCoverage(Judging):
                 self.assertEqual(self.results(record, "unobserved"), witness)
                 self.assertEqual(record["rules"]["witness-first-hit"]["detail"], [
                     "witness key img/k3 has a hit, or its only GETs, within the clock error of the stop"])
+        # A stop within the clock error of the run window's start: the stopped report stands at 100.5, so a hit the
+        # client stamps 99.75, before the run window, may follow the stop and be img/k1's first hit after it, on a
+        # host other than its successor. A hit stamped 99.25 precedes the stop beyond the clock error, and a GET at
+        # 99.75 that is no hit leaves the key judged on its hit at 140.
+        for name, first, verdict in (("a hit beside the stop", ("h3", 99.75, "hit"), "INCONCLUSIVE"),
+                                     ("a hit surely before the stop", ("h3", 99.25, "hit"), "HELD"),
+                                     ("a miss beside the stop", ("h3", 99.75, "miss"), "HELD")):
+            with self.subTest(stamped_before_the_run_window=name):
+                record = self.assert_pair(planted(error, stop_at_the_run_windows_start,
+                                                  witness_rows("img/k1", first, ("h2", 140, "hit"))), "COMPLETED",
+                                          verdict)
+                self.assertEqual(self.results(record, "unobserved"), witness if verdict == "INCONCLUSIVE" else set())
+                self.assertEqual(record["rules"]["witness-first-hit"]["detail"], [
+                    "witness key img/k1 has a hit, or its only GETs, within the clock error of the stop"
+                    if verdict == "INCONCLUSIVE" else "each witness key is first hit on its successor with its "
+                    "pinned digest"])
+        # The two witness rules need their logs from the earliest stamp they read: with the stopped report at 100.5
+        # and a clock error of 1, from 99.5. A log collected from later cannot hold a GET or an origin request
+        # stamped 99.75, so img/k1's hit at 140 need not be its first hit after the stop. origin-load needs the
+        # origin log from the baseline window's start on either side. No other log is needed from before the run
+        # window, and under the fixture's stop at 112 the witness log is needed from the run window's start at 100.
+        beside, beyond = (stop_at_the_run_windows_start, witness_rows("img/k1", ("h2", 140, "hit"))), (
+            witness_rows("img/k1", ("h2", 140, "hit")),)
+        for name, plants, rel, start, unobserved, low in (
+                ("the witness log from the run window's start", beside, "witness.jsonl", 100, witness, "99.5"),
+                ("the witness log from inside the clock error before the stop", beside, "witness.jsonl", 99.75,
+                 witness, "99.5"),
+                ("the witness log from the clock error before the stop", beside, "witness.jsonl", 99.5, set(), None),
+                ("the origin log from inside the clock error before the stop", beside, "origin.jsonl", 99.75,
+                 {"origin-load", "no-origin-before-hit"}, None),
+                ("the origin log from the clock error before the stop", beside, "origin.jsonl", 99.5,
+                 {"origin-load"}, None),
+                ("the provider log from the run window's start", beside, "provider.jsonl", 100, set(), None),
+                ("the witness log from the run window's start, the stop beyond the clock error after it", beyond,
+                 "witness.jsonl", 100, set(), None),
+                ("the witness log from inside the run window, the stop beyond the clock error after it", beyond,
+                 "witness.jsonl", 105, witness, "100")):
+            with self.subTest(collected=name):
+                record = self.assert_pair(planted(error, *plants, collected(rel, **{"from": start})), "COMPLETED",
+                                          "INCONCLUSIVE" if unobserved else "HELD")
+                self.assertEqual(self.results(record, "unobserved"), unobserved)
+                if low:
+                    self.assertEqual(record["rules"]["witness-first-hit"]["detail"], [
+                        f"the collection of witness.jsonl spans [{start}, 400], short of [{low}, 400)"])
+        # origin-load counts a request within the clock error of the stop as a possible request after it, one
+        # stamped before both windows included. With the baseline window [99.8, 100) and the roles read at 99.9, an
+        # origin log collected from 99.8 cannot hold a request stamped 99.6, and 70 of them, which a log collected
+        # from 99.5 holds, are possible requests of [100.5, 160) that pass the bound.
+        def baseline_beside_the_stop(ev):
+            ev.package["baseline"] = {"start": 99.8, "end": 100}
+            ev.roles["time"] = 99.9
+
+        def origin_log_from(start, requests=0):
+            def plant(ev):
+                ev["origin.jsonl"] = sorted([r for r in ev["origin.jsonl"] if r["time"] >= start] + [
+                    {"time": 99.6, "key": f"img/near-{i}"} for i in range(requests)], key=lambda r: r["time"])
+                collected("origin.jsonl", **{"from": start})(ev)
+            return plant
+
+        for name, plant, unobserved in (
+                ("from the baseline window's start", origin_log_from(99.8), {"origin-load", "no-origin-before-hit"}),
+                ("from the clock error before the stop", origin_log_from(99.5), set()),
+                ("from the clock error before the stop, with 70 requests at 99.6", origin_log_from(99.5, 70),
+                 {"origin-load"})):
+            with self.subTest(the_origin_log_under_a_baseline_window_beside_the_stop=name):
+                record = self.assert_pair(planted(error, stop_at_the_run_windows_start, baseline_beside_the_stop,
+                                                  plant), "COMPLETED", "INCONCLUSIVE" if unobserved else "HELD")
+                self.assertEqual(self.results(record, "unobserved"), unobserved)
+                if len(unobserved) == 2:
+                    self.assertEqual(record["rules"]["origin-load"]["detail"], [
+                        "the collection of origin.jsonl spans [99.8, 400], short of [99.5, 400)"])
+        # A hit within the clock error of the stop leaves its key unjudged whatever its later GETs show. img/k2's
+        # successor is h3: with both of its hits on h2, both rules read unobserved, with the early hit stamped
+        # inside the run window and before its start alike. Without the early hit, the hit at 141 contradicts the
+        # rule.
+        on_h2 = ("h2", 141, "hit")
+        for name, plants in (("inside the run window", (witness_rows("img/k2", ("h2", 112.5, "hit"), on_h2),)),
+                             ("before the run window", (stop_at_the_run_windows_start,
+                                                        witness_rows("img/k2", ("h2", 99.75, "hit"), on_h2)))):
+            with self.subTest(a_hit_beside_the_stop_ahead_of_a_hit_on_another_host=name):
+                record = self.assert_pair(planted(error, *plants), "COMPLETED", "INCONCLUSIVE")
+                self.assertEqual(self.results(record, "unobserved"), witness)
+        self.assert_disproven(planted(error, stop_at_the_run_windows_start, witness_rows("img/k2", on_h2)),
+                              {"witness-first-hit"})
 
     def test_the_control_planes_record_of_the_request_matches_the_stop_request_within_the_clock_error(self):
         def recorded(**changes):
@@ -2104,7 +2262,7 @@ class ClockAndCoverage(Judging):
                 record = self.assert_pair(planted(plant), "COMPLETED", "INCONCLUSIVE")
                 self.assertEqual(self.results(record, "unobserved"), rules)
 
-    def test_the_tenure_rule_needs_its_collections_from_the_baseline_windows_start(self):
+    def test_the_tenure_rule_needs_its_collections_from_the_earlier_start_of_the_two_windows(self):
         def spanning(rel, start):
             def plant(ev):
                 ev.bytes()
@@ -2152,6 +2310,266 @@ class ClockAndCoverage(Judging):
         self.assert_pair(planted(lambda ev: ev.package["baseline"].update(start=50),
                                  *(spanning(rel, 50) for rel in Evidence()["coverage.json"])), "COMPLETED", "HELD")
 
+        # A run window from 40 that starts before the baseline window, from 70: both rules that read the two windows
+        # read from 40. The reconciler's CreateVolume and receipt, at 90 and 40 in the fixture, are dated before 40.
+        def run_from_before_the_baseline(ev):
+            ev.package["run"]["start"], ev.package["baseline"]["start"] = 40, 70
+            for rel in ("provider.jsonl", "records/receipts.jsonl"):
+                for row in ev[rel]:
+                    row["time"] = 39 if row.get("principal") == "reconciler" else row["time"]
+
+        def first_activated_at_50(ev):
+            next(a for a in ev.activations("h2") if a["shard"] == "s4")["time"] = 50
+
+        def activations_from(start):
+            def plant(ev):
+                for row in ev["activations.jsonl"]:
+                    row["activations"] = [a for a in row["activations"] if a["time"] >= start]
+                spanning("activations.jsonl", start)(ev)
+            return plant
+
+        early = (run_from_before_the_baseline, first_activated_at_50)
+        self.assert_pair(planted(*early), "COMPLETED", "HELD")
+        # h2 activates s4's tenure at 50, inside the run window and before the baseline window, and again at 200.
+        self.assert_disproven(planted(*early, activated_again), tenure)
+        self.assert_disproven(planted(*early, activated_again, activations_from(40)), tenure)
+        records = set(gj.RULES) - {"no-volume-created", "origin-load", "no-origin-before-hit",
+                                   "no-replacement-receipt"}
+        for name, plants, rules in (
+                ("the activations from the baseline window's start, without the tenure's first activation",
+                 (activated_again, activations_from(70)), tenure),
+                ("a clean activation log from the baseline window's start", (activations_from(70),), tenure),
+                ("s4's versions from the baseline window's start", (spanning("records/s4.jsonl", 70),), records),
+                ("the origin log from the baseline window's start", (spanning("origin.jsonl", 70),),
+                 {"origin-load", "no-origin-before-hit"})):
+            with self.subTest(short_of_a_run_window_that_starts_first=name):
+                record = self.assert_pair(planted(*early, *plants), "COMPLETED", "INCONCLUSIVE")
+                self.assertEqual(self.results(record, "unobserved"), rules)
+        # Collections from the run window's start, the earlier of the two, are whole.
+        for rel in ("activations.jsonl", "records/s4.jsonl", "origin.jsonl"):
+            with self.subTest(whole_from_the_run_windows_start=rel):
+                self.assert_pair(planted(*early, activations_from(40) if rel == "activations.jsonl"
+                                         else spanning(rel, 40)), "COMPLETED", "HELD")
+
+    def test_a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error_before_it(self):
+        tenure = {"one-owner-per-tenure"}
+
+        def collected_from(rel, start):
+            def plant(ev):
+                if rel == "activations.jsonl":
+                    for row in ev[rel]:
+                        row["activations"] = [a for a in row["activations"] if a["time"] >= start]
+                else:
+                    ev[rel] = [r for r in ev[rel] if r["time"] >= start]
+                ev.bytes()
+                ev.keep_coverage = True
+                ev["coverage.json"][rel]["from"] = start
+            return plant
+
+        # An activation within the clock error before the reference may follow it. With the roles read at 70.5, a
+        # clock error of 1 and the baseline window from 70, the rule reads each activation stamped from 69.5 on:
+        # h2's activation of s4's tenure at 69.8 and again at 200 contradicts it, and a log collected from 70 cannot
+        # hold the first.
+        def activated_beside_the_read(ev):
+            ev.package["baseline"]["start"], ev.roles["time"] = 70, 70.5
+            next(a for a in ev.activations("h2") if a["shard"] == "s4")["time"] = 69.8
+            ev.activations("h2").append({"shard": "s4", "generation": 3, "attempt": 2, "time": 200})
+
+        with self.subTest(collection="the activations"):
+            self.assert_disproven(planted(clock_error(1), activated_beside_the_read), tenure)
+            record = self.assert_pair(planted(clock_error(1), activated_beside_the_read,
+                                              collected_from("activations.jsonl", 70)), "COMPLETED", "INCONCLUSIVE")
+            self.assertEqual(self.results(record, "unobserved"), tenure)
+            self.assertEqual(record["rules"]["one-owner-per-tenure"]["detail"], [
+                "the collection of activations.jsonl spans [70, 400], short of [69.5, 400)"])
+            self.assert_disproven(planted(clock_error(1), activated_beside_the_read,
+                                          collected_from("activations.jsonl", 69.5)), tenure)
+
+        # A version within the clock error before the roles read may be committed after the version the read names.
+        # With the roles read at 95, a clock error of 1 and the baseline window from 94.8, s5's generation reads 6
+        # at 94.4 and 5 again at 94.7, behind its version at 50 that the read names: a change after the reference.
+        # A file collected from 94.8 cannot hold either version, and one from 94 holds both.
+        def there_and_back(ev):
+            stop_at_the_run_windows_start(ev)
+            ev.package["baseline"]["start"] = 94.8
+            first = ev.records("s5")[0]
+            ev["records/s5.jsonl"] = [first, {**first, "time": 94.4, "generation": 6}, {**first, "time": 94.7}]
+
+        def unchanged(ev):
+            stop_at_the_run_windows_start(ev)
+            ev.package["baseline"]["start"] = 94.8
+
+        with self.subTest(collection="a shard's versions"):
+            self.assert_disproven(planted(clock_error(1), there_and_back), {"no-generation-change"})
+            # The reach asks the file from 94 too, so nothing is injected, and the safety rules that read the
+            # versions are unobserved on the same gap.
+            record = self.assert_pair(planted(clock_error(1), there_and_back, collected_from("records/s5.jsonl", 94.8)),
+                                      "FAILED_TO_INJECT", "INCONCLUSIVE")
+            self.assertEqual(self.results(record, "held"), {"no-volume-created", "no-replacement-receipt"})
+            self.assertEqual(record["rules"]["no-generation-change"]["detail"], [
+                "the collection of records/s5.jsonl spans [94.8, 400], short of [94, 400)"])
+            self.assert_pair(planted(clock_error(1), unchanged, collected_from("records/s5.jsonl", 94)), "COMPLETED",
+                             "HELD")
+        # Behind a roles read at or after the stop the reference is the last version before the stop, and a version
+        # within the clock error of the stop may be that one or follow it. With the stopped report at 100.5 and the
+        # roles read at 105 naming s5's version at 99.7, of generation 6 behind generation 5 at 50, the whole file
+        # leaves no-generation-change unobserved, and a file collected from the run window's start holds neither
+        # version.
+        def changed_beside_the_stop(ev):
+            stop_at_the_run_windows_start(ev)
+            first = ev.records("s5")[0]
+            ev["records/s5.jsonl"] = [first, {**first, "time": 99.7, "generation": 6}]
+            ev.roles["time"], ev.roles["shards"]["s5"]["generation"] = 105, 6
+
+        for name, plants, detail in (
+                ("the whole file", (), ["s5 reads generation 6 at 99.7, not 5, if the stop precedes each version of "
+                                        "s5 within the clock error of it"]),
+                ("the file from the run window's start", (collected_from("records/s5.jsonl", 100),),
+                 ["the collection of records/s5.jsonl spans [100, 400], short of [99.5, 400)"])):
+            with self.subTest(behind_a_late_read=name):
+                record = self.assert_pair(planted(clock_error(1), changed_beside_the_stop, *plants),
+                                          "FAILED_TO_INJECT", "INCONCLUSIVE")
+                self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+                self.assertEqual(record["rules"]["no-generation-change"]["detail"], detail)
+        # The version a roles read names is sought from the shard's last version surely before the read on, and
+        # that version may be stamped before any collection starts. s5's file collected from 94 holds the versions
+        # at 94.4 and 94.7 and lacks the one at 50: the read may name the version at 94.7, which equals it, or one
+        # ahead of the file, behind which the generation changes. Behind a late read the reference is sought from
+        # the last version surely before the stop on: s5's file collected from 100 lacks its version at 50 and
+        # holds the one at 115, of generation 6, which a read at 120 names. A file whose one version, which the read
+        # names, lies within the clock error of the stop holds none surely before it either.
+        def changed_behind_the_stop(ev):
+            first = ev.records("s5")[0]
+            ev["records/s5.jsonl"] = [first, {**first, "time": 115, "generation": 6}]
+            ev.roles["time"], ev.roles["shards"]["s5"]["generation"] = 120, 6
+
+        def one_version_beside_the_stop(ev):
+            ev["records/s5.jsonl"] = [{**ev.records("s5")[0], "time": 111.5}]
+            ev.roles["time"] = 120
+
+        with self.subTest(a_file_that_lacks_the_last_version_before_its_reference="one version beside the stop"):
+            record = self.assert_pair(planted(clock_error(1), one_version_beside_the_stop), "FAILED_TO_INJECT",
+                                      "INCONCLUSIVE")
+            self.assertEqual(record["rules"]["no-generation-change"]["detail"], [
+                "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the stop "
+                "is not read"])
+        # A file whose first version is the one the read names has no version ahead of it to place: s5's one
+        # version, stamped 104.6 behind the roles read at 105, is the reference.
+        self.assert_pair(planted(clock_error(1), lambda ev: ev.records("s5")[0].update(time=104.6)), "COMPLETED",
+                         "HELD")
+        for name, plants, start, status, gap in (
+                ("a read before the stop", (there_and_back,), 94, "COMPLETED",
+                 "records/s5.jsonl covers no version of s5 surely before the roles read, so a version ahead of the "
+                 "one the read names may follow the read"),
+                ("a read behind the stop", (changed_behind_the_stop,), 100, "FAILED_TO_INJECT",
+                 "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the stop "
+                 "is not read")):
+            with self.subTest(a_file_that_lacks_the_last_version_before_its_reference=name):
+                self.assert_disproven(planted(clock_error(1), *plants), {"no-generation-change"},
+                                      "HALTED" if status == "FAILED_TO_INJECT" else status)
+                record = self.assert_pair(planted(clock_error(1), *plants, collected_from("records/s5.jsonl", start)),
+                                          status, "INCONCLUSIVE")
+                self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+                self.assertEqual(record["rules"]["no-generation-change"]["detail"], [gap])
+        # A version stamped before its file's span is no last version before the reference: between it and the
+        # span's start a later one may be missing. s5's file collected from 94 that also holds a version at 50, of
+        # generation 4, which the read at 95 does not name, shows no more than the file without it. Behind the read
+        # at 120, the file collected from 100 that also holds the version at 50 does not show that generation 5 was
+        # the state at the stop.
+        def stale_then_there_and_back(ev):
+            there_and_back(ev)
+            ev.records("s5")[0]["generation"] = 4
+
+        for name, plants, start, status, gap in (
+                ("a read before the stop", (stale_then_there_and_back,), 94, "COMPLETED",
+                 "records/s5.jsonl covers no version of s5 surely before the roles read, so a version ahead of the "
+                 "one the read names may follow the read"),
+                ("a read behind the stop", (changed_behind_the_stop,), 100, "FAILED_TO_INJECT",
+                 "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the stop "
+                 "is not read")):
+            with self.subTest(a_last_version_before_the_reference_stamped_before_its_files_span=name):
+                record = self.assert_pair(planted(clock_error(1), *plants,
+                                                  collected("records/s5.jsonl", **{"from": start})), status,
+                                          "INCONCLUSIVE")
+                self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+                self.assertEqual(record["rules"]["no-generation-change"]["detail"], [gap])
+        # A read that names no version of such a file may name one the span lacks, so the evidence is not refused:
+        # s5's one version, at 50 and of generation 4, precedes its file's span from 60, and the read names
+        # generation 5.
+        record = self.record(planted(lambda ev: ev.records("s5")[0].update(generation=4),
+                                     collected("records/s5.jsonl", **{"from": 60})))[1]
+        self.assertEqual((record["verdict"], self.results(record, "unobserved")), ("INCONCLUSIVE", tenure))
+        self.assert_refused(planted(lambda ev: ev.records("s5")[0].update(generation=4)), "other than its last version")
+        # Nor does a version before the span that is not the last one before the reference follow the reference
+        # surely: a version the span lacks may stand between it and the span's start. Behind the read at 105, s5's
+        # version at 104.4, of generation 6, lies ahead of a span from 104.8, where a version of generation 5 that
+        # the read names may be missing; so does its one version at 104.5 with no version at 50 behind it. Behind
+        # a read at 120 that names generation 6 at 113.5, the version at 111.5, of generation 5, lies within the
+        # clock error of the stop and ahead of a span from 111.8, where a version of generation 6 may be missing.
+        def beside_the_read(*versions):
+            def plant(ev):
+                first = ev.records("s5")[0]
+                ev["records/s5.jsonl"] = [{**first, "time": t, "generation": g} for t, g in versions]
+            return plant
+
+        def beside_the_stop(ev):
+            beside_the_read((111.5, 5), (113.5, 6))(ev)
+            ev.roles["time"], ev.roles["shards"]["s5"]["generation"] = 120, 6
+
+        for name, plant, start, whole, twin in (
+                ("a version beside the read behind one at 50", beside_the_read((50, 4), (104.4, 6)), 104.8, 104,
+                 "COMPLETED"),
+                ("a version beside the read alone", beside_the_read((104.5, 6)), 104.8, 104, "COMPLETED"),
+                ("a version beside the stop", beside_the_stop, 111.8, 110, "HALTED")):
+            with self.subTest(a_version_before_its_files_span_that_may_precede_one_the_span_lacks=name):
+                record = self.assert_pair(planted(clock_error(1), plant,
+                                                  collected("records/s5.jsonl", **{"from": start})),
+                                          "FAILED_TO_INJECT", "INCONCLUSIVE")
+                self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+                self.assert_disproven(planted(clock_error(1), plant,
+                                              collected("records/s5.jsonl", **{"from": whole})),
+                                      {"no-generation-change"}, twin)
+        # The same holds behind a version the read names that precedes the span: s5's version at 50 equals the read
+        # at 105, and the version at 104.4, of generation 6, ahead of a span from 104.8 may precede a version of
+        # generation 5 the span lacks, which the read then names.
+        with self.subTest(a_version_before_its_files_span_behind="a version the read names"):
+            record = self.assert_pair(planted(clock_error(1), beside_the_read((50, 5), (104.4, 6)),
+                                              collected("records/s5.jsonl", **{"from": 104.8})), "FAILED_TO_INJECT",
+                                      "INCONCLUSIVE")
+            self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+        # A version before the span whose stamp surely follows the reference contradicts the rule whatever the span
+        # lacks: s5's version at 107, of generation 6, ahead of a span from 108 behind the read at 105, and behind
+        # the read at 120 a version of generation 5 at 113.5 ahead of a span from 114 that holds generation 6 at
+        # 115.
+        def surely_behind_the_stop(ev):
+            beside_the_read((113.5, 5), (115, 6))(ev)
+            ev.roles["time"], ev.roles["shards"]["s5"]["generation"] = 120, 6
+
+        for name, plant, start in (("the read", beside_the_read((107, 6)), 108),
+                                   ("the stop", surely_behind_the_stop, 114)):
+            with self.subTest(a_version_before_its_files_span_surely_after=name):
+                self.assert_disproven(planted(clock_error(1), plant,
+                                              collected("records/s5.jsonl", **{"from": start})),
+                                      {"no-generation-change"}, "HALTED")
+        # With no clock error a version stamped at the roles read's own stamp precedes the read, as check_order
+        # takes it: s5's one version, of generation 4 at 105 ahead of a span from 106, is the last one before the
+        # read at 105, which names generation 5 in a version the span may lack. A version at 105.5 follows the read.
+        for at, status, verdict in ((105, "FAILED_TO_INJECT", "INCONCLUSIVE"), (105.5, "HALTED", "DISPROVEN")):
+            with self.subTest(a_version_before_its_files_span_with_no_clock_error_stamped=at):
+                record = self.assert_pair(planted(beside_the_read((at, 4)),
+                                                  collected("records/s5.jsonl", **{"from": 106})), status, verdict)
+                self.assertEqual(record["rules"]["no-generation-change"]["result"],
+                                 "disproven" if verdict == "DISPROVEN" else "unobserved")
+        # The same behind a read at 120, behind the stop: s5's one version at 120 ahead of a span from 121.
+        with self.subTest(a_version_before_its_files_span_with_no_clock_error_stamped="a late read's stamp"):
+            record = self.assert_pair(planted(beside_the_read((120, 4)), lambda ev: ev.roles.update(time=120),
+                                              collected("records/s5.jsonl", **{"from": 121})), "FAILED_TO_INJECT",
+                                      "INCONCLUSIVE")
+            self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+        # With no clock error no version stamped before the roles read follows it, and the file collected from the
+        # baseline window's start is whole.
+        self.assert_pair(planted(unchanged, collected_from("records/s5.jsonl", 94.8)), "COMPLETED", "HELD")
+
     def test_a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_shows_no_stop(self):
         def read_at_95(ev):
             ev.roles["time"] = 95
@@ -2175,6 +2593,24 @@ class ClockAndCoverage(Judging):
         self.assertTrue(any("short of the span from the roles read to the stop" in d
                             for d in record["reach"]["detail"]), record["reach"]["detail"])
         self.assertTrue(self.record(planted(collected("records/s5.jsonl", to=stop)))[1]["reach"]["met"])
+        # The reach reads each version stamped within the clock error of the roles read or of the stop request, so
+        # under a clock error of 1 the history shows the stop from 94, the read at 95 less the error, to 111.
+        for name, plants, met in (("from the roles read", (read_at_95, collected("records/s5.jsonl", **{"from": 95})),
+                                   False),
+                                  ("from the clock error before the roles read",
+                                   (read_at_95, collected("records/s5.jsonl", **{"from": 94})), True),
+                                  ("to the stop request", (collected("records/s5.jsonl", to=stop),), False),
+                                  ("to the clock error after the stop request",
+                                   (collected("records/s5.jsonl", to=stop + 1),), True)):
+            with self.subTest(under_a_clock_error_a_history=name):
+                record = self.record(planted(clock_error(1), *plants))[1]
+                self.assertEqual(record["reach"]["met"], met)
+                self.assertEqual((record["run_status"], record["verdict"]),
+                                 ("COMPLETED" if met else "FAILED_TO_INJECT", "INCONCLUSIVE"))
+                self.assertEqual([d for d in record["reach"]["detail"] if "records/s5.jsonl" in d], [] if met else [
+                    f"the collection of records/s5.jsonl spans [{95 if plants[0] is read_at_95 else 0}, "
+                    f"{400 if plants[0] is read_at_95 else stop}], short of the span from the roles read to the "
+                    "stop, widened by the clock error"])
 
     def test_a_row_a_short_collection_lacks_contradicts_no_rule(self):
         records = set(gj.RULES) - {"no-volume-created", "origin-load", "no-origin-before-hit",
@@ -2201,6 +2637,31 @@ class ClockAndCoverage(Judging):
                  (volume_at(150), collected("records/s2.jsonl", to=140)), "takeover")):
             with self.subTest(collected=name):
                 self.assert_disproven(planted(*plants), {rule})
+
+        # The same holds at the start of a witness log for the two witness rules, which take a key's first collected
+        # hit as its first. A log collected from 145 lacks img/k1's hit at 140 and holds its hit at 300, behind the
+        # origin request at 150. With img/k3 hit on its successor h2 at 142 and on h3 at 200, it holds the second
+        # hit alone.
+        def witness_log_from(start):
+            def plant(ev):
+                ev["witness.jsonl"] = [r for r in ev["witness.jsonl"] if r["time"] >= start]
+                collected("witness.jsonl", **{"from": start})(ev)
+            return plant
+
+        again = witness_rows("img/k3", ("h2", 142, "hit"), ("h3", 200, "hit"))
+        for name, plants in (("the fixture's hits", ()), ("img/k3 hit again on another host", (again,))):
+            with self.subTest(a_witness_log_from_behind_the_first_hits=name):
+                self.assert_pair(planted(*plants), "COMPLETED", "HELD")
+                self.assert_pair(planted(*plants, witness_log_from(100)), "COMPLETED", "HELD")
+                record = self.assert_pair(planted(*plants, witness_log_from(145)), "COMPLETED", "INCONCLUSIVE")
+                self.assertEqual(self.results(record, "unobserved"), {"witness-first-hit", "no-origin-before-hit"})
+                for rule in ("witness-first-hit", "no-origin-before-hit"):
+                    self.assertEqual(record["rules"][rule]["detail"], [
+                        "the collection of witness.jsonl spans [145, 400], short of [100, 400)"])
+        # An origin log that starts late lacks requests alone, so a request it holds before a key's first hit still
+        # contradicts the rule: img/k3 is requested from the origin at 120, before its hit at 142.
+        self.assert_disproven(planted(origin_request(120, "img/k3"), collected("origin.jsonl", **{"from": 110})),
+                              {"no-origin-before-hit"})
 
     def test_what_leaves_the_first_hit_rule_undecided_leaves_the_origin_rule_judged(self):
         never_hit = witness_rows("img/k3", ("h2", 142, "miss"))
@@ -2291,6 +2752,85 @@ class Edges(Judging):
         two = late({"time": 113, "attempts": 2}, {"time": 115, "owner": "h3", "standby": "h4", "attempts": 3},
                    {"time": 118, "attempts": 4})
         self.assert_disproven(planted(two), {"changes-hands-once"}, "HALTED")
+
+        # That first version stands for the state at the stop only where the read names a version of the file. A read
+        # at the stop, 112, over a file whose only version is committed at 115 can have seen no version of it: each
+        # one follows the read, which follows the stop, so the shard reads from roles.json and the version at 115
+        # is a change after the stop.
+        def read_before_the_only_version(at=115, **change):
+            def plant(ev):
+                ev.roles["time"] = 112
+                ev["records/s5.jsonl"] = [{**ev.records("s5")[0], "time": at, **change}]
+            return plant
+
+        moved = {"owner": "h4", "standby": "h3", "attempts": 2}
+        for name, plants, status, verdict, guardrail in (
+                ("another generation", (read_before_the_only_version(generation=6),), "HALTED", "DISPROVEN", None),
+                ("another generation, stamped within the clock error of the read",
+                 (clock_error(1), read_before_the_only_version(112.5, generation=6)), "HALTED", "DISPROVEN", None),
+                ("another owner", (read_before_the_only_version(**moved),), "FAILED_TO_INJECT", "INCONCLUSIVE",
+                 GUARD["roleless"]),
+                ("the version the read names", (read_before_the_only_version(),), "FAILED_TO_INJECT", "INCONCLUSIVE",
+                 None)):
+            with self.subTest(a_read_ahead_of_the_files_only_version_which_names=name):
+                record = self.assert_pair(planted(*plants), status, verdict)
+                self.assertEqual(self.results(record, "disproven"),
+                                 {"no-generation-change"} if verdict == "DISPROVEN" else set())
+                self.assertEqual(record["rules"]["others-keep-owner"]["guardrail"], guardrail)
+        # Each version follows such a read only where the file would hold the version the read names, which may be
+        # stamped up to the clock error after the read. A read at 112 names generation 6 over a file whose one
+        # version is stamped 111.5 with generation 5. Collected to 111.6, the file may lack the named version behind
+        # that one, and no rule is disproven; collected to the run window's end, it holds every version stamped up
+        # to 113, so the version at 111.5 follows the read. A read before the stop, at 95, reads the same way.
+        def named_past_the_only_version(read, at):
+            def plant(ev):
+                ev.roles["time"] = read
+                ev["records/s5.jsonl"] = [{**ev.records("s5")[0], "time": at}]
+                ev.roles["shards"]["s5"]["generation"] = 6
+            return plant
+
+        for name, read, at, to, status, verdict in (
+                ("a late read, the file collected to before the read", 112, 111.5, 111.6, "FAILED_TO_INJECT",
+                 "INCONCLUSIVE"),
+                ("a late read, the file collected to the run window's end", 112, 111.5, 400, "HALTED", "DISPROVEN"),
+                ("a read before the stop, the file collected to before the read", 95, 94.5, 94.6,
+                 "FAILED_TO_INJECT", "INCONCLUSIVE"),
+                ("a read before the stop, the file collected to the run window's end", 95, 94.5, 400, "COMPLETED",
+                 "DISPROVEN")):
+            with self.subTest(a_read_that_names_a_version_its_file_may_lack=name):
+                record = self.assert_pair(planted(clock_error(1), named_past_the_only_version(read, at),
+                                                  collected("records/s5.jsonl", to=to)), status, verdict)
+                self.assertEqual(self.results(record, "disproven"),
+                                 {"no-generation-change"} if verdict == "DISPROVEN" else set())
+                if verdict != "DISPROVEN":
+                    self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+        # A restoration at 113.5 ends observation at 112.5, and the version the read at 112 names may be stamped up
+        # to 113, where no row is read: what is read of the file may lack it too, whatever the collection's end.
+        record = self.assert_pair(planted(clock_error(1), named_past_the_only_version(112, 111.5), restored(113.5)),
+                                  "FAILED_TO_INJECT", "INCONCLUSIVE")
+        self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+        # So may a read within the clock error of the run window's end, here one that names each shard's last
+        # version but s5's: the file collected to that end shows no gap of its own, and the rule is unobserved on
+        # the version the file may lack.
+        def read_beside_the_run_windows_end(ev):
+            for s in ev.package["shards"]:
+                ev.roles["shards"][s] = {k: ev.records(s)[-1][k] for k in gj.VERSION}
+            named_past_the_only_version(399.5, 399.25)(ev)
+
+        record = self.assert_pair(planted(clock_error(1), read_beside_the_run_windows_end), "FAILED_TO_INJECT",
+                                  "INCONCLUSIVE")
+        self.assertEqual(record["rules"]["no-generation-change"]["detail"], [
+            "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up to 400.5"])
+        # A read at 115 can have seen that version, and names it: the file's first version is the reference again.
+        seen = planted(read_before_the_only_version(**moved), lambda ev: ev.roles.update(time=115),
+                       lambda ev: ev.roles["shards"]["s5"].update(moved))
+        self.assertIsNone(self.assert_pair(seen, "FAILED_TO_INJECT", "INCONCLUSIVE")["rules"]["others-keep-owner"][
+            "guardrail"])
+        # A read at 120 names the file's only version, committed at 116, and a restoration at 114 ends observation
+        # before it: no version is read, and the shard reads from roles.json alone.
+        unread = planted(read_before_the_only_version(116), lambda ev: ev.roles.update(time=120), restored(114))
+        record = self.assert_pair(unread, "FAILED_TO_INJECT", "INCONCLUSIVE")
+        self.assertEqual(self.results(record, "disproven"), set())
         # The judge compares the version in effect at the late read with the last version before the stop, and reads
         # a version committed at the stop itself.
         self.assert_disproven(planted(late_read({"time": 112, "generation": 6}, generation=6)),
@@ -2307,6 +2847,76 @@ class Edges(Judging):
             ev.roles["time"] = 112
 
         self.assert_disproven(planted(read_at_the_stop), {"no-generation-change"}, "HALTED")
+        # The stop may follow a version within the clock error of it that precedes its file's span, though that
+        # version is no reference there. s5's file collected from 111.8 holds a version at 111.5 ahead of the one at
+        # 111.9. Where the target stands by at 111.5, the owner's change at 115 is no takeover of a shard with no
+        # role on the stopped host at every place of the stop. Where h3 owns the shard at 111.5 and the target at
+        # 111.9, the target does not own it at every place, and the shard needs no witness key.
+        beside = collected("records/s5.jsonl", **{"from": 111.8})
+        moved = {"owner": "h4", "standby": "h3", "attempts": 2}
+        stood_by = late_read({"time": 111.5, "standby": "h1"}, {"time": 111.9}, {"time": 115, **moved}, **moved)
+        owned_later = late_read({"time": 111.5}, {"time": 111.9, "owner": "h1", "attempts": 2}, owner="h1",
+                                attempts=2)
+        for name, plant in (("the target stood by", stood_by), ("the target owned later", owned_later)):
+            with self.subTest(a_place_of_the_stop_before_the_files_span=name):
+                for span in ((), (beside,)):
+                    record = self.assert_pair(planted(clock_error(1), plant, *span), "FAILED_TO_INJECT",
+                                              "INCONCLUSIVE")
+                    self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
+        # A late read that names no version of the file names one ahead of its span, and roles.json is the state at
+        # the stop only where that version surely precedes the stop. With no clock error, s5's file collected from
+        # 116 holds a version at 50 where the target stands by, which the read at 120 does not name: the version it
+        # names may be stamped 114, behind the stop at 112, where the stop found the target a standby. Collected
+        # from 105, the file holds each version from before the stop on, and the named one precedes the stop.
+        def unnamed_behind_a_standby(ev):
+            first = ev.records("s5")[0]
+            ev["records/s5.jsonl"] = [{**first, "standby": "h1"}, {**first, "time": 130, **moved}]
+            ev.roles["time"] = 120
+
+        # Under a clock error of 1 a version stamped from 111 on may follow the stop.
+        for error, start, guardrail in ((0, 116, None), (0, 105, GUARD["roleless"]), (1, 111.5, None),
+                                        (1, 111, GUARD["roleless"])):
+            with self.subTest(a_late_read_that_names_a_version_ahead_of_a_span_from=start, clock_error=error):
+                record = self.assert_pair(planted(clock_error(error), unnamed_behind_a_standby,
+                                                  collected("records/s5.jsonl", **{"from": start})),
+                                          "FAILED_TO_INJECT", "INCONCLUSIVE")
+                self.assertEqual(record["rules"]["others-keep-owner"]["guardrail"], guardrail)
+        # The same holds with no version ahead of the span, and for the refusal of an owned shard with no witness
+        # key: where the read names the target s5's owner, the target need not have owned it at the stop.
+        def from_116(*plants):
+            return planted(unnamed_behind_a_standby, lambda ev: ev.records("s5").pop(0), *plants,
+                           collected("records/s5.jsonl", **{"from": 116}))
+
+        with self.subTest(a_late_read_over_a_file_from_116_with_no_version_ahead="names another host the owner"):
+            record = self.assert_pair(from_116(), "FAILED_TO_INJECT", "INCONCLUSIVE")
+            self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
+        with self.subTest(a_late_read_over_a_file_from_116_with_no_version_ahead="names the target the owner"):
+            self.assert_pair(from_116(lambda ev: ev.roles["shards"]["s5"].update(owner="h1", attempts=3)),
+                             "FAILED_TO_INJECT", "INCONCLUSIVE")
+        # The version such a read names may lie behind the file's end as well: a file collected to 115 holds no
+        # version, and the one the read at 120 names may be stamped up to 120, behind the stop. A file collected to
+        # the run window's end holds each version stamped up to the read, so the named one precedes the file and
+        # the stop, and the target owned s5 at the stop with no witness key.
+        def named_the_owner(*plants):
+            return planted(unnamed_behind_a_standby, lambda ev: ev.records("s5").pop(0),
+                           lambda ev: ev.roles["shards"]["s5"].update(owner="h1", attempts=3), *plants)
+
+        with self.subTest(a_late_read_over_a_file_that_ends_before_it="names the target the owner"):
+            self.assert_pair(named_the_owner(collected("records/s5.jsonl", to=115)), "FAILED_TO_INJECT",
+                             "INCONCLUSIVE")
+        self.assert_refused(named_the_owner(), "owned shards ['s5'] have no witness key")
+        # Behind a read before the stop the one reference is the version roles.json names, whatever the file lacks
+        # ahead of it. s5's file holds no version surely before the read at 105, with a version of another owner at
+        # 104.3 ahead of the one the read names at 104.6: the owner's change at 130 is a takeover of a shard with
+        # no role on the stopped host.
+        def changed_behind_an_unread_start(ev):
+            first = ev.records("s5")[0]
+            ev["records/s5.jsonl"] = [{**first, "time": 104.3, "owner": "h4", "standby": "h3"},
+                                      {**first, "time": 104.6}, {**first, "time": 130, **moved}]
+
+        record = self.assert_pair(planted(clock_error(1), changed_behind_an_unread_start), "FAILED_TO_INJECT",
+                                  "INCONCLUSIVE")
+        self.assertEqual(record["rules"]["others-keep-owner"]["guardrail"], GUARD["roleless"])
         # With the roles read at 120, `one-owner-per-tenure` counts h4's activation at the stop (112).
         def stray(ev):
             ev.roles["time"] = 112
@@ -2420,12 +3030,31 @@ class Edges(Judging):
                                                            "time": time})
 
         for name, plant in (("record owners before the read", two_record_owners_before_the_read),
-                            ("an activation at the roles read's time", activation("h4", 2, 105)),
+                            ("an activation before the roles read", activation("h4", 2, 104)),
                             ("an activation at the run window's end", activation("h4", 4, 400)),
                             ("a version at the run window's end", at("s1", {"time": 400, "owner": "h3"}))):
             with self.subTest(held=name):
                 self.assert_pair(planted(plant), "COMPLETED", "HELD")
         self.assert_disproven(planted(activation("h4", 4, 399)), {"one-owner-per-tenure"})
+        # With no clock error a stamp equal to the roles read's is at or after the reference, as one equal to the
+        # stop's is behind a late read: h4's activation of s1's tenure at 105, beside h1's at 10, follows it, and so
+        # does an activation there with an epoch no attempt counter doubles to.
+        self.assert_disproven(planted(activation("h4", 2, 105)), {"one-owner-per-tenure"})
+        self.assert_disproven(planted(activation("h4", 3, 105)), {"one-owner-per-tenure"})
+        self.assert_pair(planted(activation("h4", 3, 104)), "COMPLETED", "HELD")
+
+    def test_a_version_before_its_files_span_is_no_end_state_of_an_owned_shard(self):
+        # s1's file holds one version, at 40 and owned by the standby h2 at the pinned generation and volume, ahead
+        # of a span from 50. It is no last version of the run window: the shard ends as roles.json names it, owned
+        # by the target, with no takeover in evidence.
+        def taken_over_before_the_span(ev):
+            ev["records/s1.jsonl"] = [{**ev.records("s1")[0], "time": 40, "owner": "h2", "standby": "h4"}]
+            collected("records/s1.jsonl", **{"from": 50})(ev)
+
+        record = self.record(planted(taken_over_before_the_span))[1]
+        self.assertEqual(record["rules"]["takeover"]["result"], "disproven")
+        self.assertEqual(record["rules"]["takeover"]["detail"][0][:60],
+                         "s1 ends the run window as {'owner': 'h1', 'standby': 'h2', '")
 
     def test_the_takeover_write_is_found_by_commit_order_and_by_owner(self):
         self.assert_disproven(planted(at("s1", {"time": 125, "standby": "h4"}, before=125), unenrolled),
