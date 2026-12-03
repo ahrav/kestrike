@@ -36,6 +36,7 @@ hand_cases! {
     LABELS = the_committed_deploy_guide_sends_each_restart_label_to_the_procedure_of_the_request_it_ends;
     DEVICE = the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request;
     FLIP = the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request;
+    ADMIT = the_committed_blocker_runbook_admits_a_foreign_enumeration_with_no_flip_request_to_step_w1;
     SCHEMA = the_committed_deploy_guide_blocks_the_sealed_schema_count_and_the_return_of_a_host_outside_the_format_set;
     SILENT = the_committed_telemetry_guide_counts_a_host_with_no_report_advance_silent_and_blocks_the_sealed_gauge;
     NEED = the_committed_standby_capacity_guide_reads_the_fresh_need_count_as_sealed_and_over_every_read_shard;
@@ -47,18 +48,20 @@ type Check = fn(&Words);
 
 /// `READ` lists each hand row the cases of this module read, in table order, with the check that
 /// reads it.
-const READ: [(&str, &str, Check); 18] = [
+const READ: [(&str, &str, Check); 20] = [
     (STORE, "withdrawal", linked),
     (HOLD, "closing", closing),
     (LABELS, "restarting-planned", sentence_links),
     (LABELS, "restarting-transfer-refused", sentence_links),
     (LABELS, "restarting-transfer-unknown", sentence_links),
     (DEVICE, "retired", sentence_links),
+    (DEVICE, "exit-links", linking),
     (DEVICE, "lookahead", lookahead),
     (DEVICE, "anchors", anchors),
     (FLIP, "flip-true", sentence_links),
     (FLIP, "flip-false", sentence_links),
     (FLIP, "other-withdrawal", sentence_links),
+    (ADMIT, "section-link", linking),
     (SCHEMA, "rollback", linked),
     (SCHEMA, "returned", linked),
     (SILENT, "ending", ending),
@@ -170,6 +173,26 @@ impl Words {
             })
             .collect()
     }
+
+    /// `named` gives the distinct file paths that the cut `files` takes from the index text `text`
+    /// of the document `path`, and fails where the cut gives no path.
+    fn named(&self, text: &str, path: &str) -> BTreeSet<String> {
+        let files: BTreeSet<String> = match cut(text, self.value("files")) {
+            Ok(Region::Value(Value::Array(items))) => items
+                .iter()
+                .map(|item| text_of(item).map(str::to_owned))
+                .collect::<Option<_>>()
+                .unwrap_or_else(|| panic!("{}: document {path}: a file is no text", self.name)),
+            Ok(_) => panic!("{}: document {path}: the files are no list", self.name),
+            Err(error) => panic!("{}: document {path}: {error}", self.name),
+        };
+        assert!(
+            !files.is_empty(),
+            "{}: document {path}: the index names no file",
+            self.name
+        );
+        files
+    }
 }
 
 fn text_of(value: &Value) -> Option<&str> {
@@ -185,6 +208,13 @@ fn pair(value: &Value) -> Option<(String, String)> {
             [file, anchor] => Some((text_of(file)?.to_owned(), text_of(anchor)?.to_owned())),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+fn pairs(value: &Value) -> Option<Vec<(String, String)>> {
+    match value {
+        Value::Array(pairs) => pairs.iter().map(pair).collect(),
         _ => None,
     }
 }
@@ -240,13 +270,7 @@ fn linked(words: &Words) {
 fn sentence_links(words: &Words) {
     words.only(&["document", "region", "mark", "links"]);
     let asked: Option<Vec<Vec<(String, String)>>> = match words.value("links") {
-        Value::Array(lists) if !lists.is_empty() => lists
-            .iter()
-            .map(|list| match list {
-                Value::Array(pairs) => pairs.iter().map(pair).collect(),
-                _ => None,
-            })
-            .collect(),
+        Value::Array(lists) if !lists.is_empty() => lists.iter().map(pairs).collect(),
         _ => None,
     };
     let asked =
@@ -254,6 +278,30 @@ fn sentence_links(words: &Words) {
     let found: Vec<Vec<(String, String)>> =
         words.selected().iter().map(|part| links(part)).collect();
     assert_eq!(found, asked, "{}", words.name);
+}
+
+fn unlinked(text: &str, asked: &[(String, String)]) -> Vec<(String, String)> {
+    let found = links(text);
+    asked
+        .iter()
+        .filter(|pair| !found.contains(pair))
+        .cloned()
+        .collect()
+}
+
+/// `linking` checks that the pairs `links` gives for the whole `region` contain every pair in
+/// `pairs`.
+fn linking(words: &Words) {
+    words.only(&["document", "region", "pairs"]);
+    let asked = pairs(words.value("pairs"))
+        .filter(|asked| !asked.is_empty())
+        .unwrap_or_else(|| panic!("{}: pairs is no nonempty list of pairs", words.name));
+    let missing = unlinked(&words.region(), &asked);
+    assert!(
+        missing.is_empty(),
+        "{}: the region links none of {missing:?}",
+        words.name
+    );
 }
 
 /// `closing` reads the last passage of `document`, checks that its part behind the cuts of `behind`
@@ -329,10 +377,10 @@ fn first(words: &Words) {
     );
 }
 
-/// `swept` reads file paths from `index` using `files`, fails if any file's `region` contains a
-/// text in `out`, and returns the number of distinct files. It first requires `files` to be one
-/// `member` cut whose path is a key, `"*"` and a key, and `region` to be the one cut `flat`, so
-/// that the sweep reads every element's path and each whole file joined.
+/// `swept` reads file paths from `index` using `files`, fails if `index` names no file or any
+/// file's `region` contains a text in `out`, and returns the number of distinct files. It first
+/// requires `files` to be one `member` cut whose path is a key, `"*"` and a key, and `region` to be
+/// the one cut `flat`, so that the sweep reads every element's path and each whole file joined.
 fn swept(words: &Words) -> usize {
     assert!(
         every_element(words.value("files")),
@@ -347,15 +395,7 @@ fn swept(words: &Words) -> usize {
     );
     let marks = words.texts("out");
     let index = words.text("index");
-    let files: BTreeSet<String> = match cut(&words.document(index), words.value("files")) {
-        Ok(Region::Value(Value::Array(items))) => items
-            .iter()
-            .map(|item| text_of(item).map(str::to_owned))
-            .collect::<Option<_>>()
-            .unwrap_or_else(|| panic!("{}: document {index}: a file is no text", words.name)),
-        Ok(_) => panic!("{}: document {index}: the files are no list", words.name),
-        Err(error) => panic!("{}: document {index}: {error}", words.name),
-    };
+    let files = words.named(&words.document(index), index);
     let mut found = Vec::new();
     for file in &files {
         let joined = words.cut_text(&words.document(file), file, "region");
@@ -493,6 +533,47 @@ fn held_gives_each_mark_of_a_text_the_sweeps_cut_joins() {
 fn absent_gives_every_mark_a_text_lacks() {
     assert_eq!(absent("a mark b", &["mark", "one", "two"]), ["one", "two"]);
     assert_eq!(absent("a mark b", &["mark"]), Vec::<&str>::new());
+}
+
+#[test]
+fn unlinked_gives_a_pair_whose_link_text_stands_inside_another_link() {
+    let table = rows();
+    for (case, label) in [(DEVICE, "exit-links"), (ADMIT, "section-link")] {
+        let words = Words::of(&table, case, label);
+        let asked = pairs(words.value("pairs")).expect("the row's pairs are pairs");
+        let region = words.region();
+        assert_eq!(unlinked(&region, &asked), [], "{}", words.name);
+        for (file, anchor) in &asked {
+            let mark = format!("]({file}#{anchor})");
+            let inside = region.replace(&mark, &format!("](a.md#b{mark}"));
+            assert!(inside.contains(&mark), "{}: {mark}", words.name);
+            assert_eq!(
+                unlinked(&inside, &asked),
+                [(file.clone(), anchor.clone())],
+                "{}",
+                words.name
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "document a written index: the index names no file")]
+fn a_sweep_refuses_an_index_that_names_no_file() {
+    let words = Words::of(&rows(), RECORD, "sweep");
+    assert_eq!(
+        words.named(r#"{"entries": [{"file": "a.md"}]}"#, "a written index"),
+        BTreeSet::from(["a.md".to_owned()])
+    );
+    words.named(r#"{"entries": []}"#, "a written index");
+}
+
+#[test]
+#[should_panic(expected = "the written words: pairs is no nonempty list of pairs")]
+fn linking_refuses_an_empty_list_of_pairs() {
+    linking(&written(
+        r#"{"document": "a.md", "region": [], "pairs": []}"#,
+    ));
 }
 
 #[test]
