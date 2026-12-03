@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use super::{Constants, anchored, constant, crate_constants, declared, production, rust_constants};
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::Sources;
@@ -118,9 +119,11 @@ fn written(path: &Path, bytes: &[u8]) -> fs::File {
 }
 
 fn oversized(path: &Path) {
-    written(path, b"")
-        .set_len(READ_LIMIT + 1)
-        .expect("the file takes its length");
+    over(path, READ_LIMIT);
+}
+
+fn over(path: &Path, limit: u64) {
+    sparse(&written(path, b""), limit + 1);
 }
 
 fn replied(rows: &Path, root: &Path, path: &str, reply: &str) {
@@ -959,28 +962,25 @@ fn an_anchor_s_refused_read_is_kept_as_its_problem_behind_the_file_s_return_besi
     let file = "crate/src/lib.rs";
     let (path, symbol) = (planted.path(file), Text::from("pub const A"));
     let held = planted.root.join(file);
+    let limit = 1 << 12;
+    let limited = || planted.sources().with_blob_limit(limit);
     fs::remove_file(&held).expect("the file is removed");
-    oversized(&held);
+    over(&held, limit);
     let mut kept = Constants::new();
-    let problem = anchored(&mut planted.sources(), &mut kept, &path, &symbol)
-        .expect("a refused read is no error");
+    let problem =
+        anchored(&mut limited(), &mut kept, &path, &symbol).expect("a refused read is no error");
     let shown = problem.as_ref().map(Text::to_string).unwrap_or_default();
     assert!(
-        shown.ends_with(&format!("exceeds {READ_LIMIT} bytes")),
+        shown.ends_with(&format!("exceeds {limit} bytes")),
         "{problem:?}"
     );
     assert_eq!(planted.starts(), 0, "the refused read starts no lister");
     fs::remove_file(&held).expect("the oversized file is removed");
     written(&held, self::file(one, file).as_bytes());
-    let again = anchored(&mut planted.sources(), &mut kept, &path, &symbol);
+    let again = anchored(&mut limited(), &mut kept, &path, &symbol);
     assert_eq!(again, Ok(problem));
     assert_eq!(planted.starts(), 0, "the kept problem starts no lister");
-    let fresh = anchored(
-        &mut planted.sources(),
-        &mut Constants::new(),
-        &path,
-        &symbol,
-    );
+    let fresh = anchored(&mut limited(), &mut Constants::new(), &path, &symbol);
     assert_eq!(fresh, Ok(None));
 }
 
@@ -1113,13 +1113,10 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     let path = planted.path("crate/src/lib.rs");
     let (name, symbol) = (Text::from("A"), Text::from("pub const A"));
     let undeclared = Text::from("MISSING");
+    let first = 1 << 12;
+    let warm = || planted.sources().with_blob_limit(first);
     let mut constants = Constants::new();
-    check(
-        &planted,
-        &mut planted.sources(),
-        &mut constants,
-        ask(read, 0),
-    );
+    check(&planted, &mut warm(), &mut constants, ask(read, 0));
     assert!(
         constants
             .anchors
@@ -1128,7 +1125,7 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     assert!(constants.files.contains_key(&path));
     assert_eq!(constants.crates.len(), 1);
     let started = planted.starts();
-    oversized(&planted.root.join("crate/src/huge/big.rs"));
+    over(&planted.root.join("crate/src/huge/big.rs"), first);
     let limit = u64::try_from(file(read, "crate/src/lib.rs").len()).expect("a length fits") - 1;
     let lowered = || planted.sources().with_blob_limit(limit);
     let crossed = |bound: u64, asked: u64| {
@@ -1152,22 +1149,17 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
         let fault = refused.expect_err("a second blob limit is refused over a warm table");
         assert_eq!(
             (fault.kind(), fault.sentence()),
-            (Kind::Fault, &crossed(READ_LIMIT, limit))
+            (Kind::Fault, &crossed(first, limit))
         );
     }
-    let kept = anchored(&mut planted.sources(), &mut constants, &path, &symbol);
+    let kept = anchored(&mut warm(), &mut constants, &path, &symbol);
     assert_eq!(kept, Ok(None));
-    let paired = declared(&mut planted.sources(), &mut constants, &path, &name);
+    let paired = declared(&mut warm(), &mut constants, &path, &name);
     assert_eq!(paired.map(|found| found.len()), Ok(1));
-    check(
-        &planted,
-        &mut planted.sources(),
-        &mut constants,
-        ask(read, 0),
-    );
+    check(&planted, &mut warm(), &mut constants, ask(read, 0));
     assert_eq!(planted.starts(), started, "the kept tables start no lister");
     let mut cold = Constants::new();
-    let bound = anchored(&mut planted.sources(), &mut cold, &path, &symbol);
+    let bound = anchored(&mut warm(), &mut cold, &path, &symbol);
     assert_eq!(bound, Ok(None));
     let unread = [
         declared(&mut lowered(), &mut cold, &path, &name).map(drop),
@@ -1177,7 +1169,7 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
         let fault = refused.expect_err("a second blob limit is refused ahead of the file's read");
         assert_eq!(
             (fault.kind(), fault.sentence()),
-            (Kind::Fault, &crossed(READ_LIMIT, limit))
+            (Kind::Fault, &crossed(first, limit))
         );
     }
     assert!(cold.files.is_empty(), "{:?}", cold.files);
@@ -1185,11 +1177,26 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     let refusal = constant(&mut lowered(), &mut fresh, &path, &name)
         .expect_err("a fresh value reads the file under the lower limit");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
-    let fault = constant(&mut planted.sources(), &mut fresh, &path, &name)
+    let fault = constant(&mut warm(), &mut fresh, &path, &name)
         .expect_err("the limit of the first call is kept behind its refusal");
     assert_eq!(
         (fault.kind(), fault.sentence()),
+        (Kind::Fault, &crossed(limit, first))
+    );
+    let fault = constant(&mut planted.sources(), &mut fresh, &path, &name)
+        .expect_err("a Sources of the default limit is refused behind a named one");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
         (Kind::Fault, &crossed(limit, READ_LIMIT))
+    );
+    let mut unnamed = Constants::new();
+    let bound = anchored(&mut planted.sources(), &mut unnamed, &path, &symbol);
+    assert_eq!(bound, Ok(None));
+    let fault = constant(&mut lowered(), &mut unnamed, &path, &name)
+        .expect_err("a named limit is refused over a table read under the default one");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
+        (Kind::Fault, &crossed(READ_LIMIT, limit))
     );
 }
 

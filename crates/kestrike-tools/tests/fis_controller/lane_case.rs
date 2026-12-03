@@ -19,7 +19,7 @@ use kestrike_tools::fis_controller::{Case, Failure, LaneCase, LaneStart, Launch}
 use kestrike_tools::hardware_host::{Reservation, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Record};
 
-use crate::fis_support::starts::{Gives, unlaunchable};
+use crate::fis_support::starts::{Gives, added, bases, unlaunchable};
 use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
 use crate::fis_support::{Scratch, absent};
 
@@ -658,8 +658,39 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
     }
 }
 
-/// Each launch of the table the fake start's case shares gives the real start the same result: the
-/// refused ones start nothing, and the control runs its program.
+fn real_start_gives(
+    label: &str,
+    base: Vec<(OsString, OsString)>,
+    words: &[OsString],
+    added: &[(OsString, OsString)],
+    scratch: &Scratch,
+    marker: &std::path::Path,
+) -> Gives {
+    let mut held = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    held.extend(base);
+    match start_under(held, words, added, None, scratch, "log") {
+        Ok(mut case) => {
+            let delivered = Delivered::new();
+            let code = case
+                .wait(
+                    &mut Record::new(&delivered),
+                    crate::fis_support::process::LIMIT,
+                )
+                .expect("the wait reads");
+            assert_eq!(code, Some(0), "{label}");
+            assert!(marker.exists(), "{label}: the program ran");
+            Gives::Starts
+        }
+        Err(error) => {
+            assert!(absent(marker), "{label}: nothing ran");
+            match error.raw_os_error() {
+                Some(errno) => Gives::Errno(errno),
+                None => Gives::Kind(error.kind()),
+            }
+        }
+    }
+}
+
 #[test]
 fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
     for (label, words, environment, gives) in unlaunchable(&[
@@ -675,31 +706,27 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
         } else if words.len() == 4 {
             words.insert(3, marker.as_os_str().to_os_string());
         }
-        let case = start_under(
-            vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
-            &words,
-            &environment,
-            None,
-            &scratch,
-            "log",
-        );
-        let got = match case {
-            Ok(mut case) => {
-                let delivered = Delivered::new();
-                let code = case
-                    .wait(&mut Record::new(&delivered), Duration::from_secs(20))
-                    .expect("the wait reads");
-                assert_eq!(code, Some(0), "{label}");
-                assert!(marker.exists(), "{label}: the program ran");
-                Gives::Starts
-            }
-            Err(error) => {
-                assert!(absent(&marker), "{label}: nothing ran");
-                match error.raw_os_error() {
-                    Some(errno) => Gives::Errno(errno),
-                    None => Gives::Kind(error.kind()),
-                }
-            }
+        let got = real_start_gives(label, Vec::new(), &words, &environment, &scratch, &marker);
+        assert_eq!(got, gives, "{label}");
+    }
+}
+
+#[test]
+fn the_real_start_refuses_the_bases_the_fake_start_refuses() {
+    for (label, base, starts) in bases() {
+        let scratch = Scratch::new("lane-bases");
+        let marker = scratch.path().join("ran");
+        let words = [
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from("/usr/bin/touch \"$0\""),
+            marker.as_os_str().to_os_string(),
+        ];
+        let got = real_start_gives(label, base, &words, &added(), &scratch, &marker);
+        let gives = if starts {
+            Gives::Starts
+        } else {
+            Gives::Kind(std::io::ErrorKind::InvalidInput)
         };
         assert_eq!(got, gives, "{label}");
     }

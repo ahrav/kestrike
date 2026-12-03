@@ -32,6 +32,7 @@ mod close_out_deletion;
 mod deadlines;
 mod deletion;
 mod entry;
+mod entry_lines;
 mod fakes;
 mod finish;
 mod finished;
