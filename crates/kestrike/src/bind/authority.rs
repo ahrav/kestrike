@@ -41,7 +41,7 @@ pub(super) fn host_id_draw(
 pub(crate) const REFUSAL_PREFIX: &str = "authority-refused-";
 
 fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
-    if crate::storage::device::attaches_kind(mapped.kind, mapped.pci) {
+    if crate::storage::device::attaches_binding(mapped) {
         Ok(())
     } else {
         Err(AdmissionError::Unattached)
@@ -195,7 +195,7 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
+    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
     pub fn prepare_fresh<C>(
         &mut self,
         host: &Host,
@@ -267,7 +267,8 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Key` for a `key`
+    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Unattached` for a
+    /// mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`
     /// whose incarnation is not the assignment's, `Retained` for a refused attachment, `Key` for a record of this
     /// binding with another key incarnation, `Key` for a record of this binding whose key has `key`'s incarnation
     /// under another epoch, and `Key` for a retained key of another epoch that no kept record of this binding holds,
@@ -442,10 +443,11 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        if mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume != self.binding.volume {
+        let mapped = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
+        if mapped.volume != self.binding.volume {
             return Err(AdmissionError::Volume);
         }
-        attached(mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?)?;
+        attached(mapped)?;
         if self
             .lock
             .retained_refusal(owner, &self.binding, self.key.incarnation())?

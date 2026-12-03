@@ -2499,6 +2499,11 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             MetadataOutcome::SlotUnreadable { slot: Slot::B },
             "{label:?}: a failed candidate read"
         );
+        assert_eq!(
+            refused_attach(&zeroed, label, (named, layout), 8192),
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            "{label:?}: a candidate read the device refuses for good at submit"
+        );
     }
     for other_version in [false, true] {
         let at_a = blank(&store);
@@ -2527,6 +2532,47 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             "the shared label keeps its two nominal reads"
         );
     }
+}
+
+/// A sealed warm attach under `label` whose device refuses for good the submit that follows the root read at byte
+/// `after`, with the same reach and write checks as [`labeled_attach`].
+fn refused_attach(
+    store: &Media,
+    label: super::super::super::recovery::Labeled,
+    (named, layout): (NamedCheckpoint, Layout),
+    after: u64,
+) -> MetadataOutcome {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    relaunched_under(
+        sourced(),
+        (store, 1, true),
+        label,
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            let mut armed = false;
+            for _ in 0..128 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                if !armed && root_reads(control).iter().any(|&(at, _)| at == after) {
+                    control.refuse_next(SubmitRefusal {
+                        reason: RefusalReason::InvalidRange,
+                        code: None,
+                    });
+                    armed = true;
+                }
+                super::tests::tick(volume, control);
+            }
+            assert!(armed, "the read at byte {after} was submitted");
+            assert!(
+                prefix_reads(control).is_empty(),
+                "{label:?}: no read past the root area"
+            );
+            assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+            assert_eq!(writes(control), 0, "{label:?}: no write");
+            volume.metadata_outcome()
+        },
+    )
 }
 
 /// `fault` selects a read by its starting byte offset. A refusal confines reads to the root area and leaves

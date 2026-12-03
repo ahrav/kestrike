@@ -205,6 +205,19 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
+    let enrolled = records
+        .as_deref()
+        .and_then(Renewal::enrolled)
+        .is_some_and(|read| read.names_tenure(owner.tenure()));
+    let labeled = owner.volume_label() != Labeled::Shared;
+    if labeled && records.is_none() {
+        return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
+    }
+    if labeled && !enrolled {
+        return Rising::Short(Exit::Held {
+            recovery: owner.tenure().target(),
+        });
+    }
     let waits = owner.window_basis() == Some(Basis::Record)
         && matches!(owner.readiness(), Readiness::Loaded | Readiness::Replaying);
     let mut turned = None;
@@ -237,9 +250,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
                     }
                 }
                 None if owner.window_basis() == Some(Basis::Record) => {
-                    return Rising::Short(Exit::Fault(
-                        "renewal: a record-basis tenure with no store handle".to_owned(),
-                    ));
+                    return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
                 }
                 None => {}
             }
@@ -294,13 +305,12 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         _ => Rising::Short(short_of_live(
             &owner.authority_report(),
             owner.volume_metadata_outcome(),
-            (
-                owner.tenure().target(),
-                owner.window_basis() == Some(crate::storage::Basis::Record),
-            ),
+            owner.tenure().target(),
         )),
     }
 }
+
+const NO_STORE_HANDLE: &str = "renewal: a record-basis tenure with no store handle";
 
 /// When an enrollment exists, `labeled_format` binds the pending label and the volume format to the same
 /// `FormatId`: it writes the label pending first and formats only behind the write's acknowledgment. A refused or
@@ -326,7 +336,7 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Err(error) => return formatted(owner.format_from(|_| Err(error))),
     };
     if records
-        .write_label((owner.tenure().shard(), target), id, LabelState::Pending)
+        .write_label(owner.tenure(), id, LabelState::Pending)
         .is_err()
     {
         return held;
@@ -366,7 +376,7 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     match state {
         LabelState::Committed => Ok(false),
         LabelState::Pending => records
-            .write_label((owner.tenure().shard(), target), id, LabelState::Committed)
+            .write_label(owner.tenure(), id, LabelState::Committed)
             .map(|_| true)
             .map_err(|_| held),
     }
@@ -404,12 +414,9 @@ fn planted(plant: Plant) -> bool {
 /// runs in the next incarnation's sequence, so it holds as well. A lapsed deferral's withdrawal
 /// (`Cause::Unverified`) requests no flip and holds the same way: no owner poll of this incarnation judges the pair,
 /// and the next incarnation's sequence does.
-fn short_of_live(
-    authority: &AuthorityReport,
-    metadata: MetadataOutcome,
-    (target, single_reach): (Target, bool),
-) -> Exit {
+fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target: Target) -> Exit {
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
+    let single_reach = authority.basis == Some(crate::storage::Basis::Record);
     let foreign = matches!(metadata, MetadataOutcome::ForeignFormat { .. });
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
@@ -429,7 +436,9 @@ pub(crate) const SINGLE_REACH_FOREIGN: &str =
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps.
+/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. [`Exit::Held`]
+/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
+/// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -558,17 +567,18 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
+    let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
+    let unproven =
+        owner.volume_label() != Labeled::Shared && (records.is_none() || named.is_none());
     if let Some(records) = records {
-        let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
-        let unproven = owner.volume_label() != Labeled::Shared && named.is_none();
         records.enroll(named);
-        if unproven {
-            let recovery = owner.tenure().target();
-            return Err(Box::new(Unbrought {
-                exit: Exit::Held { recovery },
-                custody: Custody::Owner(Box::new(owner)),
-            }));
-        }
+    }
+    if unproven {
+        let recovery = owner.tenure().target();
+        return Err(Box::new(Unbrought {
+            exit: Exit::Held { recovery },
+            custody: Custody::Owner(Box::new(owner)),
+        }));
     }
     Ok(owner)
 }

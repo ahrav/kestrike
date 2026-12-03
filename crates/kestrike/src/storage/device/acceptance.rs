@@ -32,6 +32,14 @@
 //!   [`DeviceAcceptance::block_write`] returns `Sealed`. On `ebs` S2 reads
 //!   its table mechanism for every derived unit, and the volume's attach
 //!   refuses a unit below the layout's transfer unit.
+//! - On `nvme` and `hdd` of a single-reach identity, S3's mechanism is
+//!   [`Mechanism::SingleReach`], which reads
+//!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
+//!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
+//!   only when [`assume_supplies`] selects the kind in a crate test; every
+//!   other build reads [`SupplyRefusal::NoMechanism`] for S4, so the
+//!   driver's attach of a single-reach kind ends unsupplied before Get
+//!   Features and the I/O queue.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -137,6 +145,9 @@ impl Mechanism {
 pub enum SupplyRefusal {
     /// [`mechanism`] returns `None` for the kind and supply.
     NoMechanism,
+    /// S3's mechanism is [`Mechanism::SingleReach`] and the mapped namespace's NMIC bit 0 is set: the namespace may
+    /// be attached to two or more controllers.
+    SharedNamespace,
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
 }
@@ -198,6 +209,8 @@ pub struct OwnershipReading {
     /// Whether the reservation share and its Report buffer fit the queue
     /// limits the driver derived.
     pub share_fits: bool,
+    /// NMIC bit 0 of the mapped namespace's Identify data: the namespace may be attached to two or more controllers.
+    pub shared_namespace: bool,
 }
 
 /// The S4 reading.
@@ -206,11 +219,12 @@ pub enum LossReading {
     /// S4's evidence lies outside the Identify data, so the attach records
     /// this marker in its place.
     NothingAtAttach,
-    LabelAtOpen {
-        state: LossState,
-    },
+    /// S4 reads the record's label at open, and `state` names whose state the label covers.
+    LabelAtOpen { state: LossState },
 }
 
+/// Whose state S4's label covers on a single-reach row: the instance's on instance storage, the volume's on an
+/// attached volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LossState {
     Instance,
@@ -264,6 +278,7 @@ impl AcceptedIdentity {
     }
 }
 
+/// [`Supply::index`] maps S1 through S4 to slots in the returned array.
 fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
     match kind {
         DeviceKind::Ebs => [
@@ -275,15 +290,16 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
         DeviceKind::Nvme | DeviceKind::Hdd => {
             let reach = reach_of(kind, pci);
             let ownership = match reach {
-                Reach::Instance => Some(Mechanism::SingleReach),
-                Reach::Attached => assumed(kind).then_some(Mechanism::SingleReach),
+                Reach::Instance | Reach::Attached => Some(Mechanism::SingleReach),
                 Reach::Shared => None,
             };
             [
                 Some(Mechanism::CompletionWithoutVolatileCache),
                 Some(Mechanism::IdentifyAtomicUnit),
                 ownership,
-                LossState::of(reach).map(|_| Mechanism::LabelAtOpen),
+                LossState::of(reach)
+                    .filter(|_| assumed(kind))
+                    .map(|_| Mechanism::LabelAtOpen),
             ]
         }
     }
@@ -315,6 +331,7 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
+/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
@@ -368,6 +385,11 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
         .iter()
         .any(|row| row.kind == kind && row.identity.pci == pci)
         && attaches_row(mechanisms(kind, pci))
+}
+
+/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure in `raw`.
+fn shared_namespace(raw: &super::identify::IdentifyRaw) -> bool {
+    raw.namespace()[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
 }
 
 fn observe<T>(
@@ -462,6 +484,7 @@ impl DeviceAcceptance {
             below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
+        let shared_namespace = shared_namespace(facts.identify.raw());
         let verdict = |supply: Supply| {
             let assumed = assumed(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
@@ -470,6 +493,9 @@ impl DeviceAcceptance {
             });
             match mechanism {
                 None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
+                Some(Mechanism::SingleReach) if shared_namespace => {
+                    SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
+                }
                 Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
@@ -506,6 +532,7 @@ impl DeviceAcceptance {
                     extended_host_id: identify.ctratt & 1 == 1,
                     reservations: identify.oncs >> 5 & 1 == 1,
                     share_fits,
+                    shared_namespace,
                 }),
                 verdict: verdict(Supply::Ownership),
             },
@@ -559,11 +586,14 @@ impl DeviceAcceptance {
         }
     }
 
-    /// Whether some slot reads [`SupplyRefusal::NoMechanism`].
+    /// Whether some slot reads [`SupplyRefusal::NoMechanism`] or [`SupplyRefusal::SharedNamespace`].
     pub fn unsupplied(&self) -> bool {
-        self.verdicts()
-            .iter()
-            .any(|verdict| matches!(verdict, SupplyVerdict::Refused(SupplyRefusal::NoMechanism)))
+        self.verdicts().iter().any(|verdict| {
+            matches!(
+                verdict,
+                SupplyVerdict::Refused(SupplyRefusal::NoMechanism | SupplyRefusal::SharedNamespace)
+            )
+        })
     }
 
     pub fn accepted(&self) -> bool {
@@ -687,8 +717,8 @@ impl fmt::Display for OwnershipReading {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "extended_host_id={} reservations={} share_fits={}",
-            self.extended_host_id, self.reservations, self.share_fits
+            "extended_host_id={} reservations={} share_fits={} shared_namespace={}",
+            self.extended_host_id, self.reservations, self.share_fits, self.shared_namespace
         )
     }
 }

@@ -777,7 +777,7 @@ fn assert_labels_match(contract: &Value) {
                 && usize::from(code)
                     .checked_sub(first)
                     .and_then(|at| labels.get(at))
-                    == Some(&"unverified")
+                    .is_some_and(|label| ["unverified", "holder-volume"].contains(label))
             {
                 // An unverified withdrawal stands under a withdrawn serving state with no flip request.
                 let serving = contract["labels"]["serving"].as_array().unwrap();
@@ -1355,7 +1355,7 @@ fn fields_and_fixtures() {
         }))
         .chain(WITHDRAWALS.iter().map(|&v| match v {
             // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified => VolumeEntry {
+            Withdrawal::Unverified | Withdrawal::HolderVolume => VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
                 flip: false,
@@ -2068,7 +2068,11 @@ mod field_by_field {
             serving,
             Some(serving::State::Withdrawn | serving::State::Closed)
         );
-        if withdrawal == Some(Withdrawal::Unverified) && !(withdrawn && flags & 4 == 0) {
+        let no_flip = matches!(
+            withdrawal,
+            Some(Withdrawal::Unverified | Withdrawal::HolderVolume)
+        );
+        if no_flip && !(withdrawn && flags & 4 == 0) {
             return Err(ReportError::Field);
         }
         let refusal = optional(r, REFUSALS)?;
@@ -3121,7 +3125,7 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        withdrawal: last(WITHDRAWALS),
+        withdrawal: WITHDRAWALS.iter().rev().nth(2).copied(),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -3271,51 +3275,54 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 #[test]
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
-    let unverified = VolumeEntry {
-        withdrawal: Some(Withdrawal::Unverified),
-        ..entries[0]
-    };
-    for serving in [serving::State::Withdrawn, serving::State::Closed] {
-        let entry = VolumeEntry {
-            serving: Some(serving),
+    for label in [Withdrawal::Unverified, Withdrawal::HolderVolume] {
+        let unverified = VolumeEntry {
+            withdrawal: Some(label),
+            ..entries[0]
+        };
+        for serving in [serving::State::Withdrawn, serving::State::Closed] {
+            let entry = VolumeEntry {
+                serving: Some(serving),
+                ..unverified
+            };
+            let bytes = entry.encode().unwrap();
+            assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
+        }
+        let flipped =
+            [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
+                serving: Some(serving),
+                flip: true,
+                ..unverified
+            });
+        let elsewhere = [
+            None,
+            Some(serving::State::PreBoundary),
+            Some(serving::State::Recovering),
+            Some(serving::State::Serving),
+        ]
+        .map(|serving| VolumeEntry {
+            serving,
             ..unverified
-        };
-        let bytes = entry.encode().unwrap();
-        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
-    }
-    let flipped = [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
-        serving: Some(serving),
-        flip: true,
-        ..unverified
-    });
-    let elsewhere = [
-        None,
-        Some(serving::State::PreBoundary),
-        Some(serving::State::Recovering),
-        Some(serving::State::Serving),
-    ]
-    .map(|serving| VolumeEntry {
-        serving,
-        ..unverified
-    });
-    for invalid in flipped.into_iter().chain(elsewhere) {
-        // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
-        let labelled = VolumeEntry {
-            withdrawal: Some(Withdrawal::Unheld),
-            ..invalid
-        };
-        assert_eq!(
-            labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
-            Ok(Ok(labelled)),
-            "{labelled:?}"
-        );
-        assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
-        assert_eq!(
-            VolumeEntry::decode(&entry_bytes(&invalid)),
-            Err(ReportError::Field)
-        );
-        let refused = writer(1).seal(&state, &[invalid], 0, 0);
-        assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+        });
+        for invalid in flipped.into_iter().chain(elsewhere) {
+            // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
+            let labelled = VolumeEntry {
+                withdrawal: Some(Withdrawal::Unheld),
+                ..invalid
+            };
+            assert_eq!(
+                labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
+                Ok(Ok(labelled)),
+                "{labelled:?}"
+            );
+            assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
+            assert_eq!(
+                VolumeEntry::decode(&entry_bytes(&invalid)),
+                Err(ReportError::Field)
+            );
+            let refused = writer(1).seal(&state, &[invalid], 0, 0);
+            assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+        }
     }
 }
 

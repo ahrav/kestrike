@@ -223,6 +223,28 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
             (Some(50), Some(50 + WINDOW), Some(30)),
             "a naming read sent after the close reopens the window"
         );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| crate::failover::serving::Event::Metadata {
+            token,
+            now,
+            kind: crate::failover::serving::MetadataKind::CheckpointRoot,
+        };
+        now.set(60);
+        assert!(
+            matches!(
+                volume.authority_event(root(55)),
+                crate::failover::serving::Outcome::Admitted(_)
+            ),
+            "premise: a root read inside the window is admitted"
+        );
+        now.set(40);
+        let regressed = volume.authority_event(root(57));
+        assert!(
+            !matches!(regressed, crate::failover::serving::Outcome::Admitted(_)),
+            "a root read dated by a regressed clock is judged at the authority's own sample: {regressed:?}"
+        );
+        now.set(70);
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
         replace(ShardRecord {
             attempts: naming.attempts + 1,
             ..naming

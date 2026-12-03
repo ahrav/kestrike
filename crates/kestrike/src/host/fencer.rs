@@ -217,9 +217,6 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
             _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
         }
         let reach = reach_of(mapped.kind, mapped.pci);
-        if reach == Reach::Shared {
-            return Err(SingleReachCheck::Statement(Statement::Neither));
-        }
         Ok(Self {
             arena,
             mode: Mode::SingleReach { reach },

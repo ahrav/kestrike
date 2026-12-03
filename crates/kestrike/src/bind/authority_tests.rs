@@ -2244,22 +2244,22 @@ fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
     setup
 }
 
-const UNATTACHED: [(super::DeviceKind, (u16, u16)); 4] = [
+const UNATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
     (super::DeviceKind::Nvme, (0x1d0f, 0xcd02)),
-    (super::DeviceKind::Hdd, (0x1d0f, 0x8061)),
     (super::DeviceKind::Ebs, (0x1d0f, 0xcd01)),
     (super::DeviceKind::Ebs, (0x144d, 0x8061)),
 ];
 
-const ATTACHED: [(super::DeviceKind, (u16, u16)); 2] = [
+const ATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
     (super::DeviceKind::Nvme, (0x1d0f, 0xcd01)),
     (super::DeviceKind::Hdd, (0x1d0f, 0xcd02)),
+    (super::DeviceKind::Hdd, (0x1d0f, 0x8061)),
 ];
 
 #[test]
 fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write_and_bump()
  {
-    for (kind, pci) in UNATTACHED {
+    for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
         let mut setup = mapped_as(kind, pci);
         let before = snapshot(&setup);
         let (result, order, steps) = setup.fresh(0);
@@ -2272,6 +2272,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
         assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
     }
     for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let mut setup = mapped_as(kind, pci);
         let (result, order, _) = setup.fresh(0);
         assert_eq!(result, Ok(()), "{kind} on {pci:04x?}");
@@ -2281,7 +2282,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
 
 #[test]
 fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
-    for (kind, pci) in UNATTACHED {
+    for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
         let setup = mapped_as(kind, pci);
         let before = snapshot(&setup);
         let steps = reached(|| {
@@ -2295,10 +2296,20 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
         assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
     }
     for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let setup = mapped_as(kind, pci);
-        let persisted =
-            (setup.lock).persist_standby(&setup.host.host, &Placement, record().pair().key);
+        let mut persisted = None;
+        let steps = reached(|| {
+            persisted = Some((setup.lock).persist_standby(
+                &setup.host.host,
+                &Placement,
+                record().pair().key,
+            ));
+        });
+        let persisted = persisted.unwrap();
         assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
+        assert_eq!(steps, WRITE, "{kind} on {pci:04x?}: the durable write");
+        assert_eq!(local(&setup), Ok(record()), "{kind} on {pci:04x?}");
     }
 }
 
@@ -2306,7 +2317,7 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
 fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
-    for (kind, pci) in UNATTACHED {
+    for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
         let setup = mapped_as(kind, pci);
         let before = snapshot(&setup);
         let steps = reached(|| {
@@ -2320,8 +2331,88 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
         assert_eq!(snapshot(&setup), before, "{kind} on {pci:04x?}");
     }
     for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
         let setup = mapped_as(kind, pci);
-        let persisted = fresh_records(&setup).persist(&holder(), 0, record().pair().key);
+        let mut persisted = None;
+        let steps = reached(|| {
+            persisted = Some(fresh_records(&setup).persist(&holder(), 0, record().pair().key));
+        });
+        let persisted = persisted.unwrap();
         assert_eq!(persisted, Ok(record()), "{kind} on {pci:04x?}");
+        assert_eq!(steps, WRITE, "{kind} on {pci:04x?}: the durable write");
+        assert_eq!(local(&setup), Ok(record()), "{kind} on {pci:04x?}");
     }
+}
+
+fn mapped_with_serial(serial: &str) -> Setup {
+    let setup = Setup::new();
+    let mut written = mappings_tests::sample(None);
+    written.nvme.as_mut().unwrap().serial = serial.into();
+    written.write(&setup.state.join("mappings")).unwrap();
+    setup
+}
+
+/// An `ebs` mapping on its own PCI pair whose recorded serial names another volume is one the driver's attach
+/// refuses before its connect (`IdentityPart::SerialRule`), so each of the three writers refuses it ahead of the
+/// local write and the compare-and-swap, as for a kind the driver does not attach. The mapping's own serial is the
+/// control: the fresh writer writes the record and runs the compare-and-swap.
+#[test]
+fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    const OTHER: &str = "vol0fedcba9876543210";
+    let setup = mapped_with_serial(OTHER);
+    assert_eq!(
+        crate::storage::device::recorded_identity(
+            setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
+        ),
+        Err(crate::storage::device::IdentityPart::SerialRule),
+        "premise: the driver refuses the recorded serial"
+    );
+    let mut wrong = Vec::new();
+    let mut fresh = mapped_with_serial(OTHER);
+    let before = snapshot(&fresh);
+    let (result, order, steps) = fresh.fresh(0);
+    if result != Err(FreshError::Admission(AdmissionError::Unattached))
+        || (order.clone(), steps.clone()) != (vec![], vec![])
+        || snapshot(&fresh) != before
+    {
+        wrong.push(format!("fresh: {result:?} {order:?} {steps:?}"));
+    }
+    let standby = mapped_with_serial(OTHER);
+    let before = snapshot(&standby);
+    let mut persisted = None;
+    let steps = reached(|| {
+        persisted = Some((standby.lock).persist_standby(
+            &standby.host.host,
+            &Placement,
+            record().pair().key,
+        ));
+    });
+    if persisted != Some(Err(AdmissionError::Unattached))
+        || !steps.is_empty()
+        || snapshot(&standby) != before
+    {
+        wrong.push(format!("standby: {persisted:?} {steps:?}"));
+    }
+    let records = mapped_with_serial(OTHER);
+    let before = snapshot(&records);
+    let mut persisted = None;
+    let steps = reached(|| {
+        persisted = Some(fresh_records(&records).persist(&holder(), 0, record().pair().key));
+    });
+    if persisted != Some(Err(AdmissionError::Unattached))
+        || !steps.is_empty()
+        || snapshot(&records) != before
+    {
+        wrong.push(format!("fresh records: {persisted:?} {steps:?}"));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    let mut control = mapped_with_serial("vol0123456789abcdef0");
+    let (result, order, _) = control.fresh(0);
+    assert_eq!(
+        (result, order),
+        (Ok(()), vec!["record", "cas"]),
+        "the mapping's own serial"
+    );
 }

@@ -5,13 +5,13 @@
 use core::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 
-use super::store::Read;
 use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use super::store::{
     Bumped, Client, Item, Key, Outcome, Refusal, Regression, Store, StoreError, Unavailable,
     Version, Watermark, WatermarkLog, Write,
 };
+use super::store::{Enrolled, Read};
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::records::{
     ATTEMPTS_MAX, Ancestry, CodecError, CoveragePage, CreationSource, Host, Layout, Lineage,
@@ -3737,14 +3737,28 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
 
+/// The client, the witness and the session of one acknowledged bump of the shard record `store` holds.
+fn bumped_witness(store: &Shared) -> (Client<Shared, MemLog>, Enrolled, crate::storage::Session) {
+    let mut writer = client(store);
+    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let bumped = writer.bump(&read).unwrap();
+    let enrolled = bumped.enrolled();
+    let session = crate::storage::Session::activate(bumped).expect("a session");
+    (writer, enrolled, session)
+}
+
+/// Each label write refuses `Stale(Target)` before any request for a witness of another tenure (the session's
+/// `(g, owner, E)` on another active volume, which the pure label writes would accept), a pending write over
+/// a committed label and a commit over no label or another ID; a withdrawn client refuses each with `Withdrawn`
+/// first. The scheduled unavailable arm stays unused and no write commits.
 #[test]
 fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_first() {
     use crate::failover::records::{Label, LabelState};
     use crate::failover::retire::{Stale, Target};
     use crate::storage::FormatId;
     let (own, other) = (FormatId([1; 16]), FormatId([2; 16]));
-    let labelled = |label: Option<Label>| ShardRecord {
-        attempts: 1,
+    let labelled = |attempts: u32, label: Option<Label>| ShardRecord {
+        attempts,
         label,
         ..instance_reach(record())
     };
@@ -3759,37 +3773,34 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
     let key = Key::Shard(shard());
     let stale = Err(StoreError::Stale(Stale::Target));
     for held in [None, pending, committed] {
-        let store = planted(&labelled(held));
-        let mut writer = client(&store);
-        let read = writer.read::<ShardRecord>(key).unwrap();
-        let target = Target::of(read.value());
-        let earlier = Target {
-            attempts: 0,
-            ..target
+        let store = planted(&labelled(1, held));
+        let (mut writer, enrolled, session) = bumped_witness(&store);
+        let elsewhere = ShardRecord {
+            active: VolumeId::new("vol-0c").unwrap(),
+            ..labelled(1, held)
         };
-        let another = Shard::new(8).unwrap();
+        let (_, foreign, _) = bumped_witness(&planted(&elsewhere));
+        assert_eq!(
+            Target::of(foreign.read().value()),
+            session.target(),
+            "premise: the foreign witness names the session's (g, owner, E) on another active volume"
+        );
         let calls = |writer: &mut Client<Shared, MemLog>| {
             [
-                writer
-                    .label_pending(&read, (another, target), own)
-                    .map(drop),
-                writer
-                    .label_pending(&read, (shard(), earlier), own)
-                    .map(drop),
-                writer.label_commit(&read, (another, target), own).map(drop),
-                writer
-                    .label_commit(&read, (shard(), earlier), own)
-                    .map(drop),
-                writer
-                    .label_commit(&read, (shard(), target), other)
-                    .map(drop),
+                writer.label_pending(&foreign, &session, own).map(drop),
+                writer.label_commit(&foreign, &session, own).map(drop),
+                writer.label_commit(&enrolled, &session, other).map(drop),
             ]
         };
         let commits = store.0.borrow().commit_count(&key);
         store.schedule(Arm::Unavailable);
-        assert_eq!(calls(&mut writer), [stale; 5], "{held:?}");
+        assert_eq!(
+            calls(&mut writer),
+            [stale; 3],
+            "{held:?}: a witness of another tenure, and a commit of another ID"
+        );
         if held == committed {
-            let over = writer.label_pending(&read, (shard(), target), other);
+            let over = writer.label_pending(&enrolled, &session, other);
             assert_eq!(
                 over.map(drop),
                 stale,
@@ -3797,7 +3808,7 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
             );
         }
         if held.is_none() {
-            let unlabelled = writer.label_commit(&read, (shard(), target), own);
+            let unlabelled = writer.label_commit(&enrolled, &session, own);
             assert_eq!(unlabelled.map(drop), stale, "a commit over no label");
         }
         unused_arm(&store);
@@ -3807,17 +3818,21 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
             Err(StoreError::Namespace)
         );
         store.schedule(Arm::Unavailable);
-        assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 5]);
+        assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 3]);
         unused_arm(&store);
         assert_eq!(store.0.borrow().commit_count(&key), commits, "{held:?}");
     }
 }
 
+/// Each label write's guard refuses alone with `Stale(Target)` and no request over a witness of an acknowledged write:
+/// a pending write over the confirming write of a record at `E = 0`, one on a record of Shared reach and a commit of
+/// the same ID over its committed label. An accepted pending write and commit change only the label and return the
+/// next witness, and each refuses `Refused(Condition)` with no commit over a witness whose version moved.
 #[test]
 fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version_refuses_its_condition()
  {
     use crate::failover::records::{Label, LabelState};
-    use crate::failover::retire::{Stale, Target};
+    use crate::failover::retire::Stale;
     use crate::storage::FormatId;
     let own = FormatId([1; 16]);
     let key = Key::Shard(shard());
@@ -3831,8 +3846,21 @@ fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version
         attempts: 1,
         ..record()
     };
+    let zero = planted(&single(0, None));
+    let mut confirming = client(&zero);
+    let read = confirming.read::<ShardRecord>(key).unwrap();
+    let at_zero = confirming.confirm_shard(&read).unwrap();
+    let (_, _, session) = bumped_witness(&planted(&single(0, None)));
+    let commits = zero.0.borrow().commit_count(&key);
+    zero.schedule(Arm::Unavailable);
+    assert_eq!(
+        confirming.label_pending(&at_zero, &session, own).map(drop),
+        Err(StoreError::Stale(Stale::Target)),
+        "a pending write at E = 0 refuses at the tenure check: no session names E = 0"
+    );
+    unused_arm(&zero);
+    assert_eq!(zero.0.borrow().commit_count(&key), commits, "E = 0");
     for (case, planted_record, commit) in [
-        ("a pending write at E = 0", single(0, None), false),
         ("a pending write on a shared record", shared, false),
         (
             "a commit of the same ID over its committed label",
@@ -3841,14 +3869,12 @@ fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version
         ),
     ] {
         let store = planted(&planted_record);
-        let mut writer = client(&store);
-        let read = writer.read::<ShardRecord>(key).unwrap();
-        let own_target = (shard(), Target::of(read.value()));
+        let (mut writer, enrolled, session) = bumped_witness(&store);
         let commits = store.0.borrow().commit_count(&key);
         store.schedule(Arm::Unavailable);
         let result = match commit {
-            false => writer.label_pending(&read, own_target, own),
-            true => writer.label_commit(&read, own_target, own),
+            false => writer.label_pending(&enrolled, &session, own),
+            true => writer.label_commit(&enrolled, &session, own),
         };
         assert_eq!(
             result.map(drop),
@@ -3859,36 +3885,34 @@ fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version
         assert_eq!(store.0.borrow().commit_count(&key), commits, "{case}");
     }
     let store = planted(&single(1, None));
-    let mut writer = client(&store);
-    let first = writer.read::<ShardRecord>(key).unwrap();
-    let own_target = (shard(), Target::of(first.value()));
-    let marked = writer.label_pending(&first, own_target, own).unwrap();
+    let (mut writer, first, session) = bumped_witness(&store);
+    let marked = writer.label_pending(&first, &session, own).unwrap();
     assert_eq!(
-        *marked.value(),
-        single(1, label(LabelState::Pending)),
+        *marked.read().value(),
+        single(2, label(LabelState::Pending)),
         "the pending write changes only the label"
     );
     let commits = store.0.borrow().commit_count(&key);
     assert_eq!(
-        writer.label_pending(&first, own_target, own).map(drop),
+        writer.label_pending(&first, &session, own).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
-        "a pending write over a read whose version moved"
+        "a pending write over a witness whose version moved"
     );
-    let committed = writer.label_commit(&marked, own_target, own).unwrap();
+    let committed = writer.label_commit(&marked, &session, own).unwrap();
     assert_eq!(
-        *committed.value(),
-        single(1, label(LabelState::Committed)),
+        *committed.read().value(),
+        single(2, label(LabelState::Committed)),
         "the commit changes only the label"
     );
     assert_eq!(
-        writer.label_commit(&marked, own_target, own).map(drop),
+        writer.label_commit(&marked, &session, own).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
-        "a commit over a read whose version moved"
+        "a commit over a witness whose version moved"
     );
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
     assert_eq!(
         *writer.read::<ShardRecord>(key).unwrap().value(),
-        single(1, label(LabelState::Committed)),
+        single(2, label(LabelState::Committed)),
         "the stored record is the commit's"
     );
 }
