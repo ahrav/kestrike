@@ -2682,28 +2682,43 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             observe: Box::new(|_| {}),
         }));
     };
-    for step in WRITE
-        .into_iter()
-        .filter(|step| *step != RecordStep::TemporaryUnlink)
-    {
-        failing(step);
-        let held = local.hold(&own);
-        SCRIPT.take().unwrap();
-        assert_eq!(held, Err(AdmissionError::DurableWrite), "{step:?}");
-        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
-        assert_eq!(
-            fs::symlink_metadata(hold_path(&setup, &own)).is_ok(),
-            landed,
-            "{step:?}"
-        );
-        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
-        assert_eq!(
-            local.hold(&own),
-            Ok(()),
-            "{step:?}: the next write passes over what the failed one left"
-        );
-        assert_eq!(hold_files(&setup), 1, "{step:?}: no staging file stays");
-        assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+    let path = hold_path(&setup, &own);
+    let earlier = [0x5a; 64];
+    for standing in [false, true] {
+        for step in WRITE
+            .into_iter()
+            .filter(|step| *step != RecordStep::TemporaryUnlink)
+        {
+            if standing {
+                local.hold(&own).unwrap();
+                fs::write(&path, earlier).unwrap();
+            }
+            failing(step);
+            let held = local.hold(&own);
+            SCRIPT.take().unwrap();
+            assert_eq!(held, Err(AdmissionError::DurableWrite), "{step:?}");
+            let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
+            let entry = fs::symlink_metadata(&path)
+                .map(|_| fs::read(&path).unwrap())
+                .map_err(|error| error.kind());
+            let expected = match (landed, standing) {
+                (true, _) => Ok(own.encode().unwrap().to_vec()),
+                (false, true) => Ok(earlier.to_vec()),
+                (false, false) => Err(std::io::ErrorKind::NotFound),
+            };
+            assert_eq!(
+                entry, expected,
+                "{step:?}: a write over a hold that stands ({standing}) leaves the name as its step left it"
+            );
+            assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+            assert_eq!(
+                local.hold(&own),
+                Ok(()),
+                "{step:?}: the next write passes over what the failed one left"
+            );
+            assert_eq!(hold_files(&setup), 1, "{step:?}: no staging file stays");
+            assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+        }
     }
     // A hold read as absent is synced before it counts as absent, so an unlink whose directory sync never ran
     // cannot come back behind a tenure that the read let through. A hold that stands needs no sync.
@@ -2778,7 +2793,6 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         "a hold that stands is read by its probe alone"
     );
     assert_eq!(setup.lock.release_held(&own), Ok(()));
-    let path = hold_path(&setup, &own);
     let planted = [0x5a; 64];
     for step in [
         RecordStep::Unlink,
@@ -2849,24 +2863,31 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     }
     for (second, stands) in [
         (RecordStep::Create, false),
+        (RecordStep::Write, false),
+        (RecordStep::FileSync, false),
         (RecordStep::Rename, false),
+        (RecordStep::DirectoryOpen, true),
         (RecordStep::DirectorySync, true),
     ] {
         local.hold(&own).unwrap();
+        // The removal's directory open is the first occurrence of that step and takes the scripted pass.
+        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+        if second == RecordStep::DirectoryOpen {
+            outcomes.push((second, Scripted::Pass));
+        }
+        outcomes.push((second, Scripted::Errno(libc::EIO)));
         SCRIPT.set(Some(Script {
-            outcomes: vec![
-                (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
-                (second, Scripted::Errno(libc::EIO)),
-            ],
+            outcomes,
             reached: vec![],
             observe: Box::new(|_| {}),
         }));
         let released = setup.lock.release_held(&own);
-        SCRIPT.take().unwrap();
+        let left = SCRIPT.take().unwrap().outcomes;
+        assert!(left.is_empty(), "{second:?}: a fault was left: {left:?}");
         assert_eq!(released, Err(AdmissionError::DurableWrite), "{second:?}");
         assert_eq!(
-            fs::symlink_metadata(&path).is_ok(),
-            stands,
+            fs::symlink_metadata(&path).err().map(|error| error.kind()),
+            (!stands).then_some(std::io::ErrorKind::NotFound),
             "a write-back that fails at {second:?}"
         );
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
@@ -2951,8 +2972,8 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hol
     }
 }
 
-/// A hold counts by the entry under its name: an exclusive create that fails at its write or file sync leaves an
-/// entry that counts as a standing hold.
+/// After exclusive creation, the entry at the hold path counts as a standing hold even if `Write`, `FileSync`,
+/// `DirectoryOpen`, or `DirectorySync` fails.
 #[test]
 fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_that_counts_as_the_hold()
  {
@@ -2963,29 +2984,52 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
     let encoded = own.encode().unwrap();
     let mut local = owner_records(&setup);
     let failed = Scripted::Errno(libc::EIO);
+    let written = [RecordStep::Write, RecordStep::FileSync];
     let cases = [
-        ("a failed write", vec![(RecordStep::Write, failed)], 0),
+        (
+            "a failed write",
+            vec![(RecordStep::Write, failed)],
+            vec![RecordStep::Write],
+            0,
+        ),
         (
             "a write that stops after seven bytes",
             vec![
                 (RecordStep::Write, Scripted::Short(7)),
                 (RecordStep::Write, failed),
             ],
+            vec![RecordStep::Write, RecordStep::Write],
             7,
         ),
         (
             "a failed file sync",
             vec![(RecordStep::FileSync, failed)],
+            written.to_vec(),
+            encoded.len(),
+        ),
+        (
+            "a failed open of the directory",
+            vec![
+                (RecordStep::DirectoryOpen, Scripted::Pass),
+                (RecordStep::DirectoryOpen, failed),
+            ],
+            [&written[..], &[RecordStep::DirectoryOpen]].concat(),
+            encoded.len(),
+        ),
+        (
+            "a failed sync of the directory",
+            vec![(RecordStep::DirectorySync, failed)],
+            [
+                &written[..],
+                &[RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+            ]
+            .concat(),
             encoded.len(),
         ),
     ];
-    for (case, faults, left) in cases {
+    for (case, faults, behind, left) in cases {
         local.hold(&own).unwrap();
-        let mut expected = vec![RecordStep::Create];
-        expected.extend(faults.iter().map(|fault| fault.0));
-        if left == encoded.len() {
-            expected.insert(1, RecordStep::Write);
-        }
+        let expected = [&[RecordStep::Create][..], &behind].concat();
         let mut outcomes = vec![
             (RecordStep::DirectorySync, failed),
             (RecordStep::Probe, Scripted::Pass),
