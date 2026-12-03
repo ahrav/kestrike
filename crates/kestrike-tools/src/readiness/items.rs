@@ -22,8 +22,9 @@ use crate::text::{Piece, Text, text};
 thread_local! {
     /// Per thread, `CLASSES_READ` counts the floor items whose class [`by_class`] reads and
     /// `ITEMS_GROUPED` those it places under a class. `TABLE_SEARCHES` counts the searches of the
-    /// record's class table for an item's class, `BYTES_COMPARED` the byte comparisons of
-    /// [`runs_in`], and `CITATIONS_WRITTEN` the owed citations that [`sourced`] writes.
+    /// record's class table for an item's class, `BYTES_COMPARED` the pairs of bytes that
+    /// [`runs_in`] compares, each pair once where it is tested for equality and then for order, and
+    /// `CITATIONS_WRITTEN` the owed citations that [`sourced`] writes.
     static CLASSES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ITEMS_GROUPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TABLE_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -135,7 +136,8 @@ fn greatest_suffix(
 /// Whether the bytes of `needle` stand side by side in `text`. The search cuts `needle` at the later
 /// start of its two greatest suffixes, matches the part behind the cut forward and then the part
 /// ahead of it backward, and moves on by the needle's period or past the byte that differed. It
-/// keeps indices alone, and one call compares at most `2 * text.len() + 5 * needle.len()` bytes.
+/// keeps indices alone, and one call compares at most `2 * text.len() + 5 * needle.len()` pairs of
+/// bytes.
 fn runs_in(text: &[u8], needle: &[u8]) -> bool {
     let (long, short) = (text.len(), needle.len());
     if short > long {
