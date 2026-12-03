@@ -1829,6 +1829,79 @@ fn a_deferred_draw_taken_behind_a_rewrite_of_the_mappings_refuses_before_the_sto
 }
 
 #[test]
+fn a_fill_whose_publish_meets_a_window_that_closed_inside_the_turn_is_aborted_with_no_failure() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-publish-closed");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let ready = |soak: &SimSoak<'_, '_>| {
+            soak.filling
+                .as_ref()
+                .is_some_and(|fill| !fill.paused && fill.fill.progress(&soak.volume).is_ready())
+        };
+        assert!(scene.until(2000, ready), "premise: a fill ready to publish");
+        let key = scene.soak.filling.as_ref().unwrap().key;
+        let now = Rc::clone(&scene.now);
+        super::AT_ADVANCE.with_borrow_mut(|hook| {
+            *hook = Some(Box::new(move || now.set(WINDOW)));
+        });
+        scene.step();
+        let unfired = super::AT_ADVANCE.with_borrow_mut(Option::take).is_some();
+        assert!(!unfired, "premise: the window closed in the turn's advance");
+        assert!(scene.soak.paused(), "premise: the window reads closed");
+        assert!(scene.soak.filling.is_none(), "the fill ended");
+        assert!(scene.soak.aborted_fill, "the refused publish is an abort");
+        assert!(
+            scene.soak.published[usize::from(key)].is_none(),
+            "the fill did not publish"
+        );
+        assert_eq!(scene.soak.failure(), None);
+    })
+    .unwrap();
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_paused_fill_whose_write_outlasts_the_patience_ends_the_soak_fill() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-pause-patience");
+    let device = media(MEDIA);
+    let mut held_key = None;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        control.hold(token);
+        let key = scene.soak.filling.as_ref().unwrap().key;
+        held_key = Some(key);
+        close_by_an_unavailable_read(scene, lock);
+        let marked = |soak: &SimSoak<'_, '_>| soak.filling.as_ref().is_some_and(|fill| fill.paused);
+        assert!(marked(&scene.soak), "premise: the pause holds the fill");
+        scene.step();
+        assert!(marked(&scene.soak), "premise: it waits inside the patience");
+        assert_eq!(scene.soak.failure(), None);
+        let patience = scene.soak.config.patience;
+        scene.soak.config.patience = std::time::Duration::ZERO;
+        scene.step();
+        scene.soak.config.patience = patience;
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+        assert!(scene.soak.filling.is_none(), "the fill ended");
+        assert!(scene.soak.aborted_fill);
+        control.release(token);
+    })
+    .unwrap();
+    let key = held_key.expect("the drive ran");
+    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
 fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-pause-renew-held");
