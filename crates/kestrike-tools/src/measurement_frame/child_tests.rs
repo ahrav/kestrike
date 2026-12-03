@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::{Ended, LOOKING, Pipes, milliseconds, nonblocking, output_within, read, within};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
 
@@ -143,8 +144,8 @@ impl Drop for Held {
 
 fn released(release: &Path) -> String {
     format!(
-        "n=0; while [ ! -e '{}' ] && [ $n -lt 400 ]; do /usr/bin/sleep 0.05; n=$((n+1)); done",
-        release.display()
+        "n=0; while [ ! -e {} ] && [ $n -lt 400 ]; do /usr/bin/sleep 0.05; n=$((n+1)); done",
+        shell_word(release)
     )
 }
 
@@ -295,8 +296,8 @@ fn a_child_past_its_limit_ends_by_signal_9_and_is_reaped_beside_one_that_exits_i
     script(
         &program,
         &format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec /usr/bin/sleep 30\n",
-            recorded.display()
+            "#!/bin/sh\necho $$ > {}\nexec /usr/bin/sleep 30\n",
+            shell_word(&recorded)
         ),
     );
     let limit = Duration::from_secs(1);
@@ -354,10 +355,10 @@ fn a_child_that_waits_on_its_descendant_is_killed_at_the_limit_and_the_descendan
     script(
         &program,
         &format!(
-            "#!/bin/sh\n(echo $$ > '{}'; {}; echo lived > '{}') &\nwait\n",
-            recorded.display(),
+            "#!/bin/sh\n(echo $$ > {}; {}; echo lived > {}) &\nwait\n",
+            shell_word(&recorded),
             released(&release),
-            marker.display()
+            shell_word(&marker)
         ),
     );
     let limit = Duration::from_millis(500);
@@ -449,8 +450,8 @@ fn the_limit_counts_from_a_clock_first_read_once_the_child_has_executed_its_prog
     script(
         &program,
         &format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec /usr/bin/sleep 30\n",
-            recorded.display()
+            "#!/bin/sh\necho $$ > {}\nexec /usr/bin/sleep 30\n",
+            shell_word(&recorded)
         ),
     );
     assert!(
@@ -552,11 +553,11 @@ fn held_stream(directory: &Path, other: &str) -> String {
     script(
         &program,
         &format!(
-            "#!/bin/sh\necho $$ > '{}'\n(exec {other}>/dev/null; trap '' PIPE; {}; if echo late{to}; then r=written; else r=failed; fi; echo $r > '{}'; echo lived > '{}') &\nexit 0\n",
-            recorded.display(),
+            "#!/bin/sh\necho $$ > {}\n(exec {other}>/dev/null; trap '' PIPE; {}; if echo late{to}; then r=written; else r=failed; fi; echo $r > {}; echo lived > {}) &\nexit 0\n",
+            shell_word(&recorded),
             released(&release),
-            status.display(),
-            marker.display()
+            shell_word(&status),
+            shell_word(&marker)
         ),
     );
     let limit = Duration::from_millis(500);
@@ -598,8 +599,8 @@ fn a_child_that_exits_while_its_descendant_holds_one_stream_is_reaped_at_the_lim
         script(
             &program,
             &format!(
-                "#!/bin/sh\n(exec {other}>/dev/null; trap '' PIPE; echo early{to}; echo $? > '{}') &\nexit 0\n",
-                early.display()
+                "#!/bin/sh\n(exec {other}>/dev/null; trap '' PIPE; echo early{to}; echo $? > {}) &\nexit 0\n",
+                shell_word(&early)
             ),
         );
         let output = exited(run(&program, None, LONG));
@@ -700,7 +701,7 @@ fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal()
     let recorded = scratch.0.join("pid");
     script(
         &program,
-        &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", recorded.display()),
+        &format!("#!/bin/sh\necho $$ > {}\nexit 0\n", shell_word(&recorded)),
     );
     let origin = Instant::now();
     let mut readings = 0_u32;
@@ -744,7 +745,7 @@ fn an_end_of_both_streams_first_read_at_the_limit_passes_it_beside_one_read_befo
         let recorded = scratch.0.join("pid");
         script(
             &program,
-            &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", recorded.display()),
+            &format!("#!/bin/sh\necho $$ > {}\nexit 0\n", shell_word(&recorded)),
         );
         let origin = Instant::now();
         let mut readings = 0_u32;
@@ -795,7 +796,7 @@ fn exit_first(directory: &Path) -> String {
     let recorded = directory.join("pid");
     script(
         &program,
-        &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", recorded.display()),
+        &format!("#!/bin/sh\necho $$ > {}\nexit 0\n", shell_word(&recorded)),
     );
     let origin = Instant::now();
     let mut readings = 0_u32;
@@ -844,8 +845,8 @@ fn an_exit_seen_before_the_next_clock_reading_is_exited_beside_a_child_that_runs
         script(
             &program,
             &format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec >/dev/null 2>/dev/null\n{rest}\n",
-                recorded.display()
+                "#!/bin/sh\necho $$ > {}\nexec >/dev/null 2>/dev/null\n{rest}\n",
+                shell_word(&recorded)
             ),
         );
         let looks = Rc::new(Cell::new(0_u32));
@@ -1201,7 +1202,7 @@ fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
     let marker = scratch.0.join("marker");
     script(
         &scratch.0.join("program"),
-        &format!("#!/bin/sh\necho started > '{}'\n", marker.display()),
+        &format!("#!/bin/sh\necho started > {}\n", shell_word(&marker)),
     );
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
     command

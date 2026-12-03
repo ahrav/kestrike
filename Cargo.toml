@@ -18,3 +18,11 @@ opt-level = 3
 
 [profile.dev.package.regex-syntax]
 opt-level = 3
+
+# The orderings check reads the tokens of every source of the kernel crate, which an unoptimized
+# `proc-macro2` makes take a minute.
+[profile.dev.package.proc-macro2]
+opt-level = 3
+
+[profile.dev.package.unicode-ident]
+opt-level = 3
