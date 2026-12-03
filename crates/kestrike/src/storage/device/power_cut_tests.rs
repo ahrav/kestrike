@@ -1052,6 +1052,37 @@ fn a_cut_after_a_substitute_keeps_the_substitute_s_bytes_over_an_uncovered_write
 }
 
 #[test]
+fn a_cut_after_a_reattach_keeps_a_write_the_earlier_device_s_cache_held() {
+    let mut undone = false;
+    for seed in 0..SEEDS {
+        for reattached in [true, false] {
+            let arena = arena();
+            let mut run = Run::new(
+                &arena,
+                Kind::Reporting,
+                REPORTED.cost,
+                REPORTED.journal_bytes,
+            );
+            run.write(1, block(0));
+            run.control.post(token(1));
+            let written = run.control.device(0, CAPACITY as usize);
+            let next = reattached.then(|| run.control.reattach(config(StatusForm::Nvme, MODELED)));
+            run.control.cut(seed);
+            let kept = run.control.device(0, CAPACITY as usize) == written;
+            match reattached {
+                true => assert!(kept, "seed {seed}: the reattach wrote the cache back"),
+                false => undone |= !kept,
+            }
+            drop(next);
+        }
+    }
+    assert!(
+        undone,
+        "control: with no reattach some cut undoes the cached write"
+    );
+}
+
+#[test]
 fn a_step_of_positive_cost_ends_when_the_clock_passes_it() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);

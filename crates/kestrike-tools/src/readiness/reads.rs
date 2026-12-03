@@ -20,7 +20,7 @@ use crate::text::{Text, text};
 
 type PinnedFiles = Vec<(&'static str, Option<Vec<u8>>)>;
 
-type Walk<'a> = &'a dyn Fn(&Path, &Text) -> Result<Reached, Refusal>;
+pub(super) type Walk<'a> = &'a dyn Fn(&Path, &Text) -> Result<Reached, Refusal>;
 
 /// What the walk of [`open_beneath`] reached at a path.
 #[derive(Debug)]
@@ -60,7 +60,7 @@ pub fn open_beneath(root: &Path, path: &Text) -> Result<Reached, Refusal> {
 /// `walked` is the walk of [`open_beneath`]. It calls `before` once with each name ahead of that name's
 /// open, however often an interrupted open is retried: the pure form of `root`, then each component the
 /// walk reaches whose encoding holds no NUL byte. It reads the opened file's status with `status`.
-fn walked(
+pub(super) fn walked(
     root: &Path,
     path: &Text,
     before: &dyn Fn(&Path),

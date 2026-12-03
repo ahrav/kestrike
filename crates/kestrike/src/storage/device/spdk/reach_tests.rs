@@ -128,7 +128,16 @@ fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or
         );
         assert!(disk.medium_withheld(), "row {row}");
         ready_reads(1);
-        assert!(disk.single_reach().is_some(), "row {row}");
+        let expected = match row {
+            1 | 2 => crate::failover::records::Reach::Instance,
+            3 => crate::failover::records::Reach::Attached,
+            _ => unreachable!("row {row}"),
+        };
+        assert_eq!(
+            disk.single_reach().map(|statement| statement.reach()),
+            Some(expected),
+            "row {row}"
+        );
         assert_eq!(device_commands(&calls()), 0, "row {row}");
         finish(disk, registration);
     }
@@ -896,7 +905,7 @@ fn restart_over_native<'l>(
     )
     .expect("the kind and identity are recorded as single-reach");
     let holder = crate::failover::restart::tests::restart().holder;
-    let run = restart_for(holder, crate::storage::device::reach_of(kind, pci))
+    let run = restart_for(holder, crate::bind::identity_reach(kind, pci))
         .run(
             &mut crate::storage::store_tests::client(store),
             &crate::failover::restart::tests::sample(),
@@ -1561,7 +1570,7 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     use super::connect::{admit_fresh, connect_single_fresh};
     use crate::bind::authority_tests::Placement;
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::tests::{Locals, fresh_for, fresh_store, single};
+    use crate::failover::single_reach::tests::{fresh_for, fresh_store, single};
     use crate::host::fencer::{Admitted, Fencer, Kept, Release};
     use crate::storage::store_tests::client;
     let bdf = "0000:5e:12.7";
@@ -1575,15 +1584,17 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     let mut registration = registration_tests::registered(&env, &arena);
     let entry = setup.lock.mappings().unwrap().nvme.unwrap();
     assert_eq!(
-        crate::storage::device::reach_of(entry.kind, entry.pci),
+        crate::bind::identity_reach(entry.kind, entry.pci),
         Reach::Attached
     );
     let gate = crate::host::HostGate::qualified();
     let before = calls().len();
+    let holds = || crate::bind::authority_tests::hold_files(&setup);
     let connect = Admitted(|kept: Kept| {
         let Kept::Admission(admitted) = kept else {
             panic!("the fresh sequence runs its admission");
         };
+        assert_eq!(holds(), 1, "the attach runs under the hold");
         ready_reads(4);
         connect_single_fresh::<Scripted>(
             setup.host(),
@@ -1600,15 +1611,24 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
         &entry,
         (
             connect,
-            Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)),
+            Box::new(|reach| {
+                assert_eq!(holds(), 1, "the admission runs under the hold");
+                admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)
+            }),
         ),
         &arena,
     )
     .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let mut records = crate::bind::authority_tests::owner_records(&setup);
     let run = fresh_for(Reach::Attached)
-        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .run(&mut client(&store), &mut records, &mut fencer)
         .map(drop)
         .map_err(|refused| refused.check);
+    assert_eq!(
+        holds(),
+        0,
+        "the hold is released behind the confirming write"
+    );
     let Release::Driver(disk) = fencer.release() else {
         panic!("the fresh connect attached the driver: {run:?}");
     };
@@ -1836,10 +1856,7 @@ fn each_single_reach_entry_point_refuses_a_record_of_shared_reach_before_the_dev
     use crate::failover::records::Reach;
     let binding = SpdkAttachError::Authority(AdmissionError::Binding);
     let ebs = (DeviceKind::Ebs, (0x1d0f, 0x8061));
-    assert_eq!(
-        crate::storage::device::reach_of(ebs.0, ebs.1),
-        Reach::Shared
-    );
+    assert_eq!(crate::bind::identity_reach(ebs.0, ebs.1), Reach::Shared);
 
     let bdf = "0000:5e:11.2";
     let setup = recorded_attach(0, Live::Recorded, bdf);
@@ -1922,7 +1939,7 @@ fn a_restart_over_a_mapping_rewritten_to_a_kind_the_build_does_not_attach_refuse
     assert_eq!(
         (
             entry.kind,
-            crate::storage::device::reach_of(entry.kind, entry.pci)
+            crate::bind::identity_reach(entry.kind, entry.pci)
         ),
         (DeviceKind::Hdd, Reach::Instance),
         "premise: the mappings name another kind of the record's reach than the build attaches"
@@ -1985,7 +2002,7 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
     let _assumed = assume_supplies(DeviceKind::Hdd);
     let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
     assert_eq!(
-        crate::storage::device::reach_of(mapped.kind, mapped.pci),
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
         Reach::Attached
     );
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -2060,6 +2077,18 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
     let _assumed = assume_supplies(DeviceKind::Hdd);
+    assert_eq!(
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Instance
+        )
+        .map(drop),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "the fresh admission over a mapped entry of attached reach under a record of instance reach"
+    );
     let admission = admit_fresh(
         setup.host(),
         &setup.lock,
@@ -2119,7 +2148,7 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         let mut admitted = mapped.clone();
         change(&mut admitted);
         assert_eq!(
-            crate::storage::device::reach_of(admitted.kind, admitted.pci),
+            crate::bind::identity_reach(admitted.kind, admitted.pci),
             Reach::Attached,
             "{field}: the reach stays"
         );

@@ -395,6 +395,7 @@ cases! {
     /// single quote alone, and a control character escaped.
     rule_two_refuses_a_unit_outside_the_set = 17,
     structural_rules_refuse_alone_and_in_order = 34,
+    the_constant_is_read_and_placed_by_the_path_as_spelled = 2,
     the_four_common_rules_refuse_in_order = 8,
 }
 

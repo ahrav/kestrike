@@ -185,6 +185,31 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
     assert_eq!(without_eni(&|_| None), Ok(()));
     let refused = without_eni(&|_| Some(torn())).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_ENI: "), "{refused}");
+
+    assert!(
+        std::path::Path::new(torn().to_string_lossy().as_ref()).is_absolute(),
+        "a lossy decoding of the value is an absolute path"
+    );
+    for name in ["KESTRIKE_CELL_STATE", "KESTRIKE_CELL_TOP"] {
+        assert_eq!(read(&[name]), Err(name.to_owned()), "a path's variable");
+    }
+    let mut candidate = whole.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let asked = Inputs::read(&|name| match name == targets {
+        true => Some(torn()),
+        false => candidate.get(name).cloned().map(OsString::from),
+    });
+    assert_eq!(
+        asked,
+        Err(targets.to_owned()),
+        "the targets of a class that takes them"
+    );
+    let source = include_str!("measure.rs");
+    assert!(
+        source.contains("command(&|name| std::env::var_os(name))")
+            && !source.contains("std::env::var("),
+        "the measure command reads the process environment through `var_os` alone"
+    );
 }
 
 fn changed(from: &str, to: &str) -> String {

@@ -1,7 +1,11 @@
 use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
-use super::{Opens, opened_in};
+use super::{Opens, artifact, opened_in, printed, record, shell_word};
+use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::text::Text;
 
 /// `fs::read_dir` opens the directory it lists. Reusing `entry` for the control's file
 /// distinguishes filtering by file type from filtering by name: the directory's open is still
@@ -53,4 +57,85 @@ fn a_read_that_holds_an_overflow_event_fails_the_case() {
         message.downcast_ref::<&str>().copied(),
         Some("the watch's queue overflowed and dropped events")
     );
+}
+
+const AWKWARD: [&str; 6] = [
+    "plain",
+    "it's",
+    "'",
+    "a \"quoted\" \\n $HOME `id` word",
+    "two\nlines",
+    "split\u{2028}here\u{e9}",
+];
+
+fn shell_output(script: &str) -> Vec<u8> {
+    let output = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("the shell starts");
+    assert!(
+        output.status.success(),
+        "{script}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn a_shell_reads_a_word_and_prints_a_line_byte_for_byte() {
+    for text in AWKWARD {
+        let word = shell_word(text);
+        assert_eq!(
+            shell_output(&format!("printf '%s' {word}")),
+            text.as_bytes(),
+            "{text:?}"
+        );
+        assert_eq!(
+            shell_output(&format!("set -- {word} last; printf '%s' \"$#\"")),
+            b"2",
+            "{text:?} is one word"
+        );
+        assert_eq!(
+            shell_output(&printed(text)),
+            format!("{text}\n").as_bytes(),
+            "{text:?}"
+        );
+    }
+    assert_eq!(shell_word("plain"), "'plain'");
+    assert_eq!(shell_word(Path::new("/a/it's")), "'/a/it'\\''s'");
+}
+
+#[test]
+fn a_record_is_one_line_of_ascii_that_decodes_to_its_three_members() {
+    assert_eq!(
+        artifact(Path::new("/build/lister")),
+        r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":"/build/lister"}"#
+    );
+    for name in AWKWARD {
+        let executable = Path::new("/build").join(name);
+        let line = record("compiler-message", "other", &executable);
+        assert!(line.is_ascii(), "{line:?}");
+        assert_eq!(Text::from(line.as_str()).splitlines().len(), 1, "{line:?}");
+        let Ok(Value::Object(message)) = json::parse(&line) else {
+            panic!("{line:?} is one JSON object");
+        };
+        let keys: Vec<String> = message.iter().map(|(key, _)| key.to_string()).collect();
+        assert_eq!(keys, ["reason", "target", "executable"]);
+        assert_eq!(
+            message.get("reason"),
+            Some(&Value::String(Text::from("compiler-message")))
+        );
+        let Some(Value::Object(target)) = message.get("target") else {
+            panic!("{line:?} names a target");
+        };
+        assert_eq!(
+            target.get("name"),
+            Some(&Value::String(Text::from("other")))
+        );
+        let Some(Value::String(named)) = message.get("executable") else {
+            panic!("{line:?} names an executable");
+        };
+        assert_eq!(named.to_os().as_deref(), Some(executable.as_os_str()));
+    }
 }

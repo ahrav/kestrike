@@ -741,6 +741,8 @@ struct Tick<'a> {
 
 /// The fresh window the builder emitters run under.
 const FRESH_US: u64 = 1_000;
+/// The attach stuck bound the builder emitters run under.
+const STUCK_US: u64 = 1_000;
 
 impl Tick<'_> {
     fn part(self) -> ZonePart {
@@ -750,6 +752,7 @@ impl Tick<'_> {
         let clock = crate::failover::report::status::Clock {
             now_us: self.now_us,
             fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
         };
         let hosts = self.hosts.iter().map(|(view, silent)| (view, *silent));
         let mut builder = Builder::new(
@@ -910,6 +913,33 @@ fn the_status_builder_gives_the_status_rows() {
     assert_eq!(
         twin(past(true), past(false)),
         controls::no_standby_past_target()
+    );
+    // One shard that reads enrolling on two ticks over one memory, the second `later_us` after the first.
+    let enrolling_past = |later_us: u64| {
+        let enrolling = ShardState::Enrolling {
+            need: crate::failover::standbys::Need::Standby,
+            phase: crate::failover::zone_loop::status::EnrollPhase::Reserved,
+            host: crate::failover::sim::host(12),
+        };
+        let mut memory = Memory::default();
+        let mut tick = |now_us: u64| {
+            Tick {
+                status: survey::zone(Some(0)),
+                hosts: owner(),
+                shards: vec![(survey::row(enrolling, None, false), None)],
+                store,
+                memory: &mut memory,
+                now_us,
+            }
+            .part()
+            .enrolling_past
+        };
+        assert_eq!(tick(5), 0, "the enrollment's first tick");
+        tick(5 + later_us)
+    };
+    assert_eq!(
+        twin(enrolling_past(STUCK_US + 1), enrolling_past(STUCK_US)),
+        controls::enrolling_past_stuck_bound()
     );
     let blocked_by = |blocker: Blocker, given: Blocker| {
         one(
@@ -1334,6 +1364,7 @@ fn the_status_builder_gives_the_wave_halted_row() {
         let clock = crate::failover::report::status::Clock {
             now_us: 5,
             fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
         };
         let mut memory = Memory::default();
         let builder = Builder::new(

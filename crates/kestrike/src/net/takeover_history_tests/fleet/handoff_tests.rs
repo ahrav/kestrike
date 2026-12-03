@@ -1619,6 +1619,7 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
         to: H3,
         handed: Some(0),
         stopped: None,
+        recovered: None,
     });
     for (at, altered) in [&ended, &refused, &unwritten].into_iter().enumerate() {
         assert_eq!(

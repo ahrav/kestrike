@@ -18,12 +18,15 @@ const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 const CD01: (u16, u16) = (0x1d0f, 0xcd01);
 const CD02: (u16, u16) = (0x1d0f, 0xcd02);
 
-const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = [
-    (DeviceKind::Ebs, EBS_PCI),
-    (DeviceKind::Nvme, CD01),
-    (DeviceKind::Hdd, CD02),
-    (DeviceKind::Hdd, EBS_PCI),
-];
+const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = {
+    let rows = crate::bind::IDENTITIES;
+    [
+        (rows[0].kind, rows[0].identity.pci),
+        (rows[1].kind, rows[1].identity.pci),
+        (rows[2].kind, rows[2].identity.pci),
+        (rows[3].kind, rows[3].identity.pci),
+    ]
+};
 
 const fn pci(kind: DeviceKind) -> (u16, u16) {
     match kind {
@@ -1419,7 +1422,7 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
     let shared_namespace = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
     for ((kind, pci), fields) in IDENTITIES
         .into_iter()
-        .zip([EBS, NVME_CD01, HDD_CD02, HDD_8061])
+        .zip([EBS, NVME_CD01, HDD_8061, HDD_CD02])
     {
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
         let _assumed = (kind != DeviceKind::Ebs).then(|| super::acceptance::assume_supplies(kind));
