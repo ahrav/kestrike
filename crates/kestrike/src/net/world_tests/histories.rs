@@ -172,6 +172,8 @@ pub(super) struct State<'s, 'm> {
     /// The objects a later exact read may return, when an outcome leaves
     /// more than one admissible.
     allowed: Vec<Vec<u8>>,
+    /// The upload outcome a history noted as its known result.
+    noted: Option<UploadOutcome>,
     /// Fragments of the current upload supplied so far.
     fragment: u32,
     /// A turn saw the lost fragment's source held before its receipt.
