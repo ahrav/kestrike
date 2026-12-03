@@ -1524,7 +1524,7 @@ pub(crate) fn redrawn<T>(
     }
 }
 
-/// Call `drawn_behind_zero` immediately after zeroing completes. If any session from `draw` returns `Refused`, `drawn_behind_zero` calls [`remove_store`] on `dir`. If removal succeeds, the function retries `draw` once from a fresh store. It returns `Err(Cut)` if removal fails or any session on retry returns `Refused`.
+/// Call `drawn_behind_zero` immediately after zeroing completes. `dir` must be the state directory whose store supplies the sessions of `draw`. If any session from `draw` returns `Refused`, `drawn_behind_zero` calls [`remove_store`] on `dir` and, if removal succeeds, calls `draw` once more. It returns `Err(Cut)` if removal fails or any session of the second draw returns `Refused`.
 pub(crate) fn drawn_behind_zero<T>(
     dir: &Path,
     draw: impl FnMut() -> VecDeque<Result<T, Refused>>,

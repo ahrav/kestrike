@@ -833,7 +833,7 @@ fn driven<T>(
     };
     let guard = AbortOnUnwind;
     let mut bench = Bound {
-        sessions: Sessions::new(&mut lock, of.state),
+        sessions: Sessions::new(&mut lock),
         env: &env,
         arena: &arena,
         serial: of.binding.serial().to_owned(),

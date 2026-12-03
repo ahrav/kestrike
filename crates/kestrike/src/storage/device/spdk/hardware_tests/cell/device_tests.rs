@@ -349,7 +349,7 @@ impl<'a, 'b> Stored<'a, 'b> {
     ) -> Self {
         Self {
             sim: Sim::new(arena, plan.shape.bytes),
-            sessions: Sessions::new(lock, dir),
+            sessions: Sessions::new(lock),
             taken: VecDeque::new(),
             dir,
             prefix: usize::try_from(plan.shape.prefix().unwrap()).unwrap(),
@@ -384,6 +384,10 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
         let ended = run.stretch(&mut self.sim, stretch);
         self.taken = self.sim.drawn.take().unwrap_or_default();
         ended
+    }
+
+    fn admits(&self, dir: &Path) -> Result<(), Cut> {
+        self.sessions.admits(dir)
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
@@ -594,6 +598,92 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert_eq!(standings(&bench.draws)[1], behind_zero(1, &[]));
     assert!(bench.zeroed() && store_absent(dir).unwrap());
     assert_eq!(leftovers(dir), Vec::<String>::new());
+}
+
+fn entries(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    let names = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<PathBuf> = names.map(|entry| entry.unwrap().path()).collect();
+    names.sort();
+    for path in names {
+        if path.is_dir() {
+            found.push((path.clone(), None));
+            found.extend(entries(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((path, Some(bytes)));
+        }
+    }
+    found
+}
+
+/// A refused draw retires the store in the lock's state directory, the one the draw read, and draws again from a fresh store there. A second state directory keeps its store's identity and every byte.
+#[test]
+fn a_refused_draw_retires_the_store_of_the_lock_s_directory_and_no_store_of_another() {
+    let (ours, other) = (BuildScratch::new(), BuildScratch::new());
+    let (_held, _) = stored(&other);
+    let store = other.path().join("soak-store");
+    let standing = || {
+        let root = std::fs::File::open(&store).ok();
+        let born = root.map(|root| identity(&root).unwrap().1);
+        (born, entries(other.path()))
+    };
+    let before = standing();
+    Record::sample().write(ours.path());
+    let mut lock = OwnerLock::acquire(ours.path()).unwrap();
+    unreadable_watermark(ours.path());
+    let live = ours.path().join("soak-store");
+    let refusing = identity_of(&live);
+    let mut sessions = Sessions::new(&mut lock);
+    let drawn = sessions.draw(1);
+    assert_eq!(standing(), before, "the other directory's store");
+    assert_eq!(drawn, Ok(()));
+    let taken = numbers(&sessions.take());
+    assert!(
+        taken.len() == 2 && 0 < taken[0] && taken[0] < taken[1],
+        "{taken:?}"
+    );
+    assert_ne!(identity_of(&live), refusing);
+    assert_eq!(leftovers(ours.path()), ["soak-store"]);
+}
+
+/// A directory mismatch cuts the run before its first open, stretch, draw, or zeroing, preserving the media prefix and both state directories. `admits` accepts symlinks that resolve to the lock's directory.
+#[test]
+fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroing() {
+    let (plan, ours, other) = (plan(), BuildScratch::new(), BuildScratch::new());
+    let (mut lock, _) = stored(&ours);
+    let (_held, _) = stored(&other);
+    let standing = |scratch: &BuildScratch| {
+        let store = identity_of(&scratch.path().join("soak-store"));
+        (store, entries(scratch.path()))
+    };
+    let before = (standing(&ours), standing(&other));
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, other.path(), (&now, &left));
+    bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+    let ran = five_phases(&mut bench, other.path(), &plan, &tape, ticking(&now, &left));
+    let another = Cut::new("state-directory: the owner lock holds another");
+    assert_eq!(ran.cut, Some(another.clone()));
+    assert!(bench.stretches.is_empty() && bench.draws.is_empty() && ran.opens.is_empty());
+    let medium = bench.sim.media.borrow()[..bench.prefix].to_vec();
+    assert!(medium.iter().all(|&byte| byte == MARKER));
+    assert_eq!((standing(&ours), standing(&other)), before);
+
+    let links = BuildScratch::new();
+    let (linked, missing) = (links.path().join("ours"), links.path().join("missing"));
+    std::os::unix::fs::symlink(ours.path(), &linked).unwrap();
+    assert_eq!(bench.admits(ours.path()), Ok(()));
+    assert_eq!(bench.admits(&linked), Ok(()));
+    assert_eq!(bench.admits(other.path()), Err(another));
+    let unresolved = Cut::new("state-directory NotFound");
+    assert_eq!(bench.admits(&missing), Err(unresolved));
+    let bound = "impl<'a> Bench<'a> for Bound<'a, '_> {";
+    let held = "    fn admits(&self, dir: &Path) -> Result<(), Cut> {\n        self.sessions.admits(dir)\n    }";
+    let source = include_str!("device.rs");
+    let (_, bench_of_the_bound_volume) = source.split_once(bound).unwrap();
+    assert!(bench_of_the_bound_volume.contains(held));
 }
 
 fn identity_of(root: &Path) -> String {
