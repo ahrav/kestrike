@@ -38,7 +38,9 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
-  KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset
+  KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset. The owner lays out
+                             twice the count, and a count whose layout prefix reaches KESTRIKE_CELL_BYTES
+                             is refused
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
@@ -56,18 +58,24 @@ stop ended the unit now and the last start's end record reads status 0; it found
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
 IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
 and a proven stop removes. stop exits 1 otherwise.
-check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
-last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
-or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
-reaches the limit; the owner answers another run or cycle, answers an accepted open under another session than
-its open record's, acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's
-lines are not the pattern's; a ledger append fails; or standard output refuses RESULT or CLOCK.
-A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
-records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
-reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
-refill_s, from the start's reading to check's, are null where check or a reading they subtract was under another
-boot than check's or outside the host's time namespace, or where a reading carries no such statement. A kernel
-with no time namespaces counts as the host's.";
+check exits 0 where it printed both RESULT and CLOCK. Behind inputs it took, check exits 1, with no RESULT
+unless standard output took RESULT and refused CLOCK: the last start's owner has ended or its end record is
+unreadable; behind a refused open, the socket's probe fails or an owner listens and the connect fails; no owner
+answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
+answers an accepted open under another session than its open record's, refuses or fails the read of a key,
+acknowledges a read or answers a refill with anything but an acknowledgment; the ledger fails a check of its
+history that an empty ledger passes (its lines are not the pattern's, its sessions fall as its sequence rises,
+or a line names a session no tenure activated); a ledger append fails; or standard output refuses RESULT or
+CLOCK.
+first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
+cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
+hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
+through the hit that reads its key again. Each span is null unless all of these hold: the open is warm or a
+cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
+one boot (start records its boot id and whether it read its clock in the host's time namespace, the owner states
+the same of the reading in each hit reply, and check tests its own); the first counted hit carries a reading
+that is at or before check's reading at its receipt; and, for refill_s, every key whose last ledger line is a
+fill answers a counted hit. A kernel with no time namespaces counts as the host's.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
