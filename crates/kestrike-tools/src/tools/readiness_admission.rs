@@ -1,7 +1,8 @@
 //! `run` holds one stated GD-2 run record to the seal `--seal` names and to a rerun of the
-//! game-day judge over the evidence directory, and prints `{refused, doubt, image}` as one JSON line.
-//! Each refusal of a read, a parse, the rerun or the confirmation is one line on standard error and
-//! exit 1, and standard output stays empty: the line is written behind every step.
+//! game-day judge over the evidence directory and prints `{refused, doubt, image}` as one JSON line,
+//! returning 0; a non-null `refused` or `doubt` is the confirmation's verdict on the record. A
+//! `Refusal` from `admitted` is one line on standard error, returning 1 where that line is written,
+//! with standard output left empty.
 
 pub const NAME: &str = "readiness-admission";
 
@@ -47,14 +48,22 @@ const OPTIONS: [crate::args::Opt; 4] = {
 const STREAM_FAILED: u8 = 120;
 
 /// `run` returns 0 behind help or the printed line, the reader's code behind a usage text, 1 behind a
-/// refusal and [`STREAM_FAILED`] where a write to a standard stream fails.
+/// `Refusal` and 120 where a write to a standard stream fails, `EBADF` on a descriptor open for
+/// reading among them.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
+    use std::os::fd::AsFd;
 
     use crate::args::{Parsed, Prefixes, Reader};
+    use crate::stream::{catch_file_size_signal, emit};
 
-    let (mut out, mut err) = (io::stdout(), io::stderr());
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    let (out, err) = (stdout.as_fd(), stderr.as_fd());
+    let failed = |line: &str, code| emit(err, line).map_or(STREAM_FAILED, |()| code);
+    if let Err(error) = catch_file_size_signal() {
+        return failed(&format!("{NAME}: SIGXFSZ cannot be caught: {error}\n"), 2);
+    }
     let help = format!("{USAGE}\n\n{DESCRIPTION}");
     let reader = Reader::new(NAME, USAGE, &help, Prefixes::Select, &OPTIONS);
     let printed = match reader.parse(args) {
@@ -62,35 +71,23 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
             let value = |name| values.get(name).expect("each option is required");
             match admitted(top, value("--evidence"), value("--record"), value("--seal")) {
                 Ok(line) => line,
-                Err(refusal) => {
-                    let line = format!("{NAME}: {refusal}\n");
-                    return written(&mut err, &line).map_or(STREAM_FAILED, |()| 1);
-                }
+                Err(refusal) => return failed(&format!("{NAME}: {refusal}\n"), 1),
             }
         }
         Parsed::Help(help) => help,
-        Parsed::Refused { code, text } => {
-            return written(&mut err, &text).map_or(STREAM_FAILED, |()| code);
-        }
+        Parsed::Refused { code, text } => return failed(&text, code),
     };
-    let Err(error) = written(&mut out, &printed) else {
+    let Err(error) = emit(out, &printed) else {
         return 0;
     };
-    let _ = written(&mut err, &format!("{NAME}: standard output: {error}\n"));
+    let _ = emit(err, &format!("{NAME}: standard output: {error}\n"));
     STREAM_FAILED
-}
-
-#[cfg(target_os = "linux")]
-fn written(stream: &mut dyn std::io::Write, text: &str) -> std::io::Result<()> {
-    stream
-        .write_all(text.as_bytes())
-        .and_then(|()| stream.flush())
 }
 
 /// `admitted` reads the pinned game-day catalog and fault-injection profiles under `top`, then the
 /// stated record at `record`, reruns the game-day judge over `evidence` through the launcher with
 /// `<top>/target` as the rerun's target, and returns the printed line of the confirmation under
-/// `seal`.
+/// `seal`. `ev` holds the stated record one level and the rerun's record two levels below its top.
 #[cfg(target_os = "linux")]
 fn admitted(
     top: &std::path::Path,
@@ -117,12 +114,14 @@ fn admitted(
     let catalog = pinned("gamedays_sha256", "the game-day catalog")?;
     let profiles = pinned("fis_profiles_sha256", "the fault-injection profiles")?;
     let what = Text::from("the stated record");
-    let bytes = std::fs::read(record).map_err(|error| {
-        let path = Text::from_os(record).repr();
-        let reason = crate::plants::files::strerror(&error);
-        Refusal::refused(text!(what.clone(), " ", path, " is unreadable: ", reason))
-    })?;
-    let stated = parse(&bytes, &what)?;
+    let stated = parse(
+        &std::fs::read(record).map_err(|error| {
+            let path = Text::from_os(record).repr();
+            let reason = crate::plants::files::strerror(&error);
+            Refusal::refused(text!(what.clone(), " ", path, " is unreadable: ", reason))
+        })?,
+        &what,
+    )?;
     let [shell, launcher] = crate::hook::LAUNCHER;
     let command = [OsString::from(shell), top.join(launcher).into_os_string()];
     let environ: crate::environ::Environ = std::env::vars_os().collect();
