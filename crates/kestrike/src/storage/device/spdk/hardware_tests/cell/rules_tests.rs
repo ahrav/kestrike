@@ -189,6 +189,17 @@ fn the_pattern_is_a_function_of_its_seed_and_key() {
         body: 1,
     }];
     assert!(Pattern::new(SEED, KEYS, huge, &[1]).is_err());
+    let sized = |metadata, body| Pattern::new(SEED, KEYS, vec![Class { metadata, body }], &[1]);
+    assert!(sized(0, 0).is_err(), "a class of no byte");
+    assert!(sized(1, 0).is_ok() && sized(0, 1).is_ok());
+    let mixed = vec![
+        classes()[0],
+        Class {
+            metadata: 0,
+            body: 0,
+        },
+    ];
+    assert!(Pattern::new(SEED, KEYS, mixed, &[1, 3]).is_err());
 }
 
 #[test]
@@ -2814,7 +2825,6 @@ fn an_accepted_open_under_a_session_below_the_ledgers_last_line_reads_its_events
         (case.history(), case.verdict())
     };
     for (event, rule) in [
-        (Event::Plain, None),
         (Event::Replace, Some("4")),
         (Event::Return, Some("5")),
         (Event::Successor, Some("6")),

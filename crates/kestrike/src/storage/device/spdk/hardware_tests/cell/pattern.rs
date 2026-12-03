@@ -49,10 +49,12 @@ impl Pattern {
         }
         let sized = |class: &Class| {
             (class.metadata.checked_add(class.body))
-                .is_some_and(|length| length as u64 <= super::inputs::MAX_RECORD)
+                .is_some_and(|length| (1..=super::inputs::MAX_RECORD).contains(&(length as u64)))
         };
         if !classes.iter().all(sized) {
-            return Err("a class's metadata and body lengths overflow or pass 1 GiB".to_owned());
+            return Err(
+                "a class's metadata and body lengths sum to 0, overflow or pass 1 GiB".to_owned(),
+            );
         }
         let total = (weights.iter())
             .try_fold(0u64, |sum, &weight| sum.checked_add(weight))
