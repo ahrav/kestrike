@@ -500,7 +500,6 @@ fn seal_under_encodes_a_payload_of_its_room_and_panics_one_byte_past_it() {
         let limit = room_under(write);
         let mut payload = vec![0u8; limit + 1];
         payload[limit - 1] = 0xA5;
-        payload[limit] = 0x5A;
         let mut unit = Box::new([0; UNIT_LEN]);
         seal_under(crc, write, block(9), &payload[..limit], &mut unit);
         let opened = open(crc, write, block(9), SESSION, &mut unit[..], Vec::new()).map(|_| ());
