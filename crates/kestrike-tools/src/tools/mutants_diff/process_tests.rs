@@ -3,11 +3,9 @@ use super::process::Interrupt;
 #[test]
 fn a_captured_child_receives_the_last_value_of_a_repeated_name_and_is_found_along_that_path() {
     use std::ffi::{OsStr, OsString};
-    use std::os::unix::fs::PermissionsExt;
     let scratch = crate::paths::tests::Scratch::new("program-in");
     let tool = scratch.0.join("tool");
-    std::fs::write(&tool, "#!/bin/sh\n").expect("written");
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("set");
+    std::os::unix::fs::symlink("/usr/bin/env", &tool).expect("the link is made");
     let pair = |name: &str, value: &OsStr| (OsString::from(name), value.to_os_string());
     let env = [
         pair("PATH", OsStr::new("/nowhere")),
@@ -15,11 +13,10 @@ fn a_captured_child_receives_the_last_value_of_a_repeated_name_and_is_found_alon
         pair("PATH", scratch.0.as_os_str()),
         pair("TWICE", OsStr::new("last")),
     ];
-    let found = super::process::program_in(OsStr::new("tool"), &env);
+    let mut found = super::process::program_in(OsStr::new("tool"), &env);
     assert_eq!(found.get_program(), tool.as_os_str());
-    let output = super::process::program_in(OsStr::new("/usr/bin/env"), &env)
-        .output()
-        .expect("env starts");
+    let output = found.output().expect("the program starts");
+    assert!(output.status.success(), "{output:?}");
     let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(str::to_owned)

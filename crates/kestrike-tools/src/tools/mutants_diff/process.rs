@@ -58,9 +58,9 @@ fn lead_new_session(command: &mut Command) {
     let parent = unsafe { libc::getpid() };
     let handled = handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`, then
-    // `child_defaults`, whose contract states that it calls only async-signal-safe functions
-    // (`sigaction` and `sigprocmask`), then `prctl`, `getppid` and `_exit`, which are async-signal-safe.
-    // It reads `handled`, its own copy of an initialized set.
+    // `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
+    // async-signal-safe functions (`sigaction`, `sigprocmask` and `signal`), then `prctl`, `getppid`
+    // and `_exit`, which are async-signal-safe. It reads `handled`, its own copy of an initialized set.
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() == -1 {

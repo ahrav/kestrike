@@ -382,3 +382,71 @@ fn this_file_alone_names_the_variable_of_the_root_in_a_string() {
         "a case takes its scratch root from `scratch_support::scratch_root`"
     );
 }
+
+/// The stand-in writes `ran` beside itself, so the same script works across case directories.
+pub const MARK: &str = "echo ran > \"${0%/*}/ran\"";
+
+/// SIGXFSZ's bit in a `SigIgn` mask of `/proc/<pid>/status`.
+pub const FILE_SIZE: u64 = 1 << (libc::SIGXFSZ - 1);
+
+/// `executable_on` panics when no entry of `path` holds a regular file named `program` with an execute
+/// bit.
+pub fn executable_on(program: &str, path: &std::ffi::OsStr) -> PathBuf {
+    let found = std::env::split_paths(path)
+        .map(|directory| directory.join(program))
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| panic!("an executable {program} stands on {path:?}"));
+    std::path::absolute(&found).expect("the program's path is made absolute")
+}
+
+/// The stand-in runs `record` and then becomes the program whose path the environment variable
+/// `delegate` holds. When `interpreter` is false, the script starts with `record`, so direct execution
+/// fails with `ENOEXEC` if `record` starts with an ordinary shell command.
+pub fn delegating(interpreter: bool, record: &str, delegate: &str) -> String {
+    let line = if interpreter { "#!/bin/sh\n" } else { "" };
+    format!("{line}{record}\nexec \"${delegate}\" \"$@\"\n")
+}
+
+/// A stand-in's line that appends `name` and the stand-in's own `SigIgn` mask to the file `ignored`
+/// beside the stand-in. The mask is the shell's, which inherits each ignored signal across `exec`.
+pub fn mask_record(name: &str) -> String {
+    format!(
+        "echo \"{name} $(awk '/^SigIgn:/ {{ print $2 }}' /proc/$$/status)\" >> \"${{0%/*}}/ignored\""
+    )
+}
+
+pub fn ignored_masks(directory: &Path, name: &str) -> Vec<u64> {
+    let log = directory.join("ignored");
+    fs::read_to_string(&log)
+        .unwrap_or_else(|error| panic!("{}: {error}", log.display()))
+        .lines()
+        .filter_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+        .map(|mask| u64::from_str_radix(mask, 16).expect("a SigIgn mask is hexadecimal"))
+        .collect()
+}
+
+/// `ignoring_file_size` removes the record beside `wrapper`, starts `wrapper` under a shell that
+/// ignores SIGXFSZ, and returns SIGXFSZ's bit of each mask that start recorded. A result of
+/// [`FILE_SIZE`] alone shows that the wrapper's record detects an inherited ignored disposition.
+pub fn ignoring_file_size(wrapper: &Path, delegate: &str, real: &Path) -> Vec<u64> {
+    let directory = wrapper.parent().expect("the wrapper stands in a directory");
+    fs::remove_file(directory.join("ignored")).expect("the record is removed");
+    let name = wrapper
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .expect("the wrapper has a UTF-8 name");
+    let ignoring = Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; exec \"$0\" --version"])
+        .arg(wrapper)
+        .env(delegate, real)
+        .output()
+        .expect("the wrapper runs");
+    assert!(ignoring.status.success(), "{ignoring:?}");
+    ignored_masks(directory, name)
+        .iter()
+        .map(|mask| mask & FILE_SIZE)
+        .collect()
+}

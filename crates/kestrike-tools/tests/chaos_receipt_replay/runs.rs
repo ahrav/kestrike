@@ -127,57 +127,6 @@ fn run_with(tree: &Tree, extra: &[(&str, &OsString)]) -> Run {
     finished(started(&mut command))
 }
 
-/// When the `python3` first on `PATH` is a script without an interpreter line, the kernel returns
-/// `ENOEXEC`: the judge's start fails with that error on a line of standard output, and the script
-/// never runs. The same script with `#!/bin/sh` writes the marker and the judge accepts the tree.
-#[test]
-fn a_python3_without_an_interpreter_line_fails_the_judge_s_start_and_no_shell_runs_it() {
-    for interpreter in [false, true] {
-        let tree = Tree::new(COPY);
-        let line = if interpreter { "#!/bin/sh\n" } else { "" };
-        tree.python(&format!(
-            "{line}echo ran > \"$MARK.ran\"\nshift 2\nexec /bin/sh \"$@\"\n"
-        ));
-        let run = tree.run(&[]);
-        let ran = tree
-            .marked(".ran")
-            .try_exists()
-            .expect("the marker's entry reads");
-        assert_eq!(ran, interpreter, "{}{}", run.stdout, run.stderr);
-        let (code, stdout) = if interpreter {
-            (0, "")
-        } else {
-            (
-                1,
-                "chaos-receipt-replay: chaos/receipts/run-a/row-a.json cannot be replayed: python3 \
-                 cannot be started: Exec format error (os error 8)\n",
-            )
-        };
-        assert_eq!(
-            (run.code, run.stdout.as_str(), run.stderr.as_str()),
-            (Some(code), stdout, "")
-        );
-        assert!(tree.left().is_empty(), "{:?}", tree.left());
-    }
-}
-
-/// A `PATH` that names one directory without `python3` fails the judge's start with `ENOENT`.
-#[test]
-fn a_path_without_python3_fails_the_judge_s_start() {
-    let tree = Tree::new(COPY);
-    let run = run_with(&tree, &[("PATH", &tree.tmp.clone().into_os_string())]);
-    assert_eq!(
-        (run.code, run.stdout.as_str(), run.stderr.as_str()),
-        (
-            Some(1),
-            "chaos-receipt-replay: chaos/receipts/run-a/row-a.json cannot be replayed: python3 \
-             cannot be started: No such file or directory (os error 2)\n",
-            ""
-        )
-    );
-    assert!(tree.left().is_empty(), "{:?}", tree.left());
-}
-
 #[test]
 fn the_judges_start_with_the_tools_own_environment() {
     let tree = Tree::new(COPY);

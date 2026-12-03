@@ -126,42 +126,22 @@ const DEFAULT_PATH: &str = "/bin:/usr/bin";
 ///   [`resolved`] interprets relative `PATH` entries against this process's working directory. On
 ///   Linux the kernel's `ENOEXEC` for the selected file also fails the start with `Exec format error`.
 ///
-/// A caller's `pre_exec` hook moves the start to `execvp`, which in glibc hands a file the kernel refuses
-/// with `ENOEXEC` to `/bin/sh`.
+/// When [`resolved`] searches `PATH`, it selects the file during command preparation, and the child
+/// attempts only the path [`resolved`] selected. If the selected script's interpreter is missing,
+/// startup fails with `ENOENT`, where a search by `execvp` goes on to the next entry. The standard
+/// library searches at startup when it handles `PATH` lookup.
+///
+/// The kernel's `ENOEXEC` is the start's error while the standard library starts through
+/// `posix_spawn`: on glibc 2.24 or later, and for a command with a working directory on glibc 2.29 or
+/// later, for a caller that adds arguments, standard streams and a working directory alone. A
+/// `pre_exec` hook, a user ID, a group ID, supplementary groups, a root directory, and a cleared
+/// environment or a set or removed `PATH` on a program without a `/` each move the start to `execvp`,
+/// which in glibc hands a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
 pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
     let own: Environ = std::env::vars_os().collect();
     prepared(environ, program.as_ref(), &own, || {
         std::env::current_dir().ok()
     })
-}
-
-/// `command_in` prepares `program` as [`command`] does, for a child that starts in the directory the
-/// absolute path `here` names. The child's relative `PATH` entries resolve against `here`, both where
-/// the standard library searches, which it does in the child after the change of directory, and where
-/// [`resolved`] selects the file.
-pub fn command_in(environ: &Environ, program: impl AsRef<OsStr>, here: &Path) -> Command {
-    let own: Environ = std::env::vars_os().collect();
-    prepared_in(environ, program.as_ref(), &own, here)
-}
-
-/// `prepared_in` names a file that [`resolved`] selects under `here` by `./` and its path from `here`.
-/// The child starts that path from its working directory, and an interpreter that opens its script by
-/// the same path after the `exec` finds it there, where a `here` that names a close-on-exec descriptor
-/// of this process no longer resolves.
-fn prepared_in(environ: &Environ, program: &OsStr, own: &Environ, here: &Path) -> Command {
-    let found = prepared(environ, program, own, || Some(here.to_path_buf()));
-    let selected = Path::new(found.get_program());
-    let mut command = match selected.strip_prefix(here) {
-        Ok(below) if selected.as_os_str() != program => {
-            let named = Path::new(".").join(below);
-            let mut command = prepared(environ, named.as_os_str(), own, || None);
-            command.arg0(program);
-            command
-        }
-        _ => found,
-    };
-    command.current_dir(here);
-    command
 }
 
 /// `prepared` calls `here` for the working directory only when it searches `PATH` itself.

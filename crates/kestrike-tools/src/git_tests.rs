@@ -8,7 +8,7 @@ use std::process::Command;
 use crate::environ::Environ;
 use crate::git::{
     Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ, git,
-    label, merge_base, prepared, prepared_in, replies, resolved, without_pathspec_modes,
+    label, merge_base, prepared, replies, resolved, without_pathspec_modes,
 };
 use crate::paths::tests::Scratch;
 use crate::text::strip_str;
@@ -459,73 +459,6 @@ fn a_program_is_found_along_the_child_s_path_where_the_process_s_differs_or_repe
         );
         assert_eq!(command.get_program(), named);
     }
-}
-
-/// The test keeps the directory open, renames it, and reuses its original name so the path through
-/// the descriptor's `/proc/self/fd` entry and the directory's first name lead to different directories.
-/// Only the held directory contains `rel/tool`, so launching `tool` checks the lookup and its output
-/// identifies the child's working directory. The stand-in is a script, which its interpreter opens by
-/// `./rel/tool` after `exec` closes the held directory descriptor in the child.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_command_in_a_directory_starts_there_and_reads_a_relative_path_entry_against_it() {
-    use std::os::fd::AsRawFd;
-    let scratch = Scratch::new("git-command-in");
-    let (first, moved) = (scratch.0.join("first"), scratch.0.join("moved"));
-    fs::create_dir_all(first.join("rel")).expect("the directories are made");
-    crate::fixtures::tests::script(&first.join("rel/tool"), "#!/bin/sh\n/bin/pwd -P\n");
-    let held = fs::File::open(&first).expect("the directory opens");
-    fs::rename(&first, &moved).expect("the directory is renamed");
-    fs::create_dir(&first).expect("another directory takes the name");
-    let here = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-    let own = pairs(&[("PATH", "/own")]);
-    let searched = prepared_in(&own, OsStr::new("tool"), &own, &here);
-    assert_eq!(searched.get_program(), "tool");
-    assert_eq!(searched.get_current_dir(), Some(here.as_path()));
-    let mut command = prepared_in(&pairs(&[("PATH", "rel")]), OsStr::new("tool"), &own, &here);
-    assert_eq!(command.get_program(), "./rel/tool");
-    assert_eq!(command.get_current_dir(), Some(here.as_path()));
-    let output = command.output().expect("the program starts");
-    let place = fs::canonicalize(&moved).expect("the renamed directory resolves");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        format!("{}\n", place.display()),
-        "{output:?}"
-    );
-    let named = prepared_in(
-        &pairs(&[("PATH", "rel")]),
-        OsStr::new("/bin/sh"),
-        &own,
-        &here,
-    );
-    assert_eq!(named.get_program(), "/bin/sh");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_command_in_a_held_directory_starts_there_whatever_name_the_directory_has() {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new("git-command-held");
-    let plain = scratch.0.join("plain");
-    fs::create_dir(&plain).expect("the directory is made");
-    let held = fs::File::open(&plain).expect("the directory opens");
-    let status = held.metadata().expect("the held directory's status reads");
-    let expected = format!("{} {}\n", status.dev(), status.ino());
-    let here = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-    let own = pairs(&[("PATH", "/own")]);
-    let found = || {
-        let output = prepared_in(&own, OsStr::new("/usr/bin/stat"), &own, &here)
-            .args(["-c", "%d %i", "."])
-            .output()
-            .expect("stat starts");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-    let odd = scratch.0.join(OsStr::from_bytes(b"odd\xff\n (deleted)"));
-    fs::rename(&plain, &odd).expect("the directory is renamed");
-    assert_eq!(found(), expected, "a name outside UTF-8");
-    fs::remove_dir(&odd).expect("the directory is removed");
-    assert_eq!(found(), expected, "a removed directory");
 }
 
 #[test]

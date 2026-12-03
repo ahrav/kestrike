@@ -5,7 +5,9 @@
 //! stands; a signal recorded before the score's write ends the run, after its cleanup, with 128 plus
 //! the signal and no score, and one recorded once the write has begun changes nothing. A progress line
 //! and the line of a failure after the cleanup wait for room on standard error with the signal record
-//! read; the work line and the cleanup's lines are plain writes.
+//! read; the work line and the cleanup's lines are plain writes. The run catches SIGXFSZ from its start
+//! with the handler of [`crate::stream::catch_file_size_signal`], so a write past the soft file size
+//! limit returns `EFBIG` and each Git child starts with the signal at its default action.
 
 use std::ffi::OsString;
 use std::fs::File;

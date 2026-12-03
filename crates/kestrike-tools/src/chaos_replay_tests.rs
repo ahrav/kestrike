@@ -675,39 +675,6 @@ fn a_python3_that_cannot_be_started_makes_the_receipt_unreplayable() {
     );
 }
 
-/// The environment's `PATH` differs from the test process's, so the replay names the file it selected
-/// along that `PATH`. A selected script without an interpreter line fails the judge's start with
-/// `ENOEXEC` and never runs; the same script with `#!/bin/sh` writes the marker and runs the judge.
-#[test]
-fn a_python3_without_an_interpreter_line_fails_the_judge_s_start_and_no_shell_runs_it() {
-    for (label, interpreter) in [("replay-refused", false), ("replay-run", true)] {
-        let tree = Tree::new(label);
-        tree.judge(COPY);
-        tree.stored(&held());
-        let line = if interpreter { "#!/bin/sh\n" } else { "" };
-        crate::fixtures::tests::script(
-            &tree.path("bin/python3"),
-            &format!("{line}echo ran > \"$OTHER\"\nshift 2\nexec /bin/sh \"$@\"\n"),
-        );
-        let lines = lines_of(&tree);
-        let ran = tree
-            .path("other")
-            .try_exists()
-            .expect("the marker's entry reads");
-        assert_eq!(ran, interpreter, "{lines:?}");
-        if interpreter {
-            assert_eq!(lines, Vec::<String>::new());
-        } else {
-            assert_eq!(
-                lines,
-                [path_of(
-                    " cannot be replayed: python3 cannot be started: Exec format error (os error 8)"
-                )]
-            );
-        }
-    }
-}
-
 #[test]
 fn the_receipts_are_the_entries_the_pattern_names() {
     let tree = Tree::new("replay-pattern");

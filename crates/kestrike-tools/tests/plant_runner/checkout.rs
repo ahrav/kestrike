@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for, which};
+use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for};
+use crate::scratch_support::{
+    FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
+};
 
 /// A run of every plant but those that need a signal leaves the checkout as it was but for the score.
 #[test]
@@ -653,42 +656,42 @@ fn a_score_past_the_file_size_limit_exits_4_and_keeps_the_earlier_score() {
     assert_eq!(staged, 0);
 }
 
-/// `first_git` passes the path of the Git the fixture's `PATH` names to `text` and writes the returned
-/// script to `fx.bin/git`. It returns the fixture's `PATH` with `fx.bin` prepended.
-fn first_git(fx: &Fixture, text: impl Fn(&str) -> String) -> String {
+/// `git_first` writes `text` to `fx.bin/git` and returns two variables for the run: `PATH` with
+/// `fx.bin` ahead of the fixture's entries, and `REAL_GIT` with the executable Git those entries name.
+fn git_first(fx: &Fixture, text: &str) -> [(&'static str, String); 2] {
     let path = fx
         .env
         .iter()
         .find(|(name, _)| name == "PATH")
-        .map(|(_, value)| value.to_string_lossy().into_owned())
+        .map(|(_, value)| value.clone())
         .expect("the fixture's environment holds PATH");
+    let real = executable_on("git", &path);
     std::fs::create_dir_all(&fx.bin).expect("the directory is made");
-    super::repository::executable(&fx.bin.join("git"), &text(&which("git", &path)));
-    format!("{}:{path}", fx.bin.display())
+    super::repository::executable(&fx.bin.join("git"), text);
+    [
+        (
+            "PATH",
+            format!("{}:{}", fx.bin.display(), path.to_string_lossy()),
+        ),
+        ("REAL_GIT", real.to_string_lossy().into_owned()),
+    ]
 }
 
 /// When the first `git` on `PATH` is a script without an interpreter line, the kernel returns `ENOEXEC`:
-/// the run's first Git call fails at its start with that error and the script never runs. The same
+/// the run exits 4 at its first Git call, before the script executes, and writes no score. The same
 /// script with `#!/bin/sh` writes the marker, and the run judges the plant.
 #[test]
 fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
     for interpreter in [false, true] {
         let mut fx = Fixture::new();
-        let marker = fx.scratch.join("ran");
-        let line = if interpreter { "#!/bin/sh\n" } else { "" };
-        let path = first_git(&fx, |real| {
-            format!(
-                "{line}echo ran > '{}'\nexec '{real}' \"$@\"\n",
-                marker.display()
-            )
-        });
-        let done = fx.run(&["p-catch"], &[("PATH", &path)]);
-        assert_eq!(
-            marker.try_exists().expect("the marker's entry reads"),
-            interpreter,
-            "{}",
-            done.stderr
-        );
+        let [path, real] = git_first(&fx, &delegating(interpreter, MARK, "REAL_GIT"));
+        let done = fx.run(&["p-catch"], &[(path.0, &path.1), (real.0, &real.1)]);
+        let ran = fx
+            .bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{}", done.stderr);
         if interpreter {
             assert_eq!(done.code, 0, "{}", done.stderr);
         } else {
@@ -704,40 +707,34 @@ fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
     }
 }
 
-/// The Git wrapper appends its own `SigIgn` mask to a file as it starts. The shell run verifies that
-/// the wrapper can detect an inherited SIGXFSZ ignore disposition.
+/// Each Git child starts with SIGXFSZ outside its ignored set, whether the tool itself starts with
+/// the signal at its default or ignored. The Git wrapper started under a shell that ignores SIGXFSZ
+/// records the signal in its set.
 #[test]
 fn every_git_child_starts_with_sigxfsz_at_its_default() {
-    let mut fx = Fixture::new();
-    let log = fx.scratch.join("ignored");
-    let path = first_git(&fx, |real| {
-        format!(
-            "#!/bin/sh\nawk '/^SigIgn:/ {{ print $2 }}' /proc/$$/status >> '{}'\nexec '{real}' \"$@\"\n",
-            log.display()
-        )
-    });
-    let done = fx.run(&["p-catch"], &[("PATH", &path)]);
-    assert_eq!(done.code, 0, "{}", done.stderr);
-    let file_size = 1u64 << (libc::SIGXFSZ - 1);
-    let masks = || -> Vec<u64> {
-        std::fs::read_to_string(&log)
-            .expect("the wrapper recorded")
-            .lines()
-            .map(|mask| u64::from_str_radix(mask, 16).expect("a SigIgn mask is hexadecimal"))
-            .collect()
-    };
-    let found = masks();
-    assert!(found.len() >= 4, "{found:x?}");
-    for mask in &found {
-        assert_eq!(mask & file_size, 0, "{found:x?}");
+    for disposition in ["trap - XFSZ", "trap '' XFSZ"] {
+        let mut fx = Fixture::new();
+        let [path, real] = git_first(&fx, &delegating(true, &mask_record("git"), "REAL_GIT"));
+        let start = format!("{disposition}; exec \"$@\"");
+        let (code, err) = fx
+            .spawn_with(
+                &["p-catch"],
+                &["/bin/sh", "-c", &start, "sh"],
+                false,
+                |command| {
+                    command.env(path.0, &path.1).env(real.0, &real.1);
+                },
+            )
+            .finish();
+        assert_eq!(code, 0, "{disposition}: {err}");
+        let found = ignored_masks(&fx.bin, "git");
+        assert!(found.len() >= 4, "{disposition}: {found:x?}");
+        for mask in &found {
+            assert_eq!(mask & FILE_SIZE, 0, "{disposition}: {found:x?}");
+        }
+        assert_eq!(
+            ignoring_file_size(&fx.bin.join("git"), real.0, std::path::Path::new(&real.1)),
+            [FILE_SIZE]
+        );
     }
-    std::fs::remove_file(&log).expect("the record is removed");
-    let ignoring = std::process::Command::new("/bin/sh")
-        .args(["-c", "trap '' XFSZ; exec \"$0\" --version"])
-        .arg(fx.bin.join("git"))
-        .output()
-        .expect("the wrapper runs");
-    assert!(ignoring.status.success(), "{ignoring:?}");
-    let found: Vec<u64> = masks().iter().map(|mask| mask & file_size).collect();
-    assert_eq!(found, [file_size]);
 }

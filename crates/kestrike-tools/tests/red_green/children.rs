@@ -9,8 +9,11 @@ use kestrike_tools::text::Text;
 
 use super::signals::{stopped, stub_top};
 use super::support::{
-    Call, Fixture, Running, SPAWN, assert_alive, at, executable, kill, pid_in, private_dir, read,
+    Call, Fixture, Running, SPAWN, assert_alive, at, executable, kill, pid_in, private_dir,
     real_git, state_of, text, wait_for, write,
+};
+use crate::scratch_support::{
+    FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
 };
 
 fn quoted(path: &Path) -> String {
@@ -467,18 +470,6 @@ fn a_result_line_that_cannot_be_written_exits_120() {
     }
 }
 
-/// `marking` returns shell text that writes `ran` to `marker` and then executes `real` with the
-/// script's arguments. With `interpreter` its first line names `/bin/sh`. Without that line the kernel
-/// refuses the file with `ENOEXEC`, and the text runs only where a shell is handed the file.
-fn marking(marker: &Path, real: &Path, interpreter: bool) -> String {
-    let first = if interpreter { "#!/bin/sh\n" } else { "" };
-    format!(
-        "{first}echo ran > '{}'\nexec '{}' \"$@\"\n",
-        marker.display(),
-        real.display()
-    )
-}
-
 /// A `git` first on `PATH` without an interpreter line fails the first Git step's start with the
 /// kernel's `ENOEXEC` (os error 8), and its text never runs. The same text under an interpreter line
 /// runs, writes the marker and lets the run prove the fix.
@@ -488,21 +479,21 @@ fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
         let fx = Fixture::new();
         let first = fx.root.join("first");
         private_dir(&first);
-        let marker = fx.state.join("ran");
         executable(
             &first.join("git"),
-            &marking(&marker, &real_git(), interpreter),
+            &delegating(interpreter, MARK, "REAL_GIT"),
         );
+        let mut env = fx.path_env(&first);
+        env.push(("REAL_GIT".into(), real_git().into_os_string()));
         let done = fx.tool(&Call {
-            env: Some(fx.path_env(&first)),
+            env: Some(env),
             ..Call::default()
         });
-        assert_eq!(
-            marker.try_exists().expect("the marker's entry reads"),
-            interpreter,
-            "{}",
-            done.shown()
-        );
+        let ran = first
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{}", done.shown());
         if interpreter {
             assert_eq!(done.code, 0, "{}", done.shown());
         } else {
@@ -516,61 +507,46 @@ fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
     }
 }
 
-/// Each Git child and each runner starts with SIGXFSZ out of its ignored set, read by a wrapper of
-/// each program from its own status as it starts. The same wrapper started under a shell that ignores
-/// SIGXFSZ records the signal in its set.
+/// Each Git child and each runner starts with SIGXFSZ out of its ignored set, whether the tool itself
+/// starts with the signal at its default or ignored. The same Git wrapper started under a shell that
+/// ignores SIGXFSZ records the signal in its set.
 #[test]
 fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
-    let fx = Fixture::new();
-    let first = fx.root.join("first");
-    private_dir(&first);
-    let log = fx.state.join("ignored");
-    let python = std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set"))
-        .map(|directory| directory.join("python3"))
-        .find(|candidate| candidate.is_file())
-        .expect("python3 stands on PATH");
-    for (program, real) in [("git", real_git()), ("python3", python)] {
-        executable(
-            &first.join(program),
-            &format!(
-                "#!/bin/sh\nmask=$(awk '/^SigIgn:/ {{ print $2 }}' /proc/$$/status)\n\
-                 echo \"{program} $mask\" >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                real.display()
-            ),
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let python = executable_on("python3", &path);
+    for disposition in ["trap - XFSZ", "trap '' XFSZ"] {
+        let fx = Fixture::new();
+        let first = fx.root.join("first");
+        private_dir(&first);
+        let mut env = fx.path_env(&first);
+        for (program, delegate, real) in [
+            ("git", "REAL_GIT", real_git()),
+            ("python3", "REAL_PYTHON3", python.clone()),
+        ] {
+            executable(
+                &first.join(program),
+                &delegating(true, &mask_record(program), delegate),
+            );
+            env.push((delegate.into(), real.into_os_string()));
+        }
+        let call = Call {
+            env: Some(env),
+            ..Call::default()
+        };
+        let done = fx.spawn_tool_after(&call, disposition).finish();
+        assert_eq!(done.code, 0, "{disposition}: {}", done.shown());
+        let (gits, runners) = (
+            ignored_masks(&first, "git"),
+            ignored_masks(&first, "python3"),
+        );
+        assert!(gits.len() >= 4, "{disposition}: {gits:x?}");
+        assert!(runners.len() >= 2, "{disposition}: {runners:x?}");
+        for mask in gits.iter().chain(&runners) {
+            assert_eq!(mask & FILE_SIZE, 0, "{disposition}: {gits:x?} {runners:x?}");
+        }
+        assert_eq!(
+            ignoring_file_size(&first.join("git"), "REAL_GIT", &real_git()),
+            [FILE_SIZE]
         );
     }
-    let done = fx.tool(&Call {
-        env: Some(fx.path_env(&first)),
-        ..Call::default()
-    });
-    assert_eq!(done.code, 0, "{}", done.shown());
-    let file_size = ignored_mask(&[libc::SIGXFSZ]);
-    let masks = |program: &str| -> Vec<u64> {
-        read(&log)
-            .lines()
-            .filter_map(|line| line.strip_prefix(program)?.strip_prefix(' '))
-            .map(|mask| u64::from_str_radix(mask, 16).expect("a SigIgn mask is hexadecimal"))
-            .collect()
-    };
-    let (gits, runners) = (masks("git"), masks("python3"));
-    assert!(gits.len() >= 4, "{gits:x?}");
-    assert!(runners.len() >= 2, "{runners:x?}");
-    for mask in gits.iter().chain(&runners) {
-        assert_eq!(mask & file_size, 0, "{gits:x?} {runners:x?}");
-    }
-    fs::remove_file(&log).expect("the log is removed");
-    let ignoring = Command::new("/bin/sh")
-        .args(["-c", "trap '' XFSZ; exec \"$0\" --version"])
-        .arg(first.join("git"))
-        .output()
-        .expect("the wrapper runs");
-    assert!(ignoring.status.success(), "{ignoring:?}");
-    assert_eq!(
-        masks("git")
-            .iter()
-            .map(|mask| mask & file_size)
-            .collect::<Vec<_>>(),
-        [file_size]
-    );
 }
