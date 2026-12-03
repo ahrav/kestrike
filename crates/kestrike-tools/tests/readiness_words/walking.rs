@@ -53,14 +53,14 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
     for name in names {
         let path = directory.join(&name);
         let regular = fs::symlink_metadata(&path).is_ok_and(|status| status.is_file());
-        if !regular || !name.as_encoded_bytes().ends_with(b".json") {
-            failures.push(format!("{}: no regular *.json file", path.display()));
-            continue;
-        }
         let label = match name.to_str() {
             Some(name) => format!("tables/{}", shown(name)),
             None => format!("tables/{name:?}"),
         };
+        if !regular || !name.as_encoded_bytes().ends_with(b".json") {
+            failures.push(format!("{label}: no regular *.json file"));
+            continue;
+        }
         match read_table(&path, &label) {
             Ok(table) => read.push(table),
             Err(refused) => failures.extend(refused),
