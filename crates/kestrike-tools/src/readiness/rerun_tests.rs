@@ -1878,6 +1878,77 @@ fn count(value: u64) -> Value {
     Value::Integer(json::Integer::from(value))
 }
 
+const SIGNALLED_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_SIGNALLED_ROLE";
+const SIGNALLED_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_SIGNALLED_STARTED";
+
+/// The recorder records SIGTERM in `INTERRUPT` when it sees the start marker or reaches its
+/// `ROLE_LIMIT` deadline, then releases the stand-in. After `rerun` returns, the role reports the
+/// fault and the remaining target entries; the report confirms that the role survives the
+/// interruption.
+#[test]
+fn signalled_role() {
+    if started_again(SIGNALLED_STARTED).is_none() {
+        return;
+    }
+    let top = role_top(SIGNALLED_ROLE);
+    folder(&top.join("evidence"));
+    let script = top.join("stand-in.sh");
+    let body = format!(
+        "{STARTING}i=0\nwhile [ ! -e \"$0.go\" ] && [ \"$i\" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done\nexit 3\n"
+    );
+    put(&script, body.as_bytes());
+    let marker = top.join("stand-in.sh.started");
+    let go = top.join("stand-in.sh.go");
+    let recorder = std::thread::spawn(move || {
+        let deadline = Instant::now() + ROLE_LIMIT;
+        while !stands(&marker) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        crate::process::INTERRUPT.record(libc::SIGTERM);
+        put(&go, b"");
+    });
+    let command = [OsString::from(SH), script.into_os_string()];
+    let target = top.join("target");
+    let evidence = text_of(&top.join("evidence"));
+    let ended = rerun(
+        &command,
+        &target,
+        Some(&evidence),
+        &Value::Null,
+        &Value::Null,
+        &environ(),
+    );
+    recorder.join().expect("the recorder ends");
+    let mut report = Object::new();
+    let fault = match ended {
+        Err(refusal) => Value::String(refusal.sentence().clone()),
+        Ok(value) => value,
+    };
+    report.insert("fault", fault);
+    report.insert("left", listed(&target));
+    println!("{REPORTED}{}", json::line(&Value::Object(report)));
+}
+
+/// A signal recorded during the wait on the launcher makes `rerun` return the fault that names it
+/// after `rerun` removes its scratch directory. The caller continues running.
+#[test]
+fn a_signal_recorded_during_the_wait_gives_the_interruption_s_fault_behind_the_removal() {
+    let scratch = Scratch::new("readiness-rerun");
+    let mut role = role(&[], "signalled_role");
+    role.env(SIGNALLED_ROLE, &scratch.0);
+    let reported = reported(&role_ran(role, SIGNALLED_STARTED));
+    let Value::Object(report) = reported else {
+        panic!("the role reports an object");
+    };
+    assert_eq!(
+        report.get("fault"),
+        Some(&Value::String(Text::from(
+            "the rerun of the game-day judge was interrupted by signal 15"
+        )))
+    );
+    assert_eq!(report.get("left"), Some(&Value::Array(Vec::new())));
+}
+
 #[test]
 fn a_status_lost_under_an_ignored_sigchld_gives_no_record_and_no_digest_through_the_rerun() {
     let row = named(LOST_ROW);

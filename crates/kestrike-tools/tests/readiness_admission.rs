@@ -899,8 +899,9 @@ fn interrupted(top: &Top, signal: i32) -> (Option<i32>, Vec<u8>, Vec<u8>, Vec<Os
     (status.signal(), read(&out), read(&err), left)
 }
 
-/// A SIGTERM sent while the stand-in launcher runs ends the tool by SIGTERM with nothing printed and no
-/// `readiness-rerun-` directory under `<top>/target`. The control sends SIGKILL, which ends the tool
+/// A SIGTERM sent to the tool while the stand-in launcher runs terminates it after it reports the
+/// rerun's interruption on standard error. Standard output stays empty, and the tool removes its
+/// `readiness-rerun-` directory from `<top>/target`. The control sends SIGKILL, which ends the tool
 /// during the wait, so the control's `readiness-rerun-` directory remains.
 #[test]
 fn a_signal_during_the_rerun_ends_the_tool_behind_the_removal_of_its_scratch_directory() {
@@ -908,7 +909,14 @@ fn a_signal_during_the_rerun_ends_the_tool_behind_the_removal_of_its_scratch_dir
     let top = Top::new(&written, 0);
     let (signal, out, err, left) = interrupted(&top, libc::SIGTERM);
     assert_eq!(signal, Some(libc::SIGTERM));
-    assert_eq!((out.as_slice(), err.as_slice()), (&b""[..], &b""[..]));
+    assert_eq!(out, b"");
+    let err = String::from_utf8(err).expect("UTF-8");
+    assert!(
+        err.starts_with("readiness-admission: ")
+            && err.ends_with("the rerun of the game-day judge was interrupted by signal 15\n")
+            && err.lines().count() == 1,
+        "{err}"
+    );
     assert_eq!(left, Vec::<OsString>::new());
     let control = Top::new(&written, 0);
     let (signal, out, _, left) = interrupted(&control, libc::SIGKILL);

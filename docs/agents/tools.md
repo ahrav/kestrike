@@ -133,8 +133,8 @@ Cargo's fingerprint, which compares file times, and a fresh build compiles the s
 checkout. Its two callers are the reruns of the tools `readiness`, in its `judge`, and
 `readiness-admission`, each of which makes the directory inside a directory of its own under the
 checkout's `target` and removes both. Both tools install the handlers of SIGINT, SIGTERM and SIGHUP:
-such a signal during the rerun ends the tool by that signal once the rerun has tried to remove its
-directory.
+such a signal during the rerun makes the rerun return a fault behind the removal of its directory,
+and the tool's root then ends the process by that signal behind its last write.
 
 ### Failures
 

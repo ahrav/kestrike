@@ -248,7 +248,8 @@ pub fn install_handlers() -> io::Result<()> {
 /// first recorded signal to its default action, unblocks it in the calling thread and sends it to that
 /// thread. The signal's default action ends the process. If `raise` returns, the process exits with
 /// 128 plus the signal number. Both paths skip stack unwinding, so a caller writes every byte it means
-/// to write before the call; its callers write their standard streams unbuffered.
+/// to write before the call. Its callers are the roots of the tools `readiness` and
+/// `readiness-admission`, which call it behind their last write to an unbuffered standard stream.
 pub fn end_by_recorded() {
     let Some(signal) = INTERRUPT
         .recorded()
