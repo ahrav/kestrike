@@ -139,7 +139,10 @@ fn greatest_suffix(
 /// the count of bytes that match behind the cut. A mismatch ahead of the cut moves the start on by
 /// the needle's period where the part ahead of the cut repeats one period later, and by one more
 /// than the longer of the two parts otherwise. It keeps indices alone, and one call compares at most
-/// `2 * text.len() + 5 * needle.len()` pairs of bytes.
+/// `2 * text.len() + 5 * needle.len()` pairs of bytes. A move by the period leaves the first
+/// `needle.len() - period` bytes known to match at the new start: the forward match starts behind
+/// them. The backward match stops at them and succeeds immediately when they reach the cut. A
+/// mismatch behind the cut clears the count.
 fn runs_in(text: &[u8], needle: &[u8]) -> bool {
     let (long, short) = (text.len(), needle.len());
     if short > long {
@@ -367,7 +370,7 @@ fn sourced(
     // `check_item` passes the row it read under a text class, and `class_row` returns a row for a
     // text class alone, so `class` is a text where `delegated` is true. The rule calls `cites_own`
     // when `delegated` is true, `floor` is `safety` or `retention`, and `kind` belongs to
-    // `EVIDENCE`. The string arm handles that call.
+    // `EVIDENCE`. The string arm handles that call, and the other arm makes the match total.
     let cites_own = || match (class, floor) {
         (Value::String(class), Value::String(floor)) => {
             let cited = source.as_bytes().strip_prefix(DELEGATE.as_bytes());
