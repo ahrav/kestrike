@@ -128,10 +128,16 @@ pub(crate) fn printed_hits(observed: &mut Object, count: u64) {
 }
 
 pub(crate) fn body(weights: &[u64], latency: u64, shift: u64) -> String {
+    body_under(SEED, weights, latency, shift)
+}
+
+/// `body_under` draws each sample's record under `seed`, the seed of the campaign the samples
+/// belong to.
+fn body_under(seed: u64, weights: &[u64], latency: u64, shift: u64) -> String {
     let mut lines = String::new();
     for i in 0..REQUESTS {
         let t = i * 1_000_000 / RATE;
-        let record = draw(SEED, i, weights).expect("the weights draw");
+        let record = draw(seed, i, weights).expect("the weights draw");
         let end = t + latency + (i + shift) % 100;
         lines.push_str(&format!("[{t},{t},{t},{end},{record},\"hit\",0]\n"));
     }
@@ -492,19 +498,23 @@ pub(crate) static IDS: LazyLock<ObligationIds> = LazyLock::new(ids);
 pub(crate) static WEIGHTS: LazyLock<Vec<u64>> =
     LazyLock::new(|| weights(at(&document(), "qualification")));
 
-pub(crate) type Bodies = Mutex<HashMap<(u64, u64), Arc<String>>>;
+pub(crate) type Bodies = Mutex<HashMap<(u64, u64, u64), Arc<String>>>;
 
 pub(crate) static BODIES: LazyLock<Bodies> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) const JUDGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 pub(crate) fn rows(latency: u64, shift: u64) -> Arc<String> {
+    rows_under(SEED, latency, shift)
+}
+
+fn rows_under(seed: u64, latency: u64, shift: u64) -> Arc<String> {
     let mut bodies = BODIES
         .lock()
         .expect("the bodies' lock is held by no panicked case");
     bodies
-        .entry((latency, shift))
-        .or_insert_with(|| Arc::new(body(&WEIGHTS, latency, shift)))
+        .entry((seed, latency, shift))
+        .or_insert_with(|| Arc::new(body_under(seed, &WEIGHTS, latency, shift)))
         .clone()
 }
 
@@ -540,9 +550,13 @@ pub(crate) fn counts(q: &Object) -> Counts {
 }
 
 pub(crate) fn positions(arranged: &Arranged) -> Vec<crate::hit_gate::Position> {
+    positions_under(arranged, SEED)
+}
+
+fn positions_under(arranged: &Arranged, seed: u64) -> Vec<crate::hit_gate::Position> {
     let share = Text::from(CELL.2.to_string());
     let cell = [&Text::from(CELL.0), &Text::from(CELL.1), &share];
-    schedule(&Text::from(SEED.to_string()), cell, counts(q_of(arranged))).expect("a UTF-8 key")
+    schedule(&Text::from(seed.to_string()), cell, counts(q_of(arranged))).expect("a UTF-8 key")
 }
 
 pub(crate) fn episode(arranged: &Arranged, campaign: &str, coordinates: [u64; 3]) -> String {
@@ -566,6 +580,21 @@ pub(crate) fn campaign_with(
     unchained: Option<usize>,
     replaced: Option<Replace<'_>>,
 ) -> Value {
+    campaign_under(arranged, CANDIDATE, SEED, b_us, unchained, replaced)
+}
+
+/// `campaign_under` writes the runs of [`CELL`]'s schedule under `seed` into `arranged`'s scratch
+/// directory and returns their campaign, whose id is `seed`'s and whose candidate is `candidate`.
+/// `seed` is the seed [`super::campaign_seed`] gives for the manifest digest the campaign is
+/// judged under, [`MAIN`] and `candidate`. The samples `replaced` returns for a run stand as given.
+pub(crate) fn campaign_under(
+    arranged: &Arranged,
+    candidate: &str,
+    seed: u64,
+    b_us: u64,
+    unchained: Option<usize>,
+    replaced: Option<Replace<'_>>,
+) -> Value {
     let q = arranged.q();
     assert_eq!(
         (
@@ -576,9 +605,10 @@ pub(crate) fn campaign_with(
         (WEIGHTS.clone(), REQUESTS, RATE),
         "the campaign builder writes the samples of the committed weights, REQUESTS and RATE"
     );
+    let id = super::campaign_id(seed);
     let mut runs = Vec::new();
     let mut previous = text("none");
-    for (index, position) in positions(arranged).into_iter().enumerate() {
+    for (index, position) in positions_under(arranged, seed).into_iter().enumerate() {
         let main = position.null || position.arm == crate::hit_gate::Arm::A;
         let written = replaced.and_then(|replace| replace(arranged, index, previous.clone()));
         let written = written.unwrap_or_else(|| {
@@ -589,30 +619,36 @@ pub(crate) fn campaign_with(
                 previous.clone()
             };
             let shift = u64::try_from(index).expect("an index fits a u64");
-            arranged.samples_text(latency, named, Some(&rows(latency, shift)), &[])
+            let lines = rows_under(seed, latency, shift);
+            let header = [("seed", integer_value(seed))];
+            arranged.samples_text(latency, named, Some(&lines), &header)
         });
         let coordinates = [
             position.block,
             u64::from(position.slot),
             u64::from(position.repeat),
         ];
-        let id = episode(arranged, CAMPAIGN, coordinates);
-        let revision = if main { MAIN } else { CANDIDATE };
-        let mut run = arranged.write_run(&id, revision, &written, REQUESTS, 1);
+        let run_id = episode(arranged, &id, coordinates);
+        let revision = if main { MAIN } else { candidate };
+        let mut run = arranged.write_run(&run_id, revision, &written, REQUESTS, 1);
         for (key, value) in ["block", "slot", "repeat"].into_iter().zip(coordinates) {
             run.insert(key, integer_value(value));
         }
         runs.push(Value::Object(run));
         previous = text(&python::hexdigest(written.as_bytes()));
     }
-    campaign_of(runs)
+    campaign_named(runs, &id, candidate)
 }
 
 pub(crate) fn campaign_of(runs: Vec<Value>) -> Value {
+    campaign_named(runs, CAMPAIGN, CANDIDATE)
+}
+
+fn campaign_named(runs: Vec<Value>, id: &str, candidate: &str) -> Value {
     let mut campaign = Object::new();
-    campaign.insert("campaign", text(CAMPAIGN));
+    campaign.insert("campaign", text(id));
     campaign.insert("main", text(MAIN));
-    campaign.insert("candidate", text(CANDIDATE));
+    campaign.insert("candidate", text(candidate));
     campaign.insert("safety", SAFETY.clone());
     campaign.insert("runs", Value::Array(runs));
     Value::Object(campaign)
