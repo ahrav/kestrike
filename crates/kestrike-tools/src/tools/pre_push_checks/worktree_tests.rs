@@ -3723,10 +3723,10 @@ fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
             0
         );
         let below = super::opened(Some(held.as_fd()), &entry, super::Open::Directory);
-        held = Held::from(below.expect("the directory opens"));
+        held = std::fs::File::from(below.expect("the directory opens"));
         path.push(&name);
     }
-    let Some(through) = Kernel.mount(&held).expect("the mount reads") else {
+    let Some(through) = super::mount_id(held.as_fd()).expect("the mount reads") else {
         eprintln!("skipped: this kernel reports no mount id, so no mount's path is read again");
         return;
     };
@@ -5172,14 +5172,15 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
             .find(|path| path.is_dir())
             .expect("the root is a directory"),
     );
-    let entry = std::os::fd::AsRawFd::as_raw_fd(&root);
+    let entry = std::os::fd::AsRawFd::as_raw_fd(&root.file);
     let probe = |dir| {
         super::statx(dir, None, 0, 0)
             .err()
             .and_then(|error| error.raw_os_error())
     };
     let read = super::statx(entry, Some(c""), flags, libc::STATX_MNT_ID);
-    let through = super::mount_id(std::os::fd::AsFd::as_fd(&root)).map_err(|error| error.kind());
+    let through =
+        super::mount_id(std::os::fd::AsFd::as_fd(&root.file)).map_err(|error| error.kind());
     match read {
         Ok(found) => {
             let id = (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id);
@@ -5224,7 +5225,7 @@ fn the_directory_open_refuses_a_file_and_a_link_that_the_probe_returns_as_themse
         let path = std::ffi::CString::new(at(name).as_os_str().as_bytes()).expect("no NUL");
         super::opened(None, &path, kind)
             .map(|entry| {
-                let entry = Held::from(entry);
+                let entry = std::fs::File::from(entry);
                 Status::of(&entry.metadata().expect("the status reads"))
             })
             .map_err(|error| error.raw_os_error())
@@ -5269,22 +5270,22 @@ fn the_entry_open_uses_the_probe_only_after_enotdir() {
             calls.push(kind);
             match (kind, errno) {
                 (Directory, Some(errno)) => Err(std::io::Error::from_raw_os_error(errno)),
-                (Directory, None) => held(&directory),
+                (Directory, None) => held(&directory).map(|entry| entry.file),
                 (_, _) => {
                     let path = std::ffi::CString::new(probed.as_os_str().as_encoded_bytes())
                         .expect("the path holds no NUL");
-                    super::opened(None, &path, kind).map(Held::from)
+                    super::opened(None, &path, kind).map(std::fs::File::from)
                 }
             }
         });
         let (expected, actions) = match (errno, probed == &directory) {
-            (None, _) => (Ok(status_of(&directory)), vec![Directory]),
-            (Some(libc::ENOTDIR), false) => (Ok(status_of(&file)), vec![Directory, Probe]),
+            (None, _) => (Ok((status_of(&directory), Directory)), vec![Directory]),
+            (Some(libc::ENOTDIR), false) => (Ok((status_of(&file), Probe)), vec![Directory, Probe]),
             (Some(libc::ENOTDIR), true) => (Err(None), vec![Directory, Probe]),
             (Some(errno), _) => (Err(Some(errno)), vec![Directory]),
         };
         let found = answer
-            .and_then(|entry| Kernel.status(&entry))
+            .and_then(|entry| Kernel.status(&entry).map(|status| (status, entry.opened)))
             .map_err(|error| error.raw_os_error());
         assert_eq!((found, calls), (expected, actions));
     }
@@ -5304,12 +5305,12 @@ impl Entries for Untriggered<'_> {
         use std::os::fd::AsFd;
         use std::os::unix::ffi::OsStrExt;
         let text = std::ffi::CString::new(name.as_bytes())?;
-        let above = above.map(Held::as_fd);
+        let above = above.map(|above| above.file.as_fd());
         super::directory_or_entry(|kind| match kind {
             super::Open::Directory if name == self.0 => {
                 Err(std::io::Error::from_raw_os_error(libc::ENOTDIR))
             }
-            kind => super::opened(above, &text, kind).map(Held::from),
+            kind => super::opened(above, &text, kind).map(std::fs::File::from),
         })
     }
 

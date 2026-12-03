@@ -1717,8 +1717,10 @@ with that error, is refused: the push ends with exit 1 and
 The walk's directory-first open of an automount point waits on the
 automount daemon with no bound of the tool's own (Refs #557). The walk
 reads an entry's mount id, and the listing where the mount is new to it,
-ahead of the entry's status, and the open itself reads no status, so a
-mount that the listing refuses is asked for no status. The walk's other
+ahead of the entry's status, and the open itself reads no status: for a
+mount that the listing refuses, the tool makes no status read of its own
+and opens nothing below it. The request for the mount id can itself reach
+the server of the mount's file system. The walk's other
 calls on a mount it passed, the reads of an entry's status, mount id and
 link text, the open by name that confirms a recorded mount and the `mkdir`
 of the worktree, wait on that mount's file system with no bound of the
@@ -2296,14 +2298,19 @@ require:
   with the command's PATH written as one word of a POSIX shell, or, for a
   path that is no UTF-8, the command and the words
   `and the worktree's path as one argument` in its place. The tool
-  leaves the worktree registered and its directory in place, closes the
+  leaves the worktree registered and its directory in place and exits
+  `128 + n`. The group's probe still runs for its second behind those ten:
+  where that `cargo` ends inside it and its group is gone, the tool unlocks
+  as for a row that ended; otherwise it closes the
   lock's descriptor without an unlock, so the lock stays held while that
-  `cargo` or a process it started holds the descriptor, and exits
-  `128 + n`. The tool ends the same way, with the error's text in the first
-  line, where the SIGKILL or a poll behind it fails, and it keeps the
+  `cargo` or a process it started holds the descriptor. The tool ends the same way, with the error's text in the first
+  line, where the SIGKILL or a poll behind it fails. It keeps the
   worktree in the same way where the stop of `git worktree add` fails, with
-  `git` in the first line's place of `cargo`. Where one of the two lines
-  cannot be written, the tool still writes the other and exits 120. Where the reap of a
+  `git` in the first line's place of `cargo`; a row's lock is then
+  unlocked, since the row started no `cargo` and Git holds no copy of the
+  lock's descriptor. Where one of the two lines
+  cannot be written, the tool still writes the other and exits 120 where no
+  signal is recorded, and `128 + n` on a record. Where the reap of a
   `cargo` fails at the probe, that `cargo` may no longer be the tool's
   child: the tool sends its group no probe, closes the lock's descriptor
   without an unlock, then prints

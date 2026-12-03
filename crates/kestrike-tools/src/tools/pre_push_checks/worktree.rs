@@ -193,8 +193,10 @@ pub(super) enum Ended {
 /// `run_checks` releases the lock if `cancel::lingering` finds the group of every recorded leader gone.
 /// Otherwise, it drops its descriptor so that a process holding an inherited descriptor can keep
 /// the lock held. A `cargo` that has not ended at the bound of [`cancel::kept`] is such a leader: the row
-/// ends with the recorded signal's code, its worktree stays, and the lock stays held while that `cargo`
-/// or a process it started holds the lock's descriptor.
+/// ends with the recorded signal's code and its worktree stays. The group's probe still runs for its
+/// second. If that `cargo` ends during the probe and its group is gone, `run_checks` releases the lock.
+/// Otherwise, the lock stays held while that `cargo` or a process it started holds the lock's
+/// descriptor.
 ///
 /// # Errors
 ///
@@ -1639,30 +1641,30 @@ pub(super) trait Entries {
 pub(super) struct Kernel;
 
 #[cfg(target_os = "linux")]
+pub(super) struct Entry {
+    file: File,
+    opened: Open,
+}
+
+#[cfg(target_os = "linux")]
 impl Entries for Kernel {
-    type Held = File;
+    type Held = Entry;
 
     /// The first open asks for a directory, which mounts an automount point at `name` and
     /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file; a
     /// directory from it is an error of [`Kernel::status`].
-    fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
+    fn open(&self, above: Option<&Entry>, name: &OsStr) -> io::Result<Entry> {
         let name = CString::new(name.as_bytes())?;
-        let above = above.map(File::as_fd);
+        let above = above.map(|above| above.file.as_fd());
         directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
     }
 
-    /// A directory on a descriptor that was opened with no request for a directory came from the
-    /// second open of [`directory_or_entry`], behind a directory attempt that answered `ENOTDIR`:
-    /// its status is an error. The walk asks for the status behind the entry's mount, so the open
-    /// itself reads no status.
-    fn status(&self, held: &File) -> io::Result<Status> {
-        let found = Status::of(&held.metadata()?);
-        // SAFETY: `F_GETFL` reads the status flags of a descriptor that is open for the borrow.
-        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if found.kind == Kind::Directory && flags & libc::O_DIRECTORY == 0 {
+    /// A directory that the second open of [`directory_or_entry`] returned stands behind a
+    /// directory attempt that answered `ENOTDIR`: its status is an error. The walk reads the
+    /// entry's mount id before it asks for the status.
+    fn status(&self, held: &Entry) -> io::Result<Status> {
+        let found = Status::of(&held.file.metadata()?);
+        if found.kind == Kind::Directory && held.opened == Open::Probe {
             return Err(io::Error::other(
                 "the open that asks for a directory answered ENOTDIR for a directory, as a \
                  failed automount does",
@@ -1671,16 +1673,16 @@ impl Entries for Kernel {
         Ok(found)
     }
 
-    fn mount(&self, held: &File) -> io::Result<Option<u64>> {
-        mount_id(held.as_fd())
+    fn mount(&self, held: &Entry) -> io::Result<Option<u64>> {
+        mount_id(held.file.as_fd())
     }
 
-    fn procfs(&self, entry: &File) -> io::Result<bool> {
-        filesystem(entry)
+    fn procfs(&self, entry: &Entry) -> io::Result<bool> {
+        filesystem(&entry.file)
     }
 
-    fn target(&self, link: &File) -> io::Result<PathBuf> {
-        let text = walked_link(link_read(link.as_fd(), c""))?;
+    fn target(&self, link: &Entry) -> io::Result<PathBuf> {
+        let text = walked_link(link_read(link.file.as_fd(), c""))?;
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
@@ -1709,13 +1711,17 @@ impl Entries for Kernel {
 }
 
 /// `directory_or_entry` asks `open` for a directory and, behind `ENOTDIR` alone, for the entry as
-/// itself. It reads no status: [`Kernel::status`] refuses a directory that the second open returned.
+/// itself. The returned `Entry` records which open supplied the descriptor, and
+/// [`Kernel::status`] refuses a directory that the second open returned.
 #[cfg(target_os = "linux")]
-fn directory_or_entry(mut open: impl FnMut(Open) -> io::Result<File>) -> io::Result<File> {
-    match open(Open::Directory) {
-        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => open(Open::Probe),
-        opened => opened,
-    }
+fn directory_or_entry(mut open: impl FnMut(Open) -> io::Result<File>) -> io::Result<Entry> {
+    let (file, opened) = match open(Open::Directory) {
+        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+            (open(Open::Probe)?, Open::Probe)
+        }
+        opened => (opened?, Open::Directory),
+    };
+    Ok(Entry { file, opened })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -2004,8 +2010,9 @@ impl<E: Entries> Walker<'_, E> {
 
     /// `crossed` reads the id of the mount that the opened entry `held` stands on, ahead of the
     /// entry's status, and records a mount the walk has not read yet beside `at`. It reads the
-    /// listing at that crossing and ends the walk where the listing refuses the mount or lacks it,
-    /// so the walk asks a refused mount's filesystem for no status and opens no entry below it.
+    /// listing at that crossing and ends the walk where the listing refuses the mount or lacks it:
+    /// the walk ends ahead of its own status read of the entry and of any open below it. The read
+    /// of the mount id can itself reach the server of the mount's filesystem.
     fn crossed(&mut self, held: &E::Held, at: &Path) -> Result<Option<u64>, End> {
         let id = match self.entries.mount(held) {
             Ok(id) => id,
@@ -2660,7 +2667,10 @@ fn resolved(path: &Path) -> io::Result<Option<(Status, Option<u64>)>> {
         .custom_flags(libc::O_PATH)
         .open(path)
     {
-        Ok(file) => Ok(Some((Status::of(&file.metadata()?), Kernel.mount(&file)?))),
+        Ok(file) => Ok(Some((
+            Status::of(&file.metadata()?),
+            mount_id(file.as_fd())?,
+        ))),
         Err(error) if ignored(&error) => Ok(None),
         Err(error) => Err(error),
     }
