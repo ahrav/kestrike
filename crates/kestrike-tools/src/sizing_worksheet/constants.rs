@@ -419,6 +419,7 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 
 /// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
 /// and in the directories below it, with its names below `directory`, sorted by those names.
+/// `list` returns the entries of a directory, and `walked` iterates over them in the returned order.
 /// `kind` reports a symlink as a symlink. The walk enters each entry whose reported kind is
 /// a directory. A `kind`
 /// error of `EACCES` or `EPERM` ends further calls to `kind` in that directory; the walk still

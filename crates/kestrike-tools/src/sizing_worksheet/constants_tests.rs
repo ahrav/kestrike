@@ -290,8 +290,7 @@ impl Planted {
                 Ok(items) => {
                     let mut names: Vec<&Text> = items.keys().collect();
                     names.sort();
-                    let mut table = Object::new();
-                    for name in names {
+                    let table = names.into_iter().map(|name| {
                         let rows = items[name].iter().map(|item| {
                             let value = item.value.as_deref().cloned();
                             Value::Array(vec![
@@ -299,9 +298,12 @@ impl Planted {
                                 value.map_or(Value::Null, Value::String),
                             ])
                         });
-                        table.insert(name.clone(), Value::Array(rows.collect()));
-                    }
-                    Value::Object(table)
+                        Value::Array(vec![
+                            Value::String(name.clone()),
+                            Value::Array(rows.collect()),
+                        ])
+                    });
+                    Value::Array(table.collect())
                 }
                 Err(refusal) => self.refusal(&refusal),
             };
