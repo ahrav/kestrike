@@ -53,7 +53,9 @@ struct Seen {
 
 /// Reserves the fill, receives `HEAD`, invalidates the key when `revoke` is set, offers each input of `later`
 /// in order, and aborts the fill. Returns what the run showed and the bytes of the receive buffer the arena
-/// hands out next, which is the buffer the abort returned last: the one the fill staged its bytes in.
+/// hands out next, which is the buffer returned to the arena last, the one the fill staged its bytes in: the
+/// abort returns it, and in a run that submitted the record's write that write's terminal returns it before
+/// the abort.
 fn run(revoke: bool, later: &[&[u8]]) -> (Seen, Vec<u8>) {
     let storage = ready(2);
     let buffers = arena();
@@ -81,7 +83,7 @@ fn run(revoke: bool, later: &[&[u8]]) -> (Seen, Vec<u8>) {
     let after = partition(&storage).0.reserved;
     let staged = buffers
         .acquire(PoolKind::ReceiveWrite)
-        .expect("the aborted fill returned its buffer")
+        .expect("the fill's buffer is back in the arena")
         .bytes()
         .to_vec();
     let seen = Seen {
