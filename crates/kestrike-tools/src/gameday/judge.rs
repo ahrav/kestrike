@@ -9,7 +9,9 @@
 //!
 //! [`judge`] grades a rule `outside` where the package names the observation the rule needs outside its
 //! world. Under a met reach, and for a safety rule under any reach, the rule's evaluator gives the result,
-//! and a gap in the collections it reads turns any result but `disproven` into `unobserved`. Under an
+//! and a gap in the collections it reads turns any result but `disproven` into `unobserved`; a
+//! `disproven` becomes `unobserved` when any collection a `Span::Drain` rule reads starts late, or when
+//! `witness.jsonl` starts late for a `Said::Witness` rule. Under an
 //! unmet reach every other rule reads `unobserved`, and its evaluator runs only to show a guardrail its
 //! condition meets.
 //!
@@ -33,6 +35,7 @@ use super::window::{
     no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load, standby_again,
     witness_first_hit,
 };
+use crate::decimal::Decimal;
 use crate::json::{
     Object, Surrogate, UniqueError, Value, indented_unescaped, parse_unique, text_sorted,
 };
@@ -55,13 +58,14 @@ pub(crate) enum Unmet {
     Shown,
 }
 
-/// Where the coverage of each collection a rule reads must start. Under `Run` and `Baseline` a file of
-/// its own starts at that window's start, and a shard's records start at the earlier of that start and
-/// the roles read. Under `Throughout` every file starts at the earlier of the baseline window's start
-/// and the roles read.
+/// `Span` selects how [`graded`] places the start each collection of a rule must cover. `Run` and
+/// `Drain` start at the run window's start; `Baseline` and `Throughout` start at the earlier start of
+/// the baseline and run windows. `Throughout` gives every file the rule reads the start of a shard's
+/// records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Span {
     Run,
+    Drain,
     Baseline,
     Throughout,
 }
@@ -187,7 +191,7 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "standby-again",
             Said::Clause(3),
-            Evaluator::new(standby_again, Span::Run),
+            Evaluator::new(standby_again, Span::Drain),
             &["records", "blockers.jsonl"],
         )
     },
@@ -264,15 +268,41 @@ impl Outcome {
 const DISPROVEN: Outcome = Outcome::Rule(Word::Disproven);
 const UNOBSERVED: Outcome = Outcome::Rule(Word::Unobserved);
 
+/// `Low` is the start a collection must cover from. A gap's sentence writes a `Stated` start as the
+/// evidence writes the number and a `Computed` start through [`shown`].
+#[derive(Clone)]
+enum Low<'v> {
+    Stated(&'v Value),
+    Computed(Decimal),
+}
+
+impl Low<'_> {
+    fn exact(&self) -> Decimal {
+        match self {
+            Self::Stated(value) => number(value),
+            Self::Computed(decimal) => decimal.clone(),
+        }
+    }
+
+    fn written(&self) -> Text {
+        match self {
+            Self::Stated(value) => str_of(value),
+            Self::Computed(decimal) => Text::from(shown(decimal)),
+        }
+    }
+}
+
 /// `seen` and `facts` come from one reading.
 ///
 /// After the `outside` check, `graded` evaluates a safety rule under any reach and every other rule under
-/// a met reach. Record shards and [`Span::Throughout`] reads require coverage from the earlier of the
-/// roles read time and the window start; other reads require coverage from the window start; all reads
-/// require coverage through the end of observation. A read short of that is a gap. A restoration at the
-/// observation end also counts as a gap when `rule.closes` is false. Where a read's coverage ends early,
+/// a met reach. Each collection the rule reads requires coverage from its required start
+/// through the end of observation. A read short of that is a gap. A restoration at the
+/// observation end also counts as a gap when `rule.closes` is false, and so does each sentence of
+/// [`Facts::unread_reference`] for a rule that reads the records. Where a read's coverage ends early,
 /// the evaluator sees the evidence restored and ending at the earliest such end. Under a gap any result
-/// but `disproven` turns `unobserved`, with the gaps as its detail.
+/// but `disproven` turns `unobserved`, with the gaps as its detail, and so does a `disproven` that
+/// comes from a `Span::Drain` rule when any collection it reads starts late, or from a `Said::Witness`
+/// rule when `witness.jsonl` starts late.
 ///
 /// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`],
 /// or for [`Unmet::Shown`] under a shown stop, to add its detail where its condition meets its guardrail.
@@ -311,36 +341,69 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         return (UNOBSERVED, detail, met);
     }
     let span = rule.evaluator.span;
-    let (window, own_from_read) = match span {
-        Span::Run => ("run", false),
-        Span::Baseline => ("baseline", false),
-        Span::Throughout => ("baseline", true),
+    let both = span == Span::Throughout;
+    let run_start = checked_field(checked_member(p, "run"), "start");
+    let start = if matches!(span, Span::Baseline | Span::Throughout) {
+        let baseline_start = checked_field(checked_member(p, "baseline"), "start");
+        if number(run_start) < number(baseline_start) {
+            run_start
+        } else {
+            baseline_start
+        }
+    } else {
+        run_start
     };
-    let start = checked_field(checked_member(p, window), "start");
     let read = checked_field(roles(seen.evidence()), "time");
-    let since = if number(read) < number(start) {
+    let stated = if number(read) < number(start) {
         read
     } else {
         start
     };
-    let own_low = if own_from_read { since } else { start };
-    let mut rels: Vec<(Text, &Value)> = Vec::new();
+    // A version or an activation stamped within the clock error before the reference's stamp can follow
+    // the reference.
+    let ahead = &number(facts.mark()) - facts.error();
+    let since = if ahead < number(stated) {
+        Low::Computed(ahead)
+    } else {
+        Low::Stated(stated)
+    };
+    // The witness rules, origin-load and standby-again read each row of their own files stamped from the
+    // clock error before the stop on.
+    let near = rule.said == Said::Witness || matches!(span, Span::Drain | Span::Baseline);
+    let beside = near.then(|| {
+        let stop = facts
+            .stop()
+            .expect("a rule that reads from the stop is graded under a shown stop");
+        &number(stop) - facts.error()
+    });
+    let own = match beside {
+        Some(beside) if beside < number(start) => Low::Computed(beside),
+        _ => Low::Stated(start),
+    };
+    let mut rels: Vec<(Text, Low<'_>)> = Vec::new();
     for name in rule.reads {
         if *name == "records" {
-            rels.extend(shards(p).map(|shard| (said!("records/", shard, ".jsonl"), since)));
+            rels.extend(shards(p).map(|shard| (said!("records/", shard, ".jsonl"), since.clone())));
+        } else if both {
+            rels.push((Text::from(*name), since.clone()));
         } else {
-            rels.push((Text::from(*name), own_low));
+            rels.push((Text::from(*name), own.clone()));
         }
     }
     let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
     let (end, short) = (seen.end(), seen.short());
-    let mut gaps = Vec::new();
+    let (mut gaps, mut late) = (Vec::new(), false);
     for (rel, low) in &rels {
         let covered = coverage
             .get_text(rel)
             .expect("the layout covers each collected file");
         let (from, to) = (checked_field(covered, "from"), checked_field(covered, "to"));
-        if number(from) > number(low) || short.get_text(rel).is_some() {
+        let starts_late = number(from) > low.exact();
+        // The absence of a row alone contradicts standby-again, and the witness rules take a key's
+        // first collected hit as its first: a collection that starts late can lack the row.
+        late |= starts_late
+            && (span == Span::Drain || rule.said == Said::Witness && *rel == "witness.jsonl");
+        if starts_late || short.get_text(rel).is_some() {
             gaps.push(said!(
                 "the collection of ",
                 rel,
@@ -349,7 +412,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
                 ", ",
                 str_of(to),
                 "], short of [",
-                str_of(low),
+                low.written(),
                 ", ",
                 shown(end),
                 ")"
@@ -358,6 +421,9 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     }
     if seen.restored() && !rule.closes {
         gaps.push(said!("observation ends on the restoration at ", shown(end)));
+    }
+    if rule.reads.contains(&"records") {
+        gaps.extend(shards(p).filter_map(|shard| facts.unread_reference(seen, shard)));
     }
     let earliest = rels
         .iter()
@@ -368,7 +434,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         Some(short_end) => rule.grade(&seen.ending_at(short_end), facts),
         None => rule.grade(seen, facts),
     };
-    if word == Word::Disproven || gaps.is_empty() {
+    if (word == Word::Disproven && !late) || gaps.is_empty() {
         (Outcome::Rule(word), detail, met)
     } else {
         (UNOBSERVED, gaps, false)
@@ -785,3 +851,7 @@ mod tests;
 #[cfg(test)]
 #[path = "record_tests.rs"]
 mod record_tests;
+
+#[cfg(test)]
+#[path = "recorded_tests.rs"]
+mod recorded_tests;

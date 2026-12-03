@@ -707,6 +707,19 @@ pub(crate) fn restored(at: Value) -> impl Fn(&mut Fixture) + use<> {
     }
 }
 
+pub(crate) fn collected(
+    rel: &'static str,
+    key: &'static str,
+    new: Value,
+) -> impl Fn(&mut Fixture) + use<> {
+    move |fixture: &mut Fixture| {
+        let span = field_mut(fixture.file("coverage.json"), rel);
+        update(span, &[(key, new.clone())]);
+        let end = number(field(span, "to"));
+        fixture.rows(rel).retain(|r| time(r) <= end);
+    }
+}
+
 pub(crate) fn clock_error(seconds: Value) -> impl Fn(&mut Fixture) + use<> {
     move |fixture: &mut Fixture| {
         update(
