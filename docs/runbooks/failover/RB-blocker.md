@@ -1212,17 +1212,23 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   under no label or a pending one that root validation passes, two invalid slots included, since only a committed
   label admits a warm source; a validation refusal ends such an open with its own code first. Under no label or a
   pending one this is no loss evidence. On a cold open (the record names no checkpoint) under no label with a
-  valid root, or under a pending label with a valid root of another format ID, the device holds roots of another
-  enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll
-  the device as blank: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). The same code ends a
+  valid root, or under a pending label with a valid root of another format ID, the refusal reads another device's
+  enrollment in the two root slots, and the remedy within an approved re-enrollment is to clear the device's two
+  root slots: `TBD - BLOCKS EXECUTION` (no tool of this build clears root slots). The next cold attempt then
+  enrolls the device only where the rest of the root area holds no verified root; for a root at another layout's
+  position the whole-area sentence below applies. The same code ends a
   cold open under no label or any label, and a warm open under a committed label over two invalid nominal slots
   or over a valid nominal root of the label's ID,
   where a root at another layout's position verifies with another format ID than the label's: the device was
   enrolled under another unit or layout. On a cold open the nominal slots are then either both invalid, so the
   pair alone looks blank, or hold the label's own valid roots, which the open would otherwise reset. On a cold
-  open under no label or a pending one, the remedy within an approved re-enrollment is to clear the whole root
+  open under no label or a pending one whose refusal reads another device's enrollment at another layout's
+  position, the remedy within an approved re-enrollment is to clear the whole root
   area, the device's first 32,768 bytes, and not the two nominal slots alone: `TBD - BLOCKS EXECUTION` (no tool
-  of this build clears a root area); the clear also erases valid nominal roots. Under a committed label, cold or
+  of this build clears a root area); the clear also erases valid nominal roots. No approver for either clear is
+  named yet. Until an approval is recorded, stop, retain the root area and the record, and escalate to
+  `{escalation_owner}` with the entry and the record's label. The refusal's code alone authorizes no clear under
+  any label state. Under a committed label, cold or
   warm, retain the whole root area and the record and escalate; the code alone authorizes no clear. Where the
   root at the other position carries a pending or committed label's own ID the entry reads `format-mismatch`:
   that root is the recorded enrollment's under another unit or layout, the change is refused, and the roots and
