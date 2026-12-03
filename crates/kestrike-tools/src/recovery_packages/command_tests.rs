@@ -7,9 +7,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -169,9 +169,8 @@ impl Inputs {
                 text => create(&path, string(text).replace("{dir}", &dir).as_bytes()),
             }
         }
-        let campaign = scratch.0.join("campaign.json");
-        let campaign = regular(&campaign)
-            .then(|| hexdigest(&fs::read(&campaign).expect("the campaign reads")));
+        let campaign =
+            regular_bytes(&scratch.0.join("campaign.json")).map(|bytes| hexdigest(&bytes));
         Self { scratch, campaign }
     }
 
@@ -224,22 +223,66 @@ impl Inputs {
     fn outcome(&self, exit: u8, out: &[u8], err: &[u8]) -> Ran {
         let text =
             |bytes: &[u8]| self.placed(std::str::from_utf8(bytes).expect("a stream is UTF-8"));
-        let written = self.path().join("package.json");
         Ran {
             exit,
             out: text(out),
             err: text(err),
-            written: regular(&written)
-                .then(|| text(&fs::read(&written).expect("the receipt reads"))),
+            written: regular_bytes(&self.path().join("package.json")).map(|bytes| text(&bytes)),
             entries: names_in(self.path()),
         }
     }
 }
 
-/// `regular` is true for a regular file and false for a link to one, so a case reads no file
-/// outside its scratch directory through a link there.
-fn regular(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|status| status.is_file())
+/// `regular_bytes` opens `path` once, without following a link at its last name, and returns the
+/// bytes read through that descriptor where the opened entry is a regular file. It returns `None`
+/// for `ENOENT`, `ELOOP`, or an opened non-regular file. `Inputs` hashes the bytes from
+/// `campaign.json` and uses the bytes from `package.json` for `Ran::written`.
+fn regular_bytes(path: &Path) -> Option<Vec<u8>> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) => {
+            return None;
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let status = file.metadata().expect("the opened entry has a status");
+    if !status.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    Some(bytes)
+}
+
+/// The readable sentinel distinguishes link rejection from a missing target.
+#[test]
+fn a_link_at_the_campaigns_or_the_receipts_name_is_read_as_no_file() {
+    let inputs = Inputs::of(row(&format!("{CARRIED}/2")));
+    let sentinel = inputs.path().join("sentinel");
+    create(&sentinel, b"{}");
+    assert_eq!(regular_bytes(&sentinel).as_deref(), Some(&b"{}"[..]));
+    for name in ["campaign.json", "package.json"] {
+        let link = inputs.path().join(name);
+        assert_eq!(regular_bytes(&link), None, "{name} is absent");
+        symlink("sentinel", &link).expect("the link is made");
+        assert_eq!(fs::read(&link).expect("the link reads"), b"{}");
+        assert_eq!(regular_bytes(&link), None, "{name} is a link");
+    }
+    assert_eq!(regular_bytes(inputs.path()), None, "a directory");
+    let linked = Inputs {
+        campaign: regular_bytes(&inputs.path().join("campaign.json"))
+            .map(|bytes| hexdigest(&bytes)),
+        scratch: inputs.scratch,
+    };
+    assert_eq!(linked.campaign, None);
+    let found = linked.outcome(0, b"", b"");
+    assert_eq!(found.written, None);
+    assert_eq!(found.entries, ["campaign.json", "package.json", "sentinel"]);
 }
 
 #[test]
@@ -787,6 +830,7 @@ enum Stream {
     Fails,
     FlushFails,
     Short,
+    Stops,
 }
 
 struct Sink {
@@ -794,14 +838,17 @@ struct Sink {
     bytes: Vec<u8>,
 }
 
-/// A `FlushFails` sink keeps the bytes it took ahead of its failing flush, and a `Short` sink takes
-/// seven bytes of each write at most.
+/// A `FlushFails` sink keeps the bytes it took ahead of its failing flush, a `Short` sink takes
+/// seven bytes of each write at most, and a `Stops` sink accepts up to seven bytes while its buffer
+/// is empty. Once the buffer contains bytes, every write returns `ENOSPC`.
 impl Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let taken = match self.stream {
             Stream::Buffer | Stream::FlushFails => bytes.len(),
             Stream::Fails => return Err(io::Error::from_raw_os_error(libc::ENOSPC)),
             Stream::Short => bytes.len().min(7),
+            Stream::Stops if self.bytes.is_empty() => bytes.len().min(7),
+            Stream::Stops => return Err(io::Error::from_raw_os_error(libc::ENOSPC)),
         };
         self.bytes.extend_from_slice(&bytes[..taken]);
         Ok(taken)
@@ -855,7 +902,13 @@ fn a_failing_stream_exits_120() {
             assert_eq!(exits(name, failing, failing).0, 120, "{name}");
         }
         let short = exits(name, Stream::Short, Stream::Short);
-        assert_eq!(short, (exit, out, err), "{name}");
+        assert_eq!(short, (exit, out.clone(), err), "{name}");
+        let stopped = exits(name, Stream::Stops, Stream::Buffer);
+        assert_eq!(
+            stopped,
+            (120, out[..7].to_owned(), FULL.to_owned()),
+            "{name}"
+        );
     }
     for name in ["judge_refused_campaign", "absent_word"] {
         let (exit, out, err) = exits(name, Stream::Buffer, Stream::Buffer);
@@ -869,7 +922,9 @@ fn a_failing_stream_exits_120() {
         let found = exits(name, Stream::Buffer, Stream::FlushFails);
         assert_eq!(found, (120, String::new(), err.clone()), "{name}");
         let short = exits(name, Stream::Short, Stream::Short);
-        assert_eq!(short, (exit, out, err), "{name}");
+        assert_eq!(short, (exit, out, err.clone()), "{name}");
+        let stopped = exits(name, Stream::Buffer, Stream::Stops);
+        assert_eq!(stopped, (120, String::new(), err[..7].to_owned()), "{name}");
     }
     let written = exits(&format!("{CARRIED}/0"), Stream::Fails, Stream::Buffer);
     assert_eq!(written, (1, String::new(), String::new()));
@@ -928,34 +983,35 @@ fn opened(path: &Path, write: bool) -> File {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+fn run_on(args: &[&str], out: &File, err: &File) -> u8 {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    command(
+        &top(),
+        &args,
+        &mut Unbuffered(out.as_fd()),
+        &mut Unbuffered(err.as_fd()),
+    )
+}
+
 #[test]
 fn a_stream_opened_for_reading_exits_120() {
     let scratch = Scratch::new("recovery-command");
     let (out_path, err_path) = (scratch.0.join("out"), scratch.0.join("err"));
     create(&out_path, b"");
     create(&err_path, b"");
-    let run = |args: &[&str], out: &File, err: &File| {
-        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        command(
-            &top(),
-            &args,
-            &mut Unbuffered(out.as_fd()),
-            &mut Unbuffered(err.as_fd()),
-        )
-    };
     let (out, err) = (opened(&out_path, false), opened(&err_path, true));
-    assert_eq!(run(&["check"], &out, &err), 120);
+    assert_eq!(run_on(&["check"], &out, &err), 120);
     let line = "recovery-packages: standard output: Bad file descriptor (os error 9)\n";
     assert_eq!(fs::read_to_string(&err_path).expect("reads"), line);
     let (out, err) = (opened(&out_path, true), opened(&err_path, false));
-    assert_eq!(run(&[], &out, &err), 120);
+    assert_eq!(run_on(&[], &out, &err), 120);
     let (out, err) = (opened(&out_path, true), opened(&err_path, true));
-    assert_eq!(run(&["check"], &out, &err), 0);
+    assert_eq!(run_on(&["check"], &out, &err), 0);
     assert_eq!(
         fs::read_to_string(&out_path).expect("reads"),
         Ran::of(row(&format!("{CARRIED}/2"))).out
     );
-    assert_eq!(run(&[], &out, &err), 2);
+    assert_eq!(run_on(&[], &out, &err), 2);
     assert!(
         fs::read_to_string(&err_path)
             .expect("reads")
@@ -1021,26 +1077,17 @@ fn a_written_stream_on_a_directory_exits_120() {
     let out = File::create_new(&out_path).expect("the output file is new");
     let err = File::create_new(&err_path).expect("the error file is new");
     let directory = File::open(&scratch.0).expect("the directory opens for reading");
-    let run = |args: &[&str], out: &File, err: &File| {
-        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        command(
-            &top(),
-            &args,
-            &mut Unbuffered(out.as_fd()),
-            &mut Unbuffered(err.as_fd()),
-        )
-    };
-    assert_eq!(run(&["check"], &directory, &err), 120);
+    assert_eq!(run_on(&["check"], &directory, &err), 120);
     let line = "recovery-packages: standard output: Bad file descriptor (os error 9)\n";
     assert_eq!(fs::read_to_string(&err_path).expect("reads"), line);
-    assert_eq!(run(&[], &out, &directory), 120);
+    assert_eq!(run_on(&[], &out, &directory), 120);
     assert_eq!(fs::read(&out_path).expect("reads"), b"");
-    assert_eq!(run(&["check"], &out, &directory), 0);
+    assert_eq!(run_on(&["check"], &out, &directory), 0);
     assert_eq!(
         fs::read_to_string(&out_path).expect("reads"),
         Ran::of(row(&format!("{CARRIED}/2"))).out
     );
-    assert_eq!(run(&[], &directory, &err), 2);
+    assert_eq!(run_on(&[], &directory, &err), 2);
     let usage = fs::read_to_string(&err_path).expect("reads");
     assert!(usage[line.len()..].starts_with(USAGE), "{usage}");
     let row = row(&format!("{CARRIED}/0"));
@@ -1108,7 +1155,8 @@ fn judged_with(budget: &str, output: Option<&str>) -> (u8, String, String, Input
     let row = row(&format!("{CARRIED}/0"));
     let inputs = Inputs::of(row);
     let campaign = inputs.path().join("campaign.json");
-    let text = fs::read_to_string(&campaign).expect("the campaign reads");
+    let text = regular_bytes(&campaign).expect("the campaign is a regular file");
+    let text = String::from_utf8(text).expect("the campaign is UTF-8");
     let budget_of = r#""budget_usd": 40"#;
     assert_eq!(text.matches(budget_of).count(), 1);
     crate::recovery_packages::repeat_support::rewrite(
@@ -1136,7 +1184,9 @@ fn judged_with(budget: &str, output: Option<&str>) -> (u8, String, String, Input
 fn an_output_that_ends_in_two_dashes_is_written() {
     let (exit, out, err, inputs) = judged_with("40", Some("out--"));
     assert_eq!((exit, out.as_str(), err.as_str()), (1, "", ""));
-    let written = fs::read_to_string(inputs.path().join("out--")).expect("the receipt reads");
+    let written =
+        regular_bytes(&inputs.path().join("out--")).expect("the receipt is a regular file");
+    let written = String::from_utf8(written).expect("the receipt is UTF-8");
     assert_eq!(
         inputs.placed(&written),
         Ran::of(row("judge_stdout")).out,
@@ -1152,7 +1202,8 @@ fn the_campaigns_parse_takes_an_integer_of_4300_digits_and_a_float_of_any_length
     assert!(out.contains("\"verdict\": "), "{out}");
     let (exit, out, err, inputs) = judged_with(&digits(4301), None);
     assert_eq!((exit, out.as_str()), (2, ""));
-    let campaign = fs::read_to_string(inputs.path().join("campaign.json")).expect("reads");
+    let campaign = regular_bytes(&inputs.path().join("campaign.json")).expect("a regular file");
+    let campaign = String::from_utf8(campaign).expect("the campaign is UTF-8");
     let key = r#""budget_usd": "#;
     let token = campaign.find(key).expect("the campaign holds its budget") + key.len();
     assert_eq!(
@@ -1179,21 +1230,22 @@ fn a_stream_on_a_full_device_exits_120() {
     let (out_path, err_path) = (scratch.0.join("out"), scratch.0.join("err"));
     let out = File::create_new(&out_path).expect("the output file is new");
     let err = File::create_new(&err_path).expect("the error file is new");
-    let full = opened(Path::new("/dev/full"), true);
-    let run = |args: &[&str], out: &File, err: &File| {
-        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        command(
-            &top(),
-            &args,
-            &mut Unbuffered(out.as_fd()),
-            &mut Unbuffered(err.as_fd()),
-        )
-    };
-    assert_eq!(run(&["check"], &full, &err), 120);
+    let full = OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens for writing");
+    let device = full.metadata().expect("the opened device has a status");
+    assert!(device.file_type().is_char_device(), "/dev/full is a device");
+    assert_eq!(
+        (libc::major(device.rdev()), libc::minor(device.rdev())),
+        (1, 7),
+        "/dev/full is the full device"
+    );
+    assert_eq!(run_on(&["check"], &full, &err), 120);
     assert_eq!(fs::read_to_string(&err_path).expect("reads"), FULL);
-    assert_eq!(run(&[], &out, &full), 120);
+    assert_eq!(run_on(&[], &out, &full), 120);
     assert_eq!(fs::read(&out_path).expect("reads"), b"");
-    assert_eq!(run(&["check"], &out, &full), 0);
+    assert_eq!(run_on(&["check"], &out, &full), 0);
     assert_eq!(
         fs::read_to_string(&out_path).expect("reads"),
         Ran::of(row(&format!("{CARRIED}/2"))).out

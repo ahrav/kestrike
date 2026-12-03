@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::ownership::{SHARED, real_uid, shared_directories};
+use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
     resolve_spelled, single, within,
@@ -42,21 +42,24 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 /// `root_id` returns the id under which this process reads the initial user namespace's root: the
 /// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
-/// In a user namespace that maps this user alone, the directories of root read as the overflow id.
+/// In a user namespace that maps this user alone, the directories of root read as the overflow id,
+/// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
+/// ID but still flags group- or other-writable members that lack the sticky bit.
 fn root_id() -> u32 {
     fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
 }
 
-/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories`] returns and
-/// that an account other than `uid` and `root` owns, or that group or others can write with no
-/// sticky bit. In a sticky directory of `uid` or `root`, group and others rename their own entries
-/// alone.
+/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories_for`] returns
+/// for `uid` and that an account other than `uid`, `root` and 0 owns, or that group or others can
+/// write with no sticky bit. Both functions trust UID 0. In a sticky directory of a trusted owner,
+/// group and others rename their own entries alone.
 fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    let shared = shared_directories(parent).expect("the lineage of the temporary directory reads");
+    let shared =
+        shared_directories_for(parent, uid).expect("the lineage of the temporary directory reads");
     shared.into_iter().find(|member| {
         let status = fs::metadata(member).expect("a member of the lineage reads");
         let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
-        ![uid, root].contains(&status.uid()) || open
+        ![uid, root, 0].contains(&status.uid()) || open
     })
 }
 
@@ -941,14 +944,16 @@ const ROLE_FILTER: &str = "paths::tests::role_that_makes_a_scratch";
 
 /// Each row starts the role with `TMPDIR` on a directory of the row's mode inside a scratch
 /// directory. For a refused mode, the role panics before `mkdir` and advises setting `TMPDIR` to a
-/// private directory, so the directory stays empty. For an admitted mode, the role leaves the file
-/// `made`, which names the scratch it made there.
+/// private directory, so the directory stays empty. For an unprivileged owner at mode 0502, `mkdir`
+/// fails, so a `mkdir` ahead of the check would panic with another text. For an admitted mode, the
+/// role leaves the file `made`, which names the scratch it made there.
 #[test]
 fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_sticky() {
     for (mode, refused) in [
         (0o777, true),
         (0o770, true),
         (0o702, true),
+        (0o502, true),
         (0o1777, false),
         (0o700, false),
     ] {
@@ -967,7 +972,11 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
             .output()
             .expect("the role starts");
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("set to 0700");
-        let printed = String::from_utf8_lossy(&output.stdout);
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         if refused {
             let sentence = format!(
                 "the temporary directory {0} lies in {0}, which another account owns or which \
@@ -1007,9 +1016,9 @@ fn role_that_makes_a_scratch() {
         .expect("the note is written");
 }
 
-/// The directory is this user's. For another user it is exposed unless the root id reads as its
-/// owner's, as the directories of root read as the overflow id in a user namespace that maps one
-/// user alone.
+/// The directory is this user's. Where this user is not 0, the directory is exposed for another
+/// user at mode 1777 and at mode 0700, unless the root id reads as its owner's, as the directories
+/// of root read as the overflow id in a user namespace that maps one user alone.
 #[test]
 fn a_sticky_directory_of_another_account_is_refused() {
     let scratch = Scratch::new("paths-owner");
@@ -1018,10 +1027,12 @@ fn a_sticky_directory_of_another_account_is_refused() {
     let other = uid + 1;
     let first = |uid: u32, root: u32| exposed(&scratch.0, uid, root) == Some(scratch.0.clone());
     assert_eq!(exposed(&scratch.0, uid, root), None);
-    assert!(first(other, other));
+    assert_eq!(first(other, other), uid != 0);
     assert!(!first(other, uid));
     fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o777)).expect("the mode is set");
     assert!(first(other, uid));
     fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("set to 0700");
     assert_eq!(exposed(&scratch.0, uid, root), None);
+    assert_eq!(first(other, other), uid != 0);
+    assert!(!first(other, uid));
 }

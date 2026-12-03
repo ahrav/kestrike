@@ -4,7 +4,7 @@ use super::{KINDS, MAX_REPEATS, check, credit, declares, gaps, string};
 use crate::classes;
 use crate::hardware_lane::MANIFEST;
 use crate::heap::asked;
-use crate::hit_gate::run_support::as_object_mut as object_of;
+use crate::hit_gate::run_support::{as_object as members, as_object_mut as object_of, at_mut};
 use crate::hit_gate::statistics::tests::member;
 use crate::hit_gate::test_support::document;
 use crate::json::{self, Object, Value};
@@ -728,13 +728,6 @@ fn new_a_fault_names_the_path_of_the_member_it_read() {
     }
 }
 
-fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(members) => members,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
 /// `named_profiles` returns the name of each profile that a package of the committed manifest runs.
 fn named_profiles() -> Vec<Text> {
     let committed = document();
@@ -766,11 +759,18 @@ fn read_parts(document: &Value) -> Value {
     Value::Object(parts)
 }
 
-/// The recorded digest is of the parts of the committed manifest that the rows read, as JSON with
-/// sorted keys, so a change of another profile leaves it and a change of a part asks for a new
-/// recording.
+/// The digest covers the values the recorded rows read from the committed manifest, as JSON with
+/// sorted keys. Changing a profile that no package names preserves the digest. Changing a covered
+/// value requires a new recording. Each recorded outcome lists its open items in the corresponding
+/// part's member order.
 #[test]
 fn new_the_recorded_file_names_the_manifest_it_was_recorded_over() {
+    assert!(
+        members(member(&document(), "profiles"))
+            .get("absent")
+            .is_none(),
+        "the row of a profile the manifest lacks names the profile absent"
+    );
     let recorded = member(&RECORDED, "recorded");
     let read = python::hexdigest(json::line_sorted(&read_parts(&document())).as_bytes());
     assert_eq!(
@@ -803,27 +803,23 @@ fn new_the_filled_manifest_is_the_self_tests_in_each_part_the_rows_read() {
         json::line_sorted(&read_parts(&committed)),
         json::line_sorted(parts)
     );
-    let named = named_profiles();
-    let keys = |value: &Value| -> Vec<Text> {
-        members(value).iter().map(|(key, _)| key.clone()).collect()
-    };
-    assert_eq!(keys(&filled), keys(&committed));
-    for (key, value) in members(&committed).iter() {
-        if *key == "platforms" || *key == "packages" {
-            continue;
-        }
-        let other = members(&filled).get_text(key).expect("the same keys");
-        if *key != "profiles" {
-            assert_eq!(other, value, "{key:?}");
-            continue;
-        }
-        assert_eq!(keys(other), keys(value));
-        for (name, profile) in members(value).iter() {
-            if !named.contains(name) {
-                assert_eq!(members(other).get_text(name), Some(profile), "{name:?}");
-            }
-        }
+    assert_eq!(
+        json::line(&unread(&filled)),
+        json::line(&unread(&committed))
+    );
+}
+
+fn unread(document: &Value) -> Value {
+    let mut rest = document.clone();
+    for key in ["platforms", "packages"] {
+        *at_mut(&mut rest, key) = Value::Null;
     }
+    let profiles = at_mut(&mut rest, "profiles");
+    for name in named_profiles() {
+        let name = name.to_str().expect("a profile's name is UTF-8");
+        *at_mut(profiles, name) = Value::Null;
+    }
+    rest
 }
 
 #[test]

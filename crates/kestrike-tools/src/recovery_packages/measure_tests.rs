@@ -135,9 +135,11 @@ fn lines(row: &Value) -> Lines {
 
 /// `pieces` splits a detail behind each space and each slash, so the served and the eligible count of
 /// `S 23/23` are two pieces.
-fn pieces(detail: &Text) -> Vec<&str> {
-    let detail = detail.to_str().expect("a detail in UTF-8");
-    detail.split_inclusive([' ', '/']).collect()
+fn pieces(detail: &Text) -> Vec<&[u8]> {
+    detail
+        .as_bytes()
+        .split_inclusive(|byte| b" /".contains(byte))
+        .collect()
 }
 
 fn changed(edited: &Text, plain: &Text) -> Vec<usize> {
@@ -359,7 +361,7 @@ fn alone(row: &Value) -> [Text; 2] {
         let mut one = pieces(&plain[line]);
         one[piece] = pieces(&edited[line])[piece];
         let mut single = plain.clone();
-        single[line] = Text::from(one.concat());
+        single[line] = Text::from(String::from_utf8(one.concat()).expect("the pieces are UTF-8"));
         match measure(injection(row), &placed(row, &single)) {
             Err(refusal) => {
                 assert_eq!(refusal.kind(), Kind::Refused, "{:?}", name(row));
@@ -395,9 +397,32 @@ fn new_each_fault_of_a_row_of_two_faults_refuses_alone() {
     assert_eq!(doubled, 48);
 }
 
+/// The rows whose refused line differs from its control's line in more than one piece, each with the
+/// one text of the control's line it replaces and its replacement.
+const SUBSTITUTED: [(&str, &str, &str); 3] = [
+    (
+        "retained: a space in a word",
+        "authority restart",
+        "authority re start",
+    ),
+    (
+        "controller-reset: the line of a process kill",
+        "cc 0x460000 csts 0x0",
+        "signal 9 pid 7",
+    ),
+    (
+        "process-kill: the line of a controller disable",
+        "signal 9 pid 7",
+        "cc 0x460000 csts 0x0",
+    ),
+];
+
+/// Each refused row that names a control differs from it in one line. In a row of [`SUBSTITUTED`]
+/// that line is the control's with the row's one replacement; in every other row, one piece of the
+/// line differs, compared in the line's bytes.
 #[test]
 fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
-    let mut paired = 0;
+    let (mut paired, mut substituted) = (0, 0);
     for row in rows("measure") {
         let Some(control) = control(row) else {
             continue;
@@ -419,17 +444,23 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         let [(refused_line, taken_line)] = differing[..] else {
             panic!("{:?} differs from its control in one line", name(row));
         };
-        let sentence = expected(row).expect_err("a refused row");
-        if !sentence
-            .to_str()
-            .is_some_and(|s| s.ends_with(" is off its shape"))
-        {
-            assert_eq!(
+        let named = name(row).to_str().expect("a row's name is UTF-8");
+        match SUBSTITUTED.iter().find(|(row, _, _)| *row == named) {
+            Some((_, from, to)) => {
+                let taken = taken_line.detail.to_str().expect("a taken detail is UTF-8");
+                assert_eq!(taken.matches(from).count(), 1, "{named}");
+                assert_eq!(
+                    refused_line.detail,
+                    Text::from(taken.replace(from, to)),
+                    "{named}"
+                );
+                substituted += 1;
+            }
+            None => assert_eq!(
                 changed(&refused_line.detail, &taken_line.detail).len(),
                 1,
-                "{:?} differs from its control in one text between spaces and slashes",
-                name(row)
-            );
+                "{named} differs from its control in one text between spaces and slashes"
+            ),
         }
         assert!(
             pairs
@@ -438,7 +469,7 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 73);
+    assert_eq!((paired, substituted), (73, SUBSTITUTED.len()));
 }
 
 #[test]

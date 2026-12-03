@@ -106,13 +106,23 @@ fn tabled_case(row: Row) -> Case {
 }
 
 fn digest(path: &Path) -> Value {
-    match std::fs::symlink_metadata(path) {
-        Ok(found) if found.file_type().is_symlink() => string("link"),
-        Ok(_) => string(&crate::python::hexdigest(
-            &std::fs::read(path).expect("the file reads"),
-        )),
-        Err(_) => Value::Null,
-    }
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return string("link"),
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Value::Null,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let status = file.metadata().expect("the opened entry has a status");
+    assert!(status.is_file(), "{} is a regular file", path.display());
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).expect("the file reads");
+    string(&crate::python::hexdigest(&bytes))
 }
 
 fn held_files(name: &str, written: &Written) {
@@ -164,10 +174,17 @@ fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Re
     held_files(name, &written);
     let mut spec = package(&document, case.package);
     (case.spec)(&mut spec);
-    let handed = [("manifest", read_parts(&document, &spec)), ("spec", Some(Value::Object(spec.clone())))];
+    let handed = [
+        ("manifest", read_parts(&document, &spec)),
+        ("spec", Some(Value::Object(spec.clone()))),
+    ];
     for (key, handed) in handed {
         let pinned = member(row(name), key);
-        assert_eq!(pinned.is_some(), case.pinned, "{name}: a pinned row holds its {key}");
+        assert_eq!(
+            pinned.is_some(),
+            case.pinned,
+            "{name}: a pinned row holds its {key}"
+        );
         if let Some(pinned) = pinned {
             let handed = handed.expect("a pinned row's package names a profile of the manifest");
             let digest = crate::python::hexdigest(json::line_sorted(&handed).as_bytes());
