@@ -1051,17 +1051,6 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 let tape = Tape::parse(TAPE).unwrap();
                 let sized = read.workload.sized(&read.plan, &tape).unwrap();
                 assert_eq!(sized.shape.cpus, Some(cpus));
-                CpuSet::from_cpus(&[owner])
-                    .unwrap()
-                    .apply_current()
-                    .unwrap();
-                for (shape, warm) in [&read.plan.shape, &sized.shape]
-                    .into_iter()
-                    .flat_map(|shape| [(shape, false), (shape, true)])
-                {
-                    let (_, config, _) = shape.plan(warm).unwrap();
-                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
-                }
                 let unset = Shape {
                     cpus: None,
                     ..read.plan.shape.clone()
@@ -1073,12 +1062,23 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                     cpus: Some(two),
                     ..unset.clone()
                 };
-                for (shape, held) in [(&unset, [owner]), (&of_two, [spare])] {
-                    let held = CpuSet::from_cpus(&held).unwrap();
+                let lone = CpuSet::from_cpus(&[spare]).unwrap();
+                for (shape, held) in [(&unset, mask), (&of_two, lone)] {
                     for warm in [false, true] {
                         let (_, config, _) = shape.plan(warm).unwrap();
                         assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
                     }
+                }
+                CpuSet::from_cpus(&[owner])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                for (shape, warm) in [&read.plan.shape, &sized.shape]
+                    .into_iter()
+                    .flat_map(|shape| [(shape, false), (shape, true)])
+                {
+                    let (_, config, _) = shape.plan(warm).unwrap();
+                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
                 }
                 let refused = check().err().unwrap();
                 let alone =
