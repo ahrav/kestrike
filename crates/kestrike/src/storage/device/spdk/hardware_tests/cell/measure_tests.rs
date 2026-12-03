@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
-use super::owner::{Cut, Opened, Shape};
+use super::owner::{Cpus, Cut, Opened, Shape, cpus_of};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
@@ -17,6 +17,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
+use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
@@ -484,6 +485,10 @@ pub(crate) fn provenance() -> Provenance {
         teardown: None,
         unstopped: false,
         io: None,
+        cpus: Cpus {
+            owner: 5,
+            recovery: crate::storage::CpuSet::from_cpus(&[0, 1]).unwrap(),
+        },
     }
 }
 
@@ -569,6 +574,10 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        record["cpus"],
+        serde_json::json!({"owner": 5, "recovery": 2})
+    );
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
@@ -997,6 +1006,77 @@ fn a_refused_input_is_named_before_any_effect() {
         "{malformed}"
     );
     assert!(!state.exists());
+}
+
+/// The test isolates its affinity changes on a spawned thread, so the test runner's threads keep their CPU masks.
+#[test]
+fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_refuses_the_owner_s_cpu_alone()
+ {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    whole.insert(
+        "KESTRIKE_CELL_WORKLOAD".to_owned(),
+        workload.to_str().unwrap().to_owned(),
+    );
+    let check = || checked(&|name| whole.get(name).cloned());
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let permitted = CpuSet::current().unwrap();
+                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+                let mask = CpuSet::from_cpus(&lowest).unwrap();
+                mask.apply_current().unwrap();
+                let read = check().unwrap_or_else(|why| panic!("{why}"));
+                let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
+                let owner = usize::try_from(cpus.owner).unwrap();
+                let mut recovery = mask;
+                recovery.remove(owner);
+                assert!(mask.contains(owner), "{cpus:?} {mask:?}");
+                assert_eq!((cpus.recovery, read.cpus), (recovery, cpus));
+                CpuSet::from_cpus(&[owner])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                for warm in [false, true] {
+                    let (_, config, _) = read.plan.shape.plan(warm).unwrap();
+                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
+                }
+                let refused = check().err().unwrap();
+                assert!(refused.starts_with("recovery-cpus"), "{refused}");
+            })
+            .join()
+            .unwrap();
+    });
+    assert!(!state.exists());
+}
+
+#[test]
+fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_read_is_refused() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+    let failed = || std::io::Error::from_raw_os_error(libc::EINVAL);
+    let pair = |owner, recovery| Ok(Cpus { owner, recovery });
+    assert_eq!(cpus_of(Ok(set(&[2, 3])), Ok(3)), pair(3, set(&[2])));
+    assert_eq!(cpus_of(Ok(set(&[0, 4, 9])), Ok(4)), pair(4, set(&[0, 9])));
+    assert_eq!(cpus_of(Ok(set(&[0, 1])), Ok(7)), pair(7, set(&[0, 1])));
+    assert_eq!(cpus_of(Ok(set(&[5])), Ok(1024)), pair(1024, set(&[5])));
+    let alone = cpus_of(Ok(set(&[6])), Ok(6)).unwrap_err();
+    assert_eq!(
+        alone,
+        "recovery-cpus: the thread may use the owner's CPU 6 alone"
+    );
+    let unread = cpus_of(Err(failed()), Ok(6)).unwrap_err();
+    assert!(
+        unread.starts_with("recovery-cpus: the read of the thread's permitted CPUs: "),
+        "{unread}"
+    );
+    let unread = cpus_of(Ok(set(&[0, 1])), Err(failed())).unwrap_err();
+    assert!(
+        unread.starts_with("recovery-cpus: the read of the thread's CPU: "),
+        "{unread}"
+    );
 }
 
 /// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.

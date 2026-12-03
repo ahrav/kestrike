@@ -2404,8 +2404,8 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
     let bound = &bound[..bound.find("\n}\n").unwrap()];
-    let forward = "    unmarked(&Host::system(), (state, boot), binding, marked, started)";
-    assert_eq!(bound.lines().last(), Some(forward));
+    let forward = "\n    unmarked(\n        &Host::system(),\n        (state, boot),\n        binding,\n        marked,\n        started(cpus),\n    )";
+    assert!(bound.ends_with(forward), "{bound}");
     assert_eq!(bound.matches(';').count(), 0);
     let (driven, closed) = (
         at("driven(of"),
