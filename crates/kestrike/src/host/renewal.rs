@@ -123,6 +123,18 @@ pub struct Renewal<'c> {
     own: bool,
 }
 
+/// `Own` classifies the client's shard read relative to the handle's enrollment and the session's tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Own {
+    /// The client's record equals the enrolled read.
+    Matched,
+    /// The client's record names a tenure other than the session's.
+    Superseded,
+    /// The client's record names the session's tenure and differs from the enrolled read, or the handle holds no
+    /// enrolled read.
+    Foreign,
+}
+
 impl<'c> Renewal<'c> {
     /// A shard record must name the tenure session's active volume to renew the window.
     pub fn new<S: Store, L: WatermarkLog>(client: &'c mut Client<S, L>) -> Self {
@@ -143,25 +155,31 @@ impl<'c> Renewal<'c> {
         self.enrolled.as_ref().map(Enrolled::read)
     }
 
-    /// `enrolled_own` uses `Read<ShardRecord>` equality to compare the enrolled read with the shard record this
-    /// handle's client reads. When `enrolled` is `Some` and `own` is `false`, each call reads the shard through the
-    /// client. A match sets `own` to `true`, so later calls skip the client read while `own` stays `true`. A `true`
-    /// result from a tenure mismatch applies only to that call; the next call rechecks the shard.
+    /// `enrolled_own` compares the enrolled and client reads using `Read<ShardRecord>` equality. With an enrolled
+    /// read and `own == false`, each call reads the shard through the client. A match lets later calls reuse
+    /// [`Own::Matched`] for the same enrollment. A client read that differs answers [`Own::Foreign`] when it names
+    /// `session`'s tenure, else [`Own::Superseded`]; the next call rechecks the shard.
     ///
     /// # Errors
     ///
     /// A failed client read propagates, and the next call with the same enrollment reads again.
-    pub(crate) fn enrolled_own(&mut self, session: &Session) -> Result<bool, StoreError> {
+    pub(crate) fn enrolled_own(&mut self, session: &Session) -> Result<Own, StoreError> {
         let Some(enrolled) = self.enrolled.as_ref() else {
-            return Ok(false);
+            return Ok(Own::Foreign);
         };
         if self.own {
-            return Ok(true);
+            return Ok(Own::Matched);
         }
         let read = enrolled.read();
         let current = self.client.current(read.value().shard)?;
         self.own = current == *read;
-        Ok(self.own || !current.names_tenure(session))
+        Ok(if self.own {
+            Own::Matched
+        } else if current.names_tenure(session) {
+            Own::Foreign
+        } else {
+            Own::Superseded
+        })
     }
 
     pub(crate) fn write_label(

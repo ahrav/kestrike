@@ -2447,3 +2447,101 @@ fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_wri
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_handle_whose_store_names_a_later_attempt_starts_no_format_and_no_replay() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use crate::storage::store::Key;
+    let (state, mut lock) = scratch("reach-superseded");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let unformatted =
+            |soak: &SimSoak<'_, '_>| soak.volume.metadata_outcome() == MetadataOutcome::Unformatted;
+        for _ in 0..400 {
+            if scene.soak.volume.record_window_open() {
+                break;
+            }
+            scene.step();
+        }
+        for _ in 0..400 {
+            if unformatted(&scene.soak) {
+                break;
+            }
+            let _ = scene.soak.step_with(None);
+        }
+        assert!(unformatted(&scene.soak), "premise: unformatted");
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        let session = scene.soak.volume.tenure();
+        let (shard, target) = (session.shard(), session.target());
+        let naming = ShardRecord {
+            shard,
+            generation: target.generation,
+            owner: target.owner,
+            attempts: target.attempts,
+            active: session.active(),
+            ..crate::storage::store_tests::record()
+        };
+        let store = crate::storage::store::sim::Shared::new();
+        let mut client = crate::storage::store_tests::client(&store);
+        let read = client.create_shard(naming).unwrap();
+        let mut writer = crate::storage::store_tests::client(&store);
+        let current = writer.read(Key::Shard(shard)).unwrap();
+        writer.bump(&current).unwrap();
+        let later = writer.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        assert_eq!(later.value().attempts, target.attempts + 1);
+        let mut handle = Renewal::new(&mut client);
+        handle.enroll(Some(crate::host::recover::Enrollment::planted(read)));
+        let control = scene.soak.device.clone().unwrap();
+        let writes = write_tokens(&control).len();
+
+        let formatted = super::open::format(&mut scene.soak.volume, Some(&mut handle));
+        assert_eq!(
+            formatted,
+            Ok(()),
+            "the format leaves the answer to the read"
+        );
+        assert!(unformatted(&scene.soak), "the volume starts no RESET");
+
+        let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
+        scene.step();
+        assert!(
+            !unformatted(&scene.soak),
+            "premise: the run's own handle formats"
+        );
+        for _ in 0..400 {
+            if loaded(&scene.soak) {
+                break;
+            }
+            let _ = scene.soak.step_with(None);
+        }
+        assert!(loaded(&scene.soak), "premise: loaded");
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        let replayed = super::open::begin_replay(&mut scene.soak.volume, Some(&mut handle));
+        assert_eq!(
+            replayed,
+            Ok(None),
+            "the replay leaves the answer to the read"
+        );
+        assert!(loaded(&scene.soak), "the volume starts no replay");
+
+        let read = super::open::read_step(&mut scene.soak.volume, &mut handle);
+        let withdrawn = SoakFailure::Withdrawn {
+            cause: Cause::Flipped,
+        };
+        assert_eq!(read, Err(withdrawn), "the due read withdraws the tenure");
+        assert_eq!(
+            writer.read::<ShardRecord>(Key::Shard(shard)).unwrap(),
+            later,
+            "the handle's store takes no write"
+        );
+        assert_eq!(
+            write_tokens(&control).len() - writes,
+            2,
+            "the run's own RESET"
+        );
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
