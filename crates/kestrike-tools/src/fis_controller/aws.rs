@@ -69,6 +69,9 @@ impl Aws {
     /// spawn fails. [`call`](super::call) reads `false` as no reply, as [`Aws::call`] reads a child
     /// it could not stop at its limit, so `false` leaves open whether the command ran.
     ///
+    /// When [`stop`]'s look reports a child status, including a traced stop, which indicates that
+    /// the child is suspended, `starts` returns `true` if the wait succeeds or reports `ECHILD`.
+    ///
     /// Killing by process ID requires the caller to remain the child's sole waiter from spawn to
     /// return. Throughout that interval, the caller handles all child waits in the process, and
     /// SIGCHLD must retain its default disposition or an installed handler, with `SA_NOCLDWAIT`
@@ -101,7 +104,7 @@ impl Aws {
         let Ok(child) = command.spawn() else {
             return Ok(false);
         };
-        let stopped = stop(child, kill, wait);
+        let stopped = stop(child, Child::try_wait, kill, wait);
         record.read()?;
         Ok(stopped)
     }
@@ -122,12 +125,15 @@ impl Aws {
     }
 }
 
-/// `stop` returns `true` when it confirms that `child` has ended. A `true` result sends
-/// [`call`](super::call) on to the limit's overflow, and `false` reads there as no reply.
+/// `stop` returns `true` when both steps confirm the child: `look` returns a status or fails with
+/// `ECHILD`, or `kill` succeeds or fails with `ESRCH`; and `wait` succeeds or fails with `ECHILD`.
+/// A `true` result sends [`call`](super::call) on to the limit's overflow, and `false` reads there
+/// as no reply.
 ///
-/// `stop` looks once at the child's exit without blocking. A child seen exited gets no signal. A
-/// look that fails with `ECHILD` finds the child gone and sends no signal. Any other failed look
-/// sends no signal and gives `false`. A running child gets `kill`: a failure with `ESRCH` finds
+/// `stop` calls `look` once, which reads the child's status without blocking. If `look` returns a
+/// status, `stop` sends no signal; the status of a child stopped under trace is such a status. If
+/// `look` fails with `ECHILD`, the child is gone and `stop` sends no signal. If `look` returns
+/// `Ok(None)` or an error other than `ECHILD`, `stop` calls `kill`: a failure with `ESRCH` finds
 /// the child gone, and any other failure gives `false`.
 ///
 /// `stop` then closes the read ends of the child's two pipes and calls `wait`. If those were the
@@ -136,18 +142,20 @@ impl Aws {
 /// failed `wait` gives `false`.
 fn stop(
     mut child: Child,
+    look: impl FnOnce(&mut Child) -> io::Result<Option<ExitStatus>>,
     kill: impl FnOnce(&mut Child) -> io::Result<()>,
     wait: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
 ) -> bool {
     let gone = |error: &io::Error, errno: i32| error.raw_os_error() == Some(errno);
-    let ended = match child.try_wait() {
-        Ok(Some(_)) => true,
-        Ok(None) => match kill(&mut child) {
+    let runs = match look(&mut child) {
+        Ok(status) => status.is_none(),
+        Err(error) => !gone(&error, libc::ECHILD),
+    };
+    let ended = !runs
+        || match kill(&mut child) {
             Ok(()) => true,
             Err(error) => gone(&error, libc::ESRCH),
-        },
-        Err(error) => gone(&error, libc::ECHILD),
-    };
+        };
     drop((child.stdout.take(), child.stderr.take()));
     let reaped = match wait(&mut child) {
         Ok(_) => true,

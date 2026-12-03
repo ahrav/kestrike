@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -85,6 +85,22 @@ fn refused(_: &mut Child) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::EPERM))
 }
 
+fn unreadable(_: &mut Child) -> io::Result<Option<ExitStatus>> {
+    Err(io::Error::from_raw_os_error(libc::EPERM))
+}
+
+/// `reap` kills `child` and reaps it through `waitpid` by its process ID, so `child` records no
+/// status and its own next wait fails with `ECHILD`.
+fn reap(child: &mut Child) -> io::Result<()> {
+    child.kill()?;
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    // SAFETY: `waitpid` takes the id by value and a null status pointer, which it leaves
+    // unwritten.
+    let reaped = unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) };
+    assert_eq!(reaped, id, "{}", io::Error::last_os_error());
+    Ok(())
+}
+
 fn within<T: Send + 'static>(what: &str, run: impl FnOnce() -> T + Send + 'static) -> T {
     let (done, ended) = mpsc::channel();
     let worker = thread::spawn(move || {
@@ -109,11 +125,13 @@ fn a_child_that_outlives_a_failed_kill_ends_on_its_closed_pipes_and_is_reaped() 
         matches!(child.try_wait(), Ok(None)),
         "with its pipes held open the writer blocks and stays"
     );
-    let stopped = within("the stop", move || stop(child, refused, Child::wait));
+    let stopped = within("the stop", move || {
+        stop(child, Child::try_wait, refused, Child::wait)
+    });
     assert!(!stopped, "a kill that fails is no reply");
     assert!(childless(), "the writer was reaped");
 
-    assert!(stop(writer(), Child::kill, Child::wait));
+    assert!(stop(writer(), Child::try_wait, Child::kill, Child::wait));
     assert!(childless(), "a writer that the kill ended was reaped");
 }
 
@@ -186,6 +204,7 @@ fn a_child_that_has_ended_gets_no_signal_and_counts_as_stopped() {
     let mut called = false;
     let stopped = stop(
         child,
+        Child::try_wait,
         |child| {
             called = true;
             refused(child)
@@ -201,6 +220,7 @@ fn a_child_that_has_ended_gets_no_signal_and_counts_as_stopped() {
     let stopped = within("the stop", move || {
         let stopped = stop(
             running,
+            Child::try_wait,
             |child| {
                 called = true;
                 refused(child)
@@ -218,17 +238,8 @@ fn a_failed_wait_or_kill_decides_by_its_error() {
     if started_again(CHILD).is_none() {
         return in_child(NAME);
     }
-    let reaped_elsewhere = |child: &mut Child| {
-        child.kill()?;
-        let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
-        // SAFETY: `waitpid` takes the id by value and a null status pointer, which it leaves
-        // unwritten.
-        let reaped = unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) };
-        assert_eq!(reaped, id, "{}", io::Error::last_os_error());
-        Ok(())
-    };
     assert!(
-        stop(writer(), reaped_elsewhere, Child::wait),
+        stop(writer(), Child::try_wait, reap, Child::wait),
         "a wait that fails with ECHILD behind a kill that succeeded finds the child gone"
     );
     assert!(childless());
@@ -238,7 +249,7 @@ fn a_failed_wait_or_kill_decides_by_its_error() {
         Err(io::Error::from_raw_os_error(libc::EPERM))
     };
     assert!(
-        !stop(writer(), Child::kill, refused_wait),
+        !stop(writer(), Child::try_wait, Child::kill, refused_wait),
         "any other failed wait is no reply"
     );
     assert!(childless());
@@ -248,9 +259,69 @@ fn a_failed_wait_or_kill_decides_by_its_error() {
         Err(io::Error::from_raw_os_error(libc::ESRCH))
     };
     assert!(
-        stop(writer(), gone, Child::wait),
+        stop(writer(), Child::try_wait, gone, Child::wait),
         "a kill that fails with ESRCH finds the child gone"
     );
+    assert!(childless());
+}
+
+#[test]
+fn a_failed_look_is_followed_by_the_kill_unless_it_finds_the_child_gone() {
+    const NAME: &str = "a_failed_look_is_followed_by_the_kill_unless_it_finds_the_child_gone";
+    if started_again(CHILD).is_none() {
+        return in_child(NAME);
+    }
+    let mut called = false;
+    let killed = |child: &mut Child| {
+        called = true;
+        child.kill()
+    };
+    assert!(
+        stop(writer(), unreadable, killed, Child::wait),
+        "the kill behind a look that fails with EPERM stops the child"
+    );
+    assert!(
+        called,
+        "a look that fails with EPERM is followed by the kill"
+    );
+    assert!(childless());
+
+    let stopped = within("the stop", || {
+        stop(writer(), unreadable, refused, Child::wait)
+    });
+    assert!(
+        !stopped,
+        "a kill that fails behind a failed look is no reply"
+    );
+    assert!(childless());
+
+    let gone = |child: &mut Child| {
+        child.kill()?;
+        Err(io::Error::from_raw_os_error(libc::ESRCH))
+    };
+    assert!(
+        stop(writer(), unreadable, gone, Child::wait),
+        "a kill that fails with ESRCH behind a failed look finds the child gone"
+    );
+    assert!(childless());
+
+    let lost = |child: &mut Child| {
+        reap(child)?;
+        let looked = child.try_wait();
+        let number = looked.as_ref().err().and_then(io::Error::raw_os_error);
+        assert_eq!(number, Some(libc::ECHILD), "{looked:?}");
+        looked
+    };
+    let mut called = false;
+    let killed = |child: &mut Child| {
+        called = true;
+        child.kill()
+    };
+    assert!(
+        stop(writer(), lost, killed, Child::wait),
+        "a look that fails with ECHILD finds the child gone"
+    );
+    assert!(!called, "a look that fails with ECHILD sends no signal");
     assert!(childless());
 }
 
@@ -388,6 +459,7 @@ fn a_child_case_runs_only_with_the_token_of_its_start() {
         "a_start_whose_kill_fails_is_no_reply_once_its_child_is_reaped",
         "a_child_that_has_ended_gets_no_signal_and_counts_as_stopped",
         "a_failed_wait_or_kill_decides_by_its_error",
+        "a_failed_look_is_followed_by_the_kill_unless_it_finds_the_child_gone",
         "a_stored_signal_under_an_armed_record_starts_no_child",
         "the_start_s_child_holds_the_descriptors_a_call_s_child_holds",
     ] {

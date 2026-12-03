@@ -58,6 +58,10 @@ pub trait Seam {
     /// and that the seam could not stop, so `false` leaves open whether the command ran. The
     /// preconditions of [`Aws::starts`](super::Aws::starts) hold for a caller of [`Real`](super::Real).
     ///
+    /// When the single status check in [`Aws::starts`](super::Aws::starts) reports a child status,
+    /// including a traced stop, `Aws::starts` returns `true` if its wait succeeds or reports
+    /// `ECHILD`.
+    ///
     /// # Errors
     ///
     /// The host implementation returns `Err` if an armed record raises a signal.
