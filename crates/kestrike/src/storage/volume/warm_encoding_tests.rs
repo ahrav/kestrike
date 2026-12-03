@@ -321,12 +321,17 @@ fn recovered_by(case: Case) -> Seen {
         attach_under(&storage, &buffers, &a.media, next).expect("the cold attach admits");
     let forced_cold = run(&mut volume, &control);
     if forced_cold != MetadataOutcome::Open {
+        let decided = (forced_cold, volume.readiness());
+        assert!(
+            forced_cold == MetadataOutcome::Unformatted || decided.1 == State::Withheld,
+            "a cold attach that ends {decided:?} withholds"
+        );
         for poll in 1..=POLLS_BEHIND_REFUSAL {
             tick(&mut volume, &control);
             assert_eq!(
-                volume.metadata_outcome(),
-                forced_cold,
-                "the cold attach's outcome holds at poll {poll} behind it"
+                (volume.metadata_outcome(), volume.readiness()),
+                decided,
+                "the cold attach's outcome and readiness hold at poll {poll} behind it"
             );
         }
         assert_eq!(
