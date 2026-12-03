@@ -353,20 +353,21 @@ fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_sto
     let _quiet = super::binding::spawn_quiet();
     use super::measure::Stopped::{Clean, Unfinished};
     let unfinished = || Unfinished("the arena stayed held".to_owned());
-    let later = |dir: &Path| started(dir, 2);
-    let unread = |dir: &Path| std::fs::write(dir.join("cell-start.x"), b"").unwrap();
-    let cases: [(bool, _, fn(&Path)); 4] = [
-        (true, Clean, later),
-        (false, Clean, later),
-        (true, unfinished(), later),
-        (true, Clean, unread),
+    let cases = [
+        (true, Clean, false),
+        (false, Clean, false),
+        (true, unfinished(), false),
+        (true, Clean, true),
     ];
-    for (early, stopped, lost) in cases {
+    for (early, stopped, unread) in cases {
         let scratch = Scratch::new();
         let dir = scratch.path();
         started(dir, 1);
         taken(dir, 1, BOOT, early).unwrap();
-        lost(dir);
+        match unread {
+            true => std::fs::write(dir.join("cell-start.x"), b"").unwrap(),
+            false => started(dir, 2),
+        }
         let lock = OwnerLock::acquire(dir).unwrap();
         let mut released = false;
         let release = |_: OwnerLock| {
