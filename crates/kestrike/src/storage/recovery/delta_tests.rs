@@ -490,3 +490,26 @@ fn a_part_that_continues_no_open_record_is_dropped_and_a_cut_record_never_comple
         "only the whole record completes"
     );
 }
+
+#[test]
+fn seal_under_encodes_a_payload_of_its_room_and_panics_one_byte_past_it() {
+    use crate::storage::device::BlockWrite;
+    let crc = Crc32c::detect();
+    let start = UNIT_LEN - room();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let limit = room_under(write);
+        let mut payload = vec![0u8; limit + 1];
+        payload[limit - 1] = 0xA5;
+        payload[limit] = 0x5A;
+        let mut unit = Box::new([0; UNIT_LEN]);
+        seal_under(crc, write, block(9), &payload[..limit], &mut unit);
+        let opened = open(crc, write, block(9), SESSION, &mut unit[..], Vec::new()).map(|_| ());
+        assert_eq!(opened, Err(BlockHole::Content), "{write:?}");
+        assert_eq!(unit[start..start + limit], payload[..limit], "{write:?}");
+        let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut unit = Box::new([0; UNIT_LEN]);
+            seal_under(crc, write, block(9), &payload, &mut unit);
+        }));
+        assert!(over.is_err(), "{write:?}: a payload one byte past the room");
+    }
+}
