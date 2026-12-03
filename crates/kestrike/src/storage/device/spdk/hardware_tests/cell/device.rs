@@ -169,28 +169,36 @@ pub(crate) fn authorities(
         .collect()
 }
 
-/// The sessions of a run's opens, drawn from the soak store of `state` under the owner lock. A draw borrows the lock exclusively, so no driver holds a borrow of the lock while the draw runs.
+/// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
-    state: &'b Path,
     pub(crate) drawn: VecDeque<Result<super::binding::Draw, Refused>>,
 }
 
 impl<'b> Sessions<'b> {
-    pub(crate) fn new(lock: &'b mut OwnerLock, state: &'b Path) -> Self {
+    pub(crate) fn new(lock: &'b mut OwnerLock) -> Self {
         Self {
             lock,
-            state,
             drawn: VecDeque::new(),
         }
     }
 
-    /// Drops every session of an earlier draw, then draws two for each of `opens` opens: the one an open attaches under and the one its cold fallback takes behind a refused warm load. The caller draws directly behind a zeroing that ran to its end; a refused draw is recovered as [`drawn_behind_zero`] states.
+    /// `admits` requires `dir` to resolve to the lock's state directory so the runner's zeroing and cleanup after a refused draw target the store that supplies the sessions.
+    pub(crate) fn admits(&self, dir: &Path) -> Result<(), Cut> {
+        match std::fs::canonicalize(dir) {
+            Ok(real) if real == self.lock.0.state_dir() => Ok(()),
+            Ok(_) => Err(Cut::new("state-directory: the owner lock holds another")),
+            Err(error) => Err(Cut::new(format!("state-directory {:?}", error.kind()))),
+        }
+    }
+
+    /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
         let lock = &mut *self.lock;
-        self.drawn = drawn_behind_zero(self.state, || authorities(lock, count))?;
+        let dir = lock.0.state_dir().to_owned();
+        self.drawn = drawn_behind_zero(&dir, || authorities(lock, count))?;
         Ok(())
     }
 
@@ -260,6 +268,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
+    }
+
+    fn admits(&self, dir: &Path) -> Result<(), Cut> {
+        self.sessions.admits(dir)
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {

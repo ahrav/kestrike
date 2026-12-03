@@ -66,6 +66,11 @@ pub(crate) enum Stretch {
 
 /// A bench carries a run's stretches over its device and draws the sessions of its opens between them. An open takes its sessions from the last draw through [`CellRig::authority`].
 pub(crate) trait Bench<'a> {
+    /// `admits` requires the run's state directory `dir` to be the directory whose store supplies this bench's sessions, so the run's zeroing retires that store.
+    fn admits(&self, _dir: &Path) -> Result<(), Cut> {
+        Ok(())
+    }
+
     /// Runs `stretch` of `run` over a rig of this bench through [`Runner::stretch`].
     fn over<C: FnMut() -> Option<u64>>(
         &mut self,
@@ -409,6 +414,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     run: &mut Runner<'_, C>,
 ) -> Result<(), Cut> {
     run.fitted()?;
+    bench.admits(run.dir)?;
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;

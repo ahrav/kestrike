@@ -606,10 +606,10 @@ enum Replayed {
     Terminal(String),
 }
 
-fn replayed<'a, R: CellRig<'a>>(
+/// `stepped` advances replay within the current sample. `None` tells the caller that replay needs another sample.
+fn stepped<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
-    out: &mut Vec<ReadEvent<'a>>,
 ) -> Option<Replayed> {
     if let Some(failure) = rig.read_failure() {
         return Some(Replayed::Terminal(failure));
@@ -619,12 +619,9 @@ fn replayed<'a, R: CellRig<'a>>(
         Readiness::Live => Some(Replayed::Live),
         Readiness::Loaded => match super::binding::begin_replay(volume, rig.records()) {
             Err(failure) => Some(Replayed::Terminal(format!("{failure:?}"))),
-            Ok(Some(true)) => replayed(rig, volume, out),
+            Ok(Some(true)) => stepped(rig, volume),
             Ok(Some(false)) => refused(),
-            Ok(None) => {
-                idle(rig, volume, out);
-                None
-            }
+            Ok(None) => None,
         },
         Readiness::Replaying if super::binding::window_open(volume) => {
             match volume.complete_replay() {
@@ -632,12 +629,24 @@ fn replayed<'a, R: CellRig<'a>>(
                 _ => refused(),
             }
         }
-        Readiness::Replaying => {
-            idle(rig, volume, out);
-            None
-        }
+        Readiness::Replaying => None,
         _ => refused(),
     }
+}
+
+/// Each turn of an open's wait allows at most one poll, including a caller's poll indicated by `polled`. `replayed` checks the replay after the poll so the final allowed poll can decide the open.
+fn replayed<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    out: &mut Vec<ReadEvent<'a>>,
+    polled: bool,
+) -> Option<Replayed> {
+    let ahead = stepped(rig, volume);
+    if ahead.is_some() || polled {
+        return ahead;
+    }
+    idle(rig, volume, out);
+    stepped(rig, volume)
 }
 
 /// On a bootstrap refusal, `code` identifies the refusal. If `shut` returns `Err(cut)`, `stop` names the failed teardown step and `unproven` equals `cut.unproven`.
@@ -660,15 +669,16 @@ fn cold<'s, 'a, R: CellRig<'a>>(
                 failure => format!("{failure:?}"),
             }));
         }
-        if matches!(
+        let polled = matches!(
             volume.metadata_outcome(),
             MetadataOutcome::Bootstrapping | MetadataOutcome::Unformatted
-        ) {
+        );
+        if polled {
             idle(rig, &mut volume, &mut out);
         }
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
-                replayed(rig, &mut volume, &mut out).map(|replayed| match replayed {
+                replayed(rig, &mut volume, &mut out, polled).map(|replayed| match replayed {
                     Replayed::Live => Ok(()),
                     Replayed::Refused(code) | Replayed::Terminal(code) => Err(code),
                 })
@@ -715,13 +725,16 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         if let Some(failure) = rig.read_failure() {
             return Some(Replayed::Terminal(failure));
         }
-        if volume.readiness().initializing() {
+        let polled = volume.readiness().initializing();
+        if polled {
             idle(rig, &mut volume, &mut out);
-            return None;
+            if volume.readiness().initializing() {
+                return None;
+            }
         }
         match refused(&volume) {
             Some(code) => Some(Replayed::Refused(code)),
-            None => replayed(rig, &mut volume, &mut out),
+            None => replayed(rig, &mut volume, &mut out, polled),
         }
     });
     if let Some(failure) = rig.read_failure() {
@@ -1524,7 +1537,7 @@ pub(crate) fn redrawn<T>(
     }
 }
 
-/// Call `drawn_behind_zero` immediately after zeroing completes. If any session from `draw` returns `Refused`, `drawn_behind_zero` calls [`remove_store`] on `dir`. If removal succeeds, the function retries `draw` once from a fresh store. It returns `Err(Cut)` if removal fails or any session on retry returns `Refused`.
+/// Call `drawn_behind_zero` immediately after zeroing completes. `dir` must be the state directory whose store supplies the sessions of `draw`. If any session from `draw` returns `Refused`, `drawn_behind_zero` calls [`remove_store`] on `dir` and, if removal succeeds, calls `draw` once more. It returns `Err(Cut)` if removal fails or any session of the second draw returns `Refused`.
 pub(crate) fn drawn_behind_zero<T>(
     dir: &Path,
     draw: impl FnMut() -> VecDeque<Result<T, Refused>>,

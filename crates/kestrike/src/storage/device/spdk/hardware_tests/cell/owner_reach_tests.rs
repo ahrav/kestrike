@@ -88,6 +88,78 @@ fn single_reach<'a>(
     rig
 }
 
+type Time = std::rc::Rc<std::cell::Cell<u64>>;
+
+/// When `time.get() == 0`, `held` samples `volume.serving_now()` so the clock switch preserves serving time. Advancing `time` by the report period makes the tenancy's next shard read due independently of wall time.
+fn held(volume: &mut RigVolume<'_, '_, Capped<SimDisk>>, time: &Time) {
+    if time.get() == 0 {
+        time.set(volume.serving_now());
+        let clock = crate::storage::volume_fixture::ServingTime(std::rc::Rc::clone(time));
+        volume.set_serving_clock(Box::new(clock));
+    }
+}
+
+/// Advancing the held clock by `READ_DUE_US` makes the tenancy's next shard read due.
+const READ_DUE_US: u64 = 1_000_000;
+
+/// After expiry at `Readiness::Loaded`, a shard read on the final allowed poll must still yield `Opened::Warm`.
+#[test]
+fn a_window_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::storage::Readiness;
+    const POLLS: usize = 24;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut sim, tenure).unwrap();
+    let time = Time::default();
+    let reads = std::rc::Rc::new(std::cell::Cell::new((0_usize, None, None)));
+    let noted = std::rc::Rc::clone(&reads);
+    let (mut steps, mut closed) = (0, None);
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
+        held(volume, &time);
+        steps += 1;
+        if closed.is_none() && volume.readiness() == Readiness::Loaded {
+            let now = volume.serving_now();
+            volume.authority_event(crate::failover::serving::Event::Expire { now });
+            closed = Some((steps, records.sent_at()));
+        }
+        if steps == POLLS - 1 {
+            time.set(time.get() + READ_DUE_US);
+        }
+        noted.set((steps, closed, records.sent_at()));
+    }));
+    let mut rig = Tight::<POLLS>::over(sim);
+    let storages = Storages::default();
+    let (second, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    let (steps, closed, last_read) = reads.get();
+    let (closed_at, read_ahead) = closed.expect("the load reached Loaded");
+    assert!(
+        closed_at < POLLS - 1,
+        "the window closed at poll {closed_at}"
+    );
+    assert_eq!(steps, POLLS, "the open made every poll of its patience");
+    assert_ne!(last_read, read_ahead, "the last poll made a shard read");
+    assert_eq!(
+        (second.open, second.reason_code.as_str(), second.fallback),
+        (Opened::Warm, "Open", false),
+        "{second:?}"
+    );
+    clean_stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
 #[test]
 fn a_cold_single_reach_open_whose_window_closes_at_loaded_goes_live_behind_the_next_read() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
@@ -219,22 +291,17 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
     assert_eq!(first.open, Opened::Cold, "{first:?}");
     drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
     clean_stop(&mut sim, tenure).unwrap();
-    let steps = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-    let counted = std::rc::Rc::clone(&steps);
+    let time = Time::default();
     let mut closed = false;
     sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
-        counted.set(counted.get() + 1);
+        held(volume, &time);
         if !closed && volume.readiness() == Readiness::Loaded {
             let now = volume.serving_now();
             volume.authority_event(crate::failover::serving::Event::Expire { now });
             closed = true;
         }
     }));
-    let mut rig = Tight::<POLLS> {
-        sim,
-        steps: 0,
-        fail_at: None,
-    };
+    let mut rig = Tight::<POLLS>::over(sim);
     let storages = Storages::default();
     let (second, tenure) = open(
         &mut rig,
@@ -253,18 +320,20 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
         state::read(scratch.path(), state::OWNER).unwrap().is_some(),
         "a verified warm load keeps its owner file"
     );
-    let warm = steps.get();
-    assert!(
-        (POLLS - 8..=POLLS + 8).contains(&warm),
-        "the warm open stepped {warm} times against one wait of {POLLS}"
+    let seen = rig.seen.take();
+    let ended = seen.iter().rposition(|seen| *seen == Seen::Latch).unwrap();
+    let poll = |seen: &&Seen| matches!(seen, Seen::Poll { .. });
+    let warm = seen[..ended].iter().filter(poll).count();
+    let teardown = seen[ended..].iter().filter(poll).count();
+    assert_eq!(
+        warm, POLLS,
+        "the load and the replay share one wait; the teardown stepped {teardown} times"
     );
 }
 
-#[test]
-fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failure() {
+fn failed_at_the_last_step<const POLLS: usize>() -> (OpenRecord, bool, bool) {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
-    const POLLS: usize = 512;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -275,18 +344,20 @@ fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failur
     assert_eq!(first.open, Opened::Cold, "{first:?}");
     drive(&mut sim, scratch.path(), &mut tenure, &all(Op::Fill));
     clean_stop(&mut sim, tenure).unwrap();
-    let mut closed = false;
+    let time = Time::default();
+    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let loaded = std::rc::Rc::clone(&closed);
     sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
-        if !closed && volume.readiness() == Readiness::Loaded {
+        held(volume, &time);
+        if !closed.get() && volume.readiness() == Readiness::Loaded {
             let now = volume.serving_now();
             volume.authority_event(crate::failover::serving::Event::Expire { now });
-            closed = true;
+            closed.set(true);
         }
     }));
     let mut rig = Tight::<POLLS> {
-        sim,
-        steps: 0,
         fail_at: Some(POLLS),
+        ..Tight::over(sim)
     };
     let storages = Storages::default();
     let (second, tenure) = open(
@@ -297,19 +368,30 @@ fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failur
         &mut || Ok(()),
     );
     assert!(tenure.is_none(), "{second:?}");
-    assert!(
-        !second.fallback,
-        "the warm open read the failure of its last step: {second:?}"
-    );
-    assert_eq!(
-        (second.open, second.reason_code.as_str()),
-        (Opened::Refused, "Planted"),
-        "{second:?}"
-    );
-    assert!(
-        state::read(scratch.path(), state::OWNER).unwrap().is_some(),
-        "the warm open's terminal refusal keeps the owner file"
-    );
+    let kept = state::read(scratch.path(), state::OWNER).unwrap().is_some();
+    (second, kept, loaded.get())
+}
+
+#[test]
+fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failure() {
+    let in_the_load = failed_at_the_last_step::<4>();
+    let in_the_replay = failed_at_the_last_step::<512>();
+    for (at, (second, kept, loaded)) in [(4, in_the_load), (512, in_the_replay)] {
+        assert_eq!(loaded, at == 512, "the load ran {at} polls");
+        assert!(
+            !second.fallback,
+            "the warm open read the failure of its last step: {second:?}"
+        );
+        assert_eq!(
+            (second.open, second.reason_code.as_str()),
+            (Opened::Refused, "Planted"),
+            "{second:?}"
+        );
+        assert!(
+            kept,
+            "the warm open's terminal refusal keeps the owner file"
+        );
+    }
 }
 
 /// Writes a slot at the shard record file's offset zero whose digest holds and whose value does not decode as a
@@ -339,17 +421,31 @@ fn plant_undecodable_shard(state: &std::path::Path) {
 #[test]
 fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_refusal() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::failover::records::CodecError;
+    use crate::storage::store::StoreError;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let state = setup.state.clone();
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let time = Time::default();
+    let (clock, reads) = (std::rc::Rc::clone(&time), Time::default());
+    let read = std::rc::Rc::clone(&reads);
+    let mut last = None;
+    rig.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
+        held(volume, &clock);
+        if last != records.sent_at() {
+            last = records.sent_at();
+            read.set(read.get() + 1);
+        }
+    }));
     let storages = Storages::default();
     let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
     assert_eq!(first.open, Opened::Cold, "{first:?}");
     plant_undecodable_shard(&state);
-    std::thread::sleep(std::time::Duration::from_millis(110));
+    let ahead = reads.get();
+    time.set(time.get() + READ_DUE_US);
     let started = std::time::Instant::now();
     let served = super::super::exercise::serve(
         &mut rig,
@@ -361,10 +457,13 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
         (|| Some(0), || true, 60),
     );
     let cut = served.expect_err("a shard record that does not decode gave a clean stop");
-    assert!(
-        cut.what.starts_with("read-step Records"),
-        "the loop ends on the store's refusal: {cut:?}"
-    );
+    let refusal = crate::soak::SoakFailure::Records {
+        class: crate::failover::report::StoreClass::Codec,
+        error: StoreError::Codec(CodecError::Length),
+    };
+    assert_eq!(cut.what, format!("read-step {refusal:?}"));
+    let made = reads.get() - ahead;
+    assert_eq!(made, 1, "the serve loop made the refused read alone");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(10),
         "the refusal ended the loop ahead of the stop request"
@@ -374,25 +473,40 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
 #[test]
 fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::failover::records::LabelState;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
-    let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let state = setup.state.clone();
-    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let store = state.join(crate::soak::STORE_DIR);
+    let mut rig = single_reach(&mut setup, &arena, &state, false);
+    let label = |rig: &mut Sim<'_>| {
+        let records = rig.records().expect("the tenure's store handle");
+        let label = records.enrolled().and_then(|read| read.value().label);
+        label.expect("the open enrolled a label")
+    };
     let storages = Storages::default();
-    let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
+    let (first, tenure) = opened(&mut rig, &state, &storages);
     assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let earlier = label(&mut rig);
     clean_stop(&mut rig, tenure).unwrap();
-    assert_eq!(zero(&mut rig, scratch.path(), &shape()), Ok(()));
-    std::fs::remove_dir_all(state.join(crate::soak::STORE_DIR)).unwrap();
+    let enrolled = identity_of(&store);
+    assert_eq!(zero(&mut rig, &state, &shape()), Ok(()));
+    assert!(!store.exists(), "the zeroing removed the rig's store");
     let storages = Storages::default();
-    let (second, tenure) = opened(&mut rig, scratch.path(), &storages);
+    let (second, tenure) = opened(&mut rig, &state, &storages);
     assert_eq!(
         (second.open, second.reason_code.as_str()),
         (Opened::Cold, "Open"),
         "{second:?}"
     );
+    let fresh = label(&mut rig);
+    assert_eq!(
+        (earlier.state, fresh.state),
+        (LabelState::Committed, LabelState::Committed)
+    );
+    assert_ne!(fresh.id, earlier.id);
+    assert_ne!(identity_of(&store), enrolled);
     clean_stop(&mut rig, tenure).unwrap();
 }
 
@@ -413,11 +527,9 @@ fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback
     let layout = shape().layout().unwrap();
     let unit = layout.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
     sim.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
-    let mut rig = Tight::<LOAD_POLLS> {
-        sim,
-        steps: 0,
-        fail_at: None,
-    };
+    let time = Time::default();
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| held(volume, &time)));
+    let mut rig = Tight::<LOAD_POLLS>::over(sim);
     let storages = Storages::default();
     let (second, _tenure) = open(
         &mut rig,
@@ -431,6 +543,17 @@ fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback
         "the damaged load takes the fallback: {second:?}"
     );
     assert_ne!(second.reason_code, "Replay", "{second:?}");
+    let seen = rig.seen.take();
+    let loaded = seen
+        .iter()
+        .position(|seen| *seen == Seen::Poll { loading: false });
+    let polls = seen[..loaded.unwrap()].iter();
+    let polls = polls.filter(|seen| matches!(seen, Seen::Poll { .. }));
+    assert_eq!(
+        polls.count() + 1,
+        LOAD_POLLS,
+        "the load ended on the last poll"
+    );
 }
 
 /// Under `OwnerLock`, `held` rejects a mappings record with kind `nvme` and PCI ID `1d0f:cd01`, and `attachable`
