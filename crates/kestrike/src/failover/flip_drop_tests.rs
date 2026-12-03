@@ -484,6 +484,11 @@ fn a_record_with_no_checkpoint_at_or_below_the_capturing_e_is_no_clear() {
         !cleared(&NAMED, &suffixed),
         "a suffix-only record is no clear"
     );
+    let cut_kept = ShardRecord { cut: 5, ..above };
+    assert!(
+        !cleared(&NAMED, &cut_kept),
+        "an unnamed record that keeps a cut is no clear"
+    );
 }
 
 #[test]
@@ -492,6 +497,67 @@ fn negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back
     assert!(
         an_unnamed_record_at_the_capturing_tenure_regresses().is_err(),
         "a rule that admits every unnamed record passes a rolled-back one"
+    );
+}
+
+/// The same owner publishes `NAMED` at attempt 1 and reads the candidate clear at attempt 2.
+fn a_read_above_the_capturing_tenure(
+    candidate: impl Fn(ShardRecord) -> ShardRecord,
+) -> (Result<(), StoreError>, Alarm) {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let published = owner
+        .replace(
+            bumped.committed(),
+            ShardRecord {
+                checkpoint: Some(NAMED),
+                ..*bumped.committed().value()
+            },
+        )
+        .unwrap();
+    let above = ShardRecord {
+        attempts: 2,
+        ..cleared_of(published.value())
+    };
+    put(&store, candidate(above));
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    (read, owner.alarm())
+}
+
+#[test]
+fn an_unnamed_record_above_the_capturing_e_that_keeps_a_suffix_is_no_clear() {
+    assert_eq!(
+        a_read_above_the_capturing_tenure(|clear| clear),
+        (Ok(()), Alarm::Clear),
+        "the clear is admitted"
+    );
+    let suffix = named_record().ancestry;
+    let (read, alarm) = a_read_above_the_capturing_tenure(|clear| ShardRecord {
+        ancestry: suffix,
+        ..clear
+    });
+    assert_eq!(
+        read,
+        Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+        "an unnamed record that keeps a suffix"
+    );
+    assert_ne!(alarm, Alarm::Clear);
+}
+
+#[test]
+fn negative_control_a_rule_that_admits_every_unnamed_record_admits_one_that_keeps_a_suffix() {
+    let _planted = Planted::new(Break::AdmitsUnnamed);
+    let suffix = named_record().ancestry;
+    let admitted = a_read_above_the_capturing_tenure(|clear| ShardRecord {
+        ancestry: suffix,
+        ..clear
+    });
+    assert_eq!(
+        admitted,
+        (Ok(()), Alarm::Clear),
+        "a rule that admits every unnamed record admits one that keeps a suffix"
     );
 }
 
