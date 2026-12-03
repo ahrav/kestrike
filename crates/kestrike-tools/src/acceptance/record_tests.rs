@@ -1114,6 +1114,7 @@ fn the_checks_run_on_values_at_the_nesting_bound() {
     assert_eq!(refusal.kind(), Kind::Refused);
     assert_eq!(refusal.sentence().to_str(), Some(refusal_sentence.as_str()));
     let absent = absent.expect_err("a row outside the frame class is refused");
+    assert_eq!(absent.kind(), Kind::Refused);
     assert_eq!(absent.sentence().to_str(), Some(NO_ROW));
     let (returned_judge, item) = returned.expect("the comparison citation passes");
     let mut level = &returned_judge;
@@ -1213,5 +1214,6 @@ fn a_class_borrows_the_judge_of_each_citation() {
     let (record, name) = (object(&record), Text::from("host-loss"));
     let refusal = check_class(&name, member_of(record, "classes", &name), record, &ctx)
         .expect_err("a row outside the frame class is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
     assert_eq!(refusal.sentence().to_str(), Some(NO_ROW));
 }

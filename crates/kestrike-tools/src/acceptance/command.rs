@@ -132,7 +132,9 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// evidence tree, bounds the tree's bytes and the time a listing takes, and keeps the verifier, the
 /// catalog and the Quint manifest unchanged. The lane's limit of [`LANE_TIMEOUT`] counts on
 /// [`std::time::Instant`] from the return of the spawn to the end of both output streams and the exit.
-/// At the deadline of either limit `run` sends SIGKILL to the PID alone of a child that still runs.
+/// At the deadline of either limit, or after a pipe fault, `run` attempts SIGKILL to the child's PID
+/// alone if `run` has yet to observe the child's exit, including when the status check returns an
+/// error other than `ECHILD`.
 /// Where that send fails, the child goes on unsignalled. The wait that follows either outcome has
 /// no limit and can keep either `check` or `judge` running indefinitely. The comparison judge's Git
 /// reads of a file at a commit can also keep `judge` running indefinitely. The caller keeps each

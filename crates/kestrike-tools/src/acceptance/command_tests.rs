@@ -12,7 +12,8 @@
 //! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
 //! refusal row, plus the usage and help texts. A row's `changed` is whether the script's run changed
 //! the listing of the row's scratch tree, and `report` is the first line the verifier printed for the
-//! credit of an empty lane receipt, with the commit written as `{revision}`.
+//! credit of a lane whose receipt is `{}`, written again as JSON with each refusal that names a
+//! record dropped and the commit as `{revision}`.
 
 use std::ffi::{CString, OsString};
 use std::fs::{self, Permissions};

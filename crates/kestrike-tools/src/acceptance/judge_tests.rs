@@ -89,7 +89,7 @@ fn stand_in_among(results: &[Value], at: &Value) -> Result<Value, Refusal> {
             panic!("the result at {at} names its base by a place, not {of:?}");
         };
         let base: usize = base.to_string().parse().expect("a place is an index");
-        let whole = match results.get(base).filter(|_| base < at) {
+        let whole = match results[..at].get(base) {
             Some(Value::Object(whole)) if whole.len() == 1 => whole.get("result"),
             _ => None,
         };
@@ -389,7 +389,7 @@ fn each_row_gives_the_recorded_receipt_identities_sentence_or_fault() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(count > 250, "{count} rows");
+    assert_eq!(count, 296, "the count of recorded rows");
     let mut names: Vec<&str> = rows().map(name).collect();
     names.sort_unstable();
     assert!(names.windows(2).all(|pair| pair[0] != pair[1]));

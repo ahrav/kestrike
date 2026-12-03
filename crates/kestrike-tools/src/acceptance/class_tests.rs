@@ -935,7 +935,7 @@ fn the_class_copies_an_identity_only_into_the_citations_that_read_it() {
         let cited = grown(true);
         let whole = copies * (mebibyte - 1);
         assert!(
-            (whole..whole + mebibyte).contains(&cited),
+            (whole..whole + (64 << 10)).contains(&cited),
             "{class}: {cited} bytes"
         );
     }

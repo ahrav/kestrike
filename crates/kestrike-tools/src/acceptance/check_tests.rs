@@ -1088,9 +1088,9 @@ fn a_fault_of_a_source_or_a_class_is_the_refusal_check_returns() {
              holds no such member",
         ),
         (
-            r#"["delete", ["ctx", "records", "frame", 0, "stages"]]"#,
-            "the acceptance check reads member 'stages' of the frame, which is no object or holds \
-             no such member",
+            r#"["delete", ["ctx", "records", "frame", 0, "classes", "warm-takeover", "cold"]]"#,
+            "the acceptance check reads member 'cold' of a frame class, which is no object or \
+             holds no such member",
         ),
     ] {
         let (record, ctx) = edited(&[json::parse(edit).expect("JSON")]);

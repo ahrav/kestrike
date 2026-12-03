@@ -153,8 +153,9 @@ pub fn decided(verdict: &Value, binding: &[Value], reasons: &[Value]) -> (Value,
 /// `record_id`. `catalog` holds each record under its id; of two entries of `lanes` with the
 /// record's `job` and `module`, the last stands. The identity is an object of the record's `job` and
 /// `module` and the entry's `receipt_sha256` and `judge_sha256`, in that order, and `null` where no
-/// entry stands, the entry is `null` or the entry holds `missing`. Revision binding happens at
-/// judgment: the judge that returned the entry credited the lane at the revision its caller passed.
+/// entry stands, the entry is `null` or the entry holds `missing`. `lane_verdict` reads the entries
+/// as judged. The caller supplies entries judged at the intended revision, or checks that binding
+/// itself.
 pub fn lane_verdict(
     record_id: &Text,
     lanes: &[LaneEntry],

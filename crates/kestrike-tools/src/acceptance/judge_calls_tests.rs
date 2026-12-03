@@ -13,7 +13,7 @@ fn two_comparison_paths_are_called_in_the_order_the_inputs_file_first_names_them
     let (result, fake) = replayed(row);
     assert_eq!(fake.log, ["comparison 'a'", "comparison 'z'"]);
     let receipt = Value::Object(result.expect("the two comparisons are judged"));
-    for (class, wanted) in [("host-loss", "fail"), ("same-host-restart", "pass")] {
+    for (class, wanted) in [("same-host-restart", "fail"), ("host-loss", "pass")] {
         let found = verdict(kind(&receipt, class, "progress", "hardware"));
         assert_eq!(found, wanted, "{class}");
     }
@@ -55,8 +55,9 @@ fn each_judge_is_called_with_the_job_module_and_path_its_entry_names() {
     let (result, fake) = replayed(row("judge/one-path-two-methods"));
     assert_eq!(fake.log, ["package 'p'", "comparison 'p'"]);
     assert_eq!(result.map_err(|refusal| refusal.kind()), Err(Kind::Fault));
-    let (refused, calls) = run_of("judge/sizing-behind-refusals");
-    assert_eq!(calls, ["cr", "cmp", "s"]);
+    let (refused, fake) = replayed(row("judge/sizing-behind-refusals"));
+    assert_eq!(fake.log, ["package 'cr'", "comparison 'cmp'", "sizing 's'"]);
+    let refused = Value::Object(refused.expect("the refusals leave a receipt"));
     let sizing = word(read(&refused, &["evidence", "sizing"]));
     assert!(hex(sizing, 64), "the sizing evaluation is identified");
 }

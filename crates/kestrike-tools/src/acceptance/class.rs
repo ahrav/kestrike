@@ -351,8 +351,8 @@ fn verdict_of(judged: &Value) -> &Value {
 /// names a source and an item that its judge's reader takes. The call faults where `ids` holds no
 /// object under `packages` or `comparisons`, and returns each fault of [`lane_verdict`],
 /// [`package_verdict`], [`comparison_read`] and [`member_row`] over `evidence` and the catalog.
-/// When check refuses a record, that refusal is the record's verdict, whatever object or fault
-/// `judge_class` gives for it.
+/// When [`check`](fn@super::check) refuses a record, [`judge`](fn@super::judge) returns that
+/// refusal ahead of every class judgment.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_class(
     name: &Text,

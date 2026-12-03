@@ -326,11 +326,13 @@ fn cold(class: &Object) -> Result<bool, Refusal> {
 /// Quint manifest's `tests` as a set before the records rule, and faults where the manifest holds no
 /// `tests`, where they cannot be iterated or where one of them is an array or an object; the rules
 /// over that set run for a `model` source alone. Once the records list and the unknown-record check
-/// pass, `check_source` visits the ids in order and stops at the first id whose rules refuse or
-/// fault. For each unclaimed id it visits, `check_source` records `name` as its owner before
-/// checking the record. If another source owns the id, `check_source` refuses it. A refusal at or
-/// before the unknown-record check leaves `owner` unchanged, and the entries made stay after a later
-/// refusal or fault: `owner` is one map across the calls of a whole check.
+/// pass, `check_source` visits the ids in order and stops at the first id whose owner, job or
+/// store-property rule refuses or faults. For each unclaimed id it visits, `check_source` records
+/// `name` as its owner before checking the record. If another source owns the id, `check_source`
+/// refuses it. A `model` source reads its records' tests and controls and applies its family rules
+/// after the whole loop, so a refusal or fault there leaves every id of the list entered. A refusal
+/// at or before the unknown-record check leaves `owner` unchanged, and the entries made stay after
+/// a later refusal or fault: `owner` is one map across the calls of a whole check.
 pub fn check_source(
     name: &Text,
     source: &Value,
