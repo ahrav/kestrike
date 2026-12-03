@@ -259,6 +259,9 @@ impl Handle {
         }
     }
 
+    /// `beside` sets the case's hook. The case calls the hook while it is open, with its handle and
+    /// `true` from a wait or `false` from a look. The hook may move the clock and set the case's
+    /// end. A wait uses the returned time to advance the clock, up to the wait's deadline.
     pub(crate) fn beside(&self, beside: impl FnMut(&Handle, bool) -> Option<u64> + 'static) {
         *self.0.beside.borrow_mut() = Some(Box::new(beside));
     }
