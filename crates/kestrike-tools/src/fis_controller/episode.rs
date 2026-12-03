@@ -188,6 +188,11 @@ impl<'a, C> Episode<'a, C> {
     /// lane or [`least_latency`] reads, or a kernel timeout that is no UTF-8; the system error of a
     /// link's check or of the resolve; [`Failure::Refused`] for seconds that [`Deadlines::new`]
     /// refuses.
+    ///
+    /// `new` returns [`Failure::Unreadable`] for a lane `profile` that is no string, after the two
+    /// link checks and [`close_seconds`]. A lane `role` that is absent or no string leaves the
+    /// episode's role empty. [`Episode::run`] returns [`Failure::Unreadable`] when it reads `role`
+    /// from the profile.
     pub fn new(
         files: &impl Files,
         invocation: Invocation<'a>,
@@ -348,12 +353,18 @@ impl<'a, C> Episode<'a, C> {
 
 impl<C> Episode<'_, C> {
     /// Whether the episode observed its experiment's end.
+    ///
+    /// After cleanup's discovery, `terminal` is true once every listed experiment has ended, also
+    /// where the listing never named the controller's own start.
     pub fn terminal(&self) -> bool {
         self.terminal
     }
 
     /// The restoration poll's result, once a poll completed behind the experiment's observed end;
     /// none before that, and none behind a poll that failed or was interrupted.
+    ///
+    /// After cleanup's discovery, the poll runs once every listed experiment has ended, also where
+    /// the listing never named the controller's own start.
     pub fn restoration(&self) -> Option<bool> {
         self.restoration
     }

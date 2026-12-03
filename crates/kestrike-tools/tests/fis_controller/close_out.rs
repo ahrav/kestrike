@@ -1349,12 +1349,18 @@ fn two_finite_profile_seconds_whose_sum_is_infinite_pass_out_behind_cleanup_with
                 )),
                 "{seconds}"
             );
-            assert!(closed.receipt.is_none() && closed.marker.is_none(), "{seconds}");
+            assert!(
+                closed.receipt.is_none() && closed.marker.is_none(),
+                "{seconds}"
+            );
             assert!(closed.out.is_empty() && closed.err.is_empty(), "{seconds}");
             assert_eq!(scene.plane.starts.log.len(), 0, "{seconds}: no case starts");
         } else {
             assert!(closed.result.is_ok(), "{closed:?}");
-            assert!(closed.receipt.is_some(), "the finite bound writes a receipt");
+            assert!(
+                closed.receipt.is_some(),
+                "the finite bound writes a receipt"
+            );
         }
     }
 }

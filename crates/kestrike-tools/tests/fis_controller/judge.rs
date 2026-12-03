@@ -606,6 +606,9 @@ fn a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing() {
         } else {
             "[]"
         };
-        assert_eq!(answer, expected, "an answer on the lane's stream holds its text");
+        assert_eq!(
+            answer, expected,
+            "an answer on the lane's stream holds its text"
+        );
     }
 }

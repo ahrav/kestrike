@@ -136,7 +136,10 @@ fn a_watch_behind_the_case_s_end_is_refused_with_no_call_and_no_change() {
             assert!(kept, "the refused watch reads no clock and makes no call");
         } else {
             assert_eq!(watched, Ok(()), "{:?}", cleaned.section);
-            assert!(!kept, "the watch ahead of the case's end reads the experiment");
+            assert!(
+                !kept,
+                "the watch ahead of the case's end reads the experiment"
+            );
         }
     }
 }

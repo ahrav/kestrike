@@ -481,12 +481,7 @@ fn release(path: &Path) {
 fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
     let scratch = Scratch::new("fis-receipt-kind");
     let receipt = br#"{"hardware": {"credited": true}}"#;
-    for kind in [
-        Named::Regular,
-        Named::Fifo,
-        Named::Directory,
-        Named::Device,
-    ] {
+    for kind in [Named::Regular, Named::Fifo, Named::Directory, Named::Device] {
         let path = named(&scratch.0, kind, receipt);
         let (sent, done) = mpsc::channel();
         let reader = {
@@ -522,12 +517,7 @@ fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
 /// fails the row.
 #[test]
 fn a_fifo_a_directory_or_a_device_named_as_the_receipt_ends_the_case_with_no_readable_receipt() {
-    for kind in [
-        Named::Regular,
-        Named::Fifo,
-        Named::Directory,
-        Named::Device,
-    ] {
+    for kind in [Named::Regular, Named::Fifo, Named::Directory, Named::Device] {
         let (sent, done) = mpsc::channel();
         let (told, path) = mpsc::channel();
         let ender = thread::spawn(move || {

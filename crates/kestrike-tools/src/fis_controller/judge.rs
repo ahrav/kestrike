@@ -1,5 +1,9 @@
 //! [`judge`] starts one `python3` child that asks `scripts/hardware-lane.py` whether a receipt
 //! credits a launch.
+//!
+//! The wait for the receipt writer's result ends at the first slice that starts with at most
+//! [`SLICE`] left of `WRITER_GRACE`. That slice takes a result the writer queued before it, so a
+//! result can count up to one slice after the grace's end.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -92,6 +96,10 @@ pub enum Judged {
 /// If the calling process ignores `SIGPIPE` or its handler returns, a `write_all` to a pipe whose last
 /// reader has closed returns `EPIPE` to the writing thread; under the default action of `SIGPIPE` that
 /// write ends the process.
+///
+/// `judge` returns [`Judged::Unjudged`] without a further read of `record` when the `PATH` search,
+/// the pipe or the writer thread's start fails. A signal stored after the entry read then stays in
+/// the record, and [`Episode::finish`](super::Episode::finish) reads `record` after the judge.
 ///
 /// # Errors
 ///

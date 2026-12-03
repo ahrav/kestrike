@@ -328,6 +328,7 @@ fn ended_already() -> Failure {
 }
 
 fn case_bound(seconds: f64) -> Duration {
+    // A `nan` bound never compares as elapsed, so the wait is open-ended.
     if seconds.is_nan() {
         Duration::MAX
     } else {
@@ -367,6 +368,7 @@ fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Optio
 
 /// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time.
 fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Text>> {
+    line.clear();
     let mut receipt = None;
     loop {
         let filled = match log.fill_buf() {

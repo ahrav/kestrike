@@ -80,6 +80,9 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
+    /// `held` runs `body` with the clock's ceiling set to `until` and then restores the previous
+    /// ceiling. While a ceiling stands, `capped` limits each move of the clock to the later of the
+    /// ceiling and the current reading.
     pub(crate) fn held<T>(&self, until: u64, body: impl FnOnce() -> T) -> T {
         let outer = self.0.ceiling.replace(Some(until));
         let made = body();

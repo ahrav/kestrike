@@ -1153,7 +1153,11 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "        .stderr(Stdio::piped());\n",
             "    let _again = command.output();\n",
             Change {
-                start: Some(("src/hardware_host/launch.rs", "git_revision_until", "output")),
+                start: Some((
+                    "src/hardware_host/launch.rs",
+                    "git_revision_until",
+                    "output",
+                )),
                 ..Change::default()
             },
         ),

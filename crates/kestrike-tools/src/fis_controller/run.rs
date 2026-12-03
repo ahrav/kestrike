@@ -105,6 +105,10 @@ impl<C: Case> Episode<'_, C> {
     /// revision's `git`, the case's start or a look at its end, a `--lane` the shell cannot split,
     /// the case log's open or close, and the marker's write. A mappings file that cannot be read is
     /// a refusal the target check records in the section and null in the launch identity.
+    ///
+    /// `run` returns [`Failure::Unreadable`] for a lane `role` that is absent or no string when it
+    /// builds the case's words, after it removes the marks and before it starts the revision's
+    /// `git`.
     pub fn run<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -235,10 +239,9 @@ impl<C: Case> Episode<'_, C> {
         identity.insert("profile", Value::String(lane_profile));
         identity.insert("role", Value::String(lane_role));
         identity.insert("episode", Value::String(Text::from_os(invocation.episode)));
-        let revision =
-            git_revision_until(invocation.top, invocation.environ, || record.read())
-                .map_err(Failure::Interrupted)?
-                .map_err(revision_failure)?;
+        let revision = git_revision_until(invocation.top, invocation.environ, || record.read())
+            .map_err(Failure::Interrupted)?
+            .map_err(revision_failure)?;
         identity.insert("revision", Value::String(Text::from(revision)));
         identity.insert(
             "mappings",

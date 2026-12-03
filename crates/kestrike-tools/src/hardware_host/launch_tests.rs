@@ -135,7 +135,10 @@ fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
         matches!(&ended, Ok(Ok(revision)) if revision == "abc123"),
         "{ended:?}"
     );
-    assert!(turns > 1, "the wait reads the record while git runs: {turns}");
+    assert!(
+        turns > 1,
+        "the wait reads the record while git runs: {turns}"
+    );
 }
 
 /// A `PATH` without `git` gives the start's error.
