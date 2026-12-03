@@ -663,8 +663,8 @@ fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_r
     sessions.resize(KEYS as usize, session(5, 2));
     let above = ledger_of(lines(&acts[..KEYS as usize], &sessions));
     assert_eq!(
-        cut(&above, &mid),
-        Some("7"),
+        scene(&above, &mid, Event::Cut).judged(&hits),
+        Err("a line under a session above the judged open's, at a check of a cut".to_owned()),
         "a line above the open's session"
     );
 
@@ -2830,7 +2830,6 @@ fn an_accepted_open_under_a_session_below_the_ledgers_last_line_reads_its_events
         (Event::Replace, Some("4")),
         (Event::Return, Some("5")),
         (Event::Successor, Some("6")),
-        (Event::Cut, Some("7")),
     ] {
         assert_eq!(judged(event), (Ok(()), Ok(rule)), "{event:?}");
     }
@@ -2840,6 +2839,12 @@ fn an_accepted_open_under_a_session_below_the_ledgers_last_line_reads_its_events
         judged(Event::Plain),
         (Err(refused.to_owned()), Err(refused.to_owned())),
         "a check with no event has no rule for a session that fell"
+    );
+    let older = "a line under a session above the judged open's, at a check of a cut";
+    assert_eq!(
+        judged(Event::Cut),
+        (Err(older.to_owned()), Err(older.to_owned())),
+        "a check of a cut judges the newest open"
     );
     let level = opening(Opened::Cold, session(5, 2));
     let even = Case {
@@ -3277,5 +3282,127 @@ fn a_cut_refuses_a_pattern_line_under_the_judged_opens_session() {
         (Ok(()), Ok(None)),
         "a check with no event judges a fill under its own open"
     );
-    assert_eq!(read(judged, Event::Replace), (Ok(()), Ok(Some("4"))));
+}
+
+#[test]
+fn a_replace_refuses_a_pattern_line_under_the_judged_opens_session() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let (keys, half) = (KEYS as usize, KEYS as usize / 2);
+    let (former, judged) = (session(3, 4), session(4, 2));
+    let open = opening(Opened::Cold, judged);
+    let answers = misses();
+    let read = |rows: usize, event| {
+        let mut sessions = vec![former; half];
+        sessions.resize(rows, judged);
+        let ledger = ledger_of(lines(&acts[..rows], &sessions));
+        let case = Case {
+            pattern: &pattern,
+            ledger: &ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict())
+    };
+    let refused = "a pattern line under the judged open's session, at a check of a replace";
+    assert_eq!(
+        read(keys, Event::Replace),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "six pattern lines under the former session and six under the open the check judges"
+    );
+    assert_eq!(
+        read(half, Event::Replace),
+        (Ok(()), Ok(None)),
+        "the six lines under the former session alone: the open's generation is above theirs"
+    );
+    assert_eq!(
+        read(keys, Event::Plain),
+        (Ok(()), Ok(None)),
+        "a check with no event judges fills under its own open"
+    );
+}
+
+#[test]
+fn a_cut_refuses_a_line_under_a_session_above_the_judged_opens() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let keys = KEYS as usize;
+    let (former, judged, newest) = (session(3, 4), session(4, 2), session(4, 4));
+    let rows = lines(&acts[..keys], &vec![former; keys]);
+    let refilled = |under: u64| {
+        let mut rows = rows.clone();
+        rows.push(Line {
+            seq: KEYS,
+            session: under,
+            ..rows[0]
+        });
+        ledger_of(rows)
+    };
+    let answers = misses();
+    let read = |ledger: &Ledger, open: u64| {
+        let open = opening(Opened::Cold, open);
+        let case = Case {
+            pattern: &pattern,
+            ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event: Event::Cut,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict())
+    };
+    assert_eq!(
+        read(&ledger_of(rows.clone()), judged),
+        (Ok(()), Ok(Some("7"))),
+        "twelve fills under generation 3 and an open under generation 4"
+    );
+    let refused = "a line under a session above the judged open's, at a check of a cut";
+    assert_eq!(
+        read(&refilled(newest), judged),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "a refill under a later session: the check judges an open that is no longer the newest"
+    );
+    assert_eq!(
+        read(&refilled(newest), newest),
+        (Ok(()), Ok(Some("7"))),
+        "the same ledger judged under the newest open, whose own refill sets no generation"
+    );
+    assert_eq!(
+        read(&refilled(judged), judged),
+        (Ok(()), Ok(Some("7"))),
+        "a refill under the judged open's own session"
+    );
+    let level = session(3, 6);
+    assert_eq!(
+        read(&ledger_of(rows.clone()), level),
+        (Ok(()), Ok(None)),
+        "an open under a later session of the ledger's generation"
+    );
+    assert_eq!(
+        read(&refilled(level + 2), level),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "a refill under a later session of that generation"
+    );
+    let refusal = opening(Opened::Refused, judged);
+    let case = Case {
+        pattern: &pattern,
+        ledger: &refilled(newest),
+        open: &refusal,
+        clean: false,
+        answers: &[],
+        event: Event::Cut,
+        peer: None,
+        boundary: None,
+    };
+    assert_eq!(
+        (case.history(), case.verdict()),
+        (Ok(()), Ok(Some("open"))),
+        "a refused open reads its own label"
+    );
 }

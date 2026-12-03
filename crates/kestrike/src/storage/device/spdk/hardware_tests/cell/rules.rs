@@ -423,18 +423,30 @@ impl Case<'_> {
         }
         let fallen = (self.open.session.zip(self.ledger.lines.last()))
             .is_some_and(|(open, last)| open < last.session);
-        if self.event == Event::Plain && self.open.open != Opened::Refused && fallen {
-            return Err(
-                "an open under a session below the ledger's last line's, at a check with no event"
-                    .to_owned(),
-            );
+        if self.open.open != Opened::Refused && fallen {
+            match self.event {
+                Event::Plain => return Err(
+                    "an open under a session below the ledger's last line's, at a check with no event"
+                        .to_owned(),
+                ),
+                Event::Cut => return Err(
+                    "a line under a session above the judged open's, at a check of a cut"
+                        .to_owned(),
+                ),
+                Event::Replace | Event::Return | Event::Successor => {}
+            }
         }
         let resumed = (self.ledger.lines[..written].iter())
             .any(|line| Some(line.session) == self.open.session);
-        if self.event == Event::Cut && resumed {
-            return Err(
-                "a pattern line under the judged open's session, at a check of a cut".to_owned(),
-            );
+        let check = match self.event {
+            Event::Cut => Some("cut"),
+            Event::Replace => Some("replace"),
+            Event::Plain | Event::Return | Event::Successor => None,
+        };
+        if let Some(check) = check.filter(|_| resumed) {
+            return Err(format!(
+                "a pattern line under the judged open's session, at a check of a {check}"
+            ));
         }
         let mut unwritten = None;
         if let Some(Peer {
