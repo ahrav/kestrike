@@ -1831,13 +1831,13 @@ fn a_late_reads_result_is_that_of_every_place_of_the_stop_among_the_undecided_ve
     );
 }
 
-fn activation(host: &'static str, epoch: i64, stamp: i64) -> impl Fn(&mut Fixture) {
+fn activation(host: &'static str, epoch: i64, stamp: Value) -> impl Fn(&mut Fixture) {
     move |fixture: &mut Fixture| {
         let made = row(&[
             ("shard", text("s1")),
             ("generation", int(7)),
             ("attempt", int(epoch)),
-            ("time", int(stamp)),
+            ("time", stamp.clone()),
         ]);
         fixture.activations(host).push(made);
     }
@@ -1860,8 +1860,8 @@ fn two_record_owners_before_the_read(fixture: &mut Fixture) {
 #[test]
 fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_reference() {
     let judging = Judging::blocked_alone();
-    let before_the_read = activation("h4", 2, 104);
-    let at_the_end = activation("h4", 4, 400);
+    let before_the_read = activation("h4", 2, int(104));
+    let at_the_end = activation("h4", 4, int(400));
     let version_at_the_end = at("s1", &[&[("time", int(400)), ("owner", text("h3"))]], None);
     let held: [Plant<'_>; 4] = [
         &two_record_owners_before_the_read,
@@ -1873,7 +1873,7 @@ fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_referenc
         eprintln!("row {at}");
         judging.assert_pair(&planted(&[plant]), "COMPLETED", "HELD");
     }
-    let last_interval = activation("h4", 4, 399);
+    let last_interval = activation("h4", 4, int(399));
     let rules = ["one-owner-per-tenure"];
     judging.assert_disproven(&planted(&[&last_interval]), &rules, "COMPLETED");
     // With no clock error a stamp equal to the roles read's is at or after the reference. The rule
@@ -1881,10 +1881,10 @@ fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_referenc
     // epoch 3.
     for epoch in [2, 3] {
         eprintln!("row: {epoch}");
-        let at_the_read = activation("h4", epoch, 105);
+        let at_the_read = activation("h4", epoch, int(105));
         judging.assert_disproven(&planted(&[&at_the_read]), &rules, "COMPLETED");
     }
-    let odd_before_the_read = activation("h4", 3, 104);
+    let odd_before_the_read = activation("h4", 3, int(104));
     judging.assert_pair(&planted(&[&odd_before_the_read]), "COMPLETED", "HELD");
     // Under a clock error of 1 an activation within it of the roles read at 105, the bound of 106
     // included, is undecided, and one stamped 106.25 follows the reference.
@@ -1896,15 +1896,7 @@ fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_referenc
     ];
     for (stamp, verdict, word) in beside {
         eprintln!("row: {stamp:?}");
-        let activated = |fixture: &mut Fixture| {
-            let made = row(&[
-                ("shard", text("s1")),
-                ("generation", int(7)),
-                ("attempt", int(2)),
-                ("time", stamp.clone()),
-            ]);
-            fixture.activations("h4").push(made);
-        };
+        let activated = activation("h4", 2, stamp.clone());
         let record = judging.assert_pair(&planted(&[&error, &activated]), "COMPLETED", verdict);
         assert_eq!(result(&record, "one-owner-per-tenure"), text(word));
     }

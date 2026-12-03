@@ -58,16 +58,44 @@ pub(crate) enum Unmet {
     Shown,
 }
 
-/// `Span` selects how [`graded`] places the start each collection of a rule must cover. `Run` and
-/// `Drain` start at the run window's start; `Baseline` and `Throughout` start at the earlier start of
-/// the baseline and run windows. `Throughout` gives every file the rule reads the start of a shard's
-/// records.
+/// `Span` selects the [`Policy`] by which [`graded`] places the start each collection of a rule must
+/// cover. `Run` and `Drain` read the run window; `Baseline` and `Throughout` read from the earlier
+/// start of the baseline and run windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Span {
     Run,
     Drain,
     Baseline,
     Throughout,
+}
+
+/// `Policy` is what a [`Span`] asks of the collections a rule reads: a window that starts at the
+/// earlier start of the baseline and run windows (`two_windows`); the start of a shard's records for
+/// every file (`throughout`); for a file of the rule's own, the clock error before the stop where that
+/// precedes the window's start (`from_stop`); and the withdrawal of a contradiction over any
+/// collection that starts late (`late`).
+struct Policy {
+    two_windows: bool,
+    throughout: bool,
+    from_stop: bool,
+    late: bool,
+}
+
+impl Span {
+    const fn policy(self) -> Policy {
+        let (two_windows, throughout, from_stop, late) = match self {
+            Self::Run => (false, false, false, false),
+            Self::Drain => (false, false, true, true),
+            Self::Baseline => (true, false, true, false),
+            Self::Throughout => (true, true, false, false),
+        };
+        Policy {
+            two_windows,
+            throughout,
+            from_stop,
+            late,
+        }
+    }
 }
 
 /// `Evaluator` pairs a rule's grading with the span its collections must cover, so a replaced grading
@@ -276,7 +304,16 @@ enum Low<'v> {
     Computed(Decimal),
 }
 
-impl Low<'_> {
+impl<'v> Low<'v> {
+    /// Equal starts retain `stated` so `Low::written` preserves the evidence's spelling.
+    fn earliest(stated: &'v Value, computed: Decimal) -> Self {
+        if computed < number(stated) {
+            Self::Computed(computed)
+        } else {
+            Self::Stated(stated)
+        }
+    }
+
     fn exact(&self) -> Decimal {
         match self {
             Self::Stated(value) => number(value),
@@ -292,11 +329,22 @@ impl Low<'_> {
     }
 }
 
+fn earlier<'v>(first: &'v Value, second: &'v Value) -> &'v Value {
+    if number(second) < number(first) {
+        second
+    } else {
+        first
+    }
+}
+
 /// `seen` and `facts` come from one reading.
 ///
 /// After the `outside` check, `graded` evaluates a safety rule under any reach and every other rule under
 /// a met reach. Each collection the rule reads requires coverage from its required start
-/// through the end of observation. A read short of that is a gap. A restoration at the
+/// through the end of observation. A shard's records, and every file under a `throughout` [`Policy`],
+/// start at the earliest of the window's start, the roles read and [`Facts::mark`] less the clock
+/// error. Any other file starts at the window's start, or at the stop less the clock error where that
+/// is earlier, under a `from_stop` policy and for a `Said::Witness` rule. A read short of that is a gap. A restoration at the
 /// observation end also counts as a gap when `rule.closes` is false, and so does each sentence of
 /// [`Facts::unread_reference`] for a rule that reads the records. Where a read's coverage ends early,
 /// the evaluator sees the evidence restored and ending at the earliest such end. Under a gap any result
@@ -340,51 +388,35 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         }
         return (UNOBSERVED, detail, met);
     }
-    let span = rule.evaluator.span;
-    let both = span == Span::Throughout;
+    let policy = rule.evaluator.span.policy();
+    let witness = rule.said == Said::Witness;
     let run_start = checked_field(checked_member(p, "run"), "start");
-    let start = if matches!(span, Span::Baseline | Span::Throughout) {
+    let start = if policy.two_windows {
         let baseline_start = checked_field(checked_member(p, "baseline"), "start");
-        if number(run_start) < number(baseline_start) {
-            run_start
-        } else {
-            baseline_start
-        }
+        earlier(baseline_start, run_start)
     } else {
         run_start
     };
     let read = checked_field(roles(seen.evidence()), "time");
-    let stated = if number(read) < number(start) {
-        read
-    } else {
-        start
-    };
     // A version or an activation stamped within the clock error before the reference's stamp can follow
     // the reference.
     let ahead = &number(facts.mark()) - facts.error();
-    let since = if ahead < number(stated) {
-        Low::Computed(ahead)
-    } else {
-        Low::Stated(stated)
-    };
+    let since = Low::earliest(earlier(start, read), ahead);
     // The witness rules, origin-load and standby-again read each row of their own files stamped from the
     // clock error before the stop on.
-    let near = rule.said == Said::Witness || matches!(span, Span::Drain | Span::Baseline);
-    let beside = near.then(|| {
+    let own = if policy.from_stop || witness {
         let stop = facts
             .stop()
             .expect("a rule that reads from the stop is graded under a shown stop");
-        &number(stop) - facts.error()
-    });
-    let own = match beside {
-        Some(beside) if beside < number(start) => Low::Computed(beside),
-        _ => Low::Stated(start),
+        Low::earliest(start, &number(stop) - facts.error())
+    } else {
+        Low::Stated(start)
     };
     let mut rels: Vec<(Text, Low<'_>)> = Vec::new();
     for name in rule.reads {
         if *name == "records" {
             rels.extend(shards(p).map(|shard| (said!("records/", shard, ".jsonl"), since.clone())));
-        } else if both {
+        } else if policy.throughout {
             rels.push((Text::from(*name), since.clone()));
         } else {
             rels.push((Text::from(*name), own.clone()));
@@ -401,8 +433,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         let starts_late = number(from) > low.exact();
         // The absence of a row alone contradicts standby-again, and the witness rules take a key's
         // first collected hit as its first: a collection that starts late can lack the row.
-        late |= starts_late
-            && (span == Span::Drain || rule.said == Said::Witness && *rel == "witness.jsonl");
+        late |= starts_late && (policy.late || witness && *rel == "witness.jsonl");
         if starts_late || short.get_text(rel).is_some() {
             gaps.push(said!(
                 "the collection of ",

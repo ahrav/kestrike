@@ -1671,6 +1671,11 @@ fn partial_collections() -> Vec<Judgment> {
     let late_blockers = collected_from("blockers.jsonl", 140);
     let (busy, flooded) = (flood(0.0, 400, "base"), flood(190.0, 100, "flood"));
     let clipped = span("blockers.jsonl", "to", 200);
+    let unnamed_first_version = |ev: &mut Fixture| {
+        update(&mut ev.records("s1")[0], &[("standby", text("h3"))]);
+        ev.records("s1").remove(1);
+    };
+    let records_from_140 = span("records/s1.jsonl", "from", 140);
     vec![
         judgment(
             "a third attempt with every version collected",
@@ -1750,6 +1755,34 @@ fn partial_collections() -> Vec<Judgment> {
             COMPLETED_INCONCLUSIVE,
             &[],
             &["standby-again"],
+        ),
+        judgment(
+            "a blocker before the blockers' late start under a reach unmet before a shown stop",
+            &[
+                &stands_by_for_none,
+                &unenrolled,
+                &s1_blocker,
+                &late_blockers,
+            ],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &UNGRADED,
+        ),
+        judgment(
+            "a third attempt behind an unnamed version that precedes the records' late start",
+            &[&third_attempt, &unnamed_first_version, &records_from_140],
+            ("HALTED", "DISPROVEN"),
+            &["one-owner-per-tenure"],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "no-generation-change",
+                "standby-again",
+                "origin-load",
+                "witness-first-hit",
+                "no-origin-before-hit",
+                "changes-hands-once",
+            ],
         ),
     ]
 }
@@ -1854,6 +1887,16 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
             ),
             [late_blockers]
         );
+        let unmet =
+            "a blocker before the blockers' late start under a reach unmet before a shown stop";
+        assert_eq!(detail(of(unmet), "standby-again"), [UNMET, absent.as_str()]);
+        assert_eq!(
+            named(of(unmet), "standby-again"),
+            (text("unobserved"), text(standby), Value::Bool(true))
+        );
+        let admitted =
+            "a third attempt behind an unnamed version that precedes the records' late start";
+        assert_eq!(detail(of(admitted), "one-owner-per-tenure"), [unowned]);
         assert_eq!(
             named(
                 of("a blocker inside the drain that precedes the blockers' late start"),

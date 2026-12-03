@@ -1177,12 +1177,7 @@ fn activated_again(fixture: &mut Fixture) {
 }
 
 fn activations_from(start: i64) -> impl Fn(&mut Fixture) {
-    move |fixture: &mut Fixture| {
-        for host in fixture.rows("activations.jsonl") {
-            list_mut(field_mut(host, "activations")).retain(|a| time(a) >= number(&int(start)));
-        }
-        stale_span("activations.jsonl", "from", int(start))(fixture);
-    }
+    collected_from("activations.jsonl", int(start))
 }
 
 fn from_the_run_window(fixture: &mut Fixture) {
@@ -1407,7 +1402,8 @@ fn read_names_generation_6_at(stamp: i64) -> impl Fn(&mut Fixture) {
     }
 }
 
-/// The stop at the run window's start and a baseline window from 94.8. Behind its version at 50, which
+/// The fixture places the stop request at 100.25 and the stopped report at 100.5, after the run window
+/// starts at 100, and sets a baseline window from 94.8. Behind its version at 50, which
 /// the read at 95 names, s5 reads generation 6 at 94.4 and generation 5 again at 94.7.
 fn there_and_back(fixture: &mut Fixture) {
     stop_at_the_run_windows_start(fixture);
@@ -1550,8 +1546,9 @@ fn a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error
         assert_eq!(detail(&record, "no-generation-change"), [gap], "{name}");
     }
 
-    // Only versions stamped within the collection span can establish the reference state.
-    // Keeping the record at 50 therefore leaves the same gap as omitting it.
+    // The first row pairs generation 4 at 50 with a read naming generation 5. The second
+    // row pairs generation 5 at 50 with a read at 120 naming generation 6. Both versions stamped 50
+    // precede their collection spans, and each row reads the gap of the file without that version.
     let stale_then_there_and_back = |fixture: &mut Fixture| {
         there_and_back(fixture);
         update(&mut fixture.records("s5")[0], &[("generation", int(4))]);
@@ -1643,7 +1640,8 @@ fn a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error
     let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
     assert_eq!(word(&record), unobserved);
 
-    // A pre-span version whose stamp places the generation change strictly after the roles read or stop
+    // A pre-span version can establish a generation change when its stamp falls more than the clock
+    // error after the roles read (107 versus 105) or the stop (113.5 versus 112). Either change
     // disproves `no-generation-change`.
     let behind_the_read = s5_versions(vec![(int(107), 6)]);
     let surely_behind_the_stop = |fixture: &mut Fixture| {

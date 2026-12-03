@@ -8,7 +8,7 @@ use super::{
 use crate::decimal::Decimal;
 use crate::gameday::constants::{MAX_INTERVALS, WRITTEN_GUARDRAILS};
 use crate::gameday::facts::{Facts, Observed, RuleResult, Word, reading};
-use crate::gameday::test_support::{Edit, Fixture, budgets, held, object, tree, value};
+use crate::gameday::test_support::{Edit, Fixture, RECORDED, budgets, held, object, tree, value};
 use crate::gameday::window_controls::{
     FLOOD, FLOOD_FIRST, FLOOD_LAST, K1_GONE, K3_UNHIT, controls,
 };
@@ -1011,8 +1011,7 @@ fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
         Some("10"),
         "1",
     );
-    let recorded = crate::json::parse(include_str!("rules_recorded.json")).expect("JSON");
-    let calls = object(object(&recorded).get("recorded").expect("a head"))
+    let calls = object(object(&RECORDED).get("recorded").expect("a head"))
         .get("calls")
         .expect("the recorded calls");
     let call = "origin_load, a row at 9.5 inside the baseline window and within the clock error of \

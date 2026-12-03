@@ -17,7 +17,11 @@
 //! needs was collected.
 //!
 //! Details use Python's `str` for numbers and Python's `repr` for versions, in their lines' member
-//! order, and for lists of names.
+//! order, and for lists of names. A quoted name in a version or in a list of names holds a code point
+//! that Unicode 13.0 leaves unassigned as itself, where Python 3.9 escapes it.
+//!
+//! `takeover` also reads the `from` of each owned shard's coverage span, to choose the end state it
+//! checks; grading the coverage stays the caller's.
 //!
 //! [`reading`]: super::reading
 
@@ -61,6 +65,10 @@ fn count(value: &Value) -> &Integer {
 /// name the mark's generation and volume. The guardrail is never met. A `Held` covers the versions the
 /// cut retained; the caller grades the coverage of the records files.
 ///
+/// The end state's sentence writes the version or the entry as Python's `repr` writes a dict, with one
+/// difference: a code point that Unicode 13.0 leaves unassigned stands as itself in a quoted name,
+/// where Python 3.9 escapes it.
+///
 /// # Panics
 ///
 /// When the roles mark or the records of `observed` lack a shard that `facts` names owned, which a cut
@@ -76,8 +84,8 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             checked_field(before, "volume"),
         );
         let (from, _) = covered(observed, s);
-        let covered = records(observed, s).iter().rev().find(|v| time(v) >= from);
-        let last = covered.unwrap_or(before);
+        let in_span = records(observed, s).iter().rev().find(|v| time(v) >= from);
+        let last = in_span.unwrap_or(before);
         let ends = |v: &Value| {
             checked_field(v, "owner") == checked_field(before, "standby")
                 && (checked_field(v, "generation"), checked_field(v, "volume")) == pinned
@@ -232,6 +240,10 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult
 /// no line in `activations.jsonl` is an unknown. The guardrail is met where two hosts share a repeated key
 /// one of whose activations is surely after the reference. A `Held` covers the rows the cut retained; the
 /// caller grades the coverage of `activations.jsonl` and the records files.
+///
+/// The sentences of a tenure's owners and of a repeated key's hosts write the names as Python's `repr`
+/// writes a sorted list, with one difference: a code point that Unicode 13.0 leaves unassigned stands
+/// as itself in a quoted name, where Python 3.9 escapes it.
 ///
 /// # Panics
 ///

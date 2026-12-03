@@ -396,8 +396,9 @@ impl Facts {
     /// reference undecided, or `None`. It answers, in this order: the file can lack the
     /// version the roles read names ([`unnamed`]); behind a roles read at or after the stop that names
     /// a version of the file, the file holds no version at or after its span's start that is surely
-    /// before the stop; versions of the file precede the one the read names, and the last version
-    /// surely before the read is absent or stamped before the span's start.
+    /// before the stop; the version the read names stands behind a cut version that is not surely
+    /// before the read, or behind the cut's end,
+    /// and the last version surely before the read is absent or stamped before the span's start.
     pub(super) fn unread_reference(&self, seen: &Observed<'_>, shard: &Text) -> Option<Text> {
         unread_reference(seen, self.stop.as_ref(), &self.error, shard)
     }
@@ -1006,6 +1007,14 @@ fn witness_facts(seen: &Observed<'_>, stop: Option<&Value>, error: &Decimal) -> 
     let witness = checked_list(checked_member(seen.package(), "witness"));
     let rows = checked_list(seen.file("witness.jsonl").expect("the layout requires it"));
     let run = checked_member(seen.package(), "run");
+    let (start, end) = (
+        number(checked_field(run, "start")),
+        number(checked_field(run, "end")),
+    );
+    let in_run = |row: &Value| {
+        let at = time(row);
+        start <= at && at < end
+    };
     let sides: Vec<(&Value, Option<bool>)> = rows
         .iter()
         .map(|row| {
@@ -1014,7 +1023,7 @@ fn witness_facts(seen: &Observed<'_>, stop: Option<&Value>, error: &Decimal) -> 
             });
             (row, side)
         })
-        .filter(|(row, side)| inside(checked_field(row, "time"), run) || side.is_none())
+        .filter(|(row, side)| in_run(row) || side.is_none())
         .collect();
     fn key(row: &Value) -> &Text {
         checked_text(checked_field(row, "key"))

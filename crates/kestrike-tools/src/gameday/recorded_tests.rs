@@ -1,40 +1,16 @@
 //! Each row of `rules_recorded.json` pairs an evidence set with the Python reference judge's result.
 //! `recorded` identifies the Python reference judge's commit, interpreter, and recorder.
-//! Each row names the reference cases that used the evidence and lists the files that differ from the held
-//! fixture. A `null` entry marks a file as absent. The row stores the exit code and either the run record
-//! or the refusal message. Trimming removes `catalog_sha256` and each rule's `text` from the stored
-//! record: the checkout's catalog supplies both.
+//! A row's `cases` names the reference cases that judged the evidence, or holds one label that starts
+//! `row: ` for an evidence the recorder built beside them. `files` lists the files that differ from the
+//! held fixture, and a `null` entry marks a file as absent. `catalog` selects the catalog the replay
+//! judges under. The row stores the exit code and either the run record or the refusal message. Trimming
+//! removes `catalog_sha256` and each rule's `text` from the stored record: the checkout's catalog supplies
+//! both. A row with a `difference` member shows a stated difference of the library from the reference.
 
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
-
-use crate::gameday::constants::FILE_LIMIT;
-use crate::gameday::test_support::{Judging, field, object, profiles, tree};
-use crate::gameday::{FleetBounds, encode, judge, load_evidence};
-use crate::json::{self, Object, Value, line_sorted};
+use crate::gameday::test_support::{Fixture, Judged, Judging, RECORDED, field, object};
+use crate::json::{Integer, Object, Value, line_sorted};
 use crate::python::str_of;
 use crate::text::Text;
-
-static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("rules_recorded.json")).expect("the recorded file is JSON")
-});
-
-/// `held_files` maps paths relative to the held fixture root to file contents.
-fn held_files() -> BTreeMap<Text, Vec<u8>> {
-    let root = tree().join("scripts/gameday-fixtures/held");
-    let mut files = BTreeMap::new();
-    for dir in ["", "injection/", "records/"] {
-        for entry in std::fs::read_dir(root.join(dir)).expect("the fixture lists") {
-            let entry = entry.expect("the fixture lists");
-            if entry.file_type().expect("the type reads").is_file() {
-                let name = entry.file_name().into_string().expect("a UTF-8 name");
-                let data = std::fs::read(entry.path()).expect("the fixture reads");
-                files.insert(Text::from(format!("{dir}{name}")), data);
-            }
-        }
-    }
-    files
-}
 
 fn trimmed(record: &Value) -> Value {
     let mut kept = object(record).without("catalog_sha256");
@@ -46,37 +22,28 @@ fn trimmed(record: &Value) -> Value {
     Value::Object(kept)
 }
 
-/// `judged` returns the row's result fields. On success, it decodes the encoded record before trimming
-/// it.
-fn judged(files: &BTreeMap<Text, Vec<u8>>, judging: &Judging, profiles: &Value) -> Value {
-    let bounds = FleetBounds::new(&tree(), FILE_LIMIT).expect("the top holds no NUL");
-    let result = load_evidence(files, &bounds)
-        .and_then(|evidence| judge(&evidence, &judging.catalog, profiles));
-    let (code, record, refusal) = match result {
-        Ok(record) => {
-            let data = encode(&record).expect("the record encodes");
-            let text = std::str::from_utf8(&data).expect("the record is UTF-8");
-            let read = json::parse(text).expect("the record decodes");
-            let held = *field(&read, "verdict") == Value::String(Text::from("HELD"));
-            (u64::from(!held), trimmed(&read), Value::Null)
-        }
-        Err(refusal) => (
-            2,
-            Value::Null,
-            Value::String(Text::from(refusal.to_string())),
-        ),
-    };
+/// `stated` writes a judgment as a row states it, in the layout of `json.dumps(value, sort_keys=True)`.
+fn stated(judged: &Judged) -> String {
     let mut given = Object::new();
-    given.insert("code", Value::Integer(code.into()));
-    given.insert("record", record);
-    given.insert("refusal", refusal);
-    Value::Object(given)
+    let code = u64::try_from(judged.code).expect("an exit code of 0, 1 or 2");
+    given.insert("code", Value::Integer(Integer::from(code)));
+    given.insert(
+        "record",
+        judged.record.as_ref().map_or(Value::Null, trimmed),
+    );
+    let refusal = judged.refusal.as_deref().map(Text::from);
+    given.insert("refusal", refusal.map_or(Value::Null, Value::String));
+    line_sorted(&Value::Object(given))
 }
+
+/// The escape Python's `repr` writes for U+0378 in a quoted name, and the code point as the library
+/// writes it, each as `line_sorted` spells it.
+const ESCAPED: (&str, &str) = ("\\\\u0378", "\\u0378");
 
 #[test]
 fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
     let [blocked, set] = Judging::both();
-    let (held, profiles) = (held_files(), profiles());
+    let held = Fixture::held().bytes();
     let Value::Array(rows) = field(&RECORDED, "rows") else {
         panic!("the recorded rows are a list");
     };
@@ -85,7 +52,7 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         Value::Integer(rows.len().into()),
         "the document holds each row its recorder wrote"
     );
-    let mut differing = Vec::new();
+    let (mut differing, mut differences) = (Vec::new(), 0);
     for (at, row) in rows.iter().enumerate() {
         let judging = match str_of(field(row, "catalog")).to_string().as_str() {
             "blocked" => &blocked,
@@ -100,20 +67,28 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
                 other => panic!("row {at} holds {other:?} for {rel}"),
             }
         }
-        let mut stated = Object::new();
+        let mut expected = Object::new();
         for key in ["code", "record", "refusal"] {
-            stated.insert(key, field(row, key).clone());
+            expected.insert(key, field(row, key).clone());
         }
-        let (given, stated) = (judged(&files, judging, &profiles), Value::Object(stated));
-        if line_sorted(&given) != line_sorted(&stated) {
+        let mut expected = line_sorted(&Value::Object(expected));
+        let given = stated(&judging.judged_files(&files));
+        if object(row).get("difference").is_some() {
+            // The reference's own text differs, and equals the library's once its escape reads as the
+            // code point.
+            assert_ne!(given, expected, "row {at} shows its stated difference");
+            assert!(expected.contains(ESCAPED.0), "row {at} holds the escape");
+            expected = expected.replace(ESCAPED.0, ESCAPED.1);
+            differences += 1;
+        }
+        if given != expected {
             let cases = line_sorted(field(row, "cases"));
             differing.push(format!(
-                "row {at} of {cases}:\n the library: {}\n the reference: {}",
-                line_sorted(&given),
-                line_sorted(&stated)
+                "row {at} of {cases}:\n the library: {given}\n the reference: {expected}"
             ));
         }
     }
+    assert_eq!(differences, 2, "the rows of the stated difference");
     assert!(
         differing.is_empty(),
         "{} of {} rows differ:\n{}",
