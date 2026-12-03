@@ -29,7 +29,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -167,7 +169,8 @@ fn witness(case: &Case) {
     Run::start(case).judge();
 }
 
-/// Each `Run` tracks one case invocation through fixture teardown.
+/// `Run` holds a case invocation's worker and completion receiver for
+/// `Run::judge`.
 struct Run<'a> {
     case: &'a Case,
     returned: Receiver<()>,
@@ -1364,19 +1367,77 @@ fn every_guard_is_verified_before_the_first_restore_write() {
     run_case("exclusion/guards-before-restore");
 }
 
-fn passes_late() {
-    thread::sleep(Duration::from_millis(500));
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+    ended: AtomicBool,
 }
+
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            open: Mutex::new(false),
+            opened: Condvar::new(),
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    fn hold(&self) {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.opened
+                .wait_timeout_while(open, HOLD, |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.ended.store(true, Ordering::SeqCst);
+    }
+}
+
+struct Opens(&'static Gate);
+
+impl Drop for Opens {
+    fn drop(&mut self) {
+        *self.0.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.opened.notify_all();
+    }
+}
+
+const HOLD: Duration = Duration::from_secs(60);
+
+static HUNG: Gate = Gate::new();
 
 #[test]
 #[should_panic(expected = "gave no witness within 50ms: missing evidence")]
 fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
+    let _opens = Opens(&HUNG);
     let late = [Case {
         name: "control/late",
         bound: Duration::from_millis(50),
-        run: passes_late,
+        run: || HUNG.hold(),
     }];
     witness_all(&late, &["control/late"]);
+}
+
+static HELD: Gate = Gate::new();
+
+#[test]
+fn a_case_past_its_bound_fails_while_its_worker_still_runs() {
+    let opens = Opens(&HELD);
+    let held = [Case {
+        name: "control/held",
+        bound: Duration::from_millis(50),
+        run: || HELD.hold(),
+    }];
+    let verdict = std::panic::catch_unwind(|| witness_all(&held, &["control/held"]));
+    let ended = HELD.ended.load(Ordering::SeqCst);
+    drop(opens);
+    let payload = verdict.expect_err("a held case is no witness");
+    let text = payload.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(
+        text.contains("control/held gave no witness within 50ms: missing evidence"),
+        "the held case failed as missing evidence: {text}"
+    );
+    assert!(!ended, "the judge returned while the held worker still ran");
 }
 
 #[test]
@@ -1393,19 +1454,14 @@ fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
     run.judge();
 }
 
-const OWN_CHECK: &str = "control/panics failed its own check";
-
-fn panics_on_its_check() {
-    panic!("{OWN_CHECK}");
-}
-
+/// `Run::judge` propagates the case's own panic text.
 #[test]
-#[should_panic(expected = "control/panics failed its own check")]
+#[should_panic(expected = "scripted check 7 refused the run")]
 fn a_panicking_case_fails_with_its_own_panic() {
     let panics = [Case {
         name: "control/panics",
         bound: BOUND,
-        run: panics_on_its_check,
+        run: || panic!("scripted check 7 refused the run"),
     }];
     witness_all(&panics, &["control/panics"]);
 }
