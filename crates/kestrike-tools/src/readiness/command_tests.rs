@@ -4,7 +4,9 @@
 //! record; their cases apply that edit to the twin's record and compare the exit, the verdict line
 //! and standard error. The rows marked `twin` the script gave for `judge` over the committed record;
 //! their case runs them over the judge twin, a committed tree whose head stands for the recorded
-//! commit. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
+//! commit. The row marked `lane` the script gave for `judge` over that commit with one line printed
+//! in the lane file's registry check; its case runs it over a judge twin whose lane file prints that
+//! line. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
 //! context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
 //! executable lookups through `PATH` fail.
 
@@ -233,7 +235,7 @@ impl Laid {
             };
             let at = base.join(word(at));
             match word(kind) {
-                "file" => written(&at, word(arg).as_bytes()),
+                "file" => written(&at, placed(word(arg), &base).as_bytes()),
                 "pad" => {
                     let length = count(arg);
                     assert!(
@@ -470,7 +472,10 @@ fn each_recorded_row_gives_the_script_s_exit_streams_and_record_bytes() {
     assert_eq!(word(member(recorded, "python")), "3.9.25");
     let mut replays = 0;
     for row in rows().iter().map(object_of) {
-        if row.get("edit").is_none() && row.get("twin").is_none() {
+        if ["edit", "twin", "lane"]
+            .iter()
+            .all(|kind| row.get(kind).is_none())
+        {
             replayed(row);
             replays += 1;
         }
@@ -2067,15 +2072,23 @@ fn each_reply_and_end_of_the_registry_s_child_reaches_the_receipt() {
 
 const INTERPRETER: &str = "exec /usr/bin/python3 \"$@\"";
 
-#[test]
-fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
+fn interpreter() {
     assert!(
         Path::new("/usr/bin/python3").is_file(),
         "the named cases run /usr/bin/python3, which this host lacks"
     );
-    let lane = |body: &str| {
-        format!("class Stop(Exception):\n    pass\n\n\ndef registry_rows(profiles):\n    {body}\n")
-    };
+}
+
+fn lane_file(body: &str) -> String {
+    format!(
+        "import os\n\n\nclass Stop(Exception):\n    pass\n\n\ndef registry_rows(profiles):\n    {body}\n"
+    )
+}
+
+#[test]
+fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
+    interpreter();
+    let lane = lane_file;
     let admits =
         "if 'fis-read' not in profiles:\n        raise Stop('no profile fis-read')\n    return {}";
     let (admitted, log) = fis_evidence(&lane(admits), INTERPRETER);
@@ -2107,6 +2120,105 @@ fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
         assert_eq!(log.len(), 1, "{sentence}");
         refused_by(&evidence, kind, sentence, kind == "Refusal");
     }
+}
+
+/// `erring` is a body of the Python stand-in that execs the host's interpreter for the registry's
+/// child with the child's standard error appended to the file `kept`.
+fn erring(kept: &Path) -> String {
+    let kept = kept.to_str().expect("a scratch path is UTF-8");
+    format!("exec /usr/bin/python3 \"$@\" 2>> '{kept}'")
+}
+
+/// The row marked `lane` holds the script's outcome over a lane file that prints one line in its
+/// registry check: the script's standard output holds that line ahead of the receipt. The entry
+/// over a twin whose lane file prints the line gives the row's exit, standard error, changed
+/// entries, receipt summary and evidence, whose two digests are those of the laid files. The
+/// entry's standard output holds the receipt alone, and the line stands on the child's standard
+/// error.
+#[test]
+fn a_lane_file_that_prints_in_its_registry_check_is_admitted_as_the_script_admits_it() {
+    interpreter();
+    let mut marked = rows()
+        .iter()
+        .map(object_of)
+        .filter(|row| row.get("lane").is_some());
+    let (Some(row), None) = (marked.next(), marked.next()) else {
+        panic!("the document holds one row marked lane");
+    };
+    let printed = word(member(row, "lane"));
+    let case = Case::new();
+    let said = case.scratch.0.join("registry.err");
+    let lane = lane_file(&format!("print('{printed}')\n    return {{}}"));
+    let mut judging = judging(&lane, &erring(&said));
+    let ops: Vec<Value> = items(member(row, "lay"))
+        .iter()
+        .map(|op| headed(op, &judging.head))
+        .collect();
+    let laid = Laid::new(&ops);
+    written(&laid.base.join("failover.json"), &judging.twin.record);
+    let args = args_of(row, &laid.base);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let before = listing(&laid.base);
+    let (code, out, err) = within(&laid.base, || judging.judge(&args));
+    let after = listing(&laid.base);
+    assert_eq!(usize::from(code), count(member(row, "exit")));
+    assert_eq!(judging.shown(&err, &laid.base), word(member(row, "stderr")));
+    assert_eq!(changed(&before, &after), *member(row, "changed"));
+    assert_eq!(word(member(row, "stdout")), format!("{printed}\n<receipt>"));
+    assert_eq!(&summary(&out), member(row, "receipt"));
+    let receipt = receipt(&out);
+    let evidence = member(&receipt, "evidence");
+    assert_eq!(evidence, member(row, "evidence"));
+    let fis = object_of(member(object_of(evidence), "fis"));
+    let profile = object_of(member(fis, PROFILE));
+    for (key, file) in [
+        ("episode_sha256", "episode.json"),
+        ("lane_sha256", "lane.json"),
+    ] {
+        let bytes = fs::read(laid.base.join(file)).expect("the laid file reads");
+        assert_eq!(word(member(profile, key)), hexdigest(&bytes), "{key}");
+    }
+    assert_eq!(profile.len(), 2);
+    assert_eq!(judging.logged("registry.log").len(), 1);
+    let said = fs::read_to_string(said).expect("the child's standard error reads");
+    assert_eq!(said, format!("{printed}\n"));
+}
+
+/// The reply stays the program's one line whatever the lane file writes. A lane that writes to
+/// descriptor 1 and returns is admitted, and a lane that prints and raises `Stop` is refused with
+/// the exception's message. A lane that writes through `sys.stdout` and `sys.__stdout__` at its
+/// load and then raises `LookupError` is refused as a fault of a child that exited 1; the refusal
+/// quotes the last line of the child's standard error, which holds the raised message.
+#[test]
+fn a_lane_file_s_own_output_leaves_the_reply_and_the_refusal_s_last_line_as_they_are() {
+    interpreter();
+    let case = Case::new();
+    let ran = |name: &str, lane: &str| {
+        let said = case.scratch.0.join(name);
+        let (evidence, log) = fis_evidence(lane, &erring(&said));
+        assert_eq!(log.len(), 1, "{name}");
+        let said = fs::read_to_string(said).expect("the child's standard error reads");
+        (evidence, said)
+    };
+    let writes = "os.write(1, b'written to descriptor 1\\n')\n    return {}";
+    let (admitted, said) = ran("written", &lane_file(writes));
+    let keys: Vec<String> = object_of(&admitted)
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    assert_eq!(keys, ["episode_sha256", "lane_sha256"]);
+    assert_eq!(said, "written to descriptor 1\n");
+    let stops = "print('registry rows checked')\n    raise Stop('the rows differ')";
+    let (stopped, said) = ran("stopped", &lane_file(stops));
+    refused_by(&stopped, "Refusal", "the rows differ", true);
+    assert_eq!(said, "registry rows checked\n");
+    let unloads = "import sys\nprint('loading')\nsys.__stdout__.write('held back')\n\
+                   raise LookupError('the lane does not load')\n";
+    let (unloaded, log) = fis_evidence(unloads, INTERPRETER);
+    assert_eq!(log.len(), 1);
+    refused_by(&unloaded, "Fault", "the registry's child exited 1: ", false);
+    let refused = word(member(object_of(&unloaded), "refused"));
+    assert!(refused.ends_with("the lane does not load"), "{refused}");
 }
 
 /// A registry child that appends to the lane file changes that owning judge's digest between the
