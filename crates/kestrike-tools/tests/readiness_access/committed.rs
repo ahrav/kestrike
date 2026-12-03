@@ -10,10 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::readiness as rd;
@@ -23,7 +23,8 @@ use super::scans::{
     GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands, committed,
     document, entries, escalation_parameters, field, guides, indexed_files, indexed_runbooks,
     inherited_access, markdown_files, member, miswritten_gate_states, not_read_only, owned, pairs,
-    root, step_reads_undeclared, string, text_at, undeclared, unescalated, unprofiled,
+    reads_a_state_field, root, step_reads_undeclared, string, text_at, undeclared, unescalated,
+    unprofiled,
 };
 
 const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
@@ -73,13 +74,13 @@ impl Drop for Scratch {
 /// in `.md` is listed and read.
 #[test]
 fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
-    let parent = std::env::temp_dir()
-        .canonicalize()
-        .expect("the temporary directory resolves");
+    let parent = crate::scratch_support::scratch_root();
     let scratch = Scratch(
-        make_temp_dir("kestrike-tools-readiness-access-", &parent)
+        make_temp_dir("kestrike-tools-readiness-access-", parent)
             .expect("the scratch directory is made"),
     );
+    fs::set_permissions(&scratch.0, Permissions::from_mode(0o700))
+        .expect("the scratch directory takes mode 0700");
     let command = b"`aws ec2 describe-volumes`\n";
     for name in [
         &b"README.md"[..],
@@ -97,7 +98,10 @@ fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
             .create_new(true)
             .mode(0o600)
             .open(&path)
-            .and_then(|mut file| file.write_all(command))
+            .and_then(|mut file| {
+                file.set_permissions(Permissions::from_mode(0o600))?;
+                file.write_all(command)
+            })
             .unwrap_or_else(|error| panic!("{path:?}: {error}"));
     }
     let found: Vec<(Vec<u8>, Vec<String>)> = markdown_files(&scratch.0)
@@ -432,7 +436,17 @@ fn a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads() {
         .collect();
     states.sort_unstable();
     assert_eq!(labels, states, "{STATUS_CONTRACT}: labels.\"gate.state\"");
-    let wrong: BTreeMap<String, Vec<(String, String)>> = indexed_runbooks(&indexed_files())
+    let texts = indexed_runbooks(&indexed_files());
+    let wave = format!("{}RB-wave.md", rd::RUNBOOKS);
+    let handoff = format!("{}RB-handoff.md", rd::RUNBOOKS);
+    for name in [&wave, &handoff] {
+        assert!(texts.contains_key(name), "{name} is no indexed runbook");
+    }
+    assert!(
+        reads_a_state_field(&texts[&wave]),
+        "{wave} shows no `gate.state` field"
+    );
+    let wrong: BTreeMap<String, Vec<(String, String)>> = texts
         .into_iter()
         .map(|(name, text)| (name, miswritten_gate_states(&text)))
         .filter(|(_, wrong)| !wrong.is_empty())
