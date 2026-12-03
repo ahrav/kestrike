@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -57,14 +57,18 @@ generation can activate: at the last generation a session activates, qualifying 
 (`Exhausted`), and an operator diagnoses the shard. `Reconciler::supersede` then commits
 `(g + 1, V', host, E = 0)` by one write at the exact version of its read. That write clears the label, the binding
 and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is.
-That record names no shard, and neither does the successor's, which the step creates through `provision`: no
-flip and no create under a replacement receipt writes a volume of single reach. Neither the superseded volume
-nor a successor that is superseded later has a retire act in this build: `retire` and `retire_spare` refuse
+A record the step creates through `provision` names no shard, and no flip and no create under a replacement
+receipt writes a volume of single reach. A rerun of the step can complete a creation over a record that names
+the step's own shard, and keeps that name; only a writer outside this build's production paths leaves such a
+record. A displaced volume of a single-reach shard whose record names no shard, the superseded volume or an
+unstamped successor that is superseded later, has no retire act in this build: `retire` and `retire_spare` refuse
 `ForeignVolume` for a volume whose record names no shard and that the shard record names in no role.
 `retire_spare` still retires a spare the shard record names, and a shard of single reach takes no spare. The
 operator stops for that volume and escalates to
 `{escalation_owner}` with the volume record, as
 [RB-volume-unnamed step 2](RB-volume-unnamed.md#step-2-find-the-shard-it-was-displaced-from) says.
+A record that names the shard is no permission to retire: the shard and receipt checks, the approvals and the
+command gate of [RB-volume-unnamed](RB-volume-unnamed.md) stay as they are.
 The volume counts as an unnamed volume of the zone on each tick that reads its record short of retired and
 judges its listing impaired or lost, and the count lasts while the volume lists impaired or lost with its
 record short of retired. On such a tick the count blocks the third form above alone, the lost volume of an

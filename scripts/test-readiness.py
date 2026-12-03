@@ -8164,11 +8164,17 @@ class RouteGuides(unittest.TestCase):
         section = " ".join(retirement.partition("\n### A single-reach shard\n")[2].partition("\n### Step 1")[0].split())
         stop = ("The operator stops for that volume and escalates to `{escalation_owner}` with the volume record, as "
                 "[RB-volume-unnamed step 2](RB-volume-unnamed.md#step-2-find-the-shard-it-was-displaced-from) says.")
-        for mark in ("The step leaves the superseded volume's record as it is. That record names no shard, and neither "
-                     "does the successor's, which the step creates through `provision`",
-                     "Neither the superseded volume nor a successor that is superseded later has a retire act in "
-                     "this build: `retire` and `retire_spare` refuse `ForeignVolume` for a volume whose record names "
-                     "no shard and that the shard record names in no role.",
+        for mark in ("The step leaves the superseded volume's record as it is. A record the step creates through "
+                     "`provision` names no shard, and no flip and no create under a replacement receipt writes a "
+                     "volume of single reach.",
+                     "A rerun of the step can complete a creation over a record that names the step's own shard, and "
+                     "keeps that name; only a writer outside this build's production paths leaves such a record.",
+                     "A displaced volume of a single-reach shard whose record names no shard, the superseded volume "
+                     "or an unstamped successor that is superseded later, has no retire act in this build: `retire` "
+                     "and `retire_spare` refuse `ForeignVolume` for a volume whose record names no shard and that "
+                     "the shard record names in no role.",
+                     "A record that names the shard is no permission to retire: the shard and receipt checks, the "
+                     "approvals and the command gate of [RB-volume-unnamed](RB-volume-unnamed.md) stay as they are.",
                      "`retire_spare` still retires a spare the shard record names, and a shard of single reach takes "
                      "no spare.", stop,
                      "The volume counts as an unnamed volume of the zone on each tick that reads its record short of "
@@ -8196,10 +8202,16 @@ class RouteGuides(unittest.TestCase):
                           "`{escalation_owner}` with the volume record.", step_field(unnamed, 2, "Action"))
         does = " ".join(unnamed.partition("\n## What the code does\n")[2].partition("\n### Step 1")[0].split())
         with self.subTest("RB-volume-unnamed lists the volumes of a single-reach shard among the records with no shard"):
-            self.assertIn("and of every volume of a shard of single reach (`Reach::Instance` or `Reach::Attached`): "
-                          "the volume a single-reach supersession left behind, which no flip displaced, and the "
-                          "successor's volume, which `Reconciler::supersede` creates through `provision` "
+            self.assertIn("and of a volume of a shard of single reach (`Reach::Instance` or `Reach::Attached`) that "
+                          "`Reconciler::supersede` created through `provision`, while it is the successor and after "
+                          "a later supersession left it behind, since no flip names a volume of single reach "
                           "([RB-retirement](RB-retirement.md#a-single-reach-shard)).", does)
+            self.assertIn("A rerun of that step can complete over a record that names its own shard and keeps the "
+                          "name; only a writer outside this build's production paths leaves such a record, and the "
+                          "name is no permission to retire: steps 2 and 3 keep their shard and receipt checks, their "
+                          "approvals and their command gate.", does)
+            for text in (section, does):
+                self.assertNotRegex(text, r"(?i)\b(cannot|can not|never|does not) (exist|arise|occur)")
             self.assertIn("The refusal is for a volume that names no shard and that the shard record names in no "
                           "role. `Reconciler::retire_spare` still retires a spare the shard record names, whatever "
                           "the volume record names, and a shard of single reach takes no spare.", does)
@@ -8208,6 +8220,9 @@ class RouteGuides(unittest.TestCase):
             belongs = code.partition("fn belongs(held: &VolumeRecord, shard: Shard)")[2].partition(" fn ")[0]
             self.assertIn("Some(_) | None => Err(ReconcileError::ForeignVolume),", belongs)
             self.assertEqual(code.count("belongs(read.value(), shard)?;"), 2)
+        with self.subTest("a rerun takes a record that names the step's own shard and one that names none"):
+            self.assertIn("fn foreign(held: &VolumeRecord, shard: Shard) -> bool { "
+                          "held.shard.is_some_and(|named| named != shard) }", code)
         with self.subTest("the successor's creation names no shard"):
             creation = code.partition("fn create_successor(")[2].partition(" fn pair_enrolled(")[0]
             self.assertIn("match self.provision(successor.volume, successor.layout) {", creation)
