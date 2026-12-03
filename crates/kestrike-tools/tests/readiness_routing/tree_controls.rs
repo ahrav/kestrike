@@ -1,6 +1,3 @@
-//! Each control introduces one change to the committed catalog, index or route guides through the
-//! case's reader, and checks that the case or its scan gives the expected result for that change.
-
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -304,6 +301,22 @@ fn the_paging_case_fails_and_names_a_row_whose_slug_guide_line_or_cells_it_canno
         );
     }
     let unnamed = with_row(ticket, |object| {
+        object.remove("id");
+    });
+    assert_eq!(paging_procedures(&replaced(ALARMS, &unnamed)), Ok(()));
+    let procedures: Vec<&str> = entries
+        .iter()
+        .filter(|entry| equals(entry, "kind", "procedure") == Ok(true))
+        .filter_map(|entry| word(entry, "id").ok())
+        .collect();
+    let proceeding = rows
+        .iter()
+        .find(|row| {
+            equals(row, "severity", "page") == Ok(true)
+                && word(row, "runbook").is_ok_and(|slug| procedures.contains(&slug))
+        })
+        .expect("a paging row names a procedure");
+    let unnamed = with_row(proceeding, |object| {
         object.remove("id");
     });
     assert_eq!(paging_procedures(&replaced(ALARMS, &unnamed)), Ok(()));

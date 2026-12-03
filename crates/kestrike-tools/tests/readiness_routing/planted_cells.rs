@@ -1,6 +1,6 @@
-//! `PLANTED_CELLS` holds one entry for each guide text the planted `unrouted` case scans, in the order
-//! of its scan calls; entry n lists, in document order, the cells of each visible decision line of the
-//! nth text, so a planted table added or moved changes the entries.
+//! `PLANTED_CELLS` holds one entry for each guide text the planted `unrouted` case passes through its
+//! recording `scan` closure, in call order; entry n lists, in document order, the cells of each
+//! visible decision line of the nth text, so a planted table added or moved changes the entries.
 
 pub(super) const PLANTED_CELLS: &str = r#"[
 [["`store-regression`", "page", "x", "y", "[RB-store-degraded](RB-store-degraded.md#store-restore)"], ["`store-unread`", "ticket", "x", "y", "Observation"]],
