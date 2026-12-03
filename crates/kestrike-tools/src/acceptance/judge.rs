@@ -4,10 +4,12 @@
 //! class.
 //!
 //! The functions read decoded values alone: the caller reads and hashes the record and the inputs
-//! file and supplies a digest that identifies the judge, and each judge reads the file at its path.
-//! A judge's refusal becomes the evidence's `missing` reason. Other reads fail with a refusal of
-//! kind [`Kind::Fault`](crate::hit_gate::Kind::Fault) when a required member is missing or has the
-//! wrong kind.
+//! file and supplies a digest that identifies the judge, and each judge reads what its path names,
+//! an evidence directory for a lane and a file for a package, a comparison and a sizing input.
+//! A judge's refusal becomes the evidence's `missing` reason. A rule of [`check_inputs`] or of the
+//! record's check that fails gives a refusal of kind
+//! [`Kind::Refused`](crate::hit_gate::Kind::Refused), and a read that meets a required member
+//! missing or of the wrong kind gives one of kind [`Kind::Fault`](crate::hit_gate::Kind::Fault).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};

@@ -322,12 +322,15 @@ fn cold(class: &Object) -> Result<bool, Refusal> {
 
 /// `check_source` applies the source rules in order and refuses at the first failure. After the
 /// common rules pass, a source with a judge other than `obligation` succeeds if its issue is other
-/// than `#122`; the rules over Quint cases run for a `model` source alone. Once the records list and
-/// the unknown-record check pass, `check_source` visits the ids in order. For each unclaimed id,
-/// `check_source` records `name` as its owner before checking the record. If another source owns
-/// the id, `check_source` refuses it. A refusal at or before the unknown-record check leaves `owner`
-/// unchanged, and the entries made stay after a later refusal or fault: `owner` is one map across
-/// the calls of a whole check.
+/// than `#122`. For an `obligation` source that passes the common rules, `check_source` reads the
+/// Quint manifest's `tests` as a set before the records rule, and faults where the manifest holds no
+/// `tests`, where they cannot be iterated or where one of them is an array or an object; the rules
+/// over that set run for a `model` source alone. Once the records list and the unknown-record check
+/// pass, `check_source` visits the ids in order and stops at the first id whose rules refuse or
+/// fault. For each unclaimed id it visits, `check_source` records `name` as its owner before
+/// checking the record. If another source owns the id, `check_source` refuses it. A refusal at or
+/// before the unknown-record check leaves `owner` unchanged, and the entries made stay after a later
+/// refusal or fault: `owner` is one map across the calls of a whole check.
 pub fn check_source(
     name: &Text,
     source: &Value,
