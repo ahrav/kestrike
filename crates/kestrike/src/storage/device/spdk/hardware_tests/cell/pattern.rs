@@ -78,8 +78,8 @@ impl Pattern {
         Ok(Self { base, ..self })
     }
 
-    fn draw(&self, key: u64, salt: u64) -> u64 {
-        let stream = SplitMix64::new(self.seed ^ salt).next_u64();
+    fn draw(&self, key: u64, which: u64) -> u64 {
+        let stream = SplitMix64::new(self.seed ^ which).next_u64();
         SplitMix64::new(stream ^ key).next_u64()
     }
 
