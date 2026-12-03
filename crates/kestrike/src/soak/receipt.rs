@@ -224,11 +224,13 @@ fn digested(lowered: &[u8]) -> bool {
 }
 
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
-/// the case of ASCII letters.
+/// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
 fn reserved(name: &[u8]) -> bool {
     let lowered = name.to_ascii_lowercase();
     let record = lowered.strip_suffix(STAGED.as_bytes()).unwrap_or(&lowered);
-    FIXED.iter().any(|fixed| record == fixed.as_bytes()) || digested(&lowered)
+    FIXED.iter().any(|fixed| record == fixed.as_bytes())
+        || digested(&lowered)
+        || lowered == STORE_DIR.as_bytes()
 }
 
 #[cfg(test)]

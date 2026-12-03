@@ -413,6 +413,9 @@ fn a_receipt_naming_an_absent_reserved_name_is_refused_and_creates_no_file() {
         "HOST.KEY.TMP".to_owned(),
         other_case(REFUSAL, "AUTHORITY-Refused-"),
         format!("{}.tmp", other_case(REFUSAL, "AUTHORITY-Refused-")),
+        // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.
+        STORE_DIR.to_owned(),
+        "Soak-Store".to_owned(),
     ]);
     let mut results = Vec::new();
     for name in &names {
