@@ -10,10 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike_tools::classes::is_word;
-use kestrike_tools::json::Value;
 use kestrike_tools::readiness as rd;
 
-use crate::readiness_access::scans::{indexed_files, indexed_runbooks};
+use crate::readiness_access::scans::{
+    array, indexed_files, indexed_runbooks, member, pairs, string,
+};
 use crate::readiness_words::{Table, document, hand, hand_rows, table};
 
 const CASE: &str =
@@ -37,28 +38,20 @@ fn formats() -> Table {
 fn committed() -> Committed {
     let formats = formats();
     let words = hand(&formats, CASE, LABEL).unwrap_or_else(|refused| panic!("{refused}"));
-    let member = |key: &str| match words {
-        Value::Object(words) => words
-            .get(key)
-            .unwrap_or_else(|| panic!("the hand row {LABEL} holds no {key}")),
-        _ => panic!("the hand row {LABEL} holds no object"),
-    };
-    let text = |value: &Value| match value {
-        Value::String(text) => text
-            .to_str()
-            .unwrap_or_else(|| panic!("{value:?} holds a lone surrogate"))
-            .to_owned(),
-        _ => panic!("{value:?} is no text"),
-    };
-    let runbooks = match member("runbooks") {
-        Value::Array(names) if !names.is_empty() => names.iter().map(text).collect(),
-        other => panic!("the runbooks {other:?} are no list of names"),
-    };
+    let text = |key: &str| string(member(words, key, LABEL), LABEL).to_owned();
+    let runbooks = array(member(words, "runbooks", LABEL), LABEL);
+    assert!(
+        !runbooks.is_empty(),
+        "the hand row {LABEL} names no runbook"
+    );
     Committed {
-        source: text(member("source")),
-        version: text(member("version")),
-        sealed: text(member("sealed")),
-        runbooks,
+        source: text("source"),
+        version: text("version"),
+        sealed: text("sealed"),
+        runbooks: runbooks
+            .iter()
+            .map(|name| string(name, LABEL).to_owned())
+            .collect(),
     }
 }
 
@@ -76,7 +69,9 @@ fn root_version(source: &str, name: &str) -> Result<u32, String> {
             let digits = line.strip_prefix(head.as_str())?.strip_suffix(';')?;
             let hexadecimal =
                 digits.len() == 4 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-            hexadecimal.then(|| u32::from_str_radix(digits, 16).ok())?
+            hexadecimal
+                .then(|| u32::from_str_radix(digits, 16).ok())
+                .flatten()
         })
         .ok_or_else(|| format!("no line of the source declares {name} as `{head}<four digits>;`"))
 }
@@ -134,7 +129,9 @@ fn every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encod
     let literal = format!("0x{sealed:04x}");
     for name in &names.runbooks {
         let path = format!("{}{name}", rd::RUNBOOKS);
-        let text = (runbooks.get(&path)).unwrap_or_else(|| panic!("the index names no {path}"));
+        let text = runbooks
+            .get(&path)
+            .unwrap_or_else(|| panic!("the index names no {path}"));
         assert!(text.contains(&format!("`{literal}`")), "{path}: {literal}");
     }
     let declared = |value: u32| format!("const {}: u16 = 0x{value:04x};", names.sealed);
@@ -159,17 +156,7 @@ fn declarations(names: &Committed, version: &str, sealed: &str) -> String {
 }
 
 fn written(texts: &[(&str, &str)]) -> BTreeMap<String, String> {
-    let pairs = texts
-        .iter()
-        .map(|(file, text)| ((*file).to_owned(), (*text).to_owned()));
-    pairs.collect()
-}
-
-fn pairs(found: &[(&str, &str)]) -> Vec<(String, String)> {
-    let pairs = found
-        .iter()
-        .map(|(file, literal)| ((*file).to_owned(), (*literal).to_owned()));
-    pairs.collect()
+    pairs(texts).into_iter().collect()
 }
 
 #[test]
@@ -193,19 +180,25 @@ fn a_literal_is_four_digits_behind_0x_that_no_word_character_follows() {
     let names = committed();
     let source = declarations(&names, "0001", "0002");
     let runbooks = written(&[
-        ("b.md", "0x000b"),
-        ("c.md", "0x000c\u{1c89}"),
         (
             "a.md",
-            "0x80071 x0x8007, 0x8007 0x800A 0x800a_ 0x800c\u{e9} 0x800d\u{2192} 0x800b",
+            "0x800e1 x0x8009, 0X8008 0x8007 0x8007 0x800A 0x800a_ 0x800c\u{e9} 0x800d\u{2192} 0x800b",
+        ),
+        ("b.md", "0x000b"),
+        (
+            "c.md",
+            "0x000c\u{1c89} 0x0010\u{301} 0x0011\u{b2} 0x0012\u{203f}",
         ),
     ]);
     let found = [
         ("a.md", "0x8007"),
+        ("a.md", "0x8009"),
         ("a.md", "0x800A"),
         ("a.md", "0x800b"),
         ("a.md", "0x800d"),
         ("b.md", "0x000b"),
+        ("c.md", "0x0010"),
+        ("c.md", "0x0012"),
     ];
     assert_eq!(
         stray_root_versions(&source, &runbooks, &names),
@@ -230,4 +223,8 @@ fn a_root_version_is_the_first_whole_line_that_declares_its_constant() {
     assert!(refused.is_err_and(|error| error.contains(&names.version)));
     let unwritten = stray_root_versions("", &BTreeMap::new(), &names);
     assert!(unwritten.is_err_and(|error| error.contains(&names.version)));
+    let unsealed = format!("{head}8004;\n");
+    let runbooks = written(&[("a.md", "0x8006")]);
+    let unsealed = stray_root_versions(&unsealed, &runbooks, &names);
+    assert!(unsealed.is_err_and(|error| error.contains(&names.sealed)));
 }

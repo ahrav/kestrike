@@ -534,7 +534,9 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
         ("origin-load", "2.0000000000000001"),
     ] {
         let mark = "\"value\": ";
-        let named = (raw.find(&format!("\"{name}\""))).unwrap_or_else(|| panic!("{name} stands"));
+        let named = raw
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} stands"));
         let at = named + raw[named..].find(mark).expect("a value follows the name") + mark.len();
         let ends = [",", "\n", "}"]
             .iter()
@@ -546,23 +548,23 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
     let budget = member(member(member(&catalog, "budgets"), "origin-load"), "value");
     assert_eq!(budget, &Value::Float(2.0));
     let scratch = Scratch::new();
-    let launched = |name: &str, catalog: &str| {
+    let launched = |name: &str, written: &str| {
         let path = scratch.0.join(format!("{name}.json"));
-        fs::write(&path, catalog).expect("the catalog is written");
+        fs::write(&path, written).expect("the catalog is written");
         let record = scratch.0.join(format!("{name}-record.json"));
         let output = judge(&held(), &record)
             .arg("--catalog")
             .arg(&path)
             .output()
             .expect("the judge runs");
-        let written = fs::symlink_metadata(&record)
+        let kept = fs::symlink_metadata(&record)
             .is_ok()
             .then(|| decoded(&record));
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
-        (output.status.code(), said, written)
+        (output.status.code(), said, kept)
     };
-    let (code, said, record) = launched("kept", &raw);
-    let record = record.unwrap_or_else(|| panic!("the tool refused: {said}"));
+    let (code, said, kept) = launched("kept", &raw);
+    let kept = kept.unwrap_or_else(|| panic!("the tool refused: {said}"));
     let Value::Array(entries) = member(&catalog, "entries") else {
         panic!("the catalog's entries are a list")
     };
@@ -597,12 +599,12 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
         .unwrap_or_else(|refusal| panic!("{refusal}"));
     let report = Value::Object(report);
     assert_eq!(
-        (code, member(&record, "catalog_sha256")),
+        (code, member(&kept, "catalog_sha256")),
         (Some(0), member(member(&report, "GD-2"), "digest"))
     );
-    let entry = raw.find("\"id\": \"GD-2\"").expect("GD-2 stands");
-    let injection = entry
-        + raw[entry..]
+    let gd2_at = raw.find("\"id\": \"GD-2\"").expect("GD-2 stands");
+    let injection = gd2_at
+        + raw[gd2_at..]
             .find("   \"injection\": ")
             .expect("GD-2 injects");
     let end = injection + raw[injection..].find('\n').expect("the line ends") + 1;
@@ -611,16 +613,20 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
         Value::Array(entries) => entries
             .iter()
             .find(|entry| member(entry, "id") == &text("GD-2"))
-            .map(|entry| matches!(entry, Value::Object(entry) if entry.get("injection").is_some()))
+            .map(|gd2| matches!(gd2, Value::Object(gd2) if gd2.get("injection").is_some()))
             .expect("GD-2 stands"),
         other => panic!("{other:?} is a list"),
     };
     assert!(injects(&catalog));
     assert!(!injects(&parsed(lacking.as_bytes(), "catalog")));
-    let (code, said, record) = launched("lacking", &lacking);
-    assert_eq!((code, record), (Some(2), None), "{said}");
+    let (lacking_code, lacking_said, lacking_record) = launched("lacking", &lacking);
+    assert_eq!(
+        (lacking_code, lacking_record),
+        (Some(2), None),
+        "{lacking_said}"
+    );
     assert!(
-        said.contains("lack a field the package digest reads"),
-        "{said}"
+        lacking_said.contains("lack a field the package digest reads"),
+        "{lacking_said}"
     );
 }
