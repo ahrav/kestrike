@@ -145,6 +145,15 @@ impl Cycle {
     }
 
     fn publish(&self, kind: &str, ordinal: u64, line: &str) {
+        if kind == "open" {
+            let entry = tenure_record(&self.base, ordinal);
+            state::publish(
+                self.dir(),
+                &record_name("tenure", ordinal),
+                entry.as_bytes(),
+            )
+            .unwrap();
+        }
         state::publish(self.dir(), &record_name(kind, ordinal), line.as_bytes()).unwrap();
     }
 
@@ -1152,7 +1161,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     for sentence in [
         "a cycle's pattern is written once, and a cut fill leaves its cycle to check",
         "fill exits 0 at the pattern's end, 2 where the ledger already holds an act",
-        "and 1 where the owner refuses or the channel ends",
+        "and 1 where the owner refuses, the channel ends, or a ledger or a pattern record that fill finds behind its connect refuses it",
         "or no start of the cycle left an open record and stop ended no unit now",
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
@@ -1178,20 +1187,23 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "for first_hit_ms, the first counted hit carries a reading that is at or before check's reading at its receipt",
         "for refill_s, check read its clock at the last counted hit and every key whose last ledger line is a fill answers a counted hit",
         "that deadline bounds the admission of a step, and a step admitted ahead of it may complete behind it",
-        "the last start's owner has ended or its end record is unreadable",
-        "behind a refused open, the socket's probe fails or an owner listens and the connect fails",
+        "the last start's end record is unreadable; behind a warm or cold open, the last start's owner has ended",
+        "behind a refused open, a clean end record stands, the socket's probe fails or an owner listens and the connect fails",
+        "check exits 2 too for a ledger whose sessions fall as its sequence rises or whose line names a session no tenure activated",
+        "history that an empty ledger passes (its lines are not the pattern's); a check with no event",
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
         "a check with no event finds its open under a session below the ledger's last line's",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end and tenure records, each tenure record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 for a unit of the cycle still active or a start or stop of the state directory still running",
-        "start exits 1 too where the units' listing, the identity record's sync, the start record, the bind, the custody check, the launch or the wait for the open record fails",
+        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, and where an identity record that start wrote stays behind a failed sync of the state directory; a failed sync behind a standing identity record is a refused state directory, exit 2",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
+        "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open or ready record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
