@@ -19,12 +19,12 @@ use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
+use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{self, git, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::INPUT_LIMIT;
 use crate::readiness::documents_support::{self, text, text_of};
 use crate::readiness::scan::lines;
-use crate::shell;
 use crate::text::{Text, is_line_break};
 
 const RECORDED: &str = include_str!("citations_recorded.json");
@@ -282,15 +282,8 @@ struct StandIns {
     log: std::path::PathBuf,
 }
 
-fn quoted(text: &str) -> String {
-    shell::join([&Text::from(text)])
-        .to_str()
-        .expect("a quoted text of UTF-8 is UTF-8")
-        .to_owned()
-}
-
 /// `stand_ins` writes the three scripts into `directory`. Each script holds the log's path as a
-/// word [`quoted`] for the shell, so an apostrophe or a space in `directory` reaches the shell as
+/// [`shell_word`], so an apostrophe or a space in `directory` reaches the shell as
 /// written. The Cargo stand-in embeds the lister's path verbatim in JSON, so `stand_ins` panics
 /// with `the stand-ins' paths need no escape` if `directory` contains `"`, `\`, a control
 /// character or a line break.
@@ -311,8 +304,8 @@ fn stand_ins(directory: &Path) -> StandIns {
         }),
         "the stand-ins' paths need no escape"
     );
-    let logged = quoted(logged);
-    let artifact = quoted(&format!(
+    let logged = shell_word(logged);
+    let artifact = shell_word(format!(
         "{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}"
     ));
     script(
@@ -1430,7 +1423,7 @@ fn scratch_tree(scratch: &Scratch) -> std::path::PathBuf {
 
 fn refusing(directory: &Path) -> StandIns {
     let tools = stand_ins(directory);
-    let logged = quoted(tools.log.to_str().expect("a scratch path is UTF-8"));
+    let logged = shell_word(&tools.log);
     script(
         &directory.join("lister"),
         &format!("#!/bin/sh\necho lister >> {logged}\necho 'the lister did not run' >&2\nexit 1\n"),
@@ -1441,7 +1434,7 @@ fn refusing(directory: &Path) -> StandIns {
 /// `two_fields` replaces the lister beside `tools` in `directory` with one that logs its start and
 /// prints one row of two fields, which the frame reads as a fault.
 fn two_fields(directory: &Path, tools: &StandIns) {
-    let logged = quoted(tools.log.to_str().expect("a scratch path is UTF-8"));
+    let logged = shell_word(&tools.log);
     script(
         &directory.join("lister"),
         &format!("#!/bin/sh\necho lister >> {logged}\nprintf 'production\\tmodule\\n'\n"),
