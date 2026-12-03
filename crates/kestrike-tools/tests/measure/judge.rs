@@ -1433,21 +1433,25 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         file, so the operator names a new regular file in a directory the operator controls, and \
         no path that resolves to a device, to the workload, shape or devices file, or to a file \
         to keep.";
+    let stays = "Each name stays bound to the same verified disposable device, with nothing else \
+        using it, until fio exits.";
     let texts = [
         (
             tool(&["fio-shape-job"]),
             "The ",
             ". fio-shape-job and measure-judge fio-shape read",
             "fio runs the job file with no --filename: ",
+            "OUTPUT",
         ),
         (
             judge(&["fio-shape"]),
             "That ",
             ", and a word whose device fio-shape leaves",
             "The output is the file fio writes under --output, with no --filename: ",
+            "FILE",
         ),
     ];
-    for (run, opening, next, runs) in texts {
+    for (run, opening, next, runs, file) in texts {
         assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
         let text = stderr(&run);
         let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
@@ -1463,6 +1467,11 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
             warned < verified,
             "the warning stands ahead of the check: {text}"
         );
+        let command =
+            format!("fio --size=BYTES --output-format=json --output='{file}' './JOBFILE'");
+        let bound = format!("and then runs {command} {stays}");
+        assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
+        assert_eq!(flat.matches(stays).count(), 1, "{stays}: {text}");
     }
 }
 

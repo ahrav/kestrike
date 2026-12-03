@@ -82,6 +82,8 @@ names alone, and fio opens a name that is no absolute path from the directory it
 fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
 that no two share a block, and then runs
   fio --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
+Each name stays bound to the same verified disposable device, with nothing else using it, until fio
+exits.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
