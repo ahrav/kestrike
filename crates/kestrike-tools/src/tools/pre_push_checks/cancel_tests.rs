@@ -708,17 +708,21 @@ fn answers(group: u32) -> bool {
     unsafe { libc::killpg(group, 0) == 0 }
 }
 
-/// A clock that advances by each pause it is asked for and sleeps through none; `pauses` collects them.
+/// A clock that advances by each pause it is asked for; `pauses` collects them. With `slept` it
+/// sleeps through each pause, for a probe that reads the kernel, which takes time to end a killed
+/// process; without, it sleeps through none, for a probe the case scripts.
 struct Paced<'a> {
     now: Duration,
     pauses: &'a RefCell<Vec<Duration>>,
+    slept: bool,
 }
 
 impl<'a> Paced<'a> {
-    fn new(pauses: &'a RefCell<Vec<Duration>>) -> Self {
+    fn new(pauses: &'a RefCell<Vec<Duration>>, slept: bool) -> Self {
         Self {
             now: Duration::ZERO,
             pauses,
+            slept,
         }
     }
 }
@@ -729,6 +733,9 @@ impl Clock for Paced<'_> {
     }
 
     fn pause(&mut self, span: Duration) {
+        if self.slept {
+            thread::sleep(span);
+        }
         self.pauses.borrow_mut().push(span);
         self.now += span;
     }
@@ -762,7 +769,9 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
         state(child)
     };
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-    let cancelled = kept_by(&mut running, probe, kill_group, || Paced::new(&pauses));
+    let cancelled = kept_by(&mut running, probe, kill_group, || {
+        Paced::new(&pauses, false)
+    });
     RECORD.store(0, Ordering::SeqCst);
     assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
     assert_eq!(
@@ -1573,7 +1582,7 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
         let pauses = RefCell::new(Vec::new());
         let probe = |child: &Child| if ends { state(child) } else { Ok(None) };
         RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-        let unwaited = kept_by(&mut leader, probe, kill_group, || Paced::new(&pauses))
+        let unwaited = kept_by(&mut leader, probe, kill_group, || Paced::new(&pauses, ends))
             .expect_err("a recorded signal ends the wait");
         let named = match &unwaited {
             Unwaited::Cancelled(code) => format!("cancelled {code}"),
@@ -1660,7 +1669,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
             }
         };
         RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
-        let unwaited = kept_by(&mut leader, probe, kill, || Paced::new(&pauses))
+        let unwaited = kept_by(&mut leader, probe, kill, || Paced::new(&pauses, true))
             .expect_err("the wait ends without a status");
         RECORD.store(0, Ordering::SeqCst);
         let named = match &unwaited {
