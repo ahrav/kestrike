@@ -239,6 +239,19 @@ impl Pinned {
         self.armed = false;
     }
 
+    /// `wrote` reads `/proc/<pid>/stat` and returns whether it names the id and the start time of
+    /// `record` while the pidfd shows a process that has not exited. A process that lived across the
+    /// read kept its id, so the record read was its own.
+    ///
+    /// # Errors
+    ///
+    /// `wrote` propagates the errors of [`Stat::read`].
+    pub(crate) fn wrote(&self, record: &Stat) -> io::Result<bool> {
+        let live = Stat::read(self.pid)?;
+        Ok(!exited(&self.held)
+            && live.is_some_and(|live| (live.pid, live.start) == (record.pid, record.start)))
+    }
+
     /// Whether the process has exited, reaped or not.
     pub(crate) fn ended(&self) -> bool {
         exited(&self.held)
@@ -404,4 +417,34 @@ fn a_released_pin_sends_its_process_no_signal() {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert!(status.success(), "the released shell ended with {status}");
+}
+
+#[test]
+fn a_pin_tells_its_process_s_stat_record_from_one_of_another_start_or_id() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line; exit 0"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the shell starts");
+    let pin = Pinned::child(&child);
+    let own = Stat::read(pin.pid)
+        .expect("the shell's record reads")
+        .expect("the shell stands");
+    let earlier = Stat {
+        start: own.start.wrapping_sub(1),
+        ..own
+    };
+    let other = Stat {
+        pid: own.pid.wrapping_add(1),
+        ..own
+    };
+    let told = [own, earlier, other].map(|record| pin.wrote(&record).ok());
+    child.kill().expect("the shell is killed");
+    child.wait().expect("the shell is reaped");
+    let after = pin.wrote(&own).ok();
+    pin.released();
+    assert_eq!(told, [Some(true), Some(false), Some(false)]);
+    assert_eq!(after, Some(false), "a reaped process wrote no record");
 }

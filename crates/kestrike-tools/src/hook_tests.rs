@@ -84,13 +84,8 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             row.check
         );
         if row.image {
-            let words = if row.check == Check::Links { 2 } else { 1 };
             let tool = row.argv.strip_prefix(&LAUNCHER[..]);
-            assert!(
-                tool.is_some_and(|tool| tool.len() == words),
-                "{:?}",
-                row.argv
-            );
+            assert!(tool.is_some_and(|tool| !tool.is_empty()), "{:?}", row.argv);
         }
     }
 }

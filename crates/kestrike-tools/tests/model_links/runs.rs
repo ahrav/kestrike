@@ -11,9 +11,14 @@ use kestrike_tools::json::Value;
 
 use super::{BINARY, PASS, check, command, os, run, text};
 use crate::links::support::{ALL, REGISTRY, Tree, object, string};
+use crate::pre_push_checks::file_size::started;
+use crate::pre_push_checks::push::executable;
 
 type Args = fn(&OsStr) -> Vec<OsString>;
 type Prepared = fn(&Tree);
+
+const UNREADABLE: &str = "model-links: unreadable verification/models/links.json: No such file or \
+                          directory (os error 2)\n";
 
 /// `passing` returns a tree whose stand-in answers every request in a passing check.
 fn passing(label: &str) -> Tree {
@@ -62,12 +67,33 @@ fn an_unreadable_registry_ends_the_check_with_one_line_and_exit_2() {
     let output = check(&tree);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
-    assert_eq!(
-        text(&output.stderr),
-        "model-links: unreadable verification/models/links.json: No such file or directory (os \
-         error 2)\n"
-    );
+    assert_eq!(text(&output.stderr), UNREADABLE);
     tree.unstarted();
+}
+
+#[test]
+fn the_child_s_two_standard_streams_are_the_tool_s_standard_error() {
+    let mut tree = passing("tool-child-streams");
+    let bin = tree.scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the stand-in's directory is made");
+    executable(
+        &bin.join("python3"),
+        "#!/bin/sh\nprintf 'on one\\n'\nprintf 'on two\\n' >&2\nexec \"$LINKS_ANSWERING\" \"$@\"\n",
+    );
+    let at = tree
+        .env
+        .iter()
+        .position(|(key, _)| key == "PATH")
+        .expect("the tree's environment holds PATH");
+    let answering = std::path::Path::new(&tree.env[at].1).join("python3");
+    tree.env[at].1 = bin.into_os_string();
+    tree.env
+        .push(("LINKS_ANSWERING".into(), answering.into_os_string()));
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    assert_eq!(text(&output.stderr), "on one\non two\n");
+    tree.asked();
 }
 
 #[test]
@@ -152,6 +178,39 @@ fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     tree.asked();
 }
 
+/// `self/../root` simplifies lexically to `root`, but the walk encounters the `self` loop before `..`.
+#[test]
+fn a_root_whose_walk_stops_at_a_looping_link_is_refused() {
+    for looping in [true, false] {
+        let tree = passing("tool-root-loop");
+        symlink("self", tree.scratch.0.join("self")).expect("the looping link is made");
+        symlink(&tree.root, tree.scratch.0.join("plain")).expect("the plain link is made");
+        let via = if looping { "self/../root" } else { "plain" };
+        let root = tree.scratch.0.join(via).into_os_string();
+        let output = run(
+            &tree,
+            &tree.scratch.0,
+            &["check".as_ref(), "--root".as_ref(), &root],
+        );
+        if looping {
+            assert_eq!(output.status.code(), Some(2));
+            assert_eq!(text(&output.stdout), "");
+            assert_eq!(
+                text(&output.stderr),
+                format!(
+                    "model-links: the walk of the root {} stops at a looping link\n",
+                    root.to_str().expect("the scratch path is text")
+                )
+            );
+            tree.unstarted();
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+            assert_eq!(text(&output.stdout), PASS);
+            tree.asked();
+        }
+    }
+}
+
 #[test]
 fn a_missing_and_an_unknown_command_word_exit_2_with_the_usage() {
     let tree = Tree::new("tool-words");
@@ -185,21 +244,27 @@ fn help_prints_the_usage_and_the_help_text_on_standard_output() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(&output.stderr), "");
     let help = text(&output.stdout);
-    assert!(
-        help.starts_with(
-            "usage: model-links [-h] {check} ...\n\nCheck that each action of an enrolled TLA+ \
-             model names its code site or a declared abstraction.\n"
-        ),
-        "{help}"
+    let file = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/tools/model_links/help.md"
+    ));
+    assert_eq!(
+        help,
+        format!(
+            "usage: model-links [-h] {{check}} ...\n\n{file}\npositional arguments:\n  {{check}}\n    \
+             check     check the registry against the models, the runner and the code\n\noptional \
+             arguments:\n  -h, --help  show this help message and exit\n"
+        )
     );
-    assert!(
-        help.contains("\nA pass shows that at the checked tree"),
-        "{help}"
-    );
-    assert!(
-        help.ends_with("optional arguments:\n  -h, --help  show this help message and exit\n"),
-        "{help}"
-    );
+    for part in [
+        "Check that each action of an enrolled TLA+ model names its code site or a declared \
+         abstraction.\n",
+        "\n`check` refuses, with exit 2 and one line per breach naming the row or the action:\n",
+        "\nThese end the check with exit 2 and one line: ",
+        "\nA pass shows that at the checked tree",
+    ] {
+        assert!(help.contains(part), "{part:?} in {help}");
+    }
     let output = run(&tree, &tree.root, &["check".as_ref(), "-h".as_ref()]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -386,28 +451,37 @@ fn a_line_that_cannot_be_written_exits_120() {
             rows.push(row);
         });
     };
-    let runs: [(&str, bool, Prepared, Args, u8); 7] = [
-        ("tool-unwritten-pass", true, kept, check, 0),
-        ("tool-unwritten-ended", false, unregistered, check, 2),
-        ("tool-unwritten-refused", false, unenrolled, check, 2),
-        ("tool-unwritten-missing", false, kept, |_| vec![], 2),
+    let runs: [(&str, bool, Prepared, Args, u8, bool); 7] = [
+        ("tool-unwritten-pass", true, kept, check, 0, true),
+        ("tool-unwritten-ended", false, unregistered, check, 2, false),
+        ("tool-unwritten-refused", false, unenrolled, check, 2, true),
+        ("tool-unwritten-missing", false, kept, |_| vec![], 2, false),
         (
             "tool-unwritten-unknown",
             false,
             kept,
             |_| vec![os("nope")],
             2,
+            false,
         ),
-        ("tool-unwritten-help", true, kept, |_| vec![os("-h")], 0),
+        (
+            "tool-unwritten-help",
+            true,
+            kept,
+            |_| vec![os("-h")],
+            0,
+            false,
+        ),
         (
             "tool-unwritten-check-help",
             true,
             kept,
             |_| vec![os("check"), os("-h")],
             0,
+            false,
         ),
     ];
-    for (label, on_stdout, prepared, args, code) in runs {
+    for (label, on_stdout, prepared, args, code, asks) in runs {
         for (sink, expected) in [
             (Sink::Full, 120),
             (Sink::Closed, 120),
@@ -421,20 +495,96 @@ fn a_line_that_cannot_be_written_exits_120() {
             let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
             let mut started = command(&tree, &tree.scratch.0, &args);
             let (out, err) = if on_stdout {
-                (sink.stdio(label), Stdio::null())
+                (sink.stdio(label), Stdio::piped())
             } else {
-                (Stdio::null(), sink.stdio(label))
+                (Stdio::piped(), sink.stdio(label))
             };
-            let status = started
+            let output = started
                 .stdout(out)
                 .stderr(err)
-                .status()
+                .output()
                 .unwrap_or_else(|error| panic!("{BINARY}: {error}"));
             assert_eq!(
-                status.code(),
+                output.status.code(),
                 Some(i32::from(expected)),
                 "{label} on {sink:?}"
             );
+            let other = if on_stdout {
+                &output.stderr
+            } else {
+                &output.stdout
+            };
+            assert_eq!(text(other), "", "{label} on {sink:?}: the other stream");
+            if asks {
+                tree.asked();
+            } else {
+                tree.unstarted();
+            }
+        }
+    }
+}
+
+/// The soft file size limit of [`a_line_appended_to_a_file_at_the_file_size_limit_exits_120`], which
+/// the tool's child inherits.
+const FILE_LIMIT: usize = 1 << 20;
+
+#[test]
+fn a_line_appended_to_a_file_at_the_file_size_limit_exits_120() {
+    let kept: Prepared = |_| {};
+    let unregistered: Prepared = |tree| {
+        fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
+    };
+    let runs: [(&str, bool, Prepared, u8, &str); 2] = [
+        ("tool-limit-pass", true, kept, 0, PASS),
+        ("tool-limit-ended", false, unregistered, 2, UNREADABLE),
+    ];
+    for (label, on_stdout, prepared, code, line) in runs {
+        for limited in [true, false] {
+            let tree = passing(label);
+            prepared(&tree);
+            tree.write_answers();
+            let file = tree.scratch.0.join("appended");
+            fs::write(&file, vec![b'x'; FILE_LIMIT]).expect("the file is written");
+            let appended = Stdio::from(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&file)
+                    .expect("the file opens"),
+            );
+            let root = tree.root.clone().into_os_string();
+            let args: [&OsStr; 3] = ["check".as_ref(), "--root".as_ref(), &root];
+            let mut tool = command(&tree, &tree.scratch.0, &args);
+            let soft = limited.then(|| u64::try_from(FILE_LIMIT).expect("the limit fits"));
+            started(&mut tool, libc::SIG_DFL, soft);
+            let (out, err) = if on_stdout {
+                (appended, Stdio::piped())
+            } else {
+                (Stdio::piped(), appended)
+            };
+            let output = tool
+                .stdout(out)
+                .stderr(err)
+                .output()
+                .unwrap_or_else(|error| panic!("{BINARY}: {error}"));
+            let (expected, added) = if limited { (120, "") } else { (code, line) };
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(expected)),
+                "{label}, limited {limited}: {}",
+                output.status
+            );
+            let bytes = fs::read(&file).expect("the file reads");
+            assert_eq!(
+                text(&bytes[FILE_LIMIT.min(bytes.len())..]),
+                added,
+                "{label}, limited {limited}"
+            );
+            let other = if on_stdout {
+                &output.stderr
+            } else {
+                &output.stdout
+            };
+            assert_eq!(text(other), "", "{label}, limited {limited}");
         }
     }
 }

@@ -1,9 +1,12 @@
 //! The hook's cases of which checks a push runs, started through the tool: each pushes ref lines over the
 //! self-test's repository and asserts the stand-in's log, the exit code and the failure lines.
 
+#[cfg(target_os = "linux")]
 use std::fs;
 
-use super::push::{Fixture, STUB, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::STUB;
+use super::push::{Fixture, ZERO};
 #[cfg(target_os = "linux")]
 use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 
@@ -17,6 +20,31 @@ const EVERY: [&str; 3] = [
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
+}
+
+/// With the stand-in gone from the first `PATH` directory, the search for `python3` ends at the
+/// fixture's guard. The guard records each check's arguments and fails the check. The repository
+/// scripts write the run log, so the log stays empty.
+#[test]
+fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
+    let fx = Fixture::new();
+    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), strings(&SELECTION));
+    assert!(!fx.logged(".unguarded").exists());
+    fx.clear();
+    std::fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
+    let run = fx.push(&[(&head, &fx.base)]);
+    let guarded =
+        std::fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
+    std::fs::remove_file(fx.logged(".unguarded")).expect("the guard's record is removed");
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        guarded,
+        "scripts/test-select-tests.py\nscripts/verify-receipts.py admit\n"
+    );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
 /// A changed test inventory runs the selection and the admission, and the selection's failure fails the
@@ -387,6 +415,10 @@ fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_th
     let pid: libc::pid_t = pid.trim().parse().expect("a process id");
     let child = Pinned::carrying(pid, "STUB_LOG", fx.log.as_os_str()).expect("the child is pinned");
     let own = records(&fx.logged(".links-stat")).expect("the child's record reads");
+    assert!(
+        child.wrote(&own[0]).expect("the child's record is read"),
+        "the stat record is the pinned child's own"
+    );
     let group = own[0].group;
     assert_ne!(group, pid, "the child stays in the row's process group");
     assert_eq!(own[0].parent, group, "the child's parent leads the group");

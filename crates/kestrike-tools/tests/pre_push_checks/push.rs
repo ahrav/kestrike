@@ -100,6 +100,10 @@ pub const HOLDS_LOCK: &str = r#"holds_lock() {
 
 const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 
+/// The `python3` of the fixture's second `PATH` directory, which a search reaches where the first holds
+/// no `python3` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
+const GUARD: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG.unguarded\"\nexit 126\n";
+
 /// The child the links check starts as `python3 -I -B -c <question> <root> <answers>`, a `bash` script in
 /// posix mode since the answers' descriptor can have two digits. It logs `links child`, moves the answers'
 /// descriptor to its descriptor 1, writes its own record of `/proc` to `STUB_LOG.links-stat` and then its
@@ -385,12 +389,16 @@ pub struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let unsent = fs::read_to_string(self.logged(".unsent")).ok();
+        let unguarded = fs::read_to_string(self.logged(".unguarded")).ok();
         let removed = fs::remove_dir_all(&self.temp);
         if std::thread::panicking() {
             return;
         }
         if let Some(unsent) = unsent {
             panic!("a stand-in waited for a signal the case did not send: {unsent}");
+        }
+        if let Some(unguarded) = unguarded {
+            panic!("python3 started with no stand-in first on PATH: {unguarded}");
         }
         if let Err(error) = removed {
             panic!("{}: {error}", self.temp.display());
@@ -413,13 +421,14 @@ impl Fixture {
         let temp = fresh(scratch_root(), "pre-push-tool-");
         own_group(&temp);
         let (repo, tmp, bin) = (temp.join("repo"), temp.join("tmp"), temp.join("bin"));
-        let top = temp.join("top");
-        for dir in [&repo, &tmp, &bin, &top] {
+        let (top, guard) = (temp.join("top"), temp.join("guard"));
+        for dir in [&repo, &tmp, &bin, &top, &guard] {
             DirBuilder::new()
                 .mode(0o700)
                 .create(dir)
                 .expect("the directory is made");
         }
+        executable(&guard.join("python3"), GUARD);
         executable(
             &bin.join("python3"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{PYTHON}"),
@@ -444,8 +453,10 @@ impl Fixture {
             .collect();
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut searched = bin.clone().into_os_string();
-        searched.push(":");
-        searched.push(path);
+        for dir in [guard.into_os_string(), path] {
+            searched.push(":");
+            searched.push(dir);
+        }
         env.retain(|(key, _)| key != "PATH" && key != "TMPDIR");
         for (key, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
@@ -917,7 +928,7 @@ pub fn process_id(path: &Path) -> libc::pid_t {
 }
 
 /// `subreaper` marks the test process a subreaper. When the test process is the nearest living subreaper
-/// ancestor, it adopts a check's child that outlives its leader, and [`group_alive`] can reap it.
+/// ancestor, it adopts a check's child that outlives its leader, and [`group_alive`] reads and reaps it.
 pub fn subreaper() {
     static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     SET.get_or_init(|| {
@@ -939,21 +950,40 @@ pub fn alive(pid: libc::pid_t) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// `group_ended` waits up to [`LIMIT`] for the group `group` to end and returns whether it did; a group
-/// still alive then gets SIGKILL while [`group_alive`] has just read it alive, so a failing case leaves no
-/// check running.
+/// `group_ended` returns `true` when [`group_alive`] returns `false` for the group `group`. It returns
+/// `false` when a poll finds the group alive and the elapsed-time check behind it reaches [`LIMIT`]. After
+/// that timeout, the group's processes continue to the end of their stand-in-bounded waits.
+///
+/// A caller passes the number once the tool that led the group's row is reaped. The threads of the test
+/// executable share the children of this process. Where the group's last process was reaped before the
+/// call and the kernel has given the number to a group that holds a child of this process, `group_ended`
+/// polls that replacement group and reaps its ended children.
 pub fn group_ended(group: libc::pid_t) -> bool {
-    let ended = waited(|| !group_alive(group));
-    if !ended && group_alive(group) {
-        // SAFETY: `killpg` takes two integers and touches no memory of the caller.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-    }
-    ended
+    waited(|| !group_alive(group))
 }
 
-/// `group_alive` holds while a process of the group `group` remains. It first reaps each member that ended
-/// and is this process's child: on Linux [`Fixture::with`] makes the test process a subreaper, so a check's
-/// orphaned child waits for this process's reap once it ends.
+/// `group_alive` reaps each waitable child of this process in the group `group` and returns `true` when
+/// `waitpid` then returns 0: children of this process remain in the group and none is waitable.
+/// [`Fixture::with`] makes the test process a subreaper, so a process of a check's group whose parent
+/// ended becomes a child of this process if the test process is its nearest living subreaper ancestor.
+/// `group_alive` takes the group's state from `waitpid` alone: a number that names no child of this
+/// process reads as a group that ended, whatever other process the kernel gave it to.
+#[cfg(target_os = "linux")]
+pub fn group_alive(group: libc::pid_t) -> bool {
+    loop {
+        // SAFETY: `waitpid` with a null status pointer and `WNOHANG` reaps an ended child of the group, if
+        // any, and touches no memory of the caller.
+        let reaped = unsafe { libc::waitpid(-group, std::ptr::null_mut(), libc::WNOHANG) };
+        if reaped <= 0 {
+            return reaped == 0;
+        }
+    }
+}
+
+/// `group_alive` reaps each waitable child of this process in the group `group`, then probes the group
+/// with `killpg(group, 0)` and returns whether the probe found a process. The probe is by the group's
+/// number, so it finds another group once the kernel has given the number away.
+#[cfg(not(target_os = "linux"))]
 pub fn group_alive(group: libc::pid_t) -> bool {
     // SAFETY: `waitpid` with a null status pointer and `WNOHANG` reaps an ended child of the group, if any,
     // and touches no memory of the caller; `killpg` with signal 0 sends nothing.
