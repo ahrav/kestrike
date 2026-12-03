@@ -543,7 +543,7 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let arm = &arm[..arm.find("\n    }\n").unwrap()];
     assert!(arm.contains("noted(&refusal(&refused.code));"), "{arm}");
     assert!(arm.contains("drop(lock);"), "{arm}");
-    assert!(!arm.contains("handed("), "{arm}");
+    assert!(!arm.contains("hand."), "{arm}");
     for cleared in ["refused_cleared", "mark_cleared", "untaken", "release("] {
         assert!(!arm.contains(cleared), "{cleared}: {arm}");
     }
