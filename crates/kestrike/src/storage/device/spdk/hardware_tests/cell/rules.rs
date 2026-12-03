@@ -607,6 +607,9 @@ impl Judged<'_> {
 
     fn verdict(&self) -> Option<&'static str> {
         let case = self.case;
+        if case.open.open == Opened::Refused && case.event != Event::Return {
+            return Some("open");
+        }
         let own = index(&case.ledger.lines, case.pattern.keys);
         let first = [("1", self.rule_1(&own)), ("2", self.rule_2(&own))];
         let failed = first
@@ -615,12 +618,7 @@ impl Judged<'_> {
             .map(|(rule, _)| *rule);
         if case.open.open == Opened::Refused {
             let none = case.hits().next().is_none();
-            return match case.event {
-                Event::Return => {
-                    failed.or((case.open.reason_code != superseded() || !none).then_some("5"))
-                }
-                _ => Some("open"),
-            };
+            return failed.or((case.open.reason_code != superseded() || !none).then_some("5"));
         }
         if failed.is_some() {
             return failed;
