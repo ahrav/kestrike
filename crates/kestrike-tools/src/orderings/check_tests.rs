@@ -6526,3 +6526,40 @@ fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_b
         );
     }
 }
+
+/// A row whose site lies in a nested `fn` is refused as nested where the outer body holds a statement
+/// that differs from its find by the space behind `c` alone, whether or not the normalization closes
+/// that space: the check judges the row at its site's place. U+11F50 and U+1E4D0 are no word
+/// characters, so the two statements normalize to one text; U+0663 and U+16F4 are, so they normalize
+/// to two.
+#[test]
+fn a_site_nested_beside_a_statement_that_differs_by_a_space_is_refused_with_either_class_of_code_point()
+ {
+    for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
+        let outer = format!("state.store(v{c} as u64, Ordering::Release);");
+        let inner = format!("state.store(v{c}as u64, Ordering::Release);");
+        let function = format!(
+            "fn extra(state: &AtomicU64) {{\n    {outer}\n    fn inner(state: &AtomicU64) {{\n        \
+             {inner}\n    }}\n}}"
+        );
+        let rows = [("outer", &outer), ("inner", &inner)]
+            .map(|(name, find)| {
+                planted_row(&[
+                    ("id", string(&format!("planted-{name}"))),
+                    ("op", string("store")),
+                    ("find", string(find)),
+                    ("replace", string(&find.replace("Release", "Relaxed"))),
+                ])
+            })
+            .to_vec();
+        let (report, code) = checked(with_extra(&function, rows));
+        assert_eq!(code, 1, "U+{:X}: {report:?}", u32::from(c));
+        assert_eq!(
+            messages_of(&report, "enclosing item"),
+            ["planted-inner: its site lies in an item nested in fn extra"],
+            "U+{:X}",
+            u32::from(c)
+        );
+        assert_eq!(items(member(&report, "refusals")).len(), 1, "{report:?}");
+    }
+}
