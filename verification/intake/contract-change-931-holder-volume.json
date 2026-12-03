@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-931-holder-volume",
+  "kind": "contract-change",
+  "pull_request": 931,
+  "changed": "One clause of the invariant of the obligation record single-reach-window-renews-on-the-record-read. It read 'the Live view withdraws a tenure whose holder names another volume than its bump, with the cause its reads show or ActivationRecord, which requests no flip, when they show none'; it now reads 'the Live view withdraws a tenure whose holder names another volume than its bump, with the cause its reads show or HolderVolume, which requests no flip, names no successor and ends the bring-up as Exit::Fault, when they show none'. Main's present text keeps the earlier form of the clause; the take of the base joins main's other clauses with this one. No other clause, rule text or model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-window-renews-on-the-record-read",
+    "reason": "The attach unit gives a record-basis holder of another volume its own withdrawal cause, Cause::HolderVolume, which the report prints as holder-volume beside a clear flip bit and the bring-up ends as a fault with the misbound text, in place of the generic ActivationRecord; the clause states the cause the code steps. The serving machine's cause tables and the report decoder's case for the no-flip labels hold it, and each fails where HolderVolume is taken out of its match."
+  }
+}

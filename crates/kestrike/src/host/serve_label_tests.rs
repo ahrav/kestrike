@@ -580,6 +580,7 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
             &mut budget,
             None,
         );
+        let start_held = started.is_err();
         let rising = match started {
             Err(unbrought) => Rising::Short(unbrought.exit.clone()),
             Ok(mut owner) => {
@@ -587,6 +588,7 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
                     .rising
             }
         };
+        assert!(start_held, "{state:?}: the start itself holds the tenure");
         assert!(
             matches!(rising, Rising::Short(Exit::Held { .. })),
             "{state:?}: {rising:?}"
@@ -620,71 +622,89 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
 #[test]
 fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
     let (own_roots, id) = formatted();
-    let pending = label(LabelState::Pending, id);
-    let device = cut_with(&own_roots, None);
-    let world = World::new();
-    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
-        label: pending,
-        attempts: 1,
-        ..record
-    });
-    let arena = arena_with(16, 9);
-    let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
-    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
-    let read = crate::storage::store_tests::client(&world.store)
-        .read::<ShardRecord>(key())
-        .expect("the bumped record");
-    tenure.authority = tenure
-        .authority
-        .labeled(crate::host::recover::labeled(read.value()));
-    tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
-    let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client);
-    let storage = storage(1);
-    let wire = Wire::new();
-    let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
-    let gate = HostGate::qualified();
-    let started = start_up(
-        &gate,
-        tenure,
-        attachment(&storage),
-        endpoint(&wire, &receive),
-        &mut budget,
-        Some(&mut renewal),
-    );
-    let mut owner =
-        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let before = device.borrow().clone();
-    let commits = world.store.0.borrow().commit_count(&super::key());
-    let mut other = world.client();
-    let mut fresh = Renewal::new(&mut other);
-    let mut rising = Rising::Initializing;
-    inline(|| {
-        for _ in 0..4_000 {
-            rising = turn(&mut owner, &control, &gate, Some(&mut fresh), &world);
-            if rising != Rising::Initializing {
-                break;
+    for state in [LabelState::Pending, LabelState::Committed] {
+        let held = label(state, id);
+        let device = cut_with(&own_roots, None);
+        let world = World::new();
+        crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+            label: held,
+            attempts: 1,
+            ..record
+        });
+        let arena = arena_with(16, 9);
+        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+        let mut tenure: Tenure<'_, _, _> =
+            tenure_over(&world, &arena, disk, &control, own(), false);
+        let read = crate::storage::store_tests::client(&world.store)
+            .read::<ShardRecord>(key())
+            .expect("the bumped record");
+        tenure.authority = tenure
+            .authority
+            .labeled(crate::host::recover::labeled(read.value()));
+        tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        let before = device.borrow().clone();
+        let commits = world.store.0.borrow().commit_count(&super::key());
+        let mut other = world.client();
+        let mut fresh = Renewal::new(&mut other);
+        let handless = inline(|| turn(&mut owner, &control, &gate, None, &world));
+        assert_eq!(
+            handless,
+            Rising::Short(Exit::Fault(
+                "renewal: a record-basis tenure with no store handle".to_owned()
+            )),
+            "{state:?}: a turn handed no handle keeps its fault"
+        );
+        let mut rising = Rising::Initializing;
+        inline(|| {
+            for _ in 0..4_000 {
+                rising = turn(&mut owner, &control, &gate, Some(&mut fresh), &world);
+                if rising != Rising::Initializing {
+                    break;
+                }
             }
-        }
-    });
-    assert!(
-        matches!(rising, Rising::Short(Exit::Held { .. })),
-        "{rising:?}"
-    );
-    assert_eq!(control.accepted(Operation::Write), 0, "no device write");
-    assert!(*device.borrow() == before, "the device is unchanged");
-    assert_eq!(
-        world.store.0.borrow().commit_count(&super::key()),
-        commits,
-        "no label write reaches the store"
-    );
-    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
-    assert_eq!(
-        (run.rising, run.label.map(|label| label.state)),
-        (Rising::Live, Some(LabelState::Committed)),
-        "control: the start's own handle reaches the commit"
-    );
+        });
+        assert!(
+            matches!(rising, Rising::Short(Exit::Held { .. })),
+            "{state:?}: {rising:?}"
+        );
+        assert_eq!(
+            control.accepted(Operation::Write),
+            0,
+            "{state:?}: no device write"
+        );
+        assert!(
+            *device.borrow() == before,
+            "{state:?}: the device is unchanged"
+        );
+        assert_eq!(
+            world.store.0.borrow().commit_count(&super::key()),
+            commits,
+            "{state:?}: no label write reaches the store"
+        );
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
+        assert_eq!(
+            (run.rising, run.label.map(|label| label.state)),
+            (Rising::Live, Some(LabelState::Committed)),
+            "{state:?}: control, the start's own handle reaches Live under a committed label"
+        );
+    }
 }
 
 /// `commit_label` holds a pending label on its own when the handle it is given holds no enrolled read, or when it is

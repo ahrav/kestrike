@@ -3856,7 +3856,7 @@ fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version
     assert_eq!(
         confirming.label_pending(&at_zero, &session, own).map(drop),
         Err(StoreError::Stale(Stale::Target)),
-        "a pending write at E = 0"
+        "a pending write at E = 0 refuses at the tenure check: no session names E = 0"
     );
     unused_arm(&zero);
     assert_eq!(zero.0.borrow().commit_count(&key), commits, "E = 0");
