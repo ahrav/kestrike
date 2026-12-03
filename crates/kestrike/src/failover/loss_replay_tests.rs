@@ -8,8 +8,9 @@
 //! Each model step answers the store request its process's `pc` names. The subsection "Replay against the
 //! reconciler" of the section "Volume loss model" of `quint/README.md` lists the requests that fall on another
 //! step: the caller's `record_attach`, `create_replacement`'s second shard read after it records the volume,
-//! `retire`'s settling write and `flip`'s read of the displaced volume. A flip whose attach the record refuses ends
-//! at its `begin`, and the model's shard read and then its volume read of that flip pass with no request.
+//! `retire`'s read of the shard's receipt for a volume short of active, `retire`'s settling write and `flip`'s read
+//! of the displaced volume. A flip whose attach the record refuses ends at its `begin`, and the model's shard read
+//! and then its volume read of that flip pass with no request.
 //!
 //! Request and call steps record the process's `pc` at the start of the step. A step that leaves its operation
 //! running carries the result `""` or `ok` at a request, and the kind of the provider's kept outcome at a call.
@@ -557,6 +558,9 @@ struct Running {
     early: bool,
     /// `skipped` counts the model's shard read and volume read of an early flip that have passed, in that order.
     skipped: usize,
+    /// `provisioned` is true once an abandon's volume read found the volume record short of active, the model's
+    /// `PROVISIONED`: `retire` then reads the shard's receipt after its shard read.
+    provisioned: bool,
 }
 
 impl Running {
@@ -879,6 +883,7 @@ impl Replay {
             wrote: false,
             early: false,
             skipped: 0,
+            provisioned: false,
         };
         if name == "flip" {
             self.attach(&mut run, vol)?;
@@ -1030,11 +1035,16 @@ impl Replay {
                 self.serve(run, shard, None)?;
                 self.attach(run, vol)?;
             }
-            ("abandon", "volume", _)
-                if num(&at(&st["vrecs"], vol, "volume")?["state"], "state")? == 3 =>
-            {
-                self.serve(run, shard, None)?;
-                self.settle_write(run)?;
+            ("abandon", "volume", _) => {
+                let state = num(&at(&st["vrecs"], vol, "volume")?["state"], "state")?;
+                run.provisioned = state == 1;
+                if state == 3 {
+                    self.serve(run, shard, None)?;
+                    self.settle_write(run)?;
+                }
+            }
+            ("abandon", "named", _) if run.provisioned && res != "named" => {
+                self.serve(run, Key::Replacement(shard_of(s)?), None)?;
             }
             ("abandon", "retire", "ok") if act == "write" => self.settle_write(run)?,
             _ => {}
@@ -1453,7 +1463,7 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
         .unwrap()
         .requests
         .into_iter()
-        .filter(|&(at, ..)| [12, 18, 35, 36, 42, 43, 44].contains(&at))
+        .filter(|&(at, ..)| [12, 16, 17, 18, 35, 36, 42, 43, 44].contains(&at))
         .collect();
     assert_eq!(
         requests,
@@ -1462,6 +1472,9 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
             (12, "read", shard),
             (12, "read", volume(3)),
             (12, "write", volume(3)),
+            (16, "read", volume(3)),
+            (17, "read", shard),
+            (17, "read", receipt),
             (18, "write", volume(3)),
             (18, "write", shard),
             (35, "read", volume(4)),
