@@ -216,7 +216,7 @@ struct Reading {
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
-    /// `ahead` counts the read-ahead grants the read still wants.
+    /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
 }
 
@@ -489,7 +489,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 ReadEvent::Chunk {
                     op, info, chunk, ..
                 } => {
-                    if let Some(reading) = self.reads.iter_mut().find(|reading| reading.op == op) {
+                    let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
+                    if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
                         let (_, pattern) = (reading.pattern).get_or_insert_with(|| {
                             (version, Pattern::new(seed, reading.key, version))
@@ -497,7 +498,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         reading.matched &= pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
                     }
-                    let _ = self.volume.grant_read(op);
+                    // A kept grant admits one command however many grants merged into it.
+                    let granted = self.volume.grant_read(op);
+                    if let (Ok(Grant::Merged), Some(reading)) = (granted, reading) {
+                        reading.ahead =
+                            (reading.ahead.saturating_add(1)).min(self.storage.read_ahead);
+                    }
                 }
                 ReadEvent::Done { op, info, status } => {
                     let Some(at) = self.reads.iter().position(|reading| reading.op == op) else {

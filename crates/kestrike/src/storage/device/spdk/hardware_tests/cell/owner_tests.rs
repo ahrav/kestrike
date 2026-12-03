@@ -5832,3 +5832,97 @@ fn a_get_due_behind_an_ended_get_starts_once_the_held_command_ahead_drains() {
 fn a_get_through_a_new_local_waits_for_the_record_an_earlier_local_left_undrained() {
     behind_an_ended_get(1, true);
 }
+
+/// `alone` returns the peak number of submitted but undelivered read commands of the get of key 2 after the gets of `others` end. All gets share `commands` read commands.
+fn alone(commands: u32, ahead: u8, others: &[u64]) -> usize {
+    use crate::storage::device::sim::{Captured as Seen, Stage};
+    let gets = others.len() + 1;
+    let text = format!(
+        r#"{{"read_ops":{gets},"read_commands":{commands},"read_ahead":{ahead},"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}}"#
+    );
+    let mut tuned = Shape {
+        record: Some(super::shape::Record::parse(text.as_bytes()).unwrap()),
+        concurrency: gets as u32,
+        ..shape()
+    };
+    tuned.classes.push(Class {
+        metadata: 256,
+        body: 1_000_000,
+    });
+    let long = |op| Request {
+        op,
+        key: 2,
+        version: 1,
+        class: 2,
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills = (others.iter()).map(|&key| request(Op::Fill, key));
+    for fill in std::iter::once(long(Op::Fill)).chain(fills) {
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &[fill]));
+        assert_eq!(acked, [Outcome::Acked]);
+    }
+    let control = rig.control().unwrap().clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    control.clear_capture();
+    assert_eq!(ops.start(0, long(Op::Get)), None);
+    for (id, &key) in (1..).zip(others) {
+        assert_eq!(ops.start(id, request(Op::Get, key)), None);
+    }
+    let (mut ended, mut held) = (Vec::new(), std::collections::VecDeque::new());
+    let mut shared = None;
+    for turn in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        if shared.is_none() && ended.len() == others.len() {
+            shared = Some(control.capture().events.len());
+        }
+        for token in control.ready(Stage::Execute) {
+            control.hold(token);
+            held.push_back((turn + 4, token));
+        }
+        while held.front().is_some_and(|&(due, _)| due <= turn + 1) {
+            let (_, token) = held.pop_front().unwrap();
+            control.release(token);
+        }
+        ops.step(&mut ended);
+    }
+    let last = ended.pop();
+    assert_eq!(last, Some((0, Outcome::Hit)), "the long get ends last");
+    assert_eq!(ended.len(), others.len());
+    assert!(ended.iter().all(|&(_, outcome)| outcome == Outcome::Hit));
+    let capture = control.capture();
+    assert!(!capture.overflow);
+    let mut outstanding = std::collections::HashSet::new();
+    let mut most = 0;
+    for (at, event) in capture.events.iter().enumerate() {
+        match *event {
+            Seen::Submitted {
+                token,
+                operation: Operation::Read,
+                ..
+            } => outstanding.insert(token),
+            Seen::Delivered { token, .. } => outstanding.remove(&token),
+            Seen::Submitted { .. } => false,
+        };
+        if at >= shared.expect("the other gets ended first") {
+            most = most.max(outstanding.len());
+        }
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+    most
+}
+
+/// Three gets share three read commands at a read-ahead of 2, and four gets share four at a read-ahead of 3. After the other gets end, the long get holds `1 + read_ahead` commands on the device at once. At a read-ahead of 0 it holds one.
+#[test]
+fn a_long_get_holds_its_read_ahead_once_the_gets_it_shared_the_read_commands_with_end() {
+    assert_eq!(alone(3, 2, &[1, 3]), 3);
+    assert_eq!(alone(4, 3, &[1, 3, 5]), 4);
+    assert_eq!(alone(2, 0, &[1, 3]), 1);
+}
