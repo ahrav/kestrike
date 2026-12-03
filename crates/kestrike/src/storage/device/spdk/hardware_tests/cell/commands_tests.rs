@@ -2311,32 +2311,52 @@ fn a_misbound_start_hands_the_written_record_back_once_where_its_kind_holds_the_
 fn start_makes_its_binder_ahead_of_any_write_and_launches_its_owner_case_with_its_variables() {
     let source = include_str!("commands.rs");
     let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
-    let launched = &source[source.find("\nfn launched(").unwrap()..];
-    let launched = tokens(&launched[..launched.find("\n}\n").unwrap()]);
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        tokens(&text[..text.find("\n}\n").unwrap()])
+    };
+    let made = body("\npub(crate) fn start_by<");
+    let made_at = |text: &str| {
+        assert_eq!(made.matches(text).count(), 1, "{text}");
+        made.find(text).unwrap()
+    };
+    let ahead = [
+        "let(word,_)=worded(&exercise)?;",
+        "letbinder=kind(binder(&exercise.base),Some(&word))?;",
+        "Err(reason)=>returnusage(&reason),",
+        "letmutunits=units(&exercise.base);",
+        "idle(&mutunits,&exercise.base)",
+        "launch(&exercise,&manifest,&mutunits,&*binder)",
+    ];
+    let places: Vec<usize> = ahead.iter().map(|text| made_at(text)).collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+    let launched = body("\nfn launched(");
     let at = |text: &str| {
         assert_eq!(launched.matches(text).count(), 1, "{text}");
         launched.find(text).unwrap()
     };
     let order = [
-        "letbinder=matchkind(binder(base)){",
-        "Err(reason)=>returnusage(&reason),",
         "super::measure::settled(&base.state,0)",
         "letmisbound=|wrote:&Recorded|handed(wrote.serial(),Some(wrote));",
         "rebound(&bound,binder.releases_whole(),misbound)",
-        "letrelease=|made:Option<&Recorded>|handed(&device.serial,made.or(wrote.as_ref()));",
+        "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).filter(|_|binder.releases_whole()).cloned();",
+        "letrelease=|made:Option<&Recorded>|{handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))};",
         "prelaunch(bound,custody,release)",
         "letmutenv=unit_env(var,ordinal);",
         "env.extend(binder.passed());",
         "cased_words(&unit,base.limit_s,&env,&executable,binder.case())",
         "units.run(&words)",
-        "released(&*binder,&device.serial,wrote.as_ref(),limit)",
+        "released(binder,&device.serial,wrote.as_ref(),limit)",
     ];
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
     assert!(
         places.windows(2).all(|pair| pair[0] < pair[1]),
         "{places:?}"
     );
-    for absent in ["run_words", "OWNER_CASE"] {
+    for absent in ["run_words", "OWNER_CASE", "kind(binder("] {
         assert!(!launched.contains(absent), "{absent}");
     }
 }
@@ -2346,11 +2366,16 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
     use super::binding::{Binder, Host};
     use super::commands::{Owner, stop_by};
     let scratch = Scratch::new();
-    let base = base(scratch.path());
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let base = base(&state);
     let host = Host::system();
     let made = std::cell::Cell::new(0);
-    let kind = |binder: Binder| -> Result<Box<dyn Owner>, String> {
+    let words = std::cell::RefCell::new(Vec::new());
+    let kind = |binder: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
         made.set(made.get() + 1);
+        words.borrow_mut().push(word.map(str::to_owned));
         Ok(Box::new(binder))
     };
     let mut units = Counted(0);
@@ -2362,23 +2387,33 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         &mut counting(),
     );
     assert_eq!((exit, made.get(), units.0), (2, 0, 0));
-    let refusing = |_: Binder| -> Result<Box<dyn Owner>, String> {
+    let refusing = |_: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
         made.set(made.get() + 1);
+        words.borrow_mut().push(word.map(str::to_owned));
         Err("a refused kind".to_owned())
     };
-    if ruled(&base, euid(), (euid(), &host)).is_ok() {
-        let exit = stop_by(
-            &base,
-            (euid(), (euid(), &host)),
-            &refusing,
-            &mut units,
-            &mut counting(),
-        );
-        assert_eq!((exit, made.get(), units.0), (2, 1, 0));
+    let admitted = ruled(&base, euid(), (0, &host));
+    if let Err(why) = &admitted {
+        eprintln!("skipped: the factory's refusal needs a caller the guard admits: {why}");
+        return;
     }
+    let exit = stop_by(
+        &base,
+        (euid(), (0, &host)),
+        &refusing,
+        &mut units,
+        &mut counting(),
+    );
+    assert_eq!((exit, made.get(), units.0), (2, 1, 0));
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+    assert_eq!(
+        *words.borrow(),
+        [None],
+        "stop passes its factory no kind word"
+    );
 }
 
-struct Told(super::binding::Binder, Result<String, String>);
+struct Told(super::binding::Binder, Result<Option<String>, String>);
 
 impl super::measure::Reads for Told {
     fn host(&self) -> &super::binding::Host {
@@ -2453,12 +2488,12 @@ impl super::commands::Owner for Told {
         self.0.passed()
     }
 
-    fn serial_held(&self, _: &super::inputs::Base) -> Result<String, String> {
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
         self.1.clone()
     }
 }
 
-/// The `ebs` binder refuses a mappings record of another serial with exit 2. A kind whose `serial_held` returns a serial reaches `serve` with that serial over the same record.
+/// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
 #[test]
 fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     use super::binding::{Binder, Host};
@@ -2492,7 +2527,8 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     let start = start_record(&held, 1, BOOT, (1_000_000, None, None), true);
     state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
     let made = std::cell::Cell::new(0);
-    let run = |kind: Kind<'_>| {
+    let run = |vars: &HashMap<String, String>, kind: Kind<'_>| {
+        let var = |name: &str| vars.get(name).cloned();
         let before = tree(root);
         let mut seen = Vec::new();
         let exit = owner_by(&var, (euid(), (0, &host)), kind, |_, turn, _| {
@@ -2502,38 +2538,120 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
         assert_eq!(tree(root), before, "the owner's reads write nothing");
         (exit, seen)
     };
-    let ebs = |binder: Binder| -> Result<Box<dyn Owner>, String> {
+    let ebs = |binder: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
         made.set(made.get() + 1);
+        assert_eq!(
+            word,
+            Some("made-warm"),
+            "the word of the snapshot that gives the shape"
+        );
         Ok(Box::new(binder))
     };
-    let told = |serial: Result<&str, &str>| {
-        let serial = serial.map(str::to_owned).map_err(str::to_owned);
-        move |binder: Binder| -> Result<Box<dyn Owner>, String> {
+    let told = |serial: Result<Option<&str>, &str>| {
+        let serial = serial
+            .map(|serial| serial.map(str::to_owned))
+            .map_err(str::to_owned);
+        move |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
             Ok(Box::new(Told(binder, serial.clone())))
         }
     };
-    let reached = |serial: &str| (0, vec![(1, serial.to_owned())]);
-    assert_eq!(run(&ebs), reached(SERIAL), "no record");
+    let reached = (0, vec![(1, SERIAL.to_owned())]);
+    let refused = (2, Vec::new());
+    assert_eq!(run(&vars, &ebs), reached, "no record");
     Record::sample().write(&state);
-    assert_eq!(run(&ebs), reached(SERIAL), "the volume's own record");
+    assert_eq!(run(&vars, &ebs), reached, "the volume's own record");
     assert_eq!(made.get(), 2);
     let other = Record::sample().swapped("vol0123456789abcdef1", "0000:00:1f.0");
     let mut others = vec![(other, "a record of another volume")];
     others.extend(
         (Record::sample().of_another_kind()).map(|record| (record, "a record of another kind")),
     );
+    let mut leaf = vars.clone();
+    leaf.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme2n1".to_owned());
     for (record, row) in others {
         record.write(&state);
-        assert_eq!(run(&ebs), (2, Vec::new()), "{row}");
-        assert_eq!(
-            run(&told(Ok("AWS1F2E3D4C5B6A7980"))),
-            reached("AWS1F2E3D4C5B6A7980"),
-            "{row}"
-        );
-        assert_eq!(run(&told(Err("refused"))), (2, Vec::new()), "{row}");
+        assert_eq!(run(&vars, &ebs), refused, "{row}");
+        for admitted in [Some(SERIAL), None] {
+            assert_eq!(run(&vars, &told(Ok(admitted))), reached, "{row}");
+            assert_eq!(run(&leaf, &told(Ok(admitted))), refused, "{row}");
+        }
+        let named = told(Ok(Some("AWS1F2E3D4C5B6A7980")));
+        assert_eq!(run(&vars, &named), refused, "{row}");
+        assert_eq!(run(&vars, &told(Err("refused"))), refused, "{row}");
     }
-    let refusing =
-        |_: Binder| -> Result<Box<dyn Owner>, String> { Err("a refused kind".to_owned()) };
+    let refusing = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        Err("a refused kind".to_owned())
+    };
     Record::sample().write(&state);
-    assert_eq!(run(&refusing), (2, Vec::new()));
+    assert_eq!(run(&vars, &refusing), refused);
+    assert_eq!(run(&leaf, &ebs), refused, "another device leaf");
+}
+
+#[test]
+fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, start_by};
+    let host = Host::system();
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(root, euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: start's guard needs the host's PID namespace and a private scratch directory (host's \
+             namespace {in_host}, private {premise})"
+        );
+        return;
+    }
+    let workload = root.join("workload.json");
+    std::fs::write(&workload, include_str!("fixtures/workload.json")).unwrap();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    std::fs::write(root.join("wc"), manifest).unwrap();
+    std::fs::set_permissions(root.join("wc"), Permissions::from_mode(0o600)).unwrap();
+    let mut vars = vars(&state);
+    let input = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
+    vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
+    let var = |name: &str| vars.get(name).cloned();
+    let words = std::cell::RefCell::new(Vec::new());
+    let run = |refused: Option<&str>| {
+        let before = tree(root);
+        let made = std::cell::Cell::new(0);
+        let kind = |binder: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
+            words.borrow_mut().push(word.map(str::to_owned));
+            match refused {
+                Some(why) => Err(why.to_owned()),
+                None => Ok(Box::new(binder)),
+            }
+        };
+        let mut launched = Vec::new();
+        let exit = start_by(
+            &var,
+            (euid(), (0, &host)),
+            &kind,
+            |_| {
+                made.set(made.get() + 1);
+                Counted(0)
+            },
+            |_, _, units, binder| {
+                launched.push((units.0, binder.case()));
+                0
+            },
+        );
+        assert_eq!(tree(root), before, "start's reads write nothing");
+        (exit, made.get(), launched)
+    };
+    assert_eq!(run(Some("kind made-warm: refused")), (2, 0, Vec::new()));
+    let case = super::units::OWNER_CASE;
+    assert_eq!(run(None), (0, 1, vec![(1, case)]));
+    let word = Some("made-warm".to_owned());
+    assert_eq!(*words.borrow(), [word.clone(), word]);
 }

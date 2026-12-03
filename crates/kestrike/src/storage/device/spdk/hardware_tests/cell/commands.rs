@@ -11,12 +11,12 @@ use super::exercise::{
     last_start, open_record, opening, record_name, serial_held, serve, start_reading, start_record,
     started, successor_pattern,
 };
-use super::inputs::{Base, Reader};
+use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured, admit,
-    bind, clock_us, collides, custody_begun, custody_ended, handed_back, marked, placed, release,
-    state_rule, tagged, unrecorded_read,
+    bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to,
+    marked, placed, release, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -156,18 +156,16 @@ pub(crate) trait Owner: Steps {
 
     fn passed(&self) -> Vec<(String, String)>;
 
-    fn serial_held(&self, base: &Base) -> Result<String, String> {
-        serial_held(self.state_dir(), base)
-    }
+    fn recorded_serial(&self) -> Result<Option<String>, String>;
 
     fn releases_whole(&self) -> bool {
         true
     }
 }
 
-pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Owner>, String>;
+pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
 
-fn ebs(binder: Binder) -> Result<Box<dyn Owner>, String> {
+fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(binder))
 }
 
@@ -188,6 +186,10 @@ impl Owner for Binder {
 
     fn passed(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
+        super::binding::recorded_serial(Binder::state_dir(self))
     }
 
     fn releases_whole(&self) -> bool {
@@ -742,9 +744,12 @@ pub(crate) fn owner_by(
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
-            let (_, shape) = exercise.loaded()?;
-            let binder = kind(binder(&exercise.base))?;
-            let serial = binder.serial_held(&exercise.base)?;
+            let (word, shape) = worded(&exercise)?;
+            let binder = kind(binder(&exercise.base), Some(&word))?;
+            let serial = identity_serial(&exercise.base.state, &exercise.base)?;
+            if (binder.recorded_serial()?).is_some_and(|recorded| recorded != serial) {
+                return Err("the mappings record names another device".to_owned());
+            }
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
             Ok((ordinal, shape, serial, binder))
@@ -816,8 +821,6 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
-/// `Standing::Unrestored`.
 /// When `whole` is true and `bound` holds a [`Standing::Misbound`] refusal, `rebound` passes the record the bind wrote
 /// to `release` once and returns `Some(1)`. All other cases return `None`.
 pub(crate) fn rebound<T>(
@@ -836,6 +839,8 @@ pub(crate) fn rebound<T>(
     Some(1)
 }
 
+/// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
+/// `Standing::Unrestored`.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
@@ -887,21 +892,48 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     let host = Host::system();
-    start_as(
+    start_by(
         var,
         (0, (own_euid(), &host)),
+        kind,
         |base| Systemd::new(base.limit_s),
-        |exercise, manifest, units| {
-            launched(var, kind, (exercise, manifest), units, (clocks, host_time))
+        |exercise, manifest, units, binder| {
+            launched(
+                var,
+                binder,
+                (exercise, manifest),
+                units,
+                (clocks, host_time),
+            )
         },
     )
 }
 
 pub(crate) fn start_as<U: Units>(
     var: Var<'_>,
-    (owner, caller): (u32, (u32, &Host)),
+    caller: (u32, (u32, &Host)),
     units: impl FnOnce(&Base) -> U,
     launch: impl FnOnce(&Exercise, &Manifest, &mut U) -> i32,
+) -> i32 {
+    start_by(var, caller, &ebs, units, |exercise, manifest, units, _| {
+        launch(exercise, manifest, units)
+    })
+}
+
+fn worded(exercise: &Exercise) -> Result<(String, Shape), String> {
+    let bytes = exercise.snapshot()?;
+    let (_, shape) = exercise.shaped(&bytes)?;
+    let workload = Workload::parse(&bytes)
+        .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
+    Ok((workload.kind, shape))
+}
+
+pub(crate) fn start_by<U: Units>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    kind: Kind<'_>,
+    units: impl FnOnce(&Base) -> U,
+    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner) -> i32,
 ) -> i32 {
     let read = Exercise::read(var).and_then(|exercise| {
         ruled(&exercise.base, owner, caller)?;
@@ -910,12 +942,13 @@ pub(crate) fn start_as<U: Units>(
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
         ];
         outside_state(&exercise.base.state, &given)?;
-        exercise.loaded()?;
+        let (word, _) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
-        Ok((exercise, manifest))
+        let binder = kind(binder(&exercise.base), Some(&word))?;
+        Ok((exercise, manifest, binder))
     });
-    let (exercise, manifest) = match read {
+    let (exercise, manifest, binder) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -923,14 +956,14 @@ pub(crate) fn start_as<U: Units>(
     if let Err(exit) = idle(&mut units, &exercise.base) {
         return exit;
     }
-    launch(&exercise, &manifest, &mut units)
+    launch(&exercise, &manifest, &mut units, &*binder)
 }
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
 fn launched(
     var: Var<'_>,
-    kind: Kind<'_>,
+    binder: &dyn Owner,
     (exercise, manifest): (&Exercise, &Manifest),
     units: &mut Systemd,
     ((first, booted, wall), host_time): (Clocks, bool),
@@ -949,10 +982,6 @@ fn launched(
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
-    let binder = match kind(binder(base)) {
-        Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
-    };
     if let Err(reason) = super::measure::settled(&base.state, 0) {
         return usage(&reason);
     }
@@ -967,7 +996,7 @@ fn launched(
         return exit;
     }
     let (device, lock, ordinal) =
-        match admitted_start(base, 0, |lock| super::measure::device(base, &*binder, lock)) {
+        match admitted_start(base, 0, |lock| super::measure::device(base, binder, lock)) {
             Ok(admitted) => admitted,
             Err((1, reason)) => return failed(&reason),
             Err((_, reason)) => return usage(&reason),
@@ -980,20 +1009,22 @@ fn launched(
         return failed("the clock");
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
-    let bound = bind(&device, manifest, &*binder, lock, clock, base);
+    let bound = bind(&device, manifest, binder, lock, clock, base);
     let custody = || marked(dir, &boot);
     let handed = |serial: &str, whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(&*binder, serial, whole, limit))
+            .is_some_and(|limit| released(binder, serial, whole, limit))
     };
     let misbound = |wrote: &Recorded| handed(wrote.serial(), Some(wrote));
     if let Some(exit) = rebound(&bound, binder.releases_whole(), misbound) {
         return exit;
     }
-    let wrote = (bound.as_ref().ok())
+    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok())
         .filter(|_| binder.releases_whole())
         .cloned();
-    let release = |made: Option<&Recorded>| handed(&device.serial, made.or(wrote.as_ref()));
+    let release = |made: Option<&Recorded>| {
+        handed(handed_serial(&device.serial, made), made.or(wrote.as_ref()))
+    };
     if let Some(exit) = prelaunch(bound, custody, release) {
         return exit;
     }
@@ -1017,7 +1048,7 @@ fn launched(
         eprintln!("cell: {error}");
     }
     if let Some(limit) = window(&mut clock_us, base.limit_s) {
-        released(&*binder, &device.serial, wrote.as_ref(), limit);
+        released(binder, &device.serial, wrote.as_ref(), limit);
     }
     1
 }
@@ -1046,7 +1077,7 @@ pub(crate) fn stop_by(
     if let Err(reason) = ruled(base, owner, caller) {
         return usage(&reason);
     }
-    let binder = match kind(binder(base)) {
+    let binder = match kind(binder(base), None) {
         Ok(binder) => binder,
         Err(reason) => return usage(&reason),
     };
