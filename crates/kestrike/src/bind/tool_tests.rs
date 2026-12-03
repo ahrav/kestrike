@@ -286,13 +286,14 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
     );
 }
 
-fn assert_unstopped(error: &std::io::Error, pid: u32, kind: ErrorKind) {
-    assert_eq!(error.kind(), kind, "{error}");
+fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
+    let cause = std::io::Error::from_raw_os_error(errno);
+    assert_eq!(error.kind(), cause.kind(), "{error}");
     assert_eq!(stop_record(error), None, "{error}");
-    let text = error.to_string();
-    let refusal = format!("tool {pid} passed its standard-output bound: ");
-    assert!(text.starts_with(&refusal), "{text}");
-    assert!(text.ends_with("; its host effect is unknown"), "{text}");
+    assert_eq!(
+        error.to_string(),
+        format!("tool {pid} passed its {stream} bound: {cause}; its host effect is unknown")
+    );
 }
 
 fn stop_record(error: &std::io::Error) -> Option<Stopped> {
@@ -405,8 +406,6 @@ fn is_child(pid: u32) -> bool {
     false
 }
 
-/// `ended` blocks until the child `pid` ends, reaps it, and returns the
-/// `si_code` and `si_status` of its end.
 fn ended(pid: u32) -> (libc::c_int, libc::c_int) {
     let id = libc::id_t::from(pid);
     let started = Instant::now();
@@ -629,31 +628,10 @@ fn a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait
         "bind::tool_tests::a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait",
         CHILD_DEADLINE,
         || {
-            let child = spawn_sh("exec 3<&0; { read line <&3; head -c 1048577 /dev/zero; } &");
-            let pid = child.id();
-            await_state(pid, None, 'Z');
-            let mut running = Running::new(child);
-            assert_eq!(tool::acts(), [OPENED, EXITED], "new");
-            assert!(!is_child(pid), "new left {pid} unreaped");
             forbid(libc::SYS_kill);
             forbid(libc::SYS_pidfd_send_signal);
-            running.feed("go\n");
-            let error = running.run().expect_err("the run past its bound");
-            assert_eq!(
-                stop_record(&error),
-                Some(Stopped {
-                    pid,
-                    bound: Bound::Stdout,
-                    reaped: true,
-                }),
-                "{error}"
-            );
-            drop(running);
-            assert_eq!(
-                tool::acts(),
-                [],
-                "the stop or the drop acted on a reaped tool"
-            );
+            let child = spawn_sh("exec 3<&0; { read line <&3; head -c 1048577 /dev/zero; } &");
+            forbid(libc::SYS_wait4);
 
             let finished = spawn_sh("exec cat");
             let pid = finished.id();
@@ -671,16 +649,38 @@ fn a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait
             drop(running);
             assert_eq!(tool::acts(), [], "the drop acted on a finished run");
 
-            let child = spawn_released_at_exit("exit 0");
             let pid = child.id();
-            await_release(pid);
-            let mut running = Running::new(child);
+            await_state(pid, None, 'Z');
+            let mut reaped = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, EXITED], "new");
+            assert!(!is_child(pid), "new left {pid} unreaped");
+            let child = spawn_released_at_exit("exit 0");
+            await_release(child.id());
+            let mut released = Running::new(child);
             assert_eq!(tool::acts(), [UNOPENED, polled(By::Pid, ECHILD)], "new");
             forbid(libc::SYS_waitid);
-            forbid(libc::SYS_wait4);
-            let error = running.run().expect_err("the run of a released tool");
+
+            reaped.feed("go\n");
+            let error = reaped.run().expect_err("the run past its bound");
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            drop(reaped);
+            assert_eq!(
+                tool::acts(),
+                [],
+                "the stop or the drop acted on a reaped tool"
+            );
+
+            let error = released.run().expect_err("the run of a released tool");
             assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
-            drop(running);
+            drop(released);
             assert_eq!(
                 tool::acts(),
                 [],
@@ -705,6 +705,7 @@ fn a_tool_whose_descriptor_signal_is_refused_is_killed_by_pid_behind_a_wait_and_
             refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
+            forbid(libc::SYS_wait4);
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
@@ -784,16 +785,15 @@ fn a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_wi
             refuse(libc::SYS_kill, libc::EPERM);
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            forbid(libc::SYS_wait4);
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_unstopped(&error, pid, ErrorKind::PermissionDenied);
+            assert_unstopped(&error, pid, "standard-output", libc::EPERM);
             assert_eq!(tool::acts(), REFUSED_SIGNAL, "the stop");
             await_state(pid, Some("sleep"), 'S');
-            drop(stopping);
-            assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
 
             let held = spawn_sh("exec sleep 20");
             let pid = held.id();
@@ -802,6 +802,49 @@ fn a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_wi
             drop(held);
             assert_eq!(tool::acts(), REFUSED_SIGNAL, "the drop");
             await_state(pid, Some("sleep"), 'S');
+
+            forbid(libc::SYS_waitid);
+            drop(stopping);
+            assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
+        },
+    );
+}
+
+#[test]
+fn a_tool_whose_descriptor_signal_is_refused_and_whose_wait_fails_gets_no_kill_by_pid() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_and_whose_wait_fails_gets_no_kill_by_pid",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
+            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINVAL);
+            forbid(libc::SYS_kill);
+            let refused = [BY_DESCRIPTOR, polled(By::Descriptor, EINVAL)];
+
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero >&2; exec sleep 20");
+            forbid(libc::SYS_wait4);
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_unstopped(&error, pid, "standard-error", libc::EINVAL);
+            assert_eq!(tool::acts(), refused, "the stop");
+            await_state(pid, Some("sleep"), 'S');
+            assert!(is_child(pid), "the stop reaped {pid}");
+
+            let held = spawn_sh("exec sleep 20");
+            let pid = held.id();
+            let held = Running::new(held);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            drop(held);
+            assert_eq!(tool::acts(), refused, "the drop");
+            await_state(pid, Some("sleep"), 'S');
+            assert!(is_child(pid), "the drop reaped {pid}");
+
+            forbid(libc::SYS_waitid);
+            drop(stopping);
+            assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
         },
     );
 }
@@ -817,6 +860,10 @@ fn a_tool_whose_open_fails_with_esrch_is_settled_as_released_and_gets_no_signal(
             let pid = held.id();
             let held = Running::new(held);
             assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            let past_pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
             for call in [
                 libc::SYS_kill,
                 libc::SYS_pidfd_send_signal,
@@ -828,6 +875,26 @@ fn a_tool_whose_open_fails_with_esrch_is_settled_as_released_and_gets_no_signal(
             drop(held);
             assert_eq!(tool::acts(), [], "the drop acted on a released tool");
             await_state(pid, Some("sleep"), 'S');
+
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid: past_pid,
+                    bound: Bound::Stdout,
+                    reaped: false,
+                }),
+                "{error}"
+            );
+            drop(stopping);
+            assert_eq!(
+                tool::acts(),
+                [],
+                "the stop or the drop acted on a released tool"
+            );
+            await_state(past_pid, Some("sleep"), 'S');
         },
     );
 }
@@ -840,25 +907,25 @@ fn an_interrupted_wait_that_does_not_block_ends_the_run_and_the_stop_with_its_er
         || {
             const EINTR: Found = Found::Failed(Some(libc::EINTR));
             refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINTR);
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
+            forbid(libc::SYS_wait4);
 
             let child = spawn_sh("read line");
             let pid = child.id();
-            let mut running = Running::new(child);
+            let mut interrupted = Running::new(child);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
-            running.feed("go\n");
+            interrupted.feed("go\n");
             await_state(pid, None, 'Z');
-            let error = running.run().expect_err("the run of an unwaited tool");
+            let error = interrupted.run().expect_err("the run of an unwaited tool");
             assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
             assert_eq!(tool::acts(), [polled(By::Descriptor, EINTR)], "the run");
-            drop(running);
 
-            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_unstopped(&error, pid, ErrorKind::Interrupted);
+            assert_unstopped(&error, pid, "standard-output", libc::EINTR);
             assert_eq!(
                 tool::acts(),
                 [BY_DESCRIPTOR, polled(By::Descriptor, EINTR)],
@@ -868,14 +935,17 @@ fn an_interrupted_wait_that_does_not_block_ends_the_run_and_the_stop_with_its_er
             refuse(libc::SYS_waitid, libc::EINTR);
             let mut running = Running::new(spawn_sh("read line"));
             assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EINTR)], "new");
+            forbid(libc::SYS_waitid);
             running.feed("go\n");
             let error = running.run().expect_err("the run of an unwaited tool");
             assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
             drop(running);
+            drop(interrupted);
+            drop(stopping);
             assert_eq!(
                 tool::acts(),
                 [],
-                "the run or the drop acted on an unwaited tool"
+                "a run or a drop acted on an unwaited tool"
             );
         },
     );
@@ -895,12 +965,17 @@ fn a_refused_confirming_wait_leaves_the_tool_unsettled_and_returns_its_error() {
             forbid(libc::SYS_pidfd_send_signal);
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            forbid(libc::SYS_wait4);
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EPERM)], "new");
+            let mut running = Running::new(spawn_sh("read line"));
+            assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EPERM)], "new");
+            forbid(libc::SYS_waitid);
+
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_unstopped(&error, pid, ErrorKind::PermissionDenied);
+            assert_unstopped(&error, pid, "standard-output", libc::EPERM);
             await_state(pid, Some("sleep"), 'S');
             drop(stopping);
             assert_eq!(
@@ -909,8 +984,6 @@ fn a_refused_confirming_wait_leaves_the_tool_unsettled_and_returns_its_error() {
                 "the stop or the drop acted on an unwaited tool"
             );
 
-            let mut running = Running::new(spawn_sh("read line"));
-            assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EPERM)], "new");
             running.feed("go\n");
             let error = running.run().expect_err("the run of an unwaited tool");
             assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{error}");
@@ -931,6 +1004,8 @@ fn a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wai
         CHILD_DEADLINE,
         || {
             refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINVAL);
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
+            forbid(libc::SYS_wait4);
 
             let child = spawn_sh("read line");
             let pid = child.id();
@@ -945,13 +1020,12 @@ fn a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wai
             assert_eq!(tool::acts(), [], "the drop acted on an unwaited tool");
             assert!(is_child(pid), "a wait by PID reaped {pid}");
 
-            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             stopping.feed("go\n");
             let error = stopping.run().expect_err("the run past its bound");
-            assert_unstopped(&error, pid, ErrorKind::InvalidInput);
+            assert_unstopped(&error, pid, "standard-output", libc::EINVAL);
             assert_eq!(
                 tool::acts(),
                 [BY_DESCRIPTOR, polled(By::Descriptor, EINVAL)],
@@ -1020,26 +1094,64 @@ fn a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped() {
     );
 }
 
+fn late_run(script: &str) -> Vec<Act> {
+    let child = spawn_sh(script);
+    let pid = child.id();
+    let before = Instant::now();
+    let mut running = Running::new(child);
+    assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+    thread::sleep(Duration::from_secs(8));
+    await_state(pid, Some("sleep"), 'S');
+    let error = running.run().expect_err("the run past its deadline");
+    let elapsed = before.elapsed();
+    assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+    assert_eq!(
+        stop_record(&error),
+        Some(Stopped {
+            pid,
+            bound: Bound::Deadline,
+            reaped: true,
+        }),
+        "{error}"
+    );
+    assert!(
+        elapsed >= LIMITS.total && elapsed < LIMITS.total + LIMITS.cleanup,
+        "{elapsed:?}"
+    );
+    tool::acts()
+}
+
 #[test]
 fn a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new() {
     exact_child::run(
         "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
         CHILD_DEADLINE,
         || {
-            let before = Instant::now();
-            let mut running = Running::new(spawn_sh("exec <&- >&- 2>&-; exec sleep 60"));
-            thread::sleep(Duration::from_secs(8));
-            let error = running.run().expect_err("the run past its deadline");
-            let elapsed = before.elapsed();
-            assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
-            assert_eq!(
-                stop_record(&error).map(|stopped| (stopped.bound, stopped.reaped)),
-                Some((Bound::Deadline, true)),
-                "{error}"
-            );
+            let ran = late_run("exec <&- >&- 2>&-; exec sleep 60");
+            let signal = ran.iter().position(|act| *act == BY_DESCRIPTOR);
+            let (waits, stopped) = ran.split_at(signal.unwrap_or(0));
             assert!(
-                elapsed >= LIMITS.total && elapsed < LIMITS.total + LIMITS.cleanup,
-                "{elapsed:?}"
+                !waits.is_empty()
+                    && waits
+                        .iter()
+                        .all(|act| *act == polled(By::Descriptor, Found::Running))
+                    && reaped_through_descriptor(&stopped[1..]),
+                "the run: {ran:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new() {
+    exact_child::run(
+        "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new",
+        CHILD_DEADLINE,
+        || {
+            let ran = late_run("exec sleep 60");
+            assert!(
+                ran.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&ran[1..]),
+                "the run: {ran:?}"
             );
         },
     );

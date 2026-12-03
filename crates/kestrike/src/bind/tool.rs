@@ -146,7 +146,8 @@ impl Stopped {
 /// A started tool, its spawn time and the input it was fed; a refused run
 /// stays inside [`LIMITS`]. Dropping it before
 /// [`finish`](super::host::Fed::finish) completes kills and reaps an
-/// unsettled tool and leaves a settled one alone.
+/// unsettled tool its signal reaches and leaves every other tool as it
+/// stands.
 pub(crate) struct Running {
     tool: Option<Tool>,
     started: Instant,
