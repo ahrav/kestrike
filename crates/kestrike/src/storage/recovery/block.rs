@@ -249,14 +249,10 @@ pub(crate) fn verified(
     index: u64,
 ) -> Result<FormatId, Undecodable> {
     let sealed = write == BlockWrite::Sealed;
-    if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
+    if excluded(block, block.len(), write) {
         return Err(Undecodable::Invalid);
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
-    let recorded = u32::from_le_bytes(field(block, UNIT_AT));
-    if !usize::try_from(recorded).is_ok_and(|unit| unit == block.len()) {
-        return Err(Undecodable::Invalid);
-    }
     if version != VERSION && version != SECTORED {
         return Err(
             match (checks(crc, block), block[ROLE_AT] == Role::Root as u8) {
@@ -266,18 +262,29 @@ pub(crate) fn verified(
             },
         );
     }
-    let own = match sealed {
-        true => SECTORED,
-        false => VERSION,
-    };
-    let framed = version == own
-        && checks(crc, block)
+    let framed = checks(crc, block)
         && (!sealed
             || (block.len() == super::checkpoint::UNIT_LEN && stamped(block, identity(block))));
     if !framed {
         return Err(Undecodable::Invalid);
     }
     fields(block, Role::Root, index).map(|(format, _, _)| format)
+}
+
+/// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with
+/// `write`. The first 24 bytes suffice to decide whether to exclude the position. If the version is unfamiliar,
+/// matching magic and unit length keep the position eligible for further checks.
+pub(crate) fn excluded(head: &[u8], len: usize, write: BlockWrite) -> bool {
+    if head.len() < HEAD || head[..VERSION_AT] != MAGIC {
+        return true;
+    }
+    let other = match write {
+        BlockWrite::Sealed => VERSION,
+        BlockWrite::Atomic => SECTORED,
+    };
+    let recorded = u32::from_le_bytes(field(head, UNIT_AT));
+    !usize::try_from(recorded).is_ok_and(|unit| unit == len)
+        || u16::from_le_bytes(field(head, VERSION_AT)) == other
 }
 
 /// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.

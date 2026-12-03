@@ -1113,7 +1113,10 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   the record are retained. `format-mismatch` on such a record also ends an open whose nominal slot records
   another layout than the area's, under any label or none, where no ID is compared, so the code alone proves
   neither the device's identity nor a change of unit: retain the medium and the record and escalate. A read of
-  the root area that fails ends the open `slot-unreadable` and proves neither. On a warm open under
+  the root area that fails ends the open `slot-unreadable` and proves neither. The one open that goes on past such a
+  read is a warm open whose read nominal slot holds a valid root of the label's ID beside an unread nominal slot,
+  where the bytes read rule out a root at each other layout's position by its magic, recorded unit or version; only
+  a unit of 16,384 bytes places every such position's first 4,096 bytes inside slot A. On a warm open under
   no label or a pending one, and under a committed label, retain both root slots and the record: clearing them
   does not make the next attempt cold, and under a committed label a cleared pair reads `blank-device`. A warm
   open under a pending label whose roots carry its ID retains the roots. In each case escalate to

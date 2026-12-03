@@ -274,32 +274,52 @@ pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item =
     longer.chain(older)
 }
 
-/// Checks alternate-layout root slots that end inside `read`.
+/// `elsewhere` checks alternate-layout root slots whose first piece fits entirely in `read` and whose exclusive end
+/// exceeds `from`. `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
+/// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot when [`block::excluded`] rules it
+/// out from its read first piece or when verification of the fully read slot returns `Err(Undecodable::Invalid)`; a
+/// slot ending past `read` waits for a later call. The result is `Some(Some(_))` for the first other verified slot,
+/// else `Some(None)` when a plausible slot holds an unread piece.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
-    read: &[u8],
+    (read, pieces): (&[u8], u64),
     from: usize,
     own_slots: [bool; 2],
-) -> Option<Result<FormatId, Undecodable>> {
+) -> Option<Option<Result<FormatId, Undecodable>>> {
     let unit = super::layout::UNIT_BYTES as usize;
+    let whole =
+        |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
     let own = (area.layout().unit as usize, area.block_write());
     let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
-    std::iter::once((unit, BlockWrite::Sealed))
+    let mut unread = false;
+    let found = std::iter::once((unit, BlockWrite::Sealed))
         .chain(atomic)
         .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
         .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
         .find_map(|(slot, len, write)| {
             let at = slot.block() as usize * len;
-            if at + len <= from {
+            if at + len <= from || at + unit > read.len() {
+                return None;
+            }
+            if !whole(at, unit) {
+                unread = true;
+                return None;
+            }
+            if block::excluded(&read[at..at + unit], len, write) {
                 return None;
             }
             let block = read.get(at..at + len)?;
+            if !whole(at, len) {
+                unread = true;
+                return None;
+            }
             match block::verified(crc, block, write, slot.block()) {
                 Err(Undecodable::Invalid) => None,
                 found => Some(found),
             }
-        })
+        });
+    found.map(Some).or(unread.then_some(None))
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.

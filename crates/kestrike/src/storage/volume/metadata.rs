@@ -21,8 +21,8 @@ use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, FormatId, IoClass, Labeled, MetadataOutcome, Persisted, Probe, Probed,
-    ROOT_AREA, Recorded, Root, Slot, Undecodable, Wide, beside, candidates, decide, decide_under,
-    elsewhere, encode_in, probe, warm_gate_under,
+    ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside, candidates, decide,
+    decide_under, elsewhere, encode_in, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -58,6 +58,8 @@ pub(super) struct Metadata<'a> {
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<Wide>,
     pub(super) root_area: Option<Box<[u8]>>,
+    /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
+    pub(super) root_read: u64,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
@@ -160,6 +162,8 @@ pub(super) enum Target {
     UnitRead { slot: u32, unit: u32 },
 }
 
+const _: () = assert!(ROOT_AREA as u64 / UNIT_BYTES <= u64::BITS as u64);
+
 pub(super) fn root_area_len(area: &Area, label: Labeled) -> usize {
     match area.block_write() {
         BlockWrite::Atomic if label != Labeled::Shared => ROOT_AREA,
@@ -239,6 +243,7 @@ impl<'a> Metadata<'a> {
             wide_a: None,
             held: None,
             root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
+            root_read: 0,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
             warm_source: None,
@@ -677,10 +682,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let at = usize::try_from(recorded.block)
                         .ok()
                         .and_then(|block| block.checked_mul(unit));
-                    match at.and_then(|at| read.get_mut(at..)) {
-                        Some(into) => {
+                    match at.and_then(|at| Some((at, read.get_mut(at..)?))) {
+                        Some((at, into)) => {
                             let len = into.len().min(unit);
                             into[..len].copy_from_slice(&block[..len]);
+                            let piece = UNIT_BYTES as usize;
+                            let pieces = at / piece..(at + len) / piece;
+                            metadata.root_read |= pieces.fold(0, |bits, n| bits | 1 << n);
                         }
                         None => metadata.root_area = None,
                     }
@@ -810,12 +818,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         .into_iter()
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
                     if checks && !sealed {
-                        let unread = [(Slot::A, &a), (Slot::B, &probed)]
-                            .into_iter()
-                            .find_map(|(slot, probed)| probed.is_none().then_some(slot));
-                        if let Some(slot) = unread {
-                            return self.end(MetadataOutcome::SlotUnreadable { slot });
-                        }
                         return self.scan((a, probed), Slot::B.block(), None);
                     }
                     self.metadata.phase = Phase::Rooted;
@@ -872,10 +874,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let layouts = [&pair.0, &pair.1]
             .map(|probed| matches!(probed, Some(Err(Undecodable::ForeignLayout))));
-        match elsewhere(self.crc, &self.metadata.area, &read[..to], from, layouts)? {
-            Ok(format) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
-            Ok(_) => Some(MetadataOutcome::OtherDevice),
-            Err(whole) => Some(beside(&pair.0, &pair.1, whole)),
+        let read = (&read[..to], self.metadata.root_read);
+        match elsewhere(self.crc, &self.metadata.area, read, from, layouts)? {
+            Some(Ok(format)) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
+            Some(Ok(_)) => Some(MetadataOutcome::OtherDevice),
+            Some(Err(whole)) => Some(beside(&pair.0, &pair.1, whole)),
+            None => Some(MetadataOutcome::SlotUnreadable {
+                slot: if pair.0.is_none() { Slot::A } else { Slot::B },
+            }),
         }
     }
 

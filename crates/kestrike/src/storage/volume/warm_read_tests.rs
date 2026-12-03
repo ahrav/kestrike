@@ -70,7 +70,7 @@ fn checkpointed(
 ) {
     let store = media(super::super::super::volume_fixture::MEDIA);
     let storage = storage_with(|volume| volume.metadata_commands = 2);
-    let buffers = arena_maintaining(2, 4096);
+    let buffers = arena_maintaining(2, super::super::super::volume_fixture::unit());
     let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
     for n in 1..=count {
         drop(
@@ -2651,9 +2651,24 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         MetadataOutcome::SlotUnreadable { slot: Slot::B },
         "a failed read of another position beside a matching root is no pass"
     );
-    for (at, slot) in [(0, Slot::A), (IO_UNIT as u64, Slot::B)] {
+    for (at, slot, sealed) in [
+        (0, Slot::A, false),
+        (IO_UNIT as u64, Slot::B, false),
+        (IO_UNIT as u64, Slot::B, true),
+    ] {
         use super::super::super::device::DeviceStatus;
         use super::super::super::device::sim::Fault;
+        *store.borrow_mut() = clean.clone();
+        if sealed {
+            let root = super::super::super::recovery::Root::reset(
+                3,
+                crate::storage::TEST_CLOCK.encode(),
+                crate::storage::TEST_FEED.encode(),
+            );
+            let other = super::super::super::recovery::FormatId([0x5a; 16]);
+            super::super::sealed_sim_tests::place_sectored(&store, other, &root, Slot::B);
+        }
+        let before = store.borrow().clone();
         let ended = relaunched_under(
             sourced(),
             (&store, 1, false),
@@ -2679,6 +2694,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
                     prefix_reads(control).is_empty(),
                     "no read past the root area"
                 );
+                assert_eq!(root_reads(control), blocks(2), "the nominal reads alone");
                 assert_eq!(resident(storage), 0, "nothing restored");
                 assert_eq!(writes(control), 0, "no write");
                 volume.metadata_outcome()
@@ -2689,8 +2705,9 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             MetadataOutcome::SlotUnreadable { slot },
             "an unread nominal slot beside a matching root leaves the other positions unverified"
         );
+        assert!(*store.borrow() == before, "the medium is unchanged");
     }
-    assert!(*store.borrow() == clean, "the medium is unchanged");
+    *store.borrow_mut() = clean.clone();
     let zeroed = |bytes: &mut Vec<u8>| bytes[..root_area() as usize].fill(0);
     let damaged = |bytes: &mut Vec<u8>| {
         bytes[8] ^= 0x01;
@@ -2901,6 +2918,109 @@ fn a_close_during_an_atomic_warm_attach_s_read_of_another_position_ends_it_slot_
     let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
     assert_eq!(ended, (unread, Err(unread)));
     assert!(*store.borrow() == before, "the medium is unchanged");
+}
+
+/// `past` records whether a read reached beyond the root area.
+#[derive(Debug, PartialEq, Eq)]
+struct Widest {
+    outcome: MetadataOutcome,
+    restored: usize,
+    writes: usize,
+    past: bool,
+}
+
+/// `widest` warm-attaches a 16,384-byte-unit image of three checkpointed entries, as `plant` modifies it, under the
+/// medium's committed format label. When `fault` is true, slot B's read at byte 16,384 fails.
+fn widest(plant: impl FnOnce(&mut [u8]), fault: bool) -> Widest {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::recovery::Labeled;
+    let _unit = super::super::super::volume_fixture::Unit::hold(16_384);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    plant(&mut store.borrow_mut()[..]);
+    let before = store.borrow().clone();
+    let seen = relaunched_under(
+        sourced(),
+        (&store, 1, false),
+        Labeled::Committed(own),
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            let mut faulted = !fault;
+            for _ in 0..64 {
+                if faulted {
+                    break;
+                }
+                let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                if let Some(&(token, _)) = submitted(control, Operation::Read)
+                    .iter()
+                    .find(|(_, start)| *start == 16_384)
+                {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted = true;
+                }
+                control.tick(1);
+            }
+            assert!(faulted, "slot B's read at byte 16,384 was faulted");
+            load(volume, control);
+            Widest {
+                outcome: volume.metadata_outcome(),
+                restored: resident(storage),
+                writes: writes(control),
+                past: !prefix_reads(control).is_empty(),
+            }
+        },
+    );
+    assert!(*store.borrow() == before, "the medium is unchanged");
+    seen
+}
+
+/// At a 16,384-byte unit every other layout's root position starts inside slot A, so slot A's framing bytes rule
+/// each out and an unread slot B leaves no candidate open.
+#[test]
+fn a_widest_unit_s_matching_slot_a_beside_an_unread_slot_b_opens_warm() {
+    assert_eq!(
+        widest(|_| {}, true),
+        Widest {
+            outcome: MetadataOutcome::Open,
+            restored: 3,
+            writes: 0,
+            past: true,
+        }
+    );
+}
+
+/// The 12,288-byte layout's slot B starts inside slot A and ends inside slot B, so a whole root of another
+/// enrollment there is plausible from slot A's bytes alone and stays unverified while slot B is unread.
+#[test]
+fn a_widest_unit_s_plausible_root_at_byte_12288_holds_the_open_until_its_tail_is_read() {
+    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::volume_fixture::root_of_unit;
+    let plant = |bytes: &mut [u8]| {
+        let root = root_of_unit(12_288, FormatId([0x5a; 16]), 3, Slot::B);
+        bytes[12_288..24_576].copy_from_slice(&root);
+        super::super::super::recovery::sealed_tests::reseal(&mut bytes[..16_384]);
+    };
+    let held = |outcome| Widest {
+        outcome,
+        restored: 0,
+        writes: 0,
+        past: false,
+    };
+    assert_eq!(widest(plant, false), held(MetadataOutcome::OtherDevice));
+    assert_eq!(
+        widest(plant, true),
+        held(MetadataOutcome::SlotUnreadable { slot: Slot::B })
+    );
 }
 
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
