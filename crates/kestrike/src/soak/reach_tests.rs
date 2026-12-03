@@ -1562,6 +1562,75 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     remove(&state);
 }
 
+/// Returns `[held, second]` for two writes of the same fill. The caller must release `held`.
+fn fill_with_two_writes(
+    scene: &mut Scene<'_, '_, '_, '_>,
+) -> Option<[crate::storage::device::CommandToken; 2]> {
+    let control = scene.soak.device.clone().unwrap();
+    for _ in 0..40 {
+        let first = staged_fill(scene)?;
+        control.hold(first);
+        for _ in 0..8 {
+            let outstanding = scene.soak.filling.as_ref().map_or(0, |filling| {
+                filling.fill.outstanding_commands(&scene.soak.volume)
+            });
+            if outstanding == 2 {
+                let tokens = write_tokens(&control);
+                let at = tokens.iter().position(|token| *token == first)?;
+                return tokens.get(at + 1).map(|second| [first, *second]);
+            }
+            scene.step();
+        }
+        control.release(first);
+    }
+    None
+}
+
+#[test]
+fn a_device_write_that_fails_beside_an_outstanding_write_of_a_paused_fill_ends_the_soak_fill() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use crate::storage::device::sim::Fault;
+    let (state, mut lock) = scratch("reach-pause-failure-beside-held");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let [held, failed] =
+            fill_with_two_writes(scene).expect("premise: a fill with two writes at the device");
+        control.fault(
+            failed,
+            Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
+        );
+        close_by_an_unavailable_read(scene, lock);
+        let filling = scene.soak.filling.as_ref();
+        let filling = filling.expect("premise: the pause holds the fill for its outstanding write");
+        assert!(filling.paused, "premise: the fill is the pause's");
+        assert!(
+            filling.fill.terminal_failed(&scene.soak.volume),
+            "premise: the device failed one write"
+        );
+        assert_eq!(
+            filling.fill.outstanding_commands(&scene.soak.volume),
+            1,
+            "premise: the held write is outstanding"
+        );
+        assert!(
+            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            "the pause recorded the failed write: {:?}",
+            scene.soak.failure()
+        );
+        control.release(held);
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
 #[test]
 fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -1947,6 +2016,94 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
         drop(lock);
         remove(&state);
     }
+}
+
+/// The record window expires after a turn's pause check with no fill open, and that turn's poll refuses a read's
+/// next command. The poll counts the closure, so the read's `Quiesced` end is the pause's even when the next turn's
+/// shard read reopens the window before that end arrives. Reading `n` of the serving clock inside the poll moves
+/// the clock to the window's end; the case holds for each `n` and names the readings that met the later command.
+#[test]
+fn a_later_command_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_pause_s() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let several = |len: usize| len > 2 * BUFFER as usize;
+    let mut refused_later = Vec::new();
+    for n in 1..=24 {
+        let (state, mut lock) = scratch(&format!("reach-closure-inside-poll-{n}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let long = |soak: &SimSoak<'_, '_>| {
+                soak.volume.readiness() == Readiness::Live
+                    && soak.filling.is_none()
+                    && soak.reads.is_empty()
+                    && soak
+                        .published
+                        .iter()
+                        .flatten()
+                        .any(|published| several(published.len))
+            };
+            assert!(
+                scene.until(4000, long),
+                "premise: a published body of several commands with nothing in flight"
+            );
+            let key = scene
+                .soak
+                .published
+                .iter()
+                .position(|published| published.is_some_and(|published| several(published.len)))
+                .unwrap() as u8;
+            let control = scene.soak.device.clone().unwrap();
+            let _ = scene.soak.read(key);
+            let read = scene.soak.reads.last();
+            let read = read.expect("premise: the read is admitted");
+            let (op, closures) = (read.op, read.closures);
+            let sent = control.accepted(Operation::Read);
+            STEP_AT.set(Some((n, WINDOW)));
+            scene.soak.poll();
+            if STEP_AT.take().is_some() {
+                return;
+            }
+            let later = scene
+                .soak
+                .reads
+                .iter()
+                .find(|read| read.op == op)
+                .is_some_and(|read| !read.bytes.is_empty() && read.bytes.len() < read.len)
+                && control.accepted(Operation::Read) == sent;
+            scene.step();
+            assert!(
+                scene.soak.volume.record_window_open(),
+                "reading {n}: the next turn's read renews"
+            );
+            for _ in 0..4 {
+                scene.step();
+            }
+            assert_eq!(
+                scene.soak.failure(),
+                None,
+                "reading {n}: a Quiesced end behind the closure is the pause's"
+            );
+            if later {
+                refused_later.push(n);
+                assert!(
+                    scene.soak.reads.iter().all(|read| read.op != op),
+                    "reading {n}: the read ended"
+                );
+                assert_eq!(
+                    scene.soak.closures,
+                    closures + 1,
+                    "reading {n}: the poll counted the closure"
+                );
+            }
+        })
+        .unwrap();
+        assert_eq!(run.failure, None, "reading {n}: {run:?}");
+        drop(lock);
+        remove(&state);
+    }
+    assert!(
+        !refused_later.is_empty(),
+        "a reading inside the poll meets the window's end at the read's later command"
+    );
 }
 
 #[test]
