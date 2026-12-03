@@ -767,7 +767,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = checked(&|name| whole.get(name).cloned()).unwrap_or_else(|why| panic!("{why}"));
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -2400,12 +2400,31 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
     let (locked, checked) = (at("bound(of.state"), at("custody_begun(of.state"));
+    assert_eq!(
+        at("bound(of.state"),
+        at("bound(of.state, of.binding, of.boot, of.shape.cpus)?;")
+    );
     let device = include_str!("device.rs");
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
     let bound = &bound[..bound.find("\n}\n").unwrap()];
-    let forward = "\n    unmarked(\n        &Host::system(),\n        (state, boot),\n        binding,\n        marked,\n        started(cpus),\n    )";
-    assert!(bound.ends_with(forward), "{bound}");
+    let forward = [
+        "    unmarked(",
+        "        &Host::system(),",
+        "        (state, boot),",
+        "        binding,",
+        "        marked,",
+        "        started(cpus),",
+        "    )",
+    ];
+    assert!(
+        bound
+            .lines()
+            .rev()
+            .take(forward.len())
+            .eq(forward.iter().rev().copied()),
+        "{bound}"
+    );
     assert_eq!(bound.matches(';').count(), 0);
     let (driven, closed) = (
         at("driven(of"),

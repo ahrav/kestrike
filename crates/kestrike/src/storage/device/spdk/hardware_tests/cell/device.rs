@@ -93,7 +93,9 @@ pub(crate) fn unmarked<E>(
     Ok((lock, env))
 }
 
-fn started(cpus: Option<Cpus>) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+pub(crate) fn started(
+    cpus: Option<Cpus>,
+) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
     move |nvme| {
         let core = cpus.ok_or_else(|| Refused::new("recovery-cpus"))?.owner;
         let allowed = [address(nvme.bdf())];

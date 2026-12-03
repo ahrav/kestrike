@@ -487,7 +487,7 @@ pub(crate) fn provenance() -> Provenance {
         io: None,
         cpus: Cpus {
             owner: 5,
-            recovery: crate::storage::CpuSet::from_cpus(&[0, 1]).unwrap(),
+            recovery: CpuSet::from_cpus(&[0, 1]).unwrap(),
         },
     }
 }
@@ -965,7 +965,7 @@ fn a_refused_input_is_named_before_any_effect() {
         assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
     }
     let before_us = monotonic_us();
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = checked(&|name| whole.get(name).cloned()).unwrap_or_else(|why| panic!("{why}"));
     let after_us = monotonic_us();
     let first_us = read.plan.limit_us - 600 * 1_000_000;
     assert!((before_us..=after_us).contains(&first_us), "{first_us}");
@@ -1036,21 +1036,37 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 recovery.remove(owner);
                 assert!(mask.contains(owner), "{cpus:?} {mask:?}");
                 assert_eq!((cpus.recovery, read.cpus), (recovery, cpus));
+                let tape = Tape::parse(TAPE).unwrap();
+                let sized = read.workload.sized(&read.plan, &tape).unwrap();
+                assert_eq!(sized.shape.cpus, Some(cpus));
                 CpuSet::from_cpus(&[owner])
                     .unwrap()
                     .apply_current()
                     .unwrap();
-                for warm in [false, true] {
-                    let (_, config, _) = read.plan.shape.plan(warm).unwrap();
+                for (shape, warm) in [&read.plan.shape, &sized.shape]
+                    .into_iter()
+                    .flat_map(|shape| [(shape, false), (shape, true)])
+                {
+                    let (_, config, _) = shape.plan(warm).unwrap();
                     assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
                 }
                 let refused = check().err().unwrap();
-                assert!(refused.starts_with("recovery-cpus"), "{refused}");
+                let alone =
+                    format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
+                assert_eq!(refused, alone);
             })
             .join()
             .unwrap();
     });
     assert!(!state.exists());
+    let source = include_str!("measure.rs");
+    let from = source.find("pub(crate) fn checked(").unwrap();
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let read_at = body.find("let cpus = cpus()?;").unwrap();
+    assert_eq!(body.matches("cpus()").count(), 1);
+    assert!(body.find("sha256_through(&file)").unwrap() < read_at);
+    assert_eq!(body[read_at..].matches('?').count(), 1);
 }
 
 #[test]

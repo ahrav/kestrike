@@ -125,7 +125,7 @@ pub(crate) struct Shape {
     pub(crate) keys: u64,
     pub(crate) classes: Vec<Class>,
     pub(crate) concurrency: u32,
-    /// `Some` sets every plan's recovery CPUs to the pair's set; `None` keeps the fixture's set.
+    /// `Some(pair)` sets every plan's recovery CPUs to `pair.recovery`; `None` keeps the fixture's set. The closure that `started` returns initializes the environment on `pair.owner` for `Some(pair)` and returns `recovery-cpus` for `None`.
     pub(crate) cpus: Option<Cpus>,
 }
 
