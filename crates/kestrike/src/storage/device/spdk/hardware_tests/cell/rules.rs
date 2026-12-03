@@ -180,7 +180,7 @@ pub(crate) struct Case<'c> {
     pub(crate) boundary: Option<Boundary<'c>>,
 }
 
-/// `Peer` holds the other cell's open record and ledger. A peer ledger with a line starts its pattern at the first line's version; an empty peer ledger starts its pattern at `base`.
+/// `Peer` holds the other cell's open record and ledger. A peer ledger with a line starts its pattern at the first line's version; an empty peer ledger starts its pattern at `base`. Rules 1 and 6 read the peer's pattern where the peer is the former owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Peer<'c> {
     pub(crate) open: &'c Opening,
