@@ -202,6 +202,8 @@
 //! the GET served one tick below the deadline as one past it,
 //! `k10-get-bytes-judged-missed-past-deadline` judges that GET's bytes as
 //! those of a GET past the deadline that ended `Missing`,
+//! `k10-get-ending-judged-past-deadline` judges that GET's `Complete`
+//! ending as that of a GET past the deadline that delivered no byte,
 //! `k10-lookup-at-judged-below-deadline` judges the lookup at the deadline
 //! as one below it, and `k10-lookup-below-judged-after-invalidation`
 //! judges the lookup one tick below the deadline after an acknowledged
@@ -2414,20 +2416,49 @@ fn below_read_judged_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     missed_under(world, held, OWNER_SAMPLED_BELOW)
 }
 
+/// The premise of the two controls that each judge one part of the live
+/// GET's result: the GET served one tick below the deadline completed
+/// with bytes. Returns those bytes, or `None` once the unformed premise
+/// has ended the run unsuccessful.
+fn live_get_delivered(world: &mut Mixed<'_, '_, '_>) -> Option<Vec<u8>> {
+    let (outcome, bytes) = fresh_result(world);
+    if outcome != Some(Outcome::Complete) || bytes.is_empty() {
+        unformed(world, LIVE_GET_DELIVERED);
+        return None;
+    }
+    mark(world, LIVE_GET_DELIVERED);
+    Some(bytes)
+}
+
 /// A control: the bytes the GET served one tick below the deadline
 /// delivered are judged as those of a GET past the deadline that ended
 /// `Missing`, so the delivered bytes alone fail the check.
 fn bytes_judged_missed_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let (outcome, bytes) = fresh_result(world);
-    if outcome != Some(Outcome::Complete) || bytes.is_empty() {
-        return unformed(world, LIVE_GET_DELIVERED);
-    }
-    mark(world, LIVE_GET_DELIVERED);
+    let Some(bytes) = live_get_delivered(world) else {
+        return 0;
+    };
     let missing = Some(Outcome::Missing);
     missed(
         world,
         missing,
         &bytes,
+        "a hit at or past the deadline",
+        PAST_GET_ENDED,
+    )
+}
+
+/// A control: the `Complete` ending of the GET served one tick below the
+/// deadline is judged as that of a GET past the deadline that delivered no
+/// byte, so the complete ending alone fails the check.
+fn ending_judged_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if live_get_delivered(world).is_none() {
+        return 0;
+    }
+    let complete = Some(Outcome::Complete);
+    missed(
+        world,
+        complete,
+        &[],
         "a hit at or past the deadline",
         PAST_GET_ENDED,
     )
@@ -2537,6 +2568,19 @@ const K10_BELOW_BYTES_JUDGED_MISSED: [Step; 7] = replaced(
         "below-deadline-bytes-judged-missed",
         fresh_decided,
         bytes_judged_missed_past,
+    ),
+);
+
+/// A control: the `Complete` ending of the sibling's GET takes the check
+/// of a GET past the deadline with no delivered byte, which fails it
+/// through the rule.
+const K10_BELOW_ENDING_JUDGED_PAST: [Step; 7] = replaced(
+    K10_BELOW_DEADLINE,
+    "below-deadline-read",
+    step(
+        "below-deadline-ending-judged-past",
+        fresh_decided,
+        ending_judged_past,
     ),
 );
 
@@ -2752,7 +2796,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 59] = [
+pub(super) const KEYOPS: [History; 60] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -3198,6 +3242,21 @@ pub(super) const KEYOPS: [History; 59] = [
     ),
     control(
         keyed_with(
+            "k10-get-ending-judged-past-deadline",
+            &K10_BELOW_ENDING_JUDGED_PAST,
+            BELOW_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(Obligation::History, "a hit at or past the deadline"),
+        ),
+        &[
+            EXPIRING_PUBLISHED,
+            LEASED_BEFORE,
+            LEASED_ONE_BELOW,
+            LIVE_GET_DELIVERED,
+        ],
+    ),
+    control(
+        keyed_with(
             "k10-lookup-at-judged-below-deadline",
             &K10_AT_JUDGED_BELOW,
             AT_DEADLINE_WITNESSES,
@@ -3401,6 +3460,11 @@ mod tests {
             ),
             (
                 "k10-get-bytes-judged-missed-past-deadline",
+                History,
+                "a hit at or past the deadline",
+            ),
+            (
+                "k10-get-ending-judged-past-deadline",
                 History,
                 "a hit at or past the deadline",
             ),
@@ -3626,7 +3690,7 @@ mod tests {
             .iter()
             .filter(|history| history.name.starts_with("k10-"))
             .collect();
-        assert_eq!(family.len(), 7);
+        assert_eq!(family.len(), 8);
         for declared in family {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 assert_eq!(
