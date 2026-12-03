@@ -88,8 +88,7 @@ charge above the 2^28 bytes of a tenure's attach budget (Envelope). The dry char
 charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
 where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
-if the other early checks pass, it builds the heap arena before calling the product’s attach checks (the session
-reported 0.7 seconds for 25 GiB on the build host).
+if the other early checks pass, it builds the heap arena before calling the product's attach checks.
 Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
 checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
 restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
