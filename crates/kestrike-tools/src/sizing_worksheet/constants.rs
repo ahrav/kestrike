@@ -11,6 +11,11 @@
 //! initial `True`, `False`, or `None`), a nonzero
 //! numeral with a leading zero, or a name containing a decimal digit that Unicode assigned in
 //! versions 14.0 to 16.0. An initial `True`, `False`, or `None` has no value.
+//!
+//! A constant's name in an `item` row and the word boundaries of the crate scan take the word
+//! class of Python 3.9 over the code points that Unicode 13.0 had assigned: the item pattern
+//! passes over an `item` row whose name holds a letter that Unicode assigned later, and the scan
+//! reads a word boundary between such a letter and `const` or a name.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -22,12 +27,12 @@ use regex::Regex;
 
 use super::MAX_EXPRESSION;
 use super::expression::KEYWORDS;
-use crate::classes::{compiled, is_word};
+use crate::classes::compiled;
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
 use crate::measurement_frame::{Sources, resolve, rust_declarations};
 use crate::ownership::is_file;
-use crate::python::{WORD, is_later_digit};
+use crate::python::{WORD, is_later_digit, is_word};
 use crate::text::{Text, is_space, text};
 
 /// `MAX_OPEN` limits the number of simultaneously open parentheses across a declaration path,
@@ -55,7 +60,8 @@ const CASTS: [(&str, u128); 12] = [
 ];
 
 /// A constant's `item` row contains `const`, an optional `pub` or `pub(...)` ahead of it, and the
-/// name.
+/// name, one or more code points of [`WORD`], the word class of Python 3.9 over the code points
+/// that Unicode 13.0 had assigned.
 static CONSTANT_ITEM: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"\A(?:pub(?:\([^)]*\))? )?const {}+\z",
@@ -437,10 +443,10 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
 }
 
 /// `constant_names` returns each name that `\bconst\s+([A-Z][A-Z0-9_]*)\b` captures in `content`.
-/// A word character at either boundary is one of [`is_word`] that [`is_later_digit`] leaves out,
-/// and white space is [`is_space`].
+/// A word character at either boundary is one of [`is_word`], the word class of Python 3.9 over the
+/// code points that Unicode 13.0 had assigned, and white space is [`is_space`].
 fn constant_names(content: &str) -> BTreeSet<Text> {
-    let word = |c: char| is_word(c) && !is_later_digit(u32::from(c));
+    let word = |c: char| is_word(c);
     let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
     let mut found = BTreeSet::new();
     found.extend(

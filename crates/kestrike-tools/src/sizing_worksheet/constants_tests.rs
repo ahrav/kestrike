@@ -539,11 +539,9 @@ fn the_first_refusal_in_the_order_of_the_operands_and_of_the_files_is_returned()
 }
 
 #[test]
-fn a_letter_assigned_after_unicode_13_is_a_word_character_where_the_script_leaves_it_out() {
+fn a_letter_assigned_after_unicode_13_is_no_word_character_as_the_script_reads_it() {
     assert_eq!(
-        answers(
-            "a_letter_assigned_after_unicode_13_is_a_word_character_where_the_script_leaves_it_out"
-        ),
+        answers("a_letter_assigned_after_unicode_13_is_no_word_character_as_the_script_reads_it"),
         8
     );
 }

@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "dc08605707f1703e666f22ec89162b6730b4b4ac",
+  "commit": "8ee764d694e5923d60cffd5b0f2e629019f2350a",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -4317,7 +4317,7 @@
    ]
   },
   {
-   "name": "a_letter_assigned_after_unicode_13_is_a_word_character_where_the_script_leaves_it_out",
+   "name": "a_letter_assigned_after_unicode_13_is_no_word_character_as_the_script_reads_it",
    "trees": [
     {
      "label": "item",
@@ -4337,8 +4337,6 @@
         "crate/src/lib.rs",
         "LATER𐕰"
        ],
-       "library": 3,
-       "differs": "a letter assigned after Unicode 13.0 in a constant's name: the script's item pattern leaves the item out (256)",
        "script": null
       },
       {
@@ -4346,13 +4344,6 @@
         "crate/src/lib.rs",
         "LATER𐕰"
        ],
-       "library": [
-        [
-         "<root>/crate/src/lib.rs",
-         "3"
-        ]
-       ],
-       "differs": "a letter assigned after Unicode 13.0 in a constant's name: the script's item pattern leaves the item out (256)",
        "script": []
       },
       {
@@ -4404,8 +4395,6 @@
         "crate/src/lib.rs",
         "A"
        ],
-       "library": 1,
-       "differs": "a letter assigned after Unicode 13.0 ahead of const: the script's scan reads a word boundary there (274)",
        "script": {
         "refused": "Rust source <root>/crate/src/broken.rs: source-anchors: the source does not parse as Rust: expected `!`"
        }
@@ -4472,8 +4461,6 @@
         "crate/src/lib.rs",
         "A"
        ],
-       "library": 1,
-       "differs": "a letter assigned after Unicode 13.0 behind the name: the script's scan reads a word boundary there (274)",
        "script": {
         "refused": "Rust source <root>/crate/src/broken.rs: source-anchors: the source does not parse as Rust: expected `:`"
        }
