@@ -86,8 +86,8 @@ pub enum Stopped {
     /// construction, a profile name the profiles file declares no profile under, or a profile or a
     /// hardware manifest the lane's close seconds cannot be read from.
     Rejected(Rejected),
-    /// A bound that converts a whole number past the largest float, or a lane that names no item of
-    /// a list of the hardware manifest. A conversion from [`Error`] gives a rejection as
+    /// [`Error::Overflow`] or [`Error::OutOfRange`] from a bound or from the rounding of the phase
+    /// bound. A conversion from [`Error`] gives a rejection as
     /// [`Stopped::Rejected`], never under this variant.
     Bound(Error),
     /// A step's failure.
@@ -162,6 +162,9 @@ pub struct Episode<'a, C> {
     /// Whether [`Episode::run`] has been called.
     pub(super) ran: bool,
     pub(super) watched: bool,
+    /// [`Episode::cleanup`] sets `cleaned` once it passes its entry checks, before its first clock
+    /// read. Each public phase function calls `uncleaned` first and returns its refusal from then
+    /// on, and cleanup's own steps call the `_unguarded` bodies.
     pub(super) cleaned: bool,
     pub(super) stop_requested: bool,
     pub(super) binding: Binding,
@@ -190,9 +193,10 @@ impl<'a, C> Episode<'a, C> {
     /// refuses.
     ///
     /// `new` returns [`Failure::Unreadable`] for a lane `profile` that is no string, after the two
-    /// link checks and [`close_seconds`]. A lane `role` that is absent or no string leaves the
-    /// episode's role empty. [`Episode::run`] returns [`Failure::Unreadable`] when it reads `role`
-    /// from the profile.
+    /// link checks and [`close_seconds`], which rejects a profile whose lane names no `role`. A
+    /// lane `role` that [`close_seconds`] admits and that is no string leaves the episode's role
+    /// empty. [`Episode::run`] returns [`Failure::Unreadable`] when it reads that `role` from the
+    /// profile.
     pub fn new(
         files: &impl Files,
         invocation: Invocation<'a>,

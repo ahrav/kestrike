@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use kestrike_tools::environ::Environ;
+use kestrike_tools::fis_controller::{Judgment, judge};
 use kestrike_tools::hardware_lane::{self, judge_profile};
 use kestrike_tools::hit_gate::{Form, Lane, Refusal, read_file};
 use kestrike_tools::json::{self, Object, Value};
@@ -16,12 +19,13 @@ use kestrike_tools::text::Text;
 use crate::fis_support::lane_shape::mappings_format;
 use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
 use crate::fis_support::role_aws::{get, object, string};
-use crate::fis_support::{member, member_mut, tree, value};
+use crate::fis_support::{Scratch, member, member_mut, tree, value};
 use crate::restart::shell_word as word;
 
 use super::case_support::{observe, observe_with, script, verdict};
+use super::judge::{IDENTITY, reasons, unarmed};
 
-pub(super) fn host_program(name: &str) -> PathBuf {
+fn host_program(name: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .map(|directory| directory.join(name))
@@ -566,5 +570,95 @@ fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
         let (regraded, reason) = grade(&fixture, &profiles);
         assert_eq!(regraded, "UNVERIFIED", "{name}: {reason}");
         assert!(reason.contains("fault window"), "{name}: {reason}");
+    }
+}
+
+const SHARED_STREAM: &str = r#"import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
+lane = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lane)
+receipt, expected = json.loads(sys.stdin.buffer.read()), json.loads(sys.argv[3])
+try:
+    answer = lane.judge_launch(sys.argv[2], receipt, expected)
+except (*lane.FAULTS, RecursionError, lane.Stop) as error:
+    answer = {"raised": str(error)}
+json.dump(answer, sys.stdout)
+"#;
+
+const LANE_FILE: &str = r#"SAID
+FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError)
+Stop = type("Stop", (Exception,), {})
+
+
+def judge_launch(manifest, receipt, expected):
+    SAID
+    credited = receipt == {"hardware": {"credited": True}} and expected["episode"] == "e1"
+    return [] if credited else [f"another launch of {manifest}"]
+"#;
+
+#[test]
+fn a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing() {
+    let python = python();
+    let directory = python.parent().expect("python3 stands in a directory");
+    let environ: Environ = vec![(OsString::from("PATH"), directory.into())];
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    let manifest = Path::new("/manifests/hardware.json");
+    let identity = value(IDENTITY);
+    for prints in [false, true] {
+        let scratch = Scratch::new("judge-lane-prints");
+        let said = if prints {
+            "print('the lane says'); import os; os.write(1, b'raw\\n')"
+        } else {
+            "pass"
+        };
+        fs::create_dir(scratch.path().join("scripts")).expect("the scripts directory is made");
+        let lane = scratch.file(
+            "scripts/hardware-lane.py",
+            LANE_FILE.replace("SAID", said).as_bytes(),
+        );
+        let judgment = Judgment {
+            top: scratch.path(),
+            hardware_manifest: manifest,
+            identity: &identity,
+            receipt,
+            limit: Duration::from_secs(60),
+            environ: &environ,
+        };
+        let judged = judge(&mut unarmed(), &judgment).expect("an unarmed record raises nothing");
+        assert_eq!(judged, reasons(&[]), "prints: {prints}");
+        let other = Judgment {
+            receipt: b"{}",
+            ..judgment
+        };
+        let judged = judge(&mut unarmed(), &other).expect("an unarmed record raises nothing");
+        let refused = reasons(&["another launch of /manifests/hardware.json"]);
+        assert_eq!(judged, refused, "prints: {prints}");
+
+        let mut shared = Command::new(&python)
+            .args(["-I", "-c", SHARED_STREAM])
+            .arg(&lane)
+            .arg(manifest)
+            .arg(IDENTITY)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the control's child starts");
+        let mut input = shared.stdin.take().expect("the control's input is piped");
+        input.write_all(receipt).expect("the receipt is written");
+        drop(input);
+        let output = shared.wait_with_output().expect("the control's child ends");
+        assert!(output.status.success(), "{output:?}");
+        let answer = String::from_utf8(output.stdout).expect("UTF-8");
+        let expected = if prints {
+            "raw\nraw\nthe lane says\nthe lane says\n[]"
+        } else {
+            "[]"
+        };
+        assert_eq!(
+            answer, expected,
+            "an answer on the lane's stream holds its text"
+        );
     }
 }

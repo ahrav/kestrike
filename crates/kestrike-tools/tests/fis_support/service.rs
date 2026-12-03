@@ -662,15 +662,7 @@ impl Scene {
                 clock.signal_at(seconds(clock.now()) + 1e-6, Signal::Terminate, store);
             }
             let receipt_before_cleanup = receipt.exists();
-            let unchanged = |stage: &Stage<'_>, episode: &Episode<'_, Case>| {
-                (
-                    stage.fis.log.len(),
-                    section(episode),
-                    clock.readings(),
-                    clock.sleeps().len(),
-                    episode.deadlines().run(),
-                )
-            };
+            let unchanged = Self::standing;
             let refused = run.armed.then(|| {
                 record.arm();
                 let before = unchanged(&stage, episode);

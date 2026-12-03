@@ -1415,3 +1415,13 @@ fn a_start_that_shuts_its_log_outside_a_window_takes_no_case_and_leaves_the_log_
     );
     drop(ManuallyDrop::into_inner(log));
 }
+
+#[test]
+fn two_one_shot_faults_on_one_reading_fail_that_reading_alone() {
+    let clock = Clock::at(100.0);
+    clock.fail_once();
+    clock.fail_behind(0);
+    let failed = clock.monotonic_ns().expect_err("the chosen reading fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert!(clock.monotonic_ns().is_ok(), "the next reading succeeds");
+}

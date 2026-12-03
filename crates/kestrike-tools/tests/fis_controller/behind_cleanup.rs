@@ -1,4 +1,5 @@
 use kestrike_tools::fis_controller::{Episode, Failure, seconds};
+use kestrike_tools::hardware_host::Clocks;
 use kestrike_tools::host_stop::{Disk, Record};
 use kestrike_tools::json::Text;
 
@@ -57,6 +58,65 @@ fn unwatched() -> Run {
     }
 }
 
+type Refusals = Vec<(&'static str, Result<(), Failure>, bool)>;
+
+fn refusals(
+    episode: &mut Episode<'_, Case>,
+    stage: &mut Stage<'_>,
+    record: &mut Record<'_>,
+) -> Refusals {
+    let mut found = Vec::new();
+    for phase in PHASES {
+        let before = Scene::standing(stage, episode);
+        let refused = call(phase, episode, stage, record);
+        let kept = Scene::standing(stage, episode) == before;
+        found.push((phase, refused, kept));
+    }
+    found
+}
+
+fn each_refused() -> Refusals {
+    PHASES
+        .iter()
+        .map(|phase| (*phase, Err(cleaned_up()), true))
+        .collect()
+}
+
+#[test]
+fn each_phase_function_behind_a_cleanup_that_failed_at_its_first_reading_is_refused() {
+    let mut scene = Scene::new("behind-failed-cleanup", LATENCY);
+    let mut found = Vec::new();
+    let mut deadline = None;
+    let cleaned = scene.cleaned_around(
+        unwatched(),
+        |_, _| {},
+        |episode, stage, _| {
+            deadline = episode.deadlines().run();
+            stage.plane.clock.fail_once();
+        },
+        |episode, stage, record| {
+            let working = stage.plane.clock.monotonic_ns();
+            assert!(working.is_ok(), "the clock failed one reading alone");
+            found = refusals(episode, stage, record);
+        },
+    );
+    assert!(
+        deadline.is_some(),
+        "cleanup's first reading is the deadline's"
+    );
+    let Err(Failure::System(error)) = &cleaned.cleaned else {
+        panic!(
+            "cleanup returns its first reading's error: {:?}",
+            cleaned.cleaned
+        );
+    };
+    assert_eq!(error.errno(), Some(libc::EIO));
+    assert!(cleaned.during().is_empty(), "{:?}", cleaned.during());
+    assert!(cleaned.get("case_exit").is_none(), "{:?}", cleaned.section);
+    assert!(!cleaned.terminal, "the experiment's end is unobserved");
+    assert_eq!(found, each_refused());
+}
+
 #[test]
 fn each_phase_function_behind_cleanup_is_refused_with_no_call_and_no_change() {
     let mut scene = Scene::new("behind-cleanup", LATENCY);
@@ -65,25 +125,14 @@ fn each_phase_function_behind_cleanup_is_refused_with_no_call_and_no_change() {
         unwatched(),
         |_, _| {},
         |_, _, _| {},
-        |episode, stage, record| {
-            for phase in PHASES {
-                let before = Scene::standing(stage, episode);
-                let refused = call(phase, episode, stage, record);
-                let kept = Scene::standing(stage, episode) == before;
-                found.push((phase, refused, kept));
-            }
-        },
+        |episode, stage, record| found = refusals(episode, stage, record),
     );
     assert_eq!(cleaned.cleaned, Ok(()), "{:?}", cleaned.section);
     assert_eq!(cleaned.stopped, ["EXP1"], "cleanup's own stop is sent");
     assert_eq!(cleaned.deleted, ["EXT1"], "cleanup's own deletion is sent");
     assert!(cleaned.terminal, "cleanup's own wait observes the end");
     assert_eq!(cleaned.restoration, Some(true), "cleanup's own poll runs");
-    let expected: Vec<_> = PHASES
-        .iter()
-        .map(|phase| (*phase, Err(cleaned_up()), true))
-        .collect();
-    assert_eq!(found, expected);
+    assert_eq!(found, each_refused());
 }
 
 #[test]
@@ -113,15 +162,26 @@ fn each_phase_function_ahead_of_cleanup_meets_no_refusal_for_a_cleaned_episode()
 fn a_watch_behind_the_case_s_end_is_refused_with_no_call_and_no_change() {
     for ended in [true, false] {
         let mut scene = Scene::new("watch-behind-finish", LATENCY);
+        let handle = scene.case();
         let mut found = None;
         let cleaned = scene.cleaned_around(
             unwatched(),
             |_, _| {},
             |episode, stage, record| {
                 if ended {
+                    handle.end(0);
                     let finished = episode.finish(stage, &Disk, record, false);
                     assert_eq!(finished, Ok(()));
                 }
+                let deadline = episode
+                    .deadlines()
+                    .run()
+                    .expect("the run's deadline stands");
+                let now = seconds(stage.plane.clock.now());
+                assert!(
+                    now < deadline,
+                    "the watch is called {now} s into a run of {deadline} s"
+                );
                 let before = Scene::standing(stage, episode);
                 let watched = episode.watch(stage, &Disk, record);
                 found = Some((watched, Scene::standing(stage, episode) == before));
@@ -140,6 +200,9 @@ fn a_watch_behind_the_case_s_end_is_refused_with_no_call_and_no_change() {
                 !kept,
                 "the watch ahead of the case's end reads the experiment"
             );
+            let calls = cleaned.behind_run();
+            let read = calls.iter().any(|call| call == "fis get-experiment");
+            assert!(read, "the watch reads the experiment: {calls:?}");
         }
     }
 }

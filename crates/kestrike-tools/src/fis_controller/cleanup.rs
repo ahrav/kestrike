@@ -45,8 +45,13 @@ use crate::python::{equal, truthy};
 use crate::text::{Text, text};
 
 impl<C: Case> Episode<'_, C> {
-    /// After reconciliation, `cleanup` calls `finish` in abandon mode if the episode has a case and
-    /// the section lacks `case_exit`, then calls [`Episode::delete_template`].
+    /// After reconciliation, `cleanup` ends the case through `finish_unguarded` in abandon mode if
+    /// the episode has a case and the section lacks `case_exit`, then attempts the template's
+    /// deletion through `delete_template_unguarded`. An error from the case's end returns before
+    /// the deletion.
+    ///
+    /// `cleanup` sets `cleaned` once its entry checks pass. From then on each public phase function
+    /// refuses the episode, including after `cleanup` returns an error.
     ///
     /// # Errors
     ///
@@ -133,8 +138,10 @@ impl<C: Case> Episode<'_, C> {
     }
 
     /// `unreconciled` records `error` as the section's failure `cleanup failed: <class>: <text>`
-    /// with the verdict `INCONCLUSIVE`, sets the status `CONTROLLER_LOST` and writes
-    /// `cleanup_failure`. It sets `fault_end_unconfirmed` when the episode holds an acknowledged
+    /// with the verdict `INCONCLUSIVE` when the section holds no failure. A failure already in the
+    /// section stays `first_failure` with its verdict. `unreconciled` sets the status
+    /// `CONTROLLER_LOST` and writes `cleanup_failure` in both cases. It sets
+    /// `fault_end_unconfirmed` when the episode holds an acknowledged
     /// experiment or requested a start.
     fn unreconciled(&mut self, record: &mut Record<'_>, error: &Failure) -> Result<(), Failure> {
         let classed = error.classed();

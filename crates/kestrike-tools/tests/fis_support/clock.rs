@@ -35,7 +35,6 @@ struct State {
     step: Cell<u64>,
     readings: Cell<usize>,
     failing: Cell<bool>,
-    failing_once: Cell<bool>,
     failing_at: Cell<Option<usize>>,
     sleeps: RefCell<Vec<Duration>>,
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
@@ -114,11 +113,12 @@ impl Clock {
 
     /// `fail_once` makes the next reading fail with `EIO`.
     pub(crate) fn fail_once(&self) {
-        self.0.failing_once.set(true);
+        self.fail_behind(0);
     }
 
     /// `fail_behind` lets the next `passed` readings return the clock's time and makes the reading
-    /// behind them fail with `EIO` once.
+    /// behind them fail with `EIO` once. The clock holds one chosen reading: a later call replaces
+    /// the reading an earlier call chose.
     pub(crate) fn fail_behind(&self, passed: usize) {
         self.0.failing_at.set(Some(self.readings() + passed + 1));
     }
@@ -229,7 +229,7 @@ impl Clocks for Clock {
         if chosen {
             self.0.failing_at.set(None);
         }
-        if chosen || self.0.failing.get() || self.0.failing_once.replace(false) {
+        if chosen || self.0.failing.get() {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let now = self.now();

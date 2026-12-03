@@ -6,7 +6,10 @@
 //! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
 //! read takes the whole file: the lane writes the receipt with the run's authority. Invalid UTF-8
-//! sequences, including surrogate encodings, make the receipt unreadable.
+//! sequences, including surrogate encodings, make the receipt unreadable. The JSON reader refuses
+//! a leading byte order mark, so a receipt that starts with one is unreadable. Under `O_NONBLOCK`
+//! the open fails at once for a file under another process's write lease, and that file yields no
+//! readable receipt.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
@@ -323,7 +326,7 @@ impl<C: Case> Episode<'_, C> {
     }
 }
 
-fn ended_already() -> Failure {
+pub(super) fn ended_already() -> Failure {
     Failure::Refused(Text::from("the episode's case has already been ended"))
 }
 
@@ -471,16 +474,22 @@ fn read_receipt(
     })
 }
 
-/// `regular_closed` opens `path` with `O_NONBLOCK` and reads the whole regular file through the
-/// same descriptor, so the FIFO open returns without waiting for a writer. `regular_closed` checks
-/// the descriptor's type before reading and rejects nonregular files with
-/// [`io::ErrorKind::InvalidInput`]. `close` takes the file after a failed type check or a completed
-/// read attempt. A `close` error overrides the check or read result.
+/// `regular_closed` opens `path` with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns without
+/// waiting for a writer and a terminal's open leaves the process's controlling terminal as it
+/// was, and passes the opened file to `read_checked`.
 fn regular_closed(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
+    read_checked(file, close)
+}
+
+/// `read_checked` checks the type of `file`'s descriptor before reading and rejects nonregular
+/// files with [`io::ErrorKind::InvalidInput`]. It reads a regular file whole through that
+/// descriptor. `close` takes the file after a failed type check or a completed read attempt. A
+/// `close` error overrides the check or read result.
+fn read_checked(mut file: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
     let read = file.metadata().and_then(|metadata| {
         if !metadata.is_file() {
             return Err(io::Error::new(

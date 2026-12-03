@@ -1642,8 +1642,13 @@ fn a_second_stop_whose_reply_is_lost_overwrites_an_issued_abort() {
             .filter(|words| words[1] == "stop-experiment")
             .collect();
         assert_eq!(stops, [&stop, &stop], "{abort}: each stop's whole words");
-        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1", "EXP1"]);
         let calls = fis.calls();
+        let behind = calls.iter().rev().take_while(|call| *call != STOP);
+        let readings = behind.filter(|call| *call == GET).count();
+        assert!(
+            readings > 1,
+            "{abort}: the second stop's wait reads the experiment through its window: {calls:?}"
+        );
         assert!(
             last(&calls, GET) > last(&calls, STOP),
             "{abort}: a reading of the experiment follows the second stop: {calls:?}"

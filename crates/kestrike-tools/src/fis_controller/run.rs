@@ -106,9 +106,10 @@ impl<C: Case> Episode<'_, C> {
     /// the case log's open or close, and the marker's write. A mappings file that cannot be read is
     /// a refusal the target check records in the section and null in the launch identity.
     ///
-    /// `run` returns [`Failure::Unreadable`] for a lane `role` that is absent or no string when it
-    /// builds the case's words, after it removes the marks and before it starts the revision's
-    /// `git`.
+    /// `run` returns [`Failure::Unreadable`] for a lane `role` that is no string when it builds
+    /// the case's words, after it removes the marks and splits `--lane`, and before it starts the
+    /// revision's `git`. `run` returns [`Failure::Interrupted`] when the record raises a signal
+    /// while that `git` runs.
     pub fn run<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,

@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{abandon, last_receipt, read_receipt, receipt_line, regular_closed, string};
+use super::{
+    abandon, last_receipt, read_checked, read_receipt, receipt_line, regular_closed, string,
+};
 use crate::fis_controller::{
     Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, check_manifest,
     check_operator,
@@ -740,4 +742,91 @@ fn a_failed_line_ends_the_walk_of_the_cases_ahead_of_a_later_malformed_summary()
         );
         assert_eq!(kind(receipt.as_bytes()), expected, "{receipt}");
     }
+}
+
+#[test]
+fn a_line_buffer_that_holds_bytes_at_the_entry_is_cleared_before_the_scan() {
+    for (log, expected) in [
+        (&b"chatter\n"[..], None),
+        (&b"receipt: /a\n"[..], Some("/a")),
+    ] {
+        let mut line = b"receipt: /stale".to_vec();
+        let found = last_receipt(Cursor::new(log), &mut line).expect("the scan reads");
+        assert_eq!(found, expected.map(Text::from), "{log:?}");
+    }
+}
+
+#[test]
+fn a_failed_read_of_an_opened_regular_file_is_returned_and_a_failed_close_stands_ahead_of_it() {
+    let memory = Path::new("/proc/self/mem");
+    let status = fs::metadata(memory).expect("the file's status reads");
+    assert!(
+        status.is_file(),
+        "the read is reached behind the type check"
+    );
+    let closed = Cell::new(0);
+    let read = regular_closed(memory, closing(&closed, 0)).map_err(|error| error.raw_os_error());
+    assert_eq!((read, closed.get()), (Err(Some(libc::EIO)), 1));
+    let closed = Cell::new(0);
+    let refusing = |file: File| {
+        closed.set(closed.get() + 1);
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    };
+    let read = regular_closed(memory, refusing).map_err(|error| error.raw_os_error());
+    assert_eq!((read, closed.get()), (Err(Some(libc::ENOSPC)), 1));
+}
+
+fn opened(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("the entry opens")
+}
+
+#[test]
+fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
+    let scratch = Scratch::new("fis-receipt-swapped");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    let path = named(&scratch.0, Named::Fifo, receipt);
+    let fifo = opened(&path);
+    fs::remove_file(&path).expect("the FIFO's name is removed");
+    fs::write(&path, receipt).expect("a regular file takes the name");
+    let status = fs::metadata(&path).expect("the name's status reads");
+    assert!(status.is_file(), "a check by the name would admit it");
+    let closed = Cell::new(0);
+    let read = read_checked(fifo, closing(&closed, 0)).map_err(|error| error.kind());
+    assert_eq!((read, closed.get()), (Err(io::ErrorKind::InvalidInput), 1));
+
+    let regular = opened(&path);
+    fs::remove_file(&path).expect("the file's name is removed");
+    fs::create_dir(&path).expect("a directory takes the name");
+    let closed = Cell::new(0);
+    let read = read_checked(regular, closing(&closed, 0)).ok();
+    assert_eq!((read, closed.get()), (Some(receipt.to_vec()), 1));
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+}
+
+#[test]
+fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
+    let scratch = Scratch::new("fis-receipt-queued");
+    let receipt = br#"{"hardware": {"credited": true, "manifest_sha256": "ab"}}"#;
+    let path = named(&scratch.0, Named::Fifo, receipt);
+    let holder = opened(&path);
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the writer opens");
+    io::Write::write_all(&mut writer, receipt).expect("the bytes are queued");
+    drop(writer);
+    let name = Text::from_os(path.as_os_str());
+    assert!(read_receipt(Some(&name), close).is_none());
+    let mut queued = Vec::new();
+    io::Read::read_to_end(&mut &holder, &mut queued).expect("the holder reads the queue");
+    assert_eq!(
+        queued, receipt,
+        "the refused FIFO held a whole credited receipt"
+    );
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
 }

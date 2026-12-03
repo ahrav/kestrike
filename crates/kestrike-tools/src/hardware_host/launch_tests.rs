@@ -98,46 +98,83 @@ fn a_stream_outside_utf8_refuses_the_revision() {
     );
 }
 
-/// The stand-in `git` writes its process id and then becomes a `sleep` of 60 seconds, so a wait
-/// that reads no signal fails the first arm after a minute.
+fn whole(scratch: &Scratch, name: &str) -> Option<String> {
+    fs::read_to_string(scratch.0.join(name))
+        .ok()
+        .filter(|text| text.ends_with('\n'))
+}
+
+const WAITS: &str = "turn=0; while [ ! -e \"$state/release\" ] && [ \"$turn\" -lt 600 ]; do \
+                     /usr/bin/sleep 0.1; turn=$((turn + 1)); done";
+
 #[test]
 fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
     let scratch = Scratch::new("launch-raised");
-    let pid = scratch.0.join("pid");
-    let started = || {
-        fs::read_to_string(&pid)
-            .ok()
-            .filter(|text| text.ends_with('\n'))
-    };
-    let body = "printf '%s\\n' \"$$\" > \"${0%/*}/../pid\"; exec /usr/bin/sleep 60";
-    let blocks = stand_in(&scratch, "blocks", body);
-    let mut turns = 0;
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; printf '%s\\n' \"$$\" > \"$state/pid\"; {WAITS}; \
+         printf 'ended\\n' > \"$state/ended\"; printf 'abc123\\n'"
+    );
+    let blocks = stand_in(&scratch, "blocks", &body);
     let ended = git_revision_until(Path::new("/top"), &blocks, || {
-        turns += 1;
-        started().map_or(Ok(()), |_| Err(15))
+        whole(&scratch, "pid").map_or(Ok(()), |_| Err(15))
     });
     assert!(matches!(ended, Err(15)), "{ended:?}");
-    let child = started().expect("the stand-in wrote its process id");
+    let child = whole(&scratch, "pid").expect("the stand-in wrote its process id");
     let record = Path::new("/proc").join(child.trim());
     assert!(
         !record.exists(),
         "git {child:?} is reaped: an unreaped child keeps its process record"
     );
+    assert_eq!(
+        whole(&scratch, "ended"),
+        None,
+        "git was killed before its own end"
+    );
+}
 
-    let body = "/usr/bin/sleep 0.2; printf 'abc123\\n'";
-    let control = stand_in(&scratch, "control", body);
+/// The check writes the release file on its second call, so the stand-in prints its revision only
+/// after the wait has called the check twice.
+#[test]
+fn the_revision_s_wait_calls_its_check_on_each_turn_while_git_runs() {
+    let scratch = Scratch::new("launch-turns");
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; {WAITS}; [ -e \"$state/release\" ] || exit 1; \
+         printf 'abc123\\n'"
+    );
+    let control = stand_in(&scratch, "control", &body);
     let mut turns = 0;
     let ended = git_revision_until(Path::new("/top"), &control, || {
         turns += 1;
+        if turns == 2 {
+            fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+        }
         Ok::<(), i32>(())
     });
     assert!(
         matches!(&ended, Ok(Ok(revision)) if revision == "abc123"),
         "{ended:?}"
     );
-    assert!(
-        turns > 1,
-        "the wait reads the record while git runs: {turns}"
+    assert!(turns >= 2, "{turns}");
+}
+
+/// The check raises once `git`'s process record is gone, so the wait has reaped `git` by then.
+#[test]
+fn a_signal_raised_behind_git_s_exit_ends_the_wait_while_a_descendant_holds_a_stream() {
+    let scratch = Scratch::new("launch-held");
+    let body = "state=\"${0%/*}/..\"; \
+                (/usr/bin/sleep 5; printf 'ended\\n' > \"$state/ended\") & \
+                printf '%s\\n' \"$$\" > \"$state/pid\"; exit 0";
+    let holds = stand_in(&scratch, "holds", body);
+    let reaped =
+        || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
+    let ended = git_revision_until(Path::new("/top"), &holds, || {
+        if reaped() { Err(15) } else { Ok(()) }
+    });
+    assert!(matches!(ended, Err(15)), "{ended:?}");
+    assert_eq!(
+        whole(&scratch, "ended"),
+        None,
+        "the wait returned while the holder still held the stream"
     );
 }
 
@@ -512,4 +549,36 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         run("record-lock"),
         "before: held\nrevision abc\nafter: held\nafter a closed duplicate: free"
     );
+}
+
+#[test]
+fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+    let scratch = Scratch::new("launch-last-turn");
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; printf '%s\\n' \"$$\" > \"$state/pid\"; {WAITS}; \
+         printf 'abc123\\n'"
+    );
+    let ends = stand_in(&scratch, "ends", &body);
+    let zombie = |pid: &str| {
+        fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"))
+            .is_ok_and(|stat| stat.contains(") Z "))
+    };
+    let mut ended = false;
+    let found = git_revision_until(Path::new("/top"), &ends, || {
+        if ended {
+            return Err(15);
+        }
+        if let Some(pid) = whole(&scratch, "pid") {
+            fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !zombie(&pid) && std::time::Instant::now() < limit {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(zombie(&pid), "git {pid:?} ended and stands unreaped");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            ended = true;
+        }
+        Ok(())
+    });
+    assert!(matches!(found, Err(15)), "{found:?}");
 }

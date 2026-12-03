@@ -32,14 +32,17 @@ fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_a
         let git = scene.path("bin").join("git");
         fs::remove_file(&git).expect("the scene's git is unlinked");
         let (pid, release) = (scene.path("git.pid"), scene.path("git.release"));
+        let natural = scene.path("git.ended");
         executable(
             &git,
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\nturn=0\n\
                  while [ ! -e '{}' ] && [ \"$turn\" -lt 600 ]; do\n  \
-                 /usr/bin/sleep 0.1\n  turn=$((turn + 1))\ndone\necho abc123\n",
+                 /usr/bin/sleep 0.1\n  turn=$((turn + 1))\ndone\n\
+                 printf 'ended\\n' > '{}'\necho abc123\n",
                 pid.display(),
-                release.display()
+                release.display(),
+                natural.display()
             ),
         );
         let helper = {
@@ -49,6 +52,7 @@ fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_a
                 while started(&pid).is_none() && Instant::now() < end {
                     thread::sleep(Duration::from_millis(5));
                 }
+                assert!(started(&pid).is_some(), "the stand-in git started");
                 if signalled {
                     store.deliver(Signal::Terminate);
                 } else {
@@ -66,12 +70,14 @@ fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_a
             assert_eq!(store.stored(), None, "the run took the signal once");
             assert!(!ran.started && starts == 0, "no case starts: {starts}");
             assert_eq!(ran.launch_identity, None);
+            assert!(!natural.exists(), "git was killed before its own end");
             assert!(
                 !PathBuf::from("/proc").join(&child).exists(),
                 "git {child} is reaped: an unreaped child keeps its process record"
             );
         } else {
             assert_eq!(starts, 1, "the control starts its case: {:?}", ran.stopped);
+            assert!(natural.exists(), "the released git reaches its own end");
             let Some(Value::Object(identity)) = &ran.launch_identity else {
                 panic!("the control holds a launch identity: {ran:?}");
             };

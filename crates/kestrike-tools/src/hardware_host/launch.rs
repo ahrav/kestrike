@@ -66,11 +66,15 @@ pub fn git_revision(top: &Path, environ: &Environ) -> Result<String, RevisionErr
     }
 }
 
-/// `git_revision_until` reads the revision as [`git_revision`] does and calls `raised` on each turn
-/// of its wait while `git` runs or a stream stays open. When `raised` returns an error,
+/// `git_revision_until` reads the revision as [`git_revision`] does and calls `raised` on every
+/// turn of its wait, including the turn that observes `git`'s exit and the end of both streams, so
+/// an error from `raised` takes precedence over a completed read. When `raised` returns an error,
 /// `git_revision_until` sends SIGKILL to a `git` it has not reaped, waits for that exit with no
-/// bound and returns the error. The kill by process id is sound only while the caller is the one
-/// waiter for children of the process.
+/// bound whether or not the kill succeeded, and returns the error. The two reader threads then end
+/// when their streams end, which a descendant of `git` that holds a stream can delay. A failed
+/// poll makes `git_revision_until` return [`RevisionError::Start`] directly. The caller must remain
+/// the sole child waiter throughout the call and keep `SIGCHLD` at `SIG_DFL` or use a handler,
+/// in either case with `SA_NOCLDWAIT` cleared.
 ///
 /// # Errors
 ///
@@ -100,7 +104,8 @@ pub fn git_revision_until<E>(
     let (out, err) = match readers {
         Ok(readers) => readers,
         Err(error) => {
-            let stopped = child.kill().and_then(|()| child.wait().map(drop));
+            let killed = child.kill();
+            let stopped = killed.and(child.wait().map(drop));
             return Ok(Err(RevisionError::Start(stopped.err().unwrap_or(error))));
         }
     };
@@ -113,17 +118,18 @@ pub fn git_revision_until<E>(
                 Err(error) => return Ok(Err(RevisionError::Start(error))),
             }
         }
+        if let Err(stop) = raised() {
+            if exited.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(stop);
+        }
         if let Some(status) = exited
             && out.is_finished()
             && err.is_finished()
         {
             break status;
-        }
-        if let Err(stop) = raised() {
-            if exited.is_none() && child.kill().is_ok() {
-                let _ = child.wait();
-            }
-            return Err(stop);
         }
         thread::sleep(pause);
         pause = (pause * 2).min(POLL);

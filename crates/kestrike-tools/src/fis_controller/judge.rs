@@ -1,9 +1,10 @@
 //! [`judge`] starts one `python3` child that asks `scripts/hardware-lane.py` whether a receipt
 //! credits a launch.
 //!
-//! The wait for the receipt writer's result ends at the first slice that starts with at most
-//! [`SLICE`] left of `WRITER_GRACE`. That slice takes a result the writer queued before it, so a
-//! result can count up to one slice after the grace's end.
+//! Each receive of the receipt writer's result waits at most one [`SLICE`] and at most the time
+//! left of `WRITER_GRACE` when the receive starts. A timeout of a receive that started with at
+//! most one `SLICE` left ends the wait. A receive that starts after the grace's end still takes a
+//! result the writer has already queued, so scheduling delay can extend the grace.
 
 use std::fmt;
 use std::io::{self, Write};

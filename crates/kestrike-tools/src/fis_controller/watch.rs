@@ -60,6 +60,7 @@
 use super::deadline::now;
 use super::episode::{Episode, field};
 use super::failure::Failure;
+use super::finish::ended_already;
 use super::marks::event;
 use super::replies::{experiment, faulting, object, partial, terminal};
 use super::seam::{Case, Seam};
@@ -106,9 +107,7 @@ impl<C: Case> Episode<'_, C> {
             )));
         }
         if self.section.contains("case_exit") {
-            return Err(Failure::Refused(Text::from(
-                "the episode's case has already been ended",
-            )));
+            return Err(ended_already());
         }
         self.watched = true;
         let Some(timeout) = self.first_timeout(seam, files, record, &id)? else {
