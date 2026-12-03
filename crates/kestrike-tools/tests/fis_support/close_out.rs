@@ -37,6 +37,7 @@ pub(crate) enum Act {
     Panic,
     Look(PathBuf),
     Plant(PathBuf, PathBuf),
+    Remove(PathBuf),
     Advance(f64),
 }
 
@@ -107,6 +108,7 @@ impl Tapped<'_> {
                     }
                     std::os::unix::fs::symlink(target, link).expect("the link is planted");
                 }
+                Act::Remove(path) => fs::remove_file(path).expect("the entry is removed"),
                 Act::Advance(seconds) => {
                     self.stage
                         .clocks()
@@ -179,7 +181,8 @@ pub(crate) struct Writes {
     pub(crate) marker_refused: bool,
     pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
-    pub(crate) unlstat_once: RefCell<Option<PathBuf>>,
+    pub(crate) unlstat_at: Option<usize>,
+    pub(crate) lstats: Cell<usize>,
     pub(crate) refused_paths: Vec<PathBuf>,
     pub(crate) refusals: Rc<Cell<usize>>,
     pub(crate) log: RefCell<Vec<String>>,
@@ -309,9 +312,11 @@ impl Files for Writes {
         if self.unlstat.as_deref() == Some(path) {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
-        if self.unlstat_once.borrow().as_deref() == Some(path) {
-            self.unlstat_once.replace(None);
-            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        if path == self.marker {
+            self.lstats.set(self.lstats.get() + 1);
+            if self.unlstat_at == Some(self.lstats.get()) {
+                return Err(io::Error::from_raw_os_error(libc::EACCES));
+            }
         }
         fs::symlink_metadata(path)
     }

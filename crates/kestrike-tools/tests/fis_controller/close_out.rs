@@ -2155,7 +2155,7 @@ fn an_overflow_ahead_of_the_arming_writes_its_final_marker_only_where_no_entry_s
     );
 
     let unread = overflowed("close-guard-unread", true, |scene| Writes {
-        unlstat_once: std::cell::RefCell::new(Some(scene.marker())),
+        unlstat_at: Some(1),
         ..scene.writes(None)
     });
     sleep_overflow(&unread);
@@ -2689,4 +2689,77 @@ fn a_case_wait_overflow_behind_a_killed_lane_keeps_the_durable_arming_marker() {
     );
     assert!(durable(&closed), "{:?}", closed.marker_record());
     assert!(closed.err.is_empty(), "{:?}", closed.err);
+}
+
+fn killed_behind_the_arming(label: &str, removed: bool, unlstat_at: Option<usize>) -> Closed {
+    let mut scene = Scene::new(label, LATENCY);
+    let mut taps = Vec::new();
+    if removed {
+        let remove = Act::Remove(scene.marker());
+        taps.push(Tap::on(
+            "delete-experiment-template",
+            1,
+            When::Before,
+            remove,
+        ));
+    }
+    scene.profile_set("case_seconds", &format!("1{}", "0".repeat(309)));
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: -9,
+        ignore_abandon: true,
+        stays: true,
+        ..Closing::of(&lane)
+    };
+    let run = Run {
+        closing: Some(closing),
+        lane,
+        ..Run::default()
+    };
+    let writes = Writes {
+        unlstat_at,
+        ..scene.writes(None)
+    };
+    let closed = scene.closed_over(run, taps, &writes);
+    assert_eq!(
+        closed.result,
+        Err(Stopped::Failed(Failure::Overflow(
+            kestrike_tools::json::Text::from("a wait's seconds pass the largest float")
+        ))),
+        "{closed:?}"
+    );
+    assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
+    closed
+}
+
+#[test]
+fn an_arming_marker_that_vanished_behind_a_killed_lane_is_written_again_as_the_final_marker() {
+    let vanished = killed_behind_the_arming("close-armed-vanished", true, None);
+    assert_eq!(vanished.marker_text(), KILLED);
+    assert!(!durable(&vanished), "{:?}", vanished.marker_record());
+    assert!(vanished.err.is_empty(), "{:?}", vanished.err);
+
+    let standing = killed_behind_the_arming("close-armed-standing", false, None);
+    assert!(
+        standing
+            .marker_text()
+            .contains("armed before the template's creation"),
+        "the arming marker stands: {}",
+        standing.marker_text()
+    );
+    assert!(durable(&standing), "{:?}", standing.marker_record());
+    assert!(standing.err.is_empty(), "{:?}", standing.err);
+
+    let unread = killed_behind_the_arming("close-armed-unread", true, Some(2));
+    assert!(
+        unread.marker.is_none(),
+        "behind a look that failed no marker is written: {unread:?}"
+    );
+    let shown = kestrike_tools::json::Text::from_os(unread.marker_path.as_os_str());
+    let refused = std::io::Error::from_raw_os_error(libc::EACCES);
+    let error = kestrike_tools::fis_controller::SystemError::of(&refused, &[&unread.marker_path]);
+    assert_eq!(
+        unread.err,
+        format!("quarantine marker unwritten: {shown}: {error}\n")
+    );
 }

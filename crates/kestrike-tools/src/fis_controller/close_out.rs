@@ -235,25 +235,25 @@ impl<C: Case> Closing<'_, '_, C> {
             .write(files, record, section, &progress, note, None, Moment::Final)
     }
 
-    /// The marker's step of an episode that an error ends ahead of its receipt. A doubt the section
-    /// holds is written as the final marker, so the host stays quarantined behind the error; with no
+    /// `hold` handles the final marker when an error ends the episode before its receipt. `hold`
+    /// attempts the write when `fault_end_unconfirmed` is truthy or when `custody_unknown` is
+    /// present and `lstat` reports `NotFound`. With no
     /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
     /// `err`, the one record of it on this path.
     ///
     /// The step leaves a marker at least as strong as the arming marker whose write returned. An
     /// overflow that leaves cleanup behind the arming has recorded the fault's end as unconfirmed,
     /// so the final marker is durable, as the arming marker was, and names the template while its
-    /// deletion is unconfirmed. For a section that holds a doubt, `hold` attempts the final
-    /// marker's write when `fault_end_unconfirmed` is truthy or `progress().lost_creation` is
-    /// `None`. Otherwise `hold` preserves the existing marker, which the run wrote as its arming
-    /// marker.
+    /// deletion is unconfirmed. When `fault_end_unconfirmed` is truthy, `hold` attempts the final
+    /// marker's write.
     ///
-    /// When the section contains `custody_unknown`, `fault_end_unconfirmed` is falsy, and
-    /// `progress().lost_creation` is `None`, `hold` checks the marker path with `lstat` before
-    /// the write. If `lstat` reports `NotFound`, `hold` attempts to write the final marker. If an
-    /// entry stands at the path, `hold` leaves it unchanged and names it on `err`. If `lstat`
-    /// fails with another error, `hold` names the error on `err` and returns before the marker
-    /// write.
+    /// When the section contains `custody_unknown` and `fault_end_unconfirmed` is falsy, `hold`
+    /// checks the marker path with `lstat` before the write. If `lstat` reports `NotFound`, `hold`
+    /// attempts to write the final marker. If an entry stands at the path and
+    /// `progress().lost_creation` is set, `hold` keeps that entry, which the run wrote as its
+    /// arming marker. If an entry stands and `progress().lost_creation` is `None`, `hold` leaves
+    /// the entry unchanged and names it on `err`. If `lstat` fails with another error, `hold`
+    /// names the error on `err` and returns before the marker write.
     fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
         debug_assert!(!record.is_armed());
         if !self.doubt() {
@@ -261,15 +261,14 @@ impl<C: Case> Closing<'_, '_, C> {
         }
         let section = &self.episode.section;
         let fault = section.get("fault_end_unconfirmed").is_some_and(truthy);
-        if !fault && self.episode.progress().lost_creation.is_some() {
-            return;
-        }
+        let armed = self.episode.progress().lost_creation.is_some();
         let marker = &self.episode.marker;
         let shown = marker.shown().clone();
         if !fault {
             let kept = match files.lstat(marker.path()) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => Some(SystemError::of(&error, &[marker.path()]).to_string()),
+                Ok(_) if armed => return,
                 Ok(_) => Some("an entry stands at the marker's name".to_owned()),
             };
             if let Some(reason) = kept {
