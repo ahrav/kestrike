@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -70,9 +70,12 @@ judges its listing impaired or lost, and the count lasts while the volume lists 
 record short of retired. On such a tick the count blocks the third form above alone, the lost volume of an
 `Attached` shard, which retains with no hold and no receipt: the rule reads the count of other volumes for
 that form and for neither the open-outcome form nor the ended-instance form. A
-loss of a `Shared` shard on such a tick holds beside it, and
-[RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) is that hold's release, behind
-that procedure's diagnosis. Between the successor write
+loss of a `Shared` shard on such a tick holds beside it.
+[RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) releases that hold where its
+receipt reads `held: true`, behind that procedure's diagnosis. A row with no receipt or with an unheld receipt
+takes [that guide's step 2](RB-correlated-hold.md#step-2-read-the-held-receipt), and a row that reads
+`ReplacementExhausted` at the last generation takes its section
+[an exhausted generation](RB-correlated-hold.md#an-exhausted-generation). Between the successor write
 and the creation of the record of `V'`, the zone loop reads the shard as unread, so it judges no shard of the zone
 complete until a rerun of the step completes the creation. The name `V'` is the
 caller's to keep exclusive: the step refuses a name that a volume record holds at its read and reserves nothing.

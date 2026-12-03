@@ -8177,9 +8177,13 @@ class RouteGuides(unittest.TestCase):
                      "On such a tick the count blocks the third form above alone, the lost volume of an `Attached` "
                      "shard, which retains with no hold and no receipt: the rule reads the count of other volumes "
                      "for that form and for neither the open-outcome form nor the ended-instance form.",
-                     "A loss of a `Shared` shard on such a tick holds beside it, and [RB-correlated-hold step 4]"
-                     "(RB-correlated-hold.md#step-4-release-the-hold) is that hold's release, behind that "
-                     "procedure's diagnosis."):
+                     "A loss of a `Shared` shard on such a tick holds beside it. [RB-correlated-hold step 4]"
+                     "(RB-correlated-hold.md#step-4-release-the-hold) releases that hold where its receipt reads "
+                     "`held: true`, behind that procedure's diagnosis.",
+                     "A row with no receipt or with an unheld receipt takes [that guide's step 2]"
+                     "(RB-correlated-hold.md#step-2-read-the-held-receipt), and a row that reads "
+                     "`ReplacementExhausted` at the last generation takes its section [an exhausted generation]"
+                     "(RB-correlated-hold.md#an-exhausted-generation)."):
             with self.subTest("RB-retirement, a single-reach shard", mark=mark):
                 self.assertIn(mark, section)
         unnamed = committed(f"{rd.RUNBOOKS}RB-volume-unnamed.md")
@@ -8211,16 +8215,35 @@ class RouteGuides(unittest.TestCase):
             self.assertIn("self.provision_naming(None, volume, layout)", provision)
             self.assertNotIn("shard: Some(", creation)
         with self.subTest("the flip, the create under a receipt and the adding of a spare refuse single reach"):
-            for step in ("fn flip_read(", "fn create_at(", "pub fn add_spare("):
+            for step, refusal in (("fn flip_read(", "shared(read.value())?;"),
+                                  ("fn create_at(", "shared(record.value())?;"),
+                                  ("pub fn add_spare(", "shared(read.value())?;")):
                 body = code.partition(step)[2].partition(" fn ")[0]
-                self.assertIn("shared(", body, step)
+                self.assertEqual(body.count("shared("), 1, step)
+                self.assertIn(refusal, body, step)
+            guard = code.partition("fn shared(record: &ShardRecord)")[2].partition(" fn ")[0]
+            self.assertIn("Err(ReconcileError::SingleReach)", guard)
+        bound = "(`intervals` of its host inputs, or 1 where that input reads 0)"
+        for name, lead in (("RB-retirement.md", "The successor's host is the caller's to choose with a fencing bound "),
+                           ("RB-blocker.md", "more intervals of one key than the host's fencing bound ")):
+            with self.subTest("the fencing bound a guide names", guide=name):
+                text = " ".join(committed(f"{rd.RUNBOOKS}{name}").split())
+                self.assertIn(lead + bound, text)
+                self.assertNotIn("coverage interval bound (`intervals` of its host inputs)", text)
+        with self.subTest("the fencing bound the fence reads"):
+            coverage = " ".join(committed("crates/kestrike/src/storage/cache/coverage.rs").split())
+            self.assertIn("let bound = self.coverage.limits.intervals.max(1);", coverage)
         with self.subTest("the rule reads the count of other volumes for the lost-volume form alone"):
             loss = " ".join(committed("crates/kestrike/src/failover/loss.rs").split())
             rule = loss.partition("pub fn single_reach(")[2].partition("pub enum CreateError")[0]
             self.assertEqual(rule.count("others"), 2)
             self.assertIn("( Reach::Attached, Form::Volume { volume, others, tenure, }, ) => volume == record.active "
                           "&& others == 0 && Target::of(record) == tenure,", rule)
-            self.assertIn("### Step 4: Release the hold\n", committed(f"{rd.RUNBOOKS}RB-correlated-hold.md"))
+            hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+            for heading in ("### Step 2: Read the held receipt\n", "### Step 4: Release the hold\n",
+                            "## An exhausted generation\n"):
+                self.assertIn(heading, hold)
+            self.assertTrue(step_field(hold, 2, "Expected invariant").startswith("`held: true`, `released: false`"))
         with self.subTest("the spare's retire step asks the name only of a volume in no role"):
             spare = code.partition("pub fn retire_spare(")[2].partition(" fn ")[0]
             self.assertIn("(false, _) => { belongs(read.value(), shard)?; record }", spare)
