@@ -940,6 +940,7 @@ fn patterns(tokens: &[&str]) -> Vec<bool> {
                 ")" | "]" => depth += 1,
                 "}" if depth > 0 || matches!(tokens[start], "=" | "if") => depth += 1,
                 "(" | "[" | "{" if depth > 0 => depth -= 1,
+                "," | ";" if depth > 0 => {}
                 "(" | "[" | "{" | "}" | "," | ";" => break,
                 "if" if depth == 0 => end = start - 1,
                 _ => {}
@@ -1152,6 +1153,18 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
         (
             "fn b() { matches! { v, V::Refused(r) if r == R::NoMechanism } }",
             vec!["::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { v if matches!(v, V::Refused(r) if r == R::NoMechanism) => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { v if self.is(v, R::NoMechanism) => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { V::Pair(R::NoMechanism, _) => 1, _ => 0 } } }",
+            vec![],
         ),
         ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
         ("pub enum Other { NoMechanism }", vec!["::"]),
