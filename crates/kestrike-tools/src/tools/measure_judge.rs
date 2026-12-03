@@ -119,18 +119,18 @@ workload, shape and devices files and prints raw-shape-read-rate and raw-shape-w
 sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
 sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
 least and greatest window, no measured bound of the sum. Standard error holds one note for each
-device and section with the device's word and its rate. The output is the file fio writes under
+device of each rate section with its word and rate. The output is the file fio writes under
 --output, with no --filename: each job names its own device, in
   fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
-measure-judge fio-shape refuses another release than fio-3.32, global options other than size alone
-at the span, a filename among them, jobs other than the job file's in count, order or name, a job
-whose error is not 0 or whose options differ from the job file's in count, order, key or value, a
-short or dropped transfer, an undriven side that moved a request, a prefill job whose bytes are not
-the span and a timed job outside the run-time bounds of measure-judge fio. It checks each name as a
-word and no identity of the device behind it. It takes no --targets, exits with the statuses of
-measure-judge fio, reads the shape and devices files up to 1 MiB each, and refuses with exit 1 what
-measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
-raw_flush is true among them.
+fio-shape refuses another release than fio-3.32, global options other than size alone at the span, a
+filename among them, jobs other than the job file's in count, order or name, a job whose error is
+not 0, whose options differ from the job file's in count, order, key or value or whose groupid is
+not its section's, a short or dropped transfer, an undriven side that moved, a driven side whose
+lat_ns.N is not its total_ios, a prefill whose bytes are not the span and a timed job outside the
+run-time bounds of measure-judge fio. Each name is a word, its device unchecked: the names are
+distinct disposable targets. It takes no --targets, exits as measure-judge fio does, reads the shape
+and devices files up to 1 MiB, and exits 1 for what measure-tape fio-shape-job refuses, a
+table_depth - read_commands below 1, and a workload whose raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports
@@ -147,7 +147,6 @@ the tool detects, as exit 1.
 Where the restart span holds no recovered hit, first-recovered-hit reads restart_span_s on its line,
 and standard error says so.";
 
-#[derive(Clone, PartialEq, Eq)]
 enum Word {
     Samples,
     Fio,
@@ -256,12 +255,11 @@ fn arguments(args: &[OsString]) -> Result<Paths, String> {
     {
         let names = ["--workload", "--shape", "--devices", "--output"];
         let [workload, shape, devices, output] = input::flags(rest, names)?;
-        let word = Word::FioShape {
-            shape: PathBuf::from(shape.ok_or("--shape is missing")?),
-            devices: PathBuf::from(devices.ok_or("--devices is missing")?),
-        };
         return Ok(Paths {
-            word,
+            word: Word::FioShape {
+                shape: PathBuf::from(shape.ok_or("--shape is missing")?),
+                devices: PathBuf::from(devices.ok_or("--devices is missing")?),
+            },
             workload: PathBuf::from(workload.ok_or("--workload is missing")?),
             input: PathBuf::from(output.ok_or("--output is missing")?),
             targets: None,

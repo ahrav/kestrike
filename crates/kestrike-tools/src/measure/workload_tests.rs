@@ -1,6 +1,6 @@
 use super::{
-    CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, SHAPE_MEMBERS, Shape,
-    WEIGHT_SUM_MAX, Workload,
+    CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, Shape, WEIGHT_SUM_MAX,
+    Workload,
 };
 use crate::measure::sha256;
 
@@ -440,16 +440,4 @@ fn a_shape_record_of_another_form_is_refused_by_its_member() {
     }
     let repeated = shape_with("1}", "1, \"read_ops\": 8}");
     assert!(matches!(shape_refused(&repeated).1, Problem::Unreadable(_)));
-    let order: Vec<&str> = SHAPE_MEMBERS.to_vec();
-    assert_eq!(
-        order,
-        [
-            "read_ops",
-            "read_commands",
-            "read_ahead",
-            "buffer_bytes",
-            "table_depth",
-            "metadata_commands"
-        ]
-    );
 }

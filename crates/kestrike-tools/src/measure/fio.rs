@@ -13,6 +13,7 @@ use super::workload::{RATE_MAX, Shape, Workload};
 pub const MEASURES: [&str; 7] = RAW;
 pub const SHAPE_MEASURES: [&str; 2] = ["raw-shape-read-rate", "raw-shape-write-rate"];
 pub const DEVICES_MAX: usize = 64;
+const NAME_MAX: usize = 4095;
 
 const BLOCK: u128 = 4096;
 const PERCENT: u128 = 100;
@@ -337,7 +338,7 @@ fn text(jobs: &[Job]) -> String {
 }
 
 /// `Devices` holds 1 to `DEVICES_MAX` distinct names accepted by `one_device`, in the devices
-/// file's order.
+/// file's order, each of at most `NAME_MAX` bytes and with no `$`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Devices {
     names: Vec<String>,
@@ -362,6 +363,9 @@ impl Devices {
             if names.len() == DEVICES_MAX {
                 return Err(listed(format!("holds more than {DEVICES_MAX} names")));
             }
+            if name.len() > NAME_MAX {
+                return Err(listed(format!("line {line}: is above {NAME_MAX} bytes")));
+            }
             if !one_device(name) {
                 return Err(listed(format!("line {line}: {name:?} names no one device")));
             }
@@ -378,7 +382,7 @@ impl Devices {
 }
 
 /// `shape_fit` admits a span up to `SPAN_MAX`, a `buffer_bytes` that is a positive multiple of
-/// `BLOCK` up to the lesser of `BLOCK_MAX` and the span, a positive `read_commands` below
+/// `BLOCK` up to `BLOCK_MAX` and divides the span, a positive `read_commands` below
 /// `table_depth`, and a workload whose `raw_flush` is false. It returns `Refusal::Unfit` for any
 /// other workload and shape.
 pub fn shape_fit(workload: &Workload, shape: &Shape) -> Result<(), Refusal> {
@@ -389,17 +393,15 @@ pub fn shape_fit(workload: &Workload, shape: &Shape) -> Result<(), Refusal> {
         format!("sizes: the span of {span} bytes is above {SPAN_MAX}, the largest size fio reads")
     } else if block == 0 || block % BLOCK != 0 {
         format!("shape: buffer_bytes of {block} is no positive multiple of {BLOCK}")
-    } else if block > BLOCK_MAX.min(span) {
-        format!(
-            "shape: buffer_bytes of {block} is above the block limit of {BLOCK_MAX} bytes or \
-             the span of {span} bytes"
-        )
+    } else if block > BLOCK_MAX {
+        format!("shape: buffer_bytes of {block} is above the block limit of {BLOCK_MAX} bytes")
+    } else if span % block != 0 {
+        format!("shape: writes of {block} bytes leave a remainder of the span of {span} bytes")
     } else if reads == 0 {
         "shape: read_commands is 0, so the read section has no depth".to_owned()
     } else if table <= reads {
         format!(
-            "shape: table_depth of {table} less read_commands of {reads} leaves the write \
-             section a depth below 1"
+            "shape: table_depth of {table} less {reads} read_commands leaves a write depth below 1"
         )
     } else if workload.raw_flush() {
         "rates: raw_flush is true, and the raw mode at a shape runs its writes unflushed".to_owned()
@@ -409,10 +411,9 @@ pub fn shape_fit(workload: &Workload, shape: &Shape) -> Result<(), Refusal> {
     Err(Refusal::Unfit(reason))
 }
 
-/// `shape_jobs` derives three sections, the prefill, the read rate and the write rate, each of
-/// one job a device in the devices file's order. Only the first job of a section holds
-/// `stonewall=1`, which makes fio wait for the jobs of the preceding section to finish before it
-/// starts that section.
+/// For the prefill, read-rate and write-rate sections, `shape_jobs` generates one job per device in
+/// the devices file's order. Only a section's first job holds `stonewall=1`, which makes fio wait
+/// for the jobs of the preceding section to finish before it starts that section.
 fn shape_jobs(workload: &Workload, shape: &Shape, devices: &Devices) -> Vec<Job> {
     let digests = (workload.sha256(), shape.sha256());
     let digest = format!("workload_sha256={} shape_sha256={}", digests.0, digests.1);
@@ -445,6 +446,7 @@ fn shape_jobs(workload: &Workload, shape: &Shape, devices: &Devices) -> Vec<Job>
     jobs
 }
 
+/// `shape_job_file` prints the job file of the raw mode at a shape, or `shape_fit`'s refusal.
 pub fn shape_job_file(
     workload: &Workload,
     shape: &Shape,
@@ -464,6 +466,7 @@ pub enum Refusal {
     Size,
     Prefill(String, u128),
     Listed(String),
+    Group(String),
     Runtime(String),
     Bandwidth(String),
     Samples(String),
@@ -507,6 +510,7 @@ impl fmt::Display for Refusal {
                 write!(f, "job {job}: {bytes} bytes written, not the span")
             }
             Refusal::Listed(reason) => write!(f, "{reason}"),
+            Refusal::Group(job) => write!(f, "job {job}: groupid is not its section's index"),
             Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
             Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
             Refusal::Samples(job) => write!(
@@ -793,8 +797,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
 }
 
 /// `shape_judge` holds an output to the jobs of `shape_job_file`: global options of `size` alone,
-/// matching job names and options in `shape_job_file` order, and the run-time bounds of `judge`.
-/// It returns one line per section summing its devices' rates and one note per device per section.
+/// matching job names and options in order, each job's `groupid` its section's index, each driven
+/// side's `lat_ns.N` its request count, and the run-time bounds of `judge`. It returns a line for
+/// the read rate and one for the write rate, each the sum of its devices' rates, and one note per
+/// device in each of those two sections.
 pub fn shape_judge(
     workload: &Workload,
     shape: &Shape,
@@ -886,6 +892,11 @@ fn judged(
         if !same {
             return Err(Refusal::Options(job.name.clone()));
         }
+        if let Mode::Shape(devices) = &mode
+            && usize::try_from(integer(members, "groupid", &path)?) != Ok(at / devices.names.len())
+        {
+            return Err(Refusal::Group(job.name.clone()));
+        }
         checked.push((job.name.as_str(), members, path));
     }
     let whole = |job: &str| -> (&Members, &str) {
@@ -920,6 +931,10 @@ fn judged(
                 + integer(latency, "N", &at)?;
             if word != driven(job) && moved != 0 {
                 return Err(Refusal::Idle(job.name.clone()));
+            }
+            let count = integer(latency, "N", &at)?;
+            if shaped && word == driven(job) && count != integer(members, "total_ios", &path)? {
+                return Err(Refusal::Samples(job.name.clone()));
             }
         }
         let (sync, path) = side(&job.name, "sync")?;
@@ -1048,18 +1063,15 @@ fn judged(
         }
     }
     if let Mode::Shape(devices) = mode {
-        let mut lines = Vec::new();
-        let mut notes = Vec::new();
+        let (mut lines, mut notes) = (Vec::new(), Vec::new());
         let sections = expected.chunks(devices.names.len()).skip(1);
         for (measure, jobs) in SHAPE_MEASURES.into_iter().zip(sections) {
             let (mut value, mut low, mut high) = (0, 0, 0);
             for (job, device) in jobs.iter().zip(&devices.names) {
                 let (members, path) = side(&job.name, driven(job))?;
                 let (rate, least, most) = rate(&job.name, members, &path)?;
-                notes.push(format!(
-                    "job {} on {device:?}: {rate} bytes a second",
-                    job.name
-                ));
+                let name = &job.name;
+                notes.push(format!("job {name} on {device:?}: {rate} bytes a second"));
                 value += rate;
                 low += least;
                 high += most;

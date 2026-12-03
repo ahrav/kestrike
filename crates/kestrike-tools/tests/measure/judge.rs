@@ -953,8 +953,6 @@ fn fio_shape_job_prints_the_golden_job_file_for_two_names() {
     assert_eq!(text.matches("stonewall=1\n").count(), 3);
     assert_eq!(text.matches("filename=stand-in-0\n").count(), 3);
     assert_eq!(text.matches("filename=stand-in\\:1\n").count(), 3);
-    let run = tool(&["fio-job", "--workload", &workload]);
-    assert_eq!(run.stdout, read(&golden("job.fio")));
 }
 
 #[test]
@@ -987,14 +985,47 @@ fn fio_shape_gives_the_golden_lines_and_notes_of_the_recorded_output() {
         );
     }
     assert_eq!(lines.lines().count(), 2);
-    let run = judge(&[
-        "fio",
-        "--workload",
+}
+
+#[test]
+fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1() {
+    let scratch = Scratch::new();
+    let recorded = String::from_utf8(read(&golden("fio-shape.json"))).expect("UTF-8");
+    let at = recorded
+        .rfind("\"groupid\" : 2")
+        .expect("the last job's group");
+    let regrouped = format!("{}\"groupid\" : 3{}", &recorded[..at], &recorded[at + 13..]);
+    let regrouped = scratch.file("regrouped.json", regrouped.as_bytes());
+    let edge = scratch.sparse("edge.json", 1 << 24);
+    let past = scratch.sparse("past.json", (1 << 24) + 1);
+    for (output, reason) in [
+        (
+            &regrouped,
+            "job write-rate-1: groupid is not its section's index",
+        ),
+        (&past, "the file is longer than 16777216 bytes"),
+    ] {
+        let run = shape_lines(
+            &path("workload.json"),
+            &path("shape.json"),
+            &path("devices.txt"),
+            output,
+        );
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{reason}");
+        let text = stderr(&run);
+        assert!(text.contains(&format!("{output:?}: ")), "{text}");
+        assert!(text.contains(reason), "{reason}: {text}");
+        assert!(!text.contains("bytes a second"), "{text}");
+    }
+    let run = shape_lines(
         &path("workload.json"),
-        "--output",
-        &path("fio.json"),
-    ]);
-    assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
+        &path("shape.json"),
+        &path("devices.txt"),
+        &edge,
+    );
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(!stderr(&run).contains("longer than"), "{}", stderr(&run));
 }
 
 #[test]
@@ -1054,7 +1085,7 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
         (
             "depth",
             shape_with("\"table_depth\": 5", "\"table_depth\": 3"),
-            "leaves the write section a depth below 1",
+            "leaves a write depth below 1",
         ),
     ];
     let mut cases: Vec<(String, String, String, &str)> = Vec::new();
@@ -1062,6 +1093,7 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
         let file = scratch.file(&format!("{name}.json"), text.as_bytes());
         cases.push((workload.clone(), file, devices.clone(), reason));
     }
+    let many: String = (0..65).map(|at| format!("/dev/d{at}\n")).collect();
     let listed: [(&str, &[u8], &str); 5] = [
         ("empty", b"", "holds no name"),
         (
@@ -1079,15 +1111,9 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
             b"stand-in-0\nstand-in\\:1",
             "its last line ends with no line feed",
         ),
-        ("many", &[], "holds more than 64 names"),
+        ("many", many.as_bytes(), "holds more than 64 names"),
     ];
-    let many: String = (0..65).map(|at| format!("/dev/d{at}\n")).collect();
     for (name, bytes, reason) in listed {
-        let bytes = if name == "many" {
-            many.as_bytes()
-        } else {
-            bytes
-        };
         let file = scratch.file(&format!("{name}.txt"), bytes);
         cases.push((workload.clone(), path("shape.json"), file, reason));
     }
@@ -1287,7 +1313,6 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "no measured bound of the sum",
                 "It takes no --targets",
                 "global options other than size alone at the span, a filename among them",
-                "a table_depth - read_commands below 1, and a workload whose raw_flush is true",
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
             }

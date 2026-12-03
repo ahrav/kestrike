@@ -297,22 +297,15 @@ impl Shape {
             value: &root,
             path: String::new(),
         };
-        let [
-            read_ops,
-            read_commands,
-            read_ahead,
-            buffer_bytes,
-            table_depth,
-            metadata_commands,
-        ] = root.members(SHAPE_MEMBERS)?;
+        let [ops, commands, ahead, buffer, table, metadata] = root.members(SHAPE_MEMBERS)?;
         Ok(Shape {
             sha256: sha256::hex(bytes),
-            read_ops: read_ops.whole(u32::MAX.into())?,
-            read_commands: read_commands.whole(u32::MAX.into())?,
-            read_ahead: read_ahead.whole(u8::MAX.into())?,
-            buffer_bytes: buffer_bytes.whole(u32::MAX.into())?,
-            table_depth: table_depth.whole(u16::MAX.into())?,
-            metadata_commands: metadata_commands.whole(u32::MAX.into())?,
+            read_ops: ops.whole(u32::MAX)?,
+            read_commands: commands.whole(u32::MAX)?,
+            read_ahead: ahead.whole(u8::MAX)?,
+            buffer_bytes: buffer.whole(u32::MAX)?,
+            table_depth: table.whole(u16::MAX)?,
+            metadata_commands: metadata.whole(u32::MAX)?,
         })
     }
 }
@@ -382,7 +375,8 @@ impl<'v> Field<'v> {
         }
     }
 
-    fn whole<T: TryFrom<u64>>(&self, high: u64) -> Result<T, Refusal> {
+    fn whole<T: Into<u64> + TryFrom<u64>>(&self, high: T) -> Result<T, Refusal> {
+        let high = high.into();
         let range = || self.refuse(Problem::Range { low: 0, high });
         T::try_from(self.integer(0, high)?).map_err(|_| range())
     }

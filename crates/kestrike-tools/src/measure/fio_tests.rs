@@ -641,6 +641,28 @@ fn a_prefill_that_wrote_less_than_the_span_is_refused() {
         refused(&text),
         Refusal::Prefill("prefill".to_owned(), 536870912)
     );
+    let texts = [
+        (
+            Refusal::Prefill("prefill".to_owned(), 536870912),
+            "job prefill: 536870912 bytes",
+        ),
+        (
+            Refusal::Prefill("prefill-1".to_owned(), 1),
+            "job prefill-1: 1 bytes",
+        ),
+        (
+            Refusal::Group("read-rate-1".to_owned()),
+            "job read-rate-1: groupid is not",
+        ),
+    ];
+    let ends = [
+        " written, not the span",
+        " written, not the span",
+        " its section's index",
+    ];
+    for ((refusal, text), end) in texts.into_iter().zip(ends) {
+        assert_eq!(refusal.to_string(), format!("{text}{end}"));
+    }
 }
 
 #[test]
@@ -1027,7 +1049,6 @@ fn moved(output: &str, job: &str, side: &str, requests: u128, bytes: u128) -> St
 
 #[test]
 fn a_rated_section_above_its_rate_by_more_than_one_percent_and_one_request_is_refused() {
-    const MIB: u128 = 1 << 20;
     for (job, side, unit, rate, at, each) in [
         ("read", "read", "bytes", 3 * MIB, 7u128, MIB),
         ("read-large", "read", "requests", 3, 7, 1),
@@ -1452,7 +1473,6 @@ fn a_rated_section_may_pass_its_rate_by_two_largest_blocks_or_one_request_and_no
 
 #[test]
 fn each_rated_section_is_judged_at_its_bound_and_refused_one_unit_above_it() {
-    const MIB: u128 = 1 << 20;
     let workload = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 100")]);
     let cases = [
         ("read", "read", 304u128, MIB),
@@ -2056,7 +2076,6 @@ fn a_side_whose_runtime_is_below_its_jobs_by_over_one_percent_of_its_seconds_is_
 
 #[test]
 fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_refused() {
-    const MIB: u128 = 1 << 20;
     let workload = workload_with(&[("\"steady_s\": 2", "\"steady_s\": 100")]);
     let cases = [
         ("read", "read", "bytes", MIB, 296u128),
@@ -2124,7 +2143,6 @@ fn a_rated_section_below_its_rate_by_more_than_one_percent_and_one_request_is_re
 
 #[test]
 fn an_under_rate_refusal_names_its_count_its_seconds_and_the_least_count_judged() {
-    const MIB: u128 = 1 << 20;
     let section = |seconds: u128, (total, runtime): (u128, u128), counts: [u128; 3]| {
         let steady = format!("\"steady_s\": {seconds}");
         let workload = workload_with(&[("\"steady_s\": 2", &steady)]);
@@ -3238,9 +3256,14 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
     assert_eq!(read.names().len(), DEVICES_MAX);
     assert_eq!(read.names()[63], "/dev/d63");
     let past = format!("{most}/dev/d64\n");
-    let cases: [(&[u8], &str); 12] = [
+    let cases: [(&[u8], &str); 14] = [
         (b"", "holds no name"),
         (b"/dev/a${N}\n", "line 1: \"/dev/a${N}\" holds a $"),
+        (b"/dev/a$b\n", "line 1: \"/dev/a$b\" holds a $"),
+        (
+            b"/dev/a\n/dev/b\n/dev/a\n",
+            "line 3: \"/dev/a\" repeats a name",
+        ),
         (b"/dev/a", "its last line ends with no line feed"),
         (b"/dev/a\n/dev/b", "its last line ends with no line feed"),
         (b"/dev/a\n/dev/a\n", "line 2: \"/dev/a\" repeats a name"),
@@ -3258,6 +3281,15 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
     }
     let refusal = Devices::read(past.as_bytes()).expect_err("65 names are refused");
     assert_eq!(refusal.to_string(), "holds more than 64 names");
+    let longest = format!("/{}\n", "a".repeat(4094));
+    let read = Devices::read(longest.as_bytes()).expect("a name of 4095 bytes reads");
+    assert_eq!(read.names()[0].len(), 4095);
+    let escaped = format!("/dev/a\n/{}a\n", "\\:".repeat(2047));
+    let long = format!("/dev/a\n/{}\n", "a".repeat(4095));
+    for text in [escaped, long] {
+        let refusal = Devices::read(text.as_bytes()).expect_err("4096 bytes are refused");
+        assert_eq!(refusal.to_string(), "line 2: is above 4095 bytes");
+    }
 }
 
 #[test]
@@ -3281,8 +3313,18 @@ fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
         ),
         (
             made(),
+            shape_of("8192", "6144"),
+            "buffer_bytes of 6144 is no positive multiple",
+        ),
+        (
+            made(),
             shape_of("8192", "1073745920"),
-            "or the span of 1073741824 bytes",
+            "writes of 1073745920 bytes leave a remainder of the span of 1073741824 bytes",
+        ),
+        (
+            made(),
+            shape_of("8192", "12288"),
+            "writes of 12288 bytes leave a remainder of the span of 1073741824 bytes",
         ),
         (
             made(),
@@ -3292,7 +3334,12 @@ fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
         (
             made(),
             shape_of("\"read_commands\": 3", "\"read_commands\": 5"),
-            "table_depth of 5 less read_commands of 5 leaves the write section a depth below 1",
+            "table_depth of 5 less 5 read_commands leaves a write depth below 1",
+        ),
+        (
+            made(),
+            shape_of("\"read_commands\": 3", "\"read_commands\": 6"),
+            "table_depth of 5 less 6 read_commands leaves a write depth below 1",
         ),
         (flushed, shape(), "raw_flush is true"),
     ];
@@ -3309,9 +3356,9 @@ fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
     let least = shape_of("\"read_commands\": 3", "\"read_commands\": 4");
     assert_eq!(shape_fit(&made(), &least), Ok(()));
     assert_eq!(shape_fit(&made(), &shape_of("8192", "1073741824")), Ok(()));
-    let two = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 2")]);
-    assert_eq!(shape_fit(&two, &shape_of("8192", "2147418112")), Ok(()));
-    let Err(Refusal::Unfit(text)) = shape_fit(&two, &shape_of("8192", "2147422208")) else {
+    let wide = workload_with(&[("\"volume_gib\": 1", "\"volume_gib\": 32767")]);
+    assert_eq!(shape_fit(&wide, &shape_of("8192", "2147418112")), Ok(()));
+    let Err(Refusal::Unfit(text)) = shape_fit(&wide, &shape_of("8192", "2147422208")) else {
         panic!("a block above the block limit and below the span is admitted");
     };
     assert!(
@@ -3425,11 +3472,56 @@ fn each_job_at_a_shape_holds_its_section_s_block_and_depth_its_device_and_both_d
         let text = shape_job_file(&wide, &shape, &devices()).expect("derives");
         let found = text.matches("random_generator=tausworthe64\n").count();
         assert_eq!(found, generators, "{gib}");
+        assert_eq!(text.matches("\nbs=1073741824\n").count(), 4, "{gib}");
+    }
+    let nine = workload_with(&[("\"saturation_s\": 1", "\"saturation_s\": 9")]);
+    let deep = SHAPE.replacen("\"read_commands\": 3", "\"read_commands\": 4", 1);
+    let deep = deep.replacen("\"table_depth\": 5", "\"table_depth\": 11", 1);
+    let deep = Shape::read(deep.as_bytes()).expect("the deeper shape reads");
+    let text = shape_job_file(&nine, &deep, &devices()).expect("derives");
+    for (at, (name, options)) in sections(&text).iter().enumerate() {
+        let value = |key: &str| {
+            options
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|o| &o.1[..])
+        };
+        let (depth, seconds, window) = match at / 2 {
+            0 => (None, None, None),
+            1 => (Some("4"), Some("9"), Some("900")),
+            _ => (Some("7"), Some("9"), Some("900")),
+        };
+        assert_eq!(value("iodepth"), depth, "{name}");
+        assert_eq!(value("runtime"), seconds, "{name}");
+        assert_eq!(value("bwavgtime"), window, "{name}");
+        let block = if at < 2 { "1048576" } else { "8192" };
+        assert_eq!(value("bs"), Some(block), "{name}");
     }
     let one = Devices::read(b"/dev/one\n").expect("one name reads");
     let one = sections(&shape_job_file(&made(), &shape(), &one).expect("derives"));
     assert_eq!(one.len(), 3);
     assert!(one.iter().all(|(_, options)| options[0].0 == "stonewall"));
+}
+
+fn picked(output: &str, kept: &[usize]) -> String {
+    let starts: Vec<usize> = output
+        .match_indices("    {\n      \"jobname\"")
+        .map(|(at, _)| at)
+        .collect();
+    let end = output
+        .rfind("\n  ],\n  \"disk_util\"")
+        .expect("the end of the jobs");
+    let object = |at: usize| {
+        let stop = starts.get(at + 1).copied().unwrap_or(end);
+        output[starts[at]..stop].trim_end().trim_end_matches(',')
+    };
+    let jobs: Vec<&str> = kept.iter().map(|&at| object(at)).collect();
+    format!(
+        "{}{}{}",
+        &output[..starts[0]],
+        jobs.join(",\n"),
+        &output[end..]
+    )
 }
 
 /// `field` reads a whole number of one job's side in a parsed fio output.
@@ -3503,8 +3595,44 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         (read.value(), read.low(), read.high()),
         (84849805, 84849805, 86016000)
     );
-    let one = shape_judge(&made(), &shape(), &devices(), SHAPED.as_bytes()).expect("judged");
-    assert_eq!(one, verdict);
+    let slow = member(SHAPED, "read-rate-1", "read", "runtime", 991);
+    let slow = member(&slow, "write-rate-1", "write", "runtime", 991);
+    let judged = shape_judge(&made(), &shape(), &devices(), slow.as_bytes()).expect("judged");
+    let values: Vec<u128> = judged.lines().iter().map(|line| line.value()).collect();
+    assert_eq!(values, [42408535 + 42869537, 18020763 + 18202607]);
+    let note = "job read-rate-1 on \"stand-in\\\\:1\": 42869537 bytes a second";
+    assert_eq!(judged.notes()[1], note);
+    let note = "job write-rate-1 on \"stand-in\\\\:1\": 18202607 bytes a second";
+    assert_eq!(judged.notes()[3], note);
+    let one = Devices::read(b"stand-in-0\n").expect("one name reads");
+    let alone = picked(SHAPED, &[0, 2, 4]);
+    let judged = shape_judge(&made(), &shape(), &one, alone.as_bytes()).expect("judged");
+    let mut expected = Vec::new();
+    for (section, side) in [("read-rate", "read"), ("write-rate", "write")] {
+        let figure = |key| field(&root, &format!("{section}-0"), side, key);
+        let rate = figure("io_bytes") * 1000 / figure("runtime");
+        let window = (figure("bw_min") * 1024, figure("bw_max") * 1024);
+        let name = format!("raw-shape-{section}");
+        expected.push((name, rate, window.0.min(rate), window.1.max(rate)));
+    }
+    let lines: Vec<(String, u128, u128, u128)> = judged
+        .lines()
+        .iter()
+        .map(|line| {
+            (
+                line.name().to_owned(),
+                line.value(),
+                line.low(),
+                line.high(),
+            )
+        })
+        .collect();
+    assert_eq!(lines, expected);
+    let notes = [
+        "job read-rate-0 on \"stand-in-0\": 42408535 bytes a second",
+        "job write-rate-0 on \"stand-in-0\": 18020763 bytes a second",
+    ];
+    assert_eq!(judged.notes(), notes);
 }
 
 #[test]
@@ -3523,6 +3651,22 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
     );
     let global = "\"global options\" : {\n    \"size\"";
     let named = "\"global options\" : {\n    \"filename\" : \"stand-in-0\",\n    \"size\"";
+    let merged = whole(SHAPED, "read-rate-0", "groupid", 0);
+    let merged = whole(&merged, "read-rate-1", "groupid", 0);
+    let inflated = latency(SHAPED, "read-rate-0", "read", "N", 10000);
+    let inflated = latency(&inflated, "read-rate-0", "read", "max", 1_000_000_000);
+    let inflated = whole(&inflated, "read-rate-0", "job_runtime", 2000);
+    let inflated = member(&inflated, "read-rate-0", "read", "runtime", 2000);
+    let at = SHAPED
+        .find("\"jobname\" : \"read-rate-1\"")
+        .expect("the job");
+    let pair = "\"direct\" : \"1\",\n        \"allow_file_create\" : \"0\",";
+    let swapped = "\"allow_file_create\" : \"0\",\n        \"direct\" : \"1\",";
+    let reordered = format!(
+        "{}{}",
+        &SHAPED[..at],
+        SHAPED[at..].replacen(pair, swapped, 1)
+    );
     let cases = [
         (
             nth(SHAPED, "\"bs\" : \"8192\"", 1, "\"bs\" : \"16384\""),
@@ -3612,6 +3756,30 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
             member(SHAPED, "write-rate-1", "read", "total_ios", 1),
             Refusal::Idle("write-rate-1".to_owned()),
         ),
+        (
+            whole(SHAPED, "read-rate-1", "groupid", 2),
+            Refusal::Group("read-rate-1".to_owned()),
+        ),
+        (merged, Refusal::Group("read-rate-0".to_owned())),
+        (
+            whole(SHAPED, "prefill-1", "groupid", 1),
+            Refusal::Group("prefill-1".to_owned()),
+        ),
+        (
+            latency(SHAPED, "read-rate-0", "read", "N", 10000),
+            Refusal::Samples("read-rate-0".to_owned()),
+        ),
+        (inflated, Refusal::Samples("read-rate-0".to_owned())),
+        (
+            latency(SHAPED, "prefill-1", "write", "N", 1),
+            Refusal::Samples("prefill-1".to_owned()),
+        ),
+        (
+            latency(SHAPED, "write-rate-1", "write", "N", 1),
+            Refusal::Samples("write-rate-1".to_owned()),
+        ),
+        (reordered, Refusal::Options("read-rate-1".to_owned())),
+        (picked(SHAPED, &[1, 0, 2, 3, 4, 5]), Refusal::Name(0)),
     ];
     for (at, (output, refusal)) in cases.into_iter().enumerate() {
         assert_ne!(output, SHAPED, "case {at}");
