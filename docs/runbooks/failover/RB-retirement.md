@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -30,7 +30,11 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
 `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised after its bump (STALE-REQUEST-REFUSED in
 `failover/retire.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
 retained by the volume-loss decision, given no standby need and refused by the flip with `SingleReach`: exit B
-does not apply to it, and `flip_for` returns `SingleReach` with no write.
+does not apply to it, and `flip_for` returns `SingleReach` with no write. A single-reach owner host's state
+directory can also hold an `authority-unconfirmed-<hex>` file, the hold under which a restart loads no named
+checkpoint:
+it asks for no retirement, and [RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) states its
+release and its escalation.
 
 ### Step 1: Confirm the request
 

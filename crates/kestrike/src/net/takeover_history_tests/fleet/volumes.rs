@@ -351,6 +351,32 @@ impl LocalRecords for FreshLocal {
     }
 }
 
+impl crate::failover::single_reach::HoldSource for FreshLocal {
+    fn held(&self, _: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        Ok(false)
+    }
+
+    fn release_held(
+        &self,
+        _: &LocalRecord,
+    ) -> Result<(), crate::failover::admission::AdmissionError> {
+        Ok(())
+    }
+}
+
+impl crate::failover::single_reach::HoldRecords for FreshLocal {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), crate::failover::admission::AdmissionError> {
+        Ok(())
+    }
+
+    fn release_hold(
+        &mut self,
+        _: &LocalRecord,
+    ) -> Result<(), crate::failover::admission::AdmissionError> {
+        Ok(())
+    }
+}
+
 fn condition(state: ListedVolumeState, status: VolumeStatus) -> VolumeCondition {
     VolumeCondition { state, status }
 }
