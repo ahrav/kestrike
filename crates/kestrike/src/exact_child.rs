@@ -15,6 +15,12 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
+//! `start` opens a process descriptor for the child with `pidfd_open` and
+//! then calls `try_wait` once. `signal` sends each `SIGKILL` through that
+//! descriptor with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel
+//! has released fails with `ESRCH`. If the open or that `try_wait` fails,
+//! `start` returns the error and drops the child's handle, and a child that
+//! is still running continues unsupervised.
 //! A child can remain running after a wait error.
 //!
 //! The child spawns through [`spawn_quiet`] once no fixture or
