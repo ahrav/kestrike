@@ -2327,8 +2327,9 @@ fn a_lane_file_s_writes_to_descriptor_1_reach_the_child_s_standard_error_and_no_
     admitted(&closed);
 }
 
-/// A lane file that closes the program's duplicate, or puts a file of its own at the duplicate's
-/// number, is a fault of a child that exited 1, and the lane's file keeps its bytes. The reply's
+/// A lane file that closes the program's duplicate, or puts a file of its own, open for reading
+/// and writing, at the duplicate's number, is a fault of a child that exited 1, and the lane's
+/// file keeps its bytes. The reply's
 /// descriptor closes in a process the lane forks, so the entry returns the admission while that
 /// process, with descriptors 0 to 2 closed, waits for its release.
 #[test]
@@ -2344,9 +2345,9 @@ fn a_lane_file_that_closes_or_replaces_the_duplicate_is_a_fault_and_a_forked_pro
     refused_by(&closed, "Fault", exited, false);
     let case = Case::new();
     let own = case.scratch.0.join("own.txt");
+    written(&own, b"known");
     let replaces = format!(
-        "file = os.open({}, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n    \
-         os.write(file, b'known')\n    os.dup2(file, duplicate())\n    return {{}}",
+        "os.dup2(os.open({}, os.O_RDWR), duplicate())\n    return {{}}",
         Text::from(plain(&own)).repr()
     );
     let (replaced, log) =

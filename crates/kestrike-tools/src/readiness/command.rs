@@ -591,9 +591,10 @@ const LANE_FILE: &str = "hardware-lane.py";
 /// fails stands ahead of the traceback; text written at the interpreter's exit can follow the
 /// traceback. What the lane file writes to standard output, and what a child it starts writes to
 /// descriptor 1, reaches the child's standard error. The duplicate closes on exec, and a process
-/// forked through `os.fork` closes its copy. The lane's own process can write to the duplicate's
-/// number, close it or open another file at it; where the number no longer names the file the
-/// program duplicated, the program raises `OSError` and exits nonzero. Otherwise it writes one line
+/// forked through `os.fork` closes its copy. A line that the lane's own process writes to the
+/// duplicate's number makes the reply two lines, which [`registry_rows`] reads as a malformed reply.
+/// Where the number is closed or names another file than the one the program duplicated, the
+/// program raises `OSError` ahead of its write and exits nonzero. Otherwise it writes one line
 /// to the duplicate and exits 0: `{}` where `registry_rows` of the loaded lane file returns,
 /// `{"refused": <text>}` where that call raises the lane's `Stop`, and
 /// `{"fault": "<class>: <text>"}` where it raises a class of `FAULTS`.
