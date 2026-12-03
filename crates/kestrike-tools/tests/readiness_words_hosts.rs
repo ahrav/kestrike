@@ -30,6 +30,10 @@ const WITHIN: &str = "within";
 
 const STEP_KEYS: [&str; 5] = ["document", "region", "follows", "length", "mark"];
 
+fn head(slice: &str, length: usize) -> String {
+    slice.chars().take(length).collect()
+}
+
 fn text<'a>(step: &'a Object, at: usize, key: &str) -> &'a str {
     match step.get(key) {
         Some(Value::String(text)) => match text.to_str() {
@@ -86,7 +90,7 @@ fn a_committed_host_change_charges_each_role_names_its_dispatch_hold_and_proves_
             Ok(Region::Value(_)) => panic!("step {at} {path}: the region is no text"),
             Err(failure) => panic!("step {at} {path}: {failure}"),
         };
-        let head: String = slice.chars().take(length).collect();
+        let head = head(&slice, length);
         assert!(
             head.contains(mark),
             "step {at} {path}: the {length} characters behind {follows:?} lack {mark:?}: {head:?}"
@@ -94,8 +98,18 @@ fn a_committed_host_change_charges_each_role_names_its_dispatch_hold_and_proves_
     }
 }
 
+/// `head` counts `char`s: behind two chars of two bytes each, `ab` ends at char 4 and byte 6, so a
+/// length of 4 holds `ab` and a length of 3 lacks it.
+#[test]
+fn the_window_of_the_hand_case_counts_chars() {
+    let slice = "\u{e9}\u{e9}ab";
+    assert!(head(slice, 4).contains("ab"), "{:?}", head(slice, 4));
+    assert!(!head(slice, 3).contains("ab"), "{:?}", head(slice, 3));
+}
+
 /// Each table in `TABLES` reads, and `HOSTS` holds their sole hand row: case `CHARGES`, label
-/// `WITHIN`.
+/// `WITHIN`. Each hand row needs a Rust case to read it, so a further hand row among the seven tables
+/// fails this case.
 #[test]
 fn the_seven_runbook_tables_stand_and_hold_the_hand_row_this_module_reads() {
     let mut held = Vec::new();
