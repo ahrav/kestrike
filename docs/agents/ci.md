@@ -874,7 +874,7 @@ with citations by evidence kind (`model`, `simulation`, `hardware`, `store`,
 always cited or excluded; another kind may be left open.
 The readiness rows for the five classes the acceptance record judges cite only
 `acceptance:<class>` and name the failure class that acceptance class
-evidences. `python3 scripts/readiness.py check` refuses a dropped gate, a lift
+evidences. `bash scripts/tool.sh readiness check` refuses a dropped gate, a lift
 the repository's evidence contradicts, a pin other than its file's bytes, a
 citation under another kind than its source's, a source, catalog record or
 package the acceptance record already cites, a failure class FC1 to FC12 that
@@ -884,10 +884,11 @@ gate whose lift it contradicts, the failure-class map, the `unmapped` reasons,
 each row's open and excluded kinds (with the acceptance record's unrun kinds
 for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
-is a reviewed diff of the record. CI runs `python3 scripts/test-readiness.py`
-and `check`. `check` runs the
+is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
+and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
 acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
-Only `scripts/readiness.py` and its tests read the record, and the header of `scripts/readiness.py` states the rules.
+Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
+`crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 
 The record's `items` grade one criterion each in 14 evidence domains, from a
 named source or as an open gap with its owner; `floors` names the floors, the
@@ -929,7 +930,7 @@ another section, reads that entry STALE; `check` refuses a README that cites a p
 `sections` list does not anchor, and a listed source its section does not
 cite. The digest covers the whole README for a link that names no section.
 While the README leaves the form its own section on changing a runbook states
-(`sectioned` in `scripts/readiness.py`), no link to one of its anchors
+(`sectioned` of `crates/kestrike-tools/src/readiness/sections.rs`), no link to one of its anchors
 resolves, and each rehearsed entry with such a link reads STALE. It lists a
 VERIFIED WITH LIMITATIONS entry with its
 limitations and a ticket row with no index entry as open under `runbooks`,
@@ -978,7 +979,7 @@ heading where the page shows none on a line that an unseen construct holds, and
 on a line after its fence state has left the page's: after a fenced block
 inside a list item, or a fence run inside a raw HTML block such as `<details>`,
 it can read the later fenced blocks as text and the text between them as
-fenced. The `anchors` docstring in `scripts/readiness.py` states what the scan
+fenced. The doc comments of `crates/kestrike-tools/src/readiness/scan.rs` state what the scan
 reads and where it differs from the page.
 
 `verification/readiness/gamedays.json` defines the game-day packages GD-1 to
@@ -1015,12 +1016,13 @@ a lift, and `judge` grades the run records against each package's digest and
 the lift against the game-day items. Filled packages and run records stay
 outside the repository.
 
-`python3 scripts/readiness.py judge --inputs F [--output F]` runs `check`,
+`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
 then re-derives each supplied receipt through its owning judge, read-only:
-the acceptance inputs through `scripts/acceptance.py judge` (recovery package
+the acceptance inputs through the acceptance judge of
+`crates/kestrike-tools/src/acceptance/` (recovery package
 campaigns go in that file, since the acceptance record owns them), lanes
 through `scripts/verify-receipts.py credit --receipt --read-only`, a hit-gate
-campaign through `scripts/hit-gate.py` and a fault-injection episode's lane
+campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `scripts/hardware-lane.py`. A HELD episode verifies only when
 it names the SHA-256 of that lane receipt, the digest of its pinned profile
 row and the SHA-256 of the pinned `scripts/fis-profiles.json` bytes, which
@@ -1067,9 +1069,10 @@ names its owning judge under `judge`, by its key among the receipt's owning
 judges: the judge whose rules re-derive the package's result from its run
 records, `gameday-judge` for GD-2 and null for every other package today.
 `check` refuses a catalog whose `judge` differs from the key `GAMEDAY_JUDGES`
-in `scripts/readiness.py` fixes, and the script refuses to load unless each
-value of `GAMEDAY_JUDGES` is a key of the receipt's owning judges and
-`GAMEDAY_JUDGES` names a package exactly where `GAMEDAY_CONFIRMS` holds the
+of `crates/kestrike-tools/src/readiness/gamedays.rs` fixes, and the case
+`an_owning_judge_off_the_receipts_keys_ends_the_import` of
+`crates/kestrike-tools/src/readiness/command_tests.rs` holds each value of `GAMEDAY_JUDGES` a key of
+the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where `CONFIRMS` holds the
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
@@ -1109,14 +1112,15 @@ hand in the readiness review, outside CI,
 because its inputs are the release's receipts, which the review collects and
 the repository does not hold. The receipt is a recommendation, and its reader
 is the named human who authorizes each writable wave in a separate artifact.
-The header of `scripts/readiness.py` states the inputs and the grade rules.
+The module documentation of `crates/kestrike-tools/src/readiness/mod.rs` states the inputs and the
+grade rules.
 
 ### The game-day judge
 
 `bash scripts/tool.sh gameday-judge --evidence DIR --record FILE`, the Rust
 tool `gameday-judge` of `crates/kestrike-tools`, derives the
 verdict of one run of GD-2 from an evidence directory and writes the run
-record that `scripts/readiness.py judge` reads under `gamedays`. It reads GD-2
+record that `bash scripts/tool.sh readiness judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
 two Rust files, all of its own tree, and makes no git or network call; the
 launcher first builds the tool with the pinned toolchain, and a first build
@@ -1187,11 +1191,11 @@ with the texts its eleven rules were written from, and exits 2 on any
 difference. The record holds `id`, `mode` (`causal` for `staging`,
 `simulation` for `simulation`), `kind`, `revision`, `date`, `run_status`,
 `verdict`, `package_sha256` (the SHA-256 of `package.json`), `catalog_sha256`
-(the package digest `readiness.py check` reports), `reach`, `abort`, `rules`
+(the package digest `readiness check` reports), `reach`, `abort`, `rules`
 (each rule's `result`, `text`, `guardrail`, `past_stop_condition` and
 `detail`), `budgets` (each bound's `value` and `source`), `seal` (the SHA-256
 of `injection/collected.json` and its `time`) and `result`. While
-GD-2 is blocked, `readiness.py judge` reads a `HELD` staging record as
+GD-2 is blocked, `readiness judge` reads a `HELD` staging record as
 UNVERIFIED, and it refuses a `simulation` record under a staging item.
 `cargo test -p kestrike-tools --lib -- gameday::` runs the library's cases
 over the committed fixture `scripts/gameday-fixtures/held/` and the copies
@@ -1205,8 +1209,9 @@ changes a file at or under `crates/kestrike-tools/src/gameday/`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
 `verification/readiness/gamedays.json` or a file that declares one of its
-`FLEET_BOUNDS`. `python3 scripts/test-readiness.py` starts the tool through
-the launcher for the cases of the readiness rerun.
+`FLEET_BOUNDS`. The cases of the readiness rerun in
+`crates/kestrike-tools/src/readiness/rerun_tests.rs` and
+`crates/kestrike-tools/tests/readiness_admission.rs` start a stand-in in the launcher's place.
 
 A refused command line exits 2 with the usage line and
 `gameday-judge: error: <words>`, and a host other than Linux exits 2 with
@@ -1231,7 +1236,7 @@ stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. The look tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
-`scripts/readiness.py` and the tool `readiness-admission`, each of which starts the tool for its
+the tools `readiness` and `readiness-admission`, each of which starts the tool for its
 rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
@@ -1379,7 +1384,7 @@ commit order (the rules' common part below). The judge opens DIR and its two dir
 following no link, lists each directory and reads each file relative to the directory it listed, and reads
 `package.json` first: every other listed path, and every required path missing from the listing, is checked against
 the layout it names before any of them is read. The catalog and `scripts/fis-profiles.json` are parsed as
-`scripts/readiness.py` parses them.
+the library `readiness` of `crates/kestrike-tools/src/readiness/` parses them.
 
 What the record vouches for. The judge derives each rule's result from the row files under the committed GD-2 texts. It
 refuses a file, host, shard or key outside the package's lists, a package off the digest `roles.json` carries and a
@@ -1393,16 +1398,16 @@ seal names, and the judge refuses it. A restoration dated at or after the run wi
 `clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
-The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
+The inputs file of `readiness judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
 there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,
 so a directory with a shard, a row or a date left out or changed reads as an honest one does, and a `HELD` record states
 that the evidence delivered meets GD-2's oracle. The record's `package_sha256` covers `package.json` alone (the lists,
-the revision and the date): `readiness.py judge` compares it with its inputs entry, which binds them when that entry's
+the revision and the date): `readiness judge` compares it with its inputs entry, which binds them when that entry's
 digest was taken from the package as filled before the injection, and compares `revision` with the release revision.
 `coverage.json`, the row files and the marks stand in the seal's digests, inside DIR, and the record's `seal` carries the seal's
 own digest; `reviewed_sha256` stands in the seal's digest of a sealed `restoration.json`, and in no digest of an
-unsealed one. While GD-2 is blocked, `readiness.py judge` grades
+unsealed one. While GD-2 is blocked, `readiness judge` grades
 a `HELD` staging record UNVERIFIED.
 
 GD-2's texts. The judge holds the five hypothesis clauses with their bound names, the eight guardrail texts, and the
@@ -1588,8 +1593,8 @@ byte-equal:
                           A rule unobserved: COMPLETED, INCONCLUSIVE. Else COMPLETED, HELD.
   package_sha256          the SHA-256 of `package.json`'s bytes.
   catalog_sha256          the library's `package_digest` over GD-2 with the run rule and budgets of the catalog the
-                          tool read, the digest `package_digest` of `scripts/readiness.py` gives and
-                          `readiness.py check` reports; a working budget leaves it unchanged.
+                          tool read, the digest `readiness check` reports; a working budget leaves it
+                          unchanged.
   rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the GD-2 text the rule
                           judges, `guardrail` the guardrail text whose condition the evidence meets or null,
                           `past_stop_condition` true when that guardrail is met and `abort.json` names another cause or
