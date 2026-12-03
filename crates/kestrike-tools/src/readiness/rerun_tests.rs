@@ -1,14 +1,20 @@
 //! Each case that names rows of `rerun_recorded.json` holds [`ended`] or [`rerun`] to the object each
-//! row records, and checks each row beside its control, whose recorded object differs. The other cases
-//! start a stand-in launcher through [`rerun`] where a child alone shows the rule, and check the
-//! private steps by value.
+//! row records, and checks a row that names a control beside it, whose recorded object differs. One
+//! case checks [`judged_record`] for rows with written bytes at exit 0 or 1: admitted records must
+//! match, verdict conflicts require `Some`, and other refusals require `None`. The other cases start a
+//! stand-in launcher through [`rerun`] where a child alone shows the rule, and check the private
+//! steps by value.
+//!
+//! A case that needs a process setting of its own (a working directory, an environment, a umask, a
+//! file size limit or SIGCHLD's disposition) runs a role: one case of the test executable, started
+//! again with that setting through [`role_ran`], which ends a started role at [`ROLE_LIMIT`].
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
@@ -20,6 +26,7 @@ use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::{Scratch, names_in};
 use crate::process::SIGCHLD_NOCLDWAIT;
+use crate::process_support::{Pinned, Stat, marker};
 use crate::restart::{Start, bounded, role_needs_its_token, started_again};
 
 const RECORDED: &str = include_str!("rerun_recorded.json");
@@ -413,7 +420,8 @@ fn an_image_field_off_utf_8_or_off_64_hexadecimal_digits_gives_no_digest() {
 }
 
 /// A record whose shape fails is the failure's sentence at exit 0 and at exit 1, whatever its verdict
-/// says against that exit; exit 2 and exit 127 read no record.
+/// says against that exit. Exit 1 admits a well-formed record under any verdict other than `HELD`;
+/// exit 2 and exit 127 admit no record.
 #[test]
 fn a_record_is_judged_by_the_exit_then_by_its_shape_and_then_by_its_verdict() {
     holds_its_rows("a_record_is_judged_by_the_exit_then_by_its_shape_and_then_by_its_verdict");
@@ -707,13 +715,17 @@ fn a_child_that_cannot_start_and_a_target_that_is_a_file_leave_no_scratch_direct
 const HERE_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_HERE_ROLE";
 const HERE_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_HERE_STARTED";
 
-fn here_input(top: &Path) {
+fn marking_input(top: &Path) {
     folder(&top.join("evidence"));
-    folder(&top.join("here"));
     put(
         &top.join("stand-in.sh"),
         format!("{STARTING}exit 0\n").as_bytes(),
     );
+}
+
+fn here_input(top: &Path) {
+    marking_input(top);
+    folder(&top.join("here"));
 }
 
 /// `long_ago` is the modification time the role sets on its working directory before each step.
@@ -848,13 +860,9 @@ fn a_target_that_takes_no_entry_is_a_fault_that_names_the_scratch_directory() {
     fs::set_permissions(&bench.target, fs::Permissions::from_mode(0o700)).expect("mode set");
     assert_eq!(refused.kind(), Kind::Fault);
     let sentence = refused.sentence().to_str().expect("plain").to_owned();
-    let quoted = text_of(&bench.target).repr();
-    let quote = quoted.chars().last().expect("the path is quoted");
-    let unclosed = quoted.strip_suffix(quote).expect("the path is quoted");
-    let opening = format!("the directory {unclosed}/readiness-rerun-");
-    assert!(sentence.starts_with(&opening), "{sentence}");
+    let after = " cannot be made: Permission denied";
     assert!(
-        sentence.ends_with(&format!("{quote} cannot be made: Permission denied")),
+        names_scratch_entry(&sentence, "the directory ", &bench.target, "", after),
         "{sentence}"
     );
     assert!(!stands(&bench.marker()), "the child started");
@@ -922,6 +930,11 @@ fn a_null_catalog_and_null_profiles_are_written_as_null_with_no_line_feed() {
     }
 }
 
+/// These first lines of a stand-in exit with 9 unless the directory of `--record=` is a direct child
+/// of the `target` directory beside the stand-in. They leave that directory's path in `d`.
+const CONFINED: &str = "for arg do\n  case $arg in --record=*) d=${arg#--record=}; d=${d%/*} ;; esac\n\
+     done\ncase ${d%/*} in \"${0%/*}/target\") ;; *) exit 9 ;; esac\n";
+
 #[test]
 fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
     let bench = Bench::new();
@@ -929,7 +942,7 @@ fn a_link_at_the_scratch_directorys_name_is_a_fault_and_stays() {
     let writing = stand_in(row);
     let writing = writing.strip_suffix("exit 0\n").expect("the row exits 0");
     let body = format!(
-        "{writing}d=${{record%/*}}\n/usr/bin/mv \"$d\" \"$0.moved\"\n\
+        "{CONFINED}{writing}/usr/bin/mv \"$d\" \"$0.moved\"\n\
          /usr/bin/ln -s \"$0.moved\" \"$d\"\nprintf '%s' \"$d\" > \"$0.made\"\nexit 0\n"
     );
     let command = bench.launcher(&body);
@@ -1035,8 +1048,8 @@ fn locking(lock: bool) -> String {
         ""
     };
     format!(
-        "for arg do\n  case $arg in --record=*) d=${{arg#--record=}}; d=${{d%/*}} ;; esac\ndone\n\
-         mkdir -m 700 \"$d/locked\"\n: > \"$d/locked/entry\"\n{chmod}printf '%s' \"$d\" > \"$0.made\"\nexit 0\n"
+        "{CONFINED}mkdir -m 700 \"$d/locked\" || exit 8\n: > \"$d/locked/entry\"\n\
+         {chmod}printf '%s' \"$d\" > \"$0.made\"\nexit 0\n"
     )
 }
 
@@ -1129,17 +1142,6 @@ fn sleeping() -> Sleeping {
     Sleeping(child)
 }
 
-/// `runs` reads the state of the process `id` from its record: a process that runs or sleeps has a
-/// record whose state is neither `Z` nor `X`.
-fn runs(id: u32) -> bool {
-    let Ok(stat) = fs::read(format!("/proc/{id}/stat")) else {
-        return false;
-    };
-    let close = stat.iter().rposition(|&byte| byte == b')');
-    let state = close.and_then(|at| stat.get(at + 2));
-    state.is_some_and(|state| !matches!(state, b'Z' | b'X'))
-}
-
 fn offsets(out: &File, err: &File) -> [Option<u64>; 2] {
     let (mut out, mut err) = (out, err);
     [out.stream_position().ok(), err.stream_position().ok()]
@@ -1163,6 +1165,7 @@ fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
         file.seek(SeekFrom::Start(1)).expect("the offset is set");
     }
     let mut child = sleeping();
+    let pinned = Pinned::child(&child.0);
     let Err(stopped) = reaped(&mut child.0, Waited::Stopped(libc::SIGSTOP), &out, &err) else {
         panic!("a stopped child is a fault");
     };
@@ -1193,7 +1196,10 @@ fn a_failed_wait_kills_the_child_and_waits_for_it_again() {
         [Some(1), Some(1)],
         "the failed wait rewound or read an output"
     );
-    assert!(!runs(child.0.id()), "the killed child is reaped");
+    assert!(
+        pinned.reaped(),
+        "the failed wait left the killed child unreaped"
+    );
     let status = child.0.try_wait().expect("the status is held");
     assert_eq!(
         status.and_then(|status| status.signal()),
@@ -1217,17 +1223,15 @@ fn a_case_that_ends_early_leaves_no_sleeping_child() {
     let held = std::cell::RefCell::new(None);
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut child = sleeping();
-        let id = child.0.id();
-        let record = fs::read(format!("/proc/{id}/stat")).unwrap_or_default();
-        let (_, started) = recorded_process(&record).expect("the child has a record");
-        let running = matches!(child.0.try_wait(), Ok(None)) && stalls(id, &started);
-        *held.borrow_mut() = Some((id, started, running));
+        let pinned = Pinned::child(&child.0);
+        let running = matches!(child.0.try_wait(), Ok(None)) && !pinned.ended();
+        *held.borrow_mut() = Some((pinned, running));
         panic!("the case ends early");
     }));
     assert!(ended.is_err());
-    let (id, started, running) = held.into_inner().expect("the child started");
+    let (pinned, running) = held.into_inner().expect("the child started");
     assert!(running, "the child ran until the panic");
-    assert!(!stalls(id, &started), "the child outlived its holder");
+    assert!(pinned.reaped(), "the child runs or stands unreaped");
 }
 
 /// `unseekable` is the reading end of a pipe, whose rewind fails with `ESPIPE`.
@@ -1246,10 +1250,11 @@ fn unopened(directory: &Path) -> File {
 }
 
 fn filled(scratch: &Path, bytes: &[u8]) -> File {
-    let mut file = &unnamed(scratch).expect("made");
+    let filled = unnamed(scratch).expect("made");
+    let mut file = &filled;
     file.write_all(bytes).expect("written");
     file.seek(SeekFrom::Start(1)).expect("the offset is set");
-    file.try_clone().expect("the file is shared")
+    filled
 }
 
 /// The fault of a failed rewind names the error of standard output's file where both fail, and a
@@ -1346,9 +1351,10 @@ fn a_trace_of_the_launchers_shell_does_not_reach_the_refusal() {
         ": the tool refuses"
     );
     assert_eq!(again, with_image(sentence, Value::Null));
+    let traced = OsStr::from_bytes(b"--evidence=evidence\xff\ngameday-judge: traced");
     let control = git::command(&full_env, &command[0])
         .args(&command[1..])
-        .arg(joined("--evidence=", bench.evidence.as_os_str()))
+        .arg(traced)
         .stdin(Stdio::null())
         .output()
         .expect("the control starts");
@@ -1458,8 +1464,8 @@ fn files_role() {
     put(&top.join("own-input"), own.as_os_str().as_bytes());
 }
 
-/// When a role exceeds `ROLE_LIMIT`, the runner kills its process group, and the case that started
-/// the role fails.
+/// [`bounded`] reads its clock once the role's start has returned. Past `ROLE_LIMIT` it sends SIGKILL
+/// to the role and its process group, and the case that started the role fails.
 const ROLE_LIMIT: Duration = Duration::from_secs(120);
 
 fn role_ran(role: Command, started: &str) -> String {
@@ -1490,7 +1496,10 @@ fn role(prefix: &[&OsStr], case: &str) -> Command {
     let exe = std::env::current_exe().expect("the test executable");
     let mut words = prefix.iter().copied().chain([exe.as_os_str()]);
     let mut role = Command::new(words.next().expect("the executable is a word"));
-    role.args(words)
+    // A prefix that starts a shell would import the options these two variables list.
+    role.env_remove("SHELLOPTS")
+        .env_remove("BASHOPTS")
+        .args(words)
         .args(["--exact", &case_id(case), "--test-threads=1"])
         .args(["--nocapture", "-q"]);
     role
@@ -1661,13 +1670,9 @@ fn umask_role() {
         &environ(),
     )
     .expect("the rerun ends");
-    let left = names_in(&target)
-        .into_iter()
-        .map(|name| Value::String(Text::from(name)))
-        .collect();
     let mask = crate::plants::umask().expect("the umask reads");
     let mask = Value::Integer(json::Integer::from(u64::from(mask)));
-    let report = Value::Array(vec![result, Value::Array(left), mask]);
+    let report = Value::Array(vec![result, listed(&target), mask]);
     put(&top.join("ended"), b"");
     println!("{REPORTED}{}", json::line(&report));
 }
@@ -1762,19 +1767,30 @@ fn lost_role() {
     let request = request(&target, &command, &evidence, &environ);
     report.insert("private", reran(&request, Ok(())).expect("the rerun ends"));
     report.insert("private_done", finished());
-    let left = names_in(&target)
-        .into_iter()
-        .map(|name| Value::String(Text::from(name)))
-        .collect();
-    report.insert("left", Value::Array(left));
+    report.insert("left", listed(&target));
     println!("{REPORTED}{}", json::line(&Value::Object(report)));
 }
 
-fn lost_ran(disposition: &str) -> (Value, Text) {
+/// `lost_ran` runs the lost role with SIGCHLD ignored, or at its default action, from its exec on.
+fn lost_ran(ignored: bool) -> (Value, Text) {
     let scratch = Scratch::new("readiness-rerun");
     lost_input(&scratch.0);
-    let prefix = ["/usr/bin/env", disposition];
-    let reported = role_reported(&prefix, "lost_role", LOST_ROLE, LOST_STARTED, &scratch.0);
+    let action = if ignored {
+        libc::SIG_IGN
+    } else {
+        libc::SIG_DFL
+    };
+    let mut role = role(&[], "lost_role");
+    role.env(LOST_ROLE, &scratch.0);
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
+    // async-signal-safe and touches no memory of the parent.
+    unsafe {
+        role.pre_exec(move || {
+            libc::signal(libc::SIGCHLD, action);
+            Ok(())
+        });
+    }
+    let reported = reported(&role_ran(role, LOST_STARTED));
     (reported, text_of(&scratch.0.join("absent")))
 }
 
@@ -1789,11 +1805,8 @@ fn a_status_lost_under_an_ignored_sigchld_gives_no_record_and_no_digest_through_
         .expect("the record is UTF-8");
     let held = json::parse_unique(&held).expect("the record is JSON");
     let image = Value::String(Text::from("ef".repeat(32)));
-    for (disposition, ignored) in [
-        ("--ignore-signal=CHLD", true),
-        ("--default-signal=CHLD", false),
-    ] {
-        let (report, absent) = lost_ran(disposition);
+    for (disposition, ignored) in [("an ignored SIGCHLD", true), ("a default SIGCHLD", false)] {
+        let (report, absent) = lost_ran(ignored);
         let report = members(&report);
         let keys: Vec<&str> = report.iter().map(|(key, _)| plain_text(key)).collect();
         let wanted_keys = [
@@ -1918,7 +1931,7 @@ fn the_rerun_roles_run_only_with_the_token_of_their_start() {
         "fsize_role",
         FSIZE_STARTED,
         &[FSIZE_ROLE],
-        &fsize_input,
+        &marking_input,
         "missing cannot be listed",
     );
     role_needs_its_token(
@@ -1934,7 +1947,7 @@ fn the_rerun_roles_run_only_with_the_token_of_their_start() {
         "stall_role",
         STALL_STARTED,
         &[STALL_ROLE],
-        &stall_input,
+        &marking_input,
         "missing cannot be listed",
     );
 }
@@ -1947,26 +1960,37 @@ fn raw_input(top: &Path) {
     folder(&top.join("evidence"));
 }
 
-fn raw_entry() -> Value {
-    Value::String(Text::from(format!("={RAW_VALUE}")))
+fn raw_entry() -> Vec<u8> {
+    format!("={RAW_VALUE}").into_bytes()
 }
 
-/// `entries` returns the entries of a process's environment record as texts in byte order.
-fn entries(record: &[u8]) -> Value {
-    let mut entries: Vec<&[u8]> = record
+/// `record_entries` returns the entries of a process's environment record in byte order.
+fn record_entries(record: &[u8]) -> Vec<Vec<u8>> {
+    let mut entries: Vec<Vec<u8>> = record
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
+        .map(<[u8]>::to_vec)
         .collect();
     entries.sort_unstable();
-    let text = |entry: &[u8]| Value::String(Text::from_os(OsStr::from_bytes(entry)));
-    Value::Array(entries.into_iter().map(text).collect())
+    entries
 }
 
+/// `given_entries` returns `name=value` for each variable of `environ`, in byte order.
+fn given_entries(environ: &Environ) -> Vec<Vec<u8>> {
+    let entry =
+        |(name, value): &(OsString, OsString)| [name.as_bytes(), b"=", value.as_bytes()].concat();
+    let mut entries: Vec<Vec<u8>> = environ.iter().map(entry).collect();
+    entries.sort_unstable();
+    entries
+}
+
+/// The role compares the records itself and reports each comparison as a Boolean, so its output
+/// keeps environment values private.
 #[test]
 fn raw_role() {
-    if started_again(RAW_STARTED).is_none() {
+    let Some(place) = started_again(RAW_STARTED) else {
         return;
-    }
+    };
     let top = role_top(RAW_ROLE);
     let script = top.join("stand-in.sh");
     put(
@@ -1979,9 +2003,14 @@ fn raw_role() {
     let own: Environ = std::env::vars_os().collect();
     let mut named_too = own.clone();
     named_too.push((OsString::new(), OsString::from(RAW_VALUE)));
+    let mut stated = environ();
+    stated.push((OsString::from(RAW_ROLE), top.clone().into_os_string()));
+    stated.push((OsString::from(RAW_STARTED), place.into_os_string()));
+    stated.push((OsString::new(), OsString::from(RAW_VALUE)));
     let mut report = Object::new();
     let held = fs::read("/proc/self/environ").expect("the role reads its own variables");
-    report.insert("held", entries(&held));
+    let stated = record_entries(&held) == given_entries(&stated);
+    report.insert("stated", Value::Bool(stated));
     report.insert(
         "parsed",
         Value::Bool(own.iter().any(|(name, _)| name.is_empty())),
@@ -1996,16 +2025,22 @@ fn raw_role() {
             given,
         )
         .expect("the rerun ends");
-        let child = fs::read(&seen).map_or(Value::Null, |record| entries(&record));
+        let child = fs::read(&seen).map_or(Vec::new(), |record| record_entries(&record));
         let _ = fs::remove_file(&seen);
-        report.insert(key, Value::Array(vec![result, child]));
+        let seen = vec![
+            result,
+            Value::Bool(child == given_entries(given)),
+            Value::Bool(child.contains(&raw_entry())),
+        ];
+        report.insert(key, Value::Array(seen));
     }
     println!("{REPORTED}{}", json::line(&Value::Object(report)));
 }
 
 /// The role starts with four entries: `PATH`, the variables named by `RAW_ROLE` and `RAW_STARTED`,
-/// and `={RAW_VALUE}`, which `std::env::vars_os` skips. Passing the collected variables to `rerun`
-/// gives the child the three named entries; appending `("", RAW_VALUE)` gives it all four.
+/// and `={RAW_VALUE}`, which `std::env::vars_os` skips. Each child's record equals the variables its
+/// rerun was passed: the first holds the three named entries, and the second, passed
+/// `("", RAW_VALUE)` too, holds all four.
 #[test]
 fn the_reruns_child_takes_its_variables_from_the_environment_it_is_given() {
     let scratch = Scratch::new("readiness-rerun");
@@ -2018,48 +2053,17 @@ fn the_reruns_child_takes_its_variables_from_the_environment_it_is_given() {
         .current_dir(&scratch.0);
     let report = reported(&role_ran(role, RAW_STARTED));
     let report = members(&report);
+    assert_eq!(member(report, "stated"), &Value::Bool(true));
     assert_eq!(member(report, "parsed"), &Value::Bool(false));
-    let held = items(member(report, "held"));
-    let stated = [
-        Value::String(Text::from("PATH=/usr/bin:/bin")),
-        Value::String(text!(RAW_ROLE, "=", text_of(&scratch.0))),
-        raw_entry(),
-    ];
-    for entry in &stated {
-        assert!(held.contains(entry), "the role holds {entry:?}: {held:?}");
-    }
-    let token = Text::from(format!("{RAW_STARTED}="));
-    let others: Vec<&Value> = held
-        .iter()
-        .filter(|entry| !stated.contains(entry))
-        .collect();
-    assert!(
-        matches!(others[..], [Value::String(entry)] if entry.starts_with(&token)),
-        "the role holds {held:?}"
-    );
-    let named: Vec<Value> = held
-        .iter()
-        .filter(|entry| **entry != raw_entry())
-        .cloned()
-        .collect();
-    assert_eq!(named.len(), 3);
     let ran = exit_zero(&text_of(&scratch.0.join("evidence")));
-    let own = Value::Array(vec![ran.clone(), Value::Array(named)]);
+    let own = Value::Array(vec![ran.clone(), Value::Bool(true), Value::Bool(false)]);
     assert_eq!(member(report, "own"), &own);
-    let named_too = Value::Array(vec![ran, Value::Array(held.to_vec())]);
+    let named_too = Value::Array(vec![ran, Value::Bool(true), Value::Bool(true)]);
     assert_eq!(member(report, "named"), &named_too);
 }
 
 const FSIZE_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_FSIZE_ROLE";
 const FSIZE_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_FSIZE_STARTED";
-
-fn fsize_input(top: &Path) {
-    folder(&top.join("evidence"));
-    put(
-        &top.join("stand-in.sh"),
-        format!("{STARTING}exit 0\n").as_bytes(),
-    );
-}
 
 fn file_size_limits() -> [u64; 2] {
     let mut limit = libc::rlimit {
@@ -2083,13 +2087,15 @@ fn lift_file_size_limit() {
     assert_eq!(status, 0, "the soft file size limit takes the hard one");
 }
 
-/// `file_size_signal` reads the disposition of SIGXFSZ from the masks of this process's status
-/// record.
-fn file_size_signal() -> &'static str {
-    let status = fs::read_to_string("/proc/self/status").expect("the status reads");
+/// `file_size_signal` reads the disposition of SIGXFSZ from `status`, the bytes of a process's
+/// status record. It decodes `SigIgn:` first and decodes `SigCgt:` only when the SIGXFSZ bit is
+/// clear in `SigIgn:`. Other status fields may contain non-UTF-8 bytes.
+fn file_size_signal(status: &[u8]) -> &'static str {
     let mask = |name: &str| {
-        let line = status.lines().find_map(|line| line.strip_prefix(name));
-        let mask = line.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
+        let mut lines = status.split(|&byte| byte == b'\n');
+        let line = lines.find_map(|line| line.strip_prefix(name.as_bytes()));
+        let digits = line.and_then(|mask| std::str::from_utf8(mask).ok());
+        let mask = digits.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
         mask.unwrap_or_else(|| panic!("the status holds the mask {name}"))
     };
     let signal = 1 << (libc::SIGXFSZ - 1);
@@ -2102,10 +2108,35 @@ fn file_size_signal() -> &'static str {
     }
 }
 
-const PAST_THE_LIMIT: usize = 4096;
+#[test]
+fn the_file_size_signal_is_read_from_the_two_masks_beside_a_name_off_utf_8() {
+    let status = |ignored: &str, caught: &str| {
+        let masks = format!("\nSigBlk:\t0\nSigIgn:\t{ignored}\nSigCgt:\t{caught}\n");
+        [b"Name:\tro\xffle", masks.as_bytes()].concat()
+    };
+    let bit = format!("{:016x}", 1_u64 << (libc::SIGXFSZ - 1));
+    let other = format!("{:016x}", 1_u64 << (libc::SIGPIPE - 1));
+    assert_eq!(file_size_signal(&status(&other, &other)), "default");
+    assert_eq!(file_size_signal(&status(&bit, &other)), "ignored");
+    assert_eq!(file_size_signal(&status(&other, &bit)), "caught");
+    let unmasked = std::panic::catch_unwind(|| file_size_signal(b"Name:\trole\nSigIgn:\t0\n"));
+    assert!(unmasked.is_err(), "a status without SigCgt is read");
+}
 
-/// After the reruns, the role raises its soft file size limit to its hard limit and writes a file of
-/// [`PAST_THE_LIMIT`] bytes to verify that the raised limit permits the write.
+fn limits_and_signal() -> Value {
+    let status = fs::read("/proc/self/status").expect("the status reads");
+    let [soft, hard] = file_size_limits().map(count);
+    let signal = Value::String(Text::from(file_size_signal(&status)));
+    Value::Array(vec![soft, hard, signal])
+}
+
+const PAST_THE_LIMIT: u64 = 4096;
+
+/// The role reports its limits and SIGXFSZ's disposition at its start and after each rerun. After
+/// the reruns it raises its soft file size limit to its hard limit, so a regular file the process
+/// writes at its exit, such as an instrumented build's profile, is held to the hard limit alone. It
+/// then writes a file of `min(PAST_THE_LIMIT, hard)` bytes to verify that the raised limit permits
+/// the write.
 #[test]
 fn fsize_role() {
     if started_again(FSIZE_STARTED).is_none() {
@@ -2123,8 +2154,7 @@ fn fsize_role() {
         "limited",
         Value::Bool(fits(512).is_ok() && fits(513).is_err()),
     );
-    report.insert("limits", Value::Array(file_size_limits().map(count).into()));
-    report.insert("signal", Value::String(Text::from(file_size_signal())));
+    report.insert("start", limits_and_signal());
     for (key, catalog, profiles) in [
         ("catalog", &long, &Value::Null),
         ("profiles", &Value::Null, &long),
@@ -2140,13 +2170,29 @@ fn fsize_role() {
         );
         let started = stands(&marker);
         let _ = fs::remove_file(&marker);
-        let seen = vec![outcome(result), Value::Bool(started), listed(&target)];
+        let seen = vec![
+            outcome(result),
+            Value::Bool(started),
+            listed(&target),
+            limits_and_signal(),
+        ];
         report.insert(key, Value::Array(seen));
     }
     lift_file_size_limit();
-    report.insert("lifted", Value::Array(file_size_limits().map(count).into()));
-    put(&top.join("past-the-limit"), &[0; PAST_THE_LIMIT]);
+    let [soft, hard] = file_size_limits();
+    report.insert("lifted", Value::Array(vec![count(soft), count(hard)]));
+    let length = hard.min(PAST_THE_LIMIT);
+    let bytes = vec![0; usize::try_from(length).expect("the length fits")];
+    put(&top.join("past-the-limit"), &bytes);
+    report.insert("wrote", count(length));
     println!("{REPORTED}{}", json::line(&Value::Object(report)));
+}
+
+fn number(value: &Value) -> u64 {
+    match value {
+        Value::Integer(number) => number.to_string().parse().expect("a number fits a u64"),
+        other => panic!("a number is an integer, not {other:?}"),
+    }
 }
 
 /// `names_scratch_entry` holds where `sentence` is `before`, the quoted path of `entry` in a scratch
@@ -2161,7 +2207,7 @@ fn names_scratch_entry(
     let quoted = text_of(target).repr();
     let quote = quoted.chars().last().expect("the path is quoted");
     let unclosed = quoted.strip_suffix(quote).expect("the path is quoted");
-    let opening = format!("{before}{unclosed}/{SCRATCH_PREFIX}");
+    let opening = format!("{before}{unclosed}/readiness-rerun-");
     let closing = format!("{entry}{quote}{after}");
     let letters = sentence
         .strip_prefix(&opening)
@@ -2169,12 +2215,12 @@ fn names_scratch_entry(
     letters.is_some_and(|letters| !letters.is_empty() && !letters.contains('/'))
 }
 
-/// The prefix lowers the soft limit alone, so the role's hard limit stays the runner's, and SIGXFSZ
+/// The prefix lowers the soft limit alone, so the role keeps the hard limit it inherits, and SIGXFSZ
 /// has its default action in the role: a write past the soft limit would end the role.
 #[test]
 fn a_scratch_file_past_the_file_size_limit_is_a_fault_ahead_of_the_child() {
     let scratch = Scratch::new("readiness-rerun");
-    fsize_input(&scratch.0);
+    marking_input(&scratch.0);
     let prefix = [
         "/usr/bin/env",
         "--default-signal=XFSZ",
@@ -2186,15 +2232,18 @@ fn a_scratch_file_past_the_file_size_limit_is_a_fault_ahead_of_the_child() {
     let report = role_reported(&prefix, "fsize_role", FSIZE_ROLE, FSIZE_STARTED, &scratch.0);
     let report = members(&report);
     assert_eq!(member(report, "limited"), &Value::Bool(true));
-    let limits = items(member(report, "limits"));
-    assert_eq!(limits[0], count(512), "the soft limit");
-    assert_ne!(limits[1], limits[0], "the hard limit is the soft one");
-    let signal = Value::String(Text::from("default"));
-    assert_eq!(member(report, "signal"), &signal);
-    let lifted = Value::Array(vec![limits[1].clone(), limits[1].clone()]);
+    let start = member(report, "start");
+    let [soft, hard] = [0, 1].map(|at| number(&items(start)[at]));
+    assert_eq!(soft, 512, "the soft limit");
+    assert!(hard > soft, "the hard limit {hard} is no higher");
+    assert_eq!(plain(&items(start)[2]), "default");
+    let lifted = Value::Array(vec![count(hard), count(hard)]);
     assert_eq!(member(report, "lifted"), &lifted);
+    let wrote = number(member(report, "wrote"));
+    assert_eq!(wrote, hard.min(PAST_THE_LIMIT));
+    assert!(wrote > soft, "the role's file fits the lowered limit");
     let written = fs::metadata(scratch.0.join("past-the-limit")).expect("the role wrote its file");
-    assert_eq!(written.len(), PAST_THE_LIMIT as u64);
+    assert_eq!(written.len(), wrote);
     let target = scratch.0.join("target");
     for name in ["catalog", "profiles"] {
         let entry = items(member(report, name));
@@ -2209,28 +2258,22 @@ fn a_scratch_file_past_the_file_size_limit_is_a_fault_ahead_of_the_child() {
         assert_eq!(plain(member(fault, "kind")), "Fault", "{name}");
         assert_eq!(
             entry[1..],
-            [Value::Bool(false), Value::Array(Vec::new())],
+            [Value::Bool(false), Value::Array(Vec::new()), start.clone()],
             "{name}"
         );
     }
     let ran = outcome(Ok(exit_zero(&text_of(&scratch.0.join("evidence")))));
-    let fitting = Value::Array(vec![ran, Value::Bool(true), Value::Array(Vec::new())]);
+    let nothing = Value::Array(Vec::new());
+    let fitting = Value::Array(vec![ran, Value::Bool(true), nothing, start.clone()]);
     assert_eq!(member(report, "fits"), &fitting);
 }
 
 const STALL_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_STALL_ROLE";
 const STALL_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_STALL_STARTED";
+const STALL_TOKEN: &str = "KESTRIKE_TOOLS_READINESS_RERUN_STALL_TOKEN";
 
-fn stall_input(top: &Path) {
-    folder(&top.join("evidence"));
-    put(
-        &top.join("stand-in.sh"),
-        format!("{STARTING}exit 0\n").as_bytes(),
-    );
-}
-
-/// The role runs `stand-in.sh` through `rerun` and prints the result as JSON with the `REPORTED`
-/// prefix.
+/// The role runs `stand-in.sh` through `rerun` with its input directory under `STALL_TOKEN` in the
+/// stand-in's environment, and prints the result as JSON with the `REPORTED` prefix.
 #[test]
 fn stall_role() {
     if started_again(STALL_STARTED).is_none() {
@@ -2238,45 +2281,43 @@ fn stall_role() {
     }
     let top = role_top(STALL_ROLE);
     let command = [OsString::from(SH), top.join("stand-in.sh").into_os_string()];
+    let mut given = environ();
+    given.push((OsString::from(STALL_TOKEN), top.clone().into_os_string()));
     let result = rerun(
         &command,
         &top.join("target"),
         Some(&text_of(&top.join("evidence"))),
         &Value::Null,
         &Value::Null,
-        &environ(),
+        &given,
     )
     .expect("the rerun ends");
     println!("{REPORTED}{}", json::line(&result));
 }
 
-const STALLING: &str = "/usr/bin/cat /proc/$$/stat > \"$0.stat\"\nexec /usr/bin/sleep 600\n";
+const STALLING: &str = "/usr/bin/cat /proc/$$/environ > \"$0.environ\"\n\
+     /usr/bin/cat /proc/$$/stat > \"$0.stat\"\nexec /usr/bin/sleep 120\n";
 
-/// `recorded_process` reads the process id and the start time from a process record, or `None` from
-/// a record that ends before the start-time field.
-fn recorded_process(stat: &[u8]) -> Option<(u32, String)> {
-    let text = std::str::from_utf8(stat).ok()?;
-    let id = text.split(' ').next()?.parse().ok()?;
-    let fields = &text[text.rfind(')')? + 1..];
-    let started = fields.split_ascii_whitespace().nth(19)?;
-    Some((id, started.to_owned()))
+/// `recorded` returns the stand-in's file bytes on success, returns `None` for `NotFound`, and
+/// panics on other errors.
+fn recorded(path: &Path) -> Option<Vec<u8>> {
+    match marker(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
 }
 
-/// `stalls` holds while the process `id` that started at `started` runs: its record stands with that
-/// start time and a state other than `Z` and `X`.
-fn stalls(id: u32, started: &str) -> bool {
-    let now = fs::read(format!("/proc/{id}/stat")).ok();
-    let same = now.as_deref().and_then(recorded_process);
-    same.is_some_and(|(_, now)| now == started) && runs(id)
-}
-
-/// The stand-in sleeps for 600 seconds, longer than every role limit. The test requires the panic
-/// message to contain both `ran past {limit:?}` and `its group got SIGKILL`. The test retries with a
-/// longer limit when it cannot identify the stand-in from its saved PID and start time.
+/// The stand-in sleeps for 120 seconds, longer than the longest role limit, the reap wait and the
+/// poll together. The test requires the panic message to contain both `ran past {limit:?}` and
+/// `its group got SIGKILL`. If the stat record parses, the test attempts to pin the recorded PID
+/// with the case's token before those assertions. A successful pin sends the stand-in SIGKILL on
+/// unwind. The test retries with a longer limit if the stat record is missing or fails to parse
+/// and another limit remains.
 #[test]
 fn a_role_past_its_limit_is_killed_with_the_stand_in_it_waits_for() {
     let scratch = Scratch::new("readiness-rerun");
-    stall_input(&scratch.0);
+    marking_input(&scratch.0);
     let mut within = role(&[], "stall_role");
     within.env(STALL_ROLE, &scratch.0);
     let control = reported(&role_ran(within, STALL_STARTED));
@@ -2290,6 +2331,10 @@ fn a_role_past_its_limit_is_killed_with_the_stand_in_it_waits_for() {
         let past = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             role_ran_within(stalled, STALL_STARTED, limit)
         }));
+        let stat = recorded(&scratch.0.join("stand-in.sh.stat"));
+        let stat = stat.and_then(|record| Stat::parsed(&record));
+        let token = scratch.0.as_os_str();
+        let pinned = stat.map(|stat| Pinned::carrying(stat.pid, STALL_TOKEN, token));
         let payload = past.expect_err("a role past its limit fails its case");
         let message = payload
             .downcast_ref::<String>()
@@ -2299,17 +2344,35 @@ fn a_role_past_its_limit_is_killed_with_the_stand_in_it_waits_for() {
                 && message.contains("its group got SIGKILL"),
             "{message}"
         );
-        let stat = fs::read(scratch.0.join("stand-in.sh.stat")).unwrap_or_default();
-        let Some((id, started)) = recorded_process(&stat) else {
+        let Some(pinned) = pinned else {
             continue;
         };
-        let killed = Instant::now();
-        while stalls(id, &started) {
-            assert!(
-                killed.elapsed() < Duration::from_secs(30),
-                "the stand-in {id} runs behind its role's end"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+        let environ = recorded(&scratch.0.join("stand-in.sh.environ")).unwrap_or_default();
+        let carried = [STALL_TOKEN.as_bytes(), b"=", token.as_bytes()].concat();
+        assert!(
+            environ
+                .split(|&byte| byte == 0)
+                .any(|entry| entry == carried),
+            "the stand-in started with the case's token"
+        );
+        match pinned {
+            Ok(pinned) => {
+                let killed = Instant::now();
+                while !pinned.ended() {
+                    assert!(
+                        killed.elapsed() < Duration::from_secs(30),
+                        "the stand-in {} runs behind its role's end",
+                        pinned.pid
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            // `carrying` refuses an id whose process has exited, is gone or carries another
+            // environment: the stand-in has ended.
+            Err(error)
+                if error.kind() == io::ErrorKind::InvalidData
+                    || error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(error) => panic!("the stand-in is pinned: {error}"),
         }
         return;
     }
@@ -2337,6 +2400,20 @@ fn an_unwind_past_the_guard_removes_the_scratch_directory_and_a_plain_drop_leave
     let kept = made("kept");
     assert_eq!(guarded(&kept, || 7), 7);
     assert!(stands(&kept.join("entry")));
+    let (linked, link) = (made("linked"), scratch.0.join("link"));
+    symlink(&linked, &link).expect("linked");
+    let caught = std::panic::catch_unwind(|| {
+        guarded(&link, || {
+            assert!(stands(&link.join("entry")));
+            panic!("a panic inside the rerun");
+        })
+    });
+    assert!(caught.is_err());
+    assert_eq!(fs::read_link(&link).expect("the link stays"), linked);
+    assert!(
+        stands(&linked.join("entry")),
+        "the unwind removed the directory a link names"
+    );
     let bench = Bench::new();
     let command = bench.launcher("exit 0\n");
     let got = std::cell::RefCell::new(None);
@@ -2373,15 +2450,18 @@ impl<F: FnMut()> Drop for During<F> {
 /// Each pair is the count of a close and the error number that close returns.
 type Failing = [(usize, i32)];
 
-/// `closing` returns a closure that increments `calls` before closing each file. After a successful
-/// close, the closure returns an `io::Error` for the first error number that `failing` pairs with
-/// the count of calls.
+/// `closing` returns a closure that increments `calls` and pushes the file's length to `lengths`
+/// before closing each file. After a successful close, the closure returns an `io::Error` for the
+/// first error number that `failing` pairs with the count of calls.
 fn closing<'a>(
     calls: &'a std::cell::Cell<usize>,
+    lengths: &'a std::cell::RefCell<Vec<u64>>,
     failing: &'a Failing,
 ) -> impl Fn(File) -> io::Result<()> + 'a {
     move |file| {
         calls.set(calls.get() + 1);
+        let length = file.metadata().expect("the file has a status").len();
+        lengths.borrow_mut().push(length);
         close(file)?;
         match failing.iter().find(|(at, _)| *at == calls.get()) {
             Some((_, number)) => Err(io::Error::from_raw_os_error(*number)),
@@ -2391,7 +2471,10 @@ fn closing<'a>(
 }
 
 /// The rerun closes `catalog.json`, `profiles.json`, standard output's file and standard error's
-/// file, in that order: calls 1 and 2 precede the child and calls 3 and 4 follow its end.
+/// file, in that order: calls 1 and 2 precede the child and calls 3 and 4 follow its end. Each
+/// scratch file holds `null`, and the stand-in writes one byte to standard output alone, so the
+/// lengths 4, 4, 1 and 0 distinguish the output files from each other and from the two scratch
+/// files.
 #[test]
 fn a_failed_close_of_a_scratch_file_or_an_output_file_is_a_fault() {
     let unclosed = "an output file of the game-day judge cannot be closed: ";
@@ -2409,16 +2492,18 @@ fn a_failed_close_of_a_scratch_file_or_an_output_file_is_a_fault() {
     ];
     for (failing, closes, named) in arms {
         let bench = Bench::new();
-        let command = bench.launcher(&format!("{STARTING}exit 0\n"));
+        let command = bench.launcher(&format!("{STARTING}printf x\nexit 0\n"));
         let (evidence, environ) = (text_of(&bench.evidence), environ());
         let calls = std::cell::Cell::new(0);
-        let close = closing(&calls, failing);
+        let lengths = std::cell::RefCell::new(Vec::new());
+        let close = closing(&calls, &lengths, failing);
         let request = Request {
             close: &close,
             ..request(&bench.target, &command, &evidence, &environ)
         };
         let result = reran(&request, Ok(()));
         assert_eq!(calls.get(), closes, "{failing:?}");
+        assert_eq!(*lengths.borrow(), [4, 4, 1, 0][..closes], "{failing:?}");
         assert_eq!(stands(&bench.marker()), closes == 4, "{failing:?}");
         bench.emptied();
         let Some(named) = named else {
@@ -2440,9 +2525,10 @@ fn a_failed_close_of_a_scratch_file_or_an_output_file_is_a_fault() {
     }
 }
 
-/// The stand-in prints the image digest. The third close writes a record whose verdict contradicts
-/// exit 0 and the fourth close replaces that record, so the result holds the fourth close's record
-/// where the rerun reads the record after both closes.
+/// The stand-in prints the image digest. The third close creates the record exclusively, with a
+/// verdict that contradicts exit 0, and the fourth close replaces its bytes through the same
+/// descriptor, so the result holds the fourth close's record where the rerun reads the record after
+/// both closes.
 #[test]
 fn the_record_is_read_behind_the_close_of_both_output_files() {
     let image = "ab".repeat(32);
@@ -2464,14 +2550,33 @@ fn the_record_is_read_behind_the_close_of_both_output_files() {
     let disproven = record_text("the third close's seal").replace("HELD", "DISPROVEN");
     let held = record_text("the fourth close's seal");
     let calls = std::cell::Cell::new(0);
+    let record = std::cell::RefCell::new(None);
     let writing = |file: File| {
         calls.set(calls.get() + 1);
         let closed = close(file);
-        let made = names_in(&bench.target);
-        let record = bench.target.join(&made[0]).join("record.json");
         match calls.get() {
-            3 => fs::write(&record, &disproven).expect("the record is written"),
-            4 => fs::write(&record, &held).expect("the record is replaced"),
+            3 => {
+                let made = names_in(&bench.target);
+                assert!(
+                    matches!(&made[..], [name] if name.starts_with("readiness-rerun-")),
+                    "the target holds {made:?}"
+                );
+                let path = bench.target.join(&made[0]).join("record.json");
+                let mut created = File::create_new(&path).expect("the record is created");
+                created
+                    .write_all(disproven.as_bytes())
+                    .expect("the record is written");
+                *record.borrow_mut() = Some(created);
+            }
+            4 => {
+                let created = record.borrow_mut().take();
+                let mut created = created.expect("the third close made the record");
+                created.set_len(0).expect("the record is emptied");
+                created.rewind().expect("the record is rewound");
+                created
+                    .write_all(held.as_bytes())
+                    .expect("the record is replaced");
+            }
             _ => {}
         }
         closed

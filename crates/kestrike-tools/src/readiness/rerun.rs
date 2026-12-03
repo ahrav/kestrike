@@ -275,7 +275,8 @@ struct Request<'a> {
     catalog: &'a Value,
     profiles: &'a Value,
     environ: &'a Environ,
-    /// The callback closes each scratch file and each output file once; [`rerun`] passes [`close`].
+    /// `dumped` calls the callback once for each scratch file it opens, and `inside` calls it once
+    /// for each output file after `started` returns; [`rerun`] passes [`close`].
     close: &'a dyn Fn(File) -> io::Result<()>,
 }
 
@@ -447,6 +448,10 @@ fn started(
     environ::remove(&mut given, "SHELLOPTS");
     environ::check(&given).map_err(|error| cannot_start(&error.to_string()))?;
     let mut judge = git::command(&given, program);
+    // On Linux, the standard library builds the environment of a command with a recorded change from
+    // `std::env::vars_os` and those changes; a command with none inherits this process's raw
+    // environment block. The two removals record a change on every command, so a raw entry that
+    // `vars_os` skips, such as `=X`, stays out of the child.
     judge
         .env_remove("BASH_ENV")
         .env_remove("SHELLOPTS")
