@@ -1,38 +1,18 @@
-//! A failure line names the table, the row's index, its case, the document, the cut or key and the
-//! word, identifying the row to edit after a document change.
+//! The row check holds a word row's keys and an entries row's `ids` against the row's document. A
+//! failure line names the table, the row's index, its case, the document, the cut or key and the word,
+//! identifying the row to edit after a document change.
 
-use std::fs::{File, OpenOptions};
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::path::{Component, Path};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
 
-use super::cuts::{Cut, Region, Step, cut_all, cut_from};
-use super::read::{Form, Keys, Row};
-use super::top;
-
-/// `read_file` opens `path` once in nonblocking mode and rejects a symlink at the final component. It
-/// checks that the opened file is regular and reads through the same descriptor.
-pub(super) fn read_file(path: &Path) -> Result<String, String> {
-    let mut file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| format!("no regular file: {error}"))?;
-    let status = file
-        .metadata()
-        .map_err(|error| format!("no regular file: {error}"))?;
-    if !status.is_file() {
-        return Err("no regular file".to_owned());
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| format!("the read fails: {error}"))?;
-    String::from_utf8(bytes).map_err(|_| "no UTF-8".to_owned())
-}
+use super::cuts::{Cut, Region, SURROGATE, Step, cut_all, cut_element};
+use super::read::{Form, Keys, Row, read_file};
+use super::{shown, top};
 
 /// `document` reads `path` relative to the tree's top as UTF-8 and normalizes `\r\n` and `\r` to
 /// `\n`.
@@ -59,6 +39,63 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     read_file(&root.join(relative)).map(text::newlines)
 }
 
+struct Read {
+    text: Result<String, String>,
+    parsed: OnceCell<Result<Value, String>>,
+}
+
+impl Read {
+    fn parsed(&self) -> Result<&Value, String> {
+        let text = self.text.as_ref().map_err(Clone::clone)?;
+        self.parsed
+            .get_or_init(|| {
+                json::parse_unique(text)
+                    .map_err(|error| format!("the document is no JSON: {error}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+/// `Documents` reads each requested path under `root` once and parses its text at most once.
+pub(super) struct Documents<'a> {
+    root: &'a Path,
+    read: HashMap<String, Read>,
+}
+
+impl<'a> Documents<'a> {
+    pub(super) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            read: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, path: &str) -> &Read {
+        let root = self.root;
+        self.read.entry(path.to_owned()).or_insert_with(|| Read {
+            text: document_in(root, path),
+            parsed: OnceCell::new(),
+        })
+    }
+
+    /// When the first cut is `Cut::Member`, `region` applies the cuts to the document's cached JSON
+    /// value; otherwise it applies them to the document's text.
+    fn region(&mut self, path: &str, region: &[Cut]) -> Result<Region, String> {
+        let read = self.get(path);
+        let text = read.text.as_ref().map_err(Clone::clone)?;
+        match region.first() {
+            Some(first @ Cut::Member(_)) => {
+                let value = read
+                    .parsed()
+                    .map_err(|reason| format!("{first}: {reason}"))?;
+                cut_element(value, region)
+            }
+            _ => cut_all(text, region),
+        }
+    }
+}
+
 /// `held` checks `row` against the documents of the tree. A hand row holds, since the reader
 /// checked its form.
 ///
@@ -76,67 +113,85 @@ pub(crate) fn held(row: &Row) -> Result<(), Vec<String>> {
 }
 
 pub(super) fn held_in(root: &Path, row: &Row) -> Vec<String> {
+    held_on(&mut Documents::new(root), row)
+}
+
+pub(super) fn held_on(documents: &mut Documents<'_>, row: &Row) -> Vec<String> {
     let (document, failures) = match &row.form {
         Form::Hand { .. } => return Vec::new(),
         Form::Words {
             document,
             region,
             keys,
-        } => (document, words(root, document, region, keys)),
+        } => (document, words(documents.region(document, region), keys)),
         Form::Entries {
             document,
             each,
             region,
             marks,
             ids,
-        } => (document, entries(root, document, each, region, marks, ids)),
+        } => (
+            document,
+            entries(documents, document, each, region, marks, ids),
+        ),
     };
     failures
         .into_iter()
         .map(|failure| {
             format!(
-                "{} row {} case {}: document {document}: {failure}",
-                row.table, row.index, row.case
+                "{} row {} case {}: document {}: {failure}",
+                row.table,
+                row.index,
+                shown(&row.case),
+                shown(document)
             )
         })
         .collect()
 }
 
-fn words(root: &Path, document: &str, region: &[Cut], keys: &Keys) -> Vec<String> {
-    let region = match document_in(root, document).and_then(|text| cut_all(&text, region)) {
+fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
+    let region = match region {
         Ok(region) => region,
         Err(failure) => return vec![failure],
     };
+    let Keys {
+        within,
+        out,
+        count,
+        equals,
+        order,
+        starts,
+        ends,
+        nonempty,
+    } = keys;
     let mut failures = Vec::new();
-    if *keys == Keys::default() {
-        match &region {
-            Region::Text(text) if !text.is_empty() => {}
-            Region::Text(_) => failures.push("the region is empty".to_owned()),
-            Region::Value(_) => {
-                failures.push("a row with no key asks a text, and the region is no text".to_owned())
-            }
+    let text = match &region {
+        Region::Text(text) => Some(text.as_str()),
+        Region::Value(_) => None,
+    };
+    let textual = |key: &str, mark: &str| format!("key {key} {mark:?}: the region is no text");
+    if *nonempty {
+        match text {
+            Some(text) if !text.is_empty() => {}
+            Some(_) => failures.push("key nonempty: the region is empty".to_owned()),
+            None => failures.push("key nonempty: the region is no text".to_owned()),
         }
     }
-    for mark in &keys.within {
+    for mark in within {
         match contains(&region, mark) {
             Ok(true) => {}
             Ok(false) => failures.push(format!("key in {mark:?}: absent from the region")),
             Err(failure) => failures.push(format!("key in {mark:?}: {failure}")),
         }
     }
-    for mark in &keys.out {
+    for mark in out {
         match contains(&region, mark) {
             Ok(false) => {}
             Ok(true) => failures.push(format!("key out {mark:?}: present in the region")),
             Err(failure) => failures.push(format!("key out {mark:?}: {failure}")),
         }
     }
-    let text = match &region {
-        Region::Text(text) => Some(text.as_str()),
-        Region::Value(_) => None,
-    };
-    let textual = |key: &str, mark: &str| format!("key {key} {mark:?}: the region is no text");
-    for (mark, asked) in &keys.count {
+    for (mark, asked) in count {
         match text.map(|text| text.matches(mark.as_str()).count()) {
             Some(stands) if stands == *asked => {}
             Some(stands) => failures.push(format!(
@@ -145,7 +200,7 @@ fn words(root: &Path, document: &str, region: &[Cut], keys: &Keys) -> Vec<String
             None => failures.push(textual("count", mark)),
         }
     }
-    if let Some(asked) = &keys.equals {
+    if let Some(asked) = equals {
         let found = match &region {
             Region::Text(text) => Value::String(Text::from(text.as_str())),
             Region::Value(value) => value.clone(),
@@ -154,12 +209,12 @@ fn words(root: &Path, document: &str, region: &[Cut], keys: &Keys) -> Vec<String
             failures.push(format!(
                 "key equals {}: the region is {}",
                 json::line(asked),
-                json::line(&found)
+                shortened(&json::line(&found))
             ));
         }
     }
     let mut last: Option<(usize, &str)> = None;
-    for mark in &keys.order {
+    for mark in order {
         match text.map(|text| text.find(mark.as_str())) {
             None => failures.push(textual("order", mark)),
             Some(None) => failures.push(format!("key order {mark:?}: absent from the region")),
@@ -175,11 +230,13 @@ fn words(root: &Path, document: &str, region: &[Cut], keys: &Keys) -> Vec<String
             }
         }
     }
-    for (key, mark, starts) in [("starts", &keys.starts, true), ("ends", &keys.ends, false)] {
+    let starting: fn(&str, &str) -> bool = |text, mark| text.starts_with(mark);
+    let ending: fn(&str, &str) -> bool = |text, mark| text.ends_with(mark);
+    let edges = [("starts", starts, starting), ("ends", ends, ending)];
+    for (key, mark, holds) in edges {
         let Some(mark) = mark else { continue };
         match text {
-            Some(text) if starts && text.starts_with(mark.as_str()) => {}
-            Some(text) if !starts && text.ends_with(mark.as_str()) => {}
+            Some(text) if holds(text, mark) => {}
             Some(text) => failures.push(format!(
                 "key {key} {mark:?}: the region is {:?}",
                 shortened(text)
@@ -212,7 +269,7 @@ fn contains(region: &Region, mark: &str) -> Result<bool, String> {
 }
 
 fn entries(
-    root: &Path,
+    documents: &mut Documents<'_>,
     document: &str,
     each: &[Step],
     region: &[Cut],
@@ -220,11 +277,10 @@ fn entries(
     ids: &[String],
 ) -> Vec<String> {
     let each = Cut::Member(each.to_vec());
-    let text = match document_in(root, document) {
-        Ok(text) => text,
-        Err(failure) => return vec![failure],
-    };
-    let items = match cut_all(&text, std::slice::from_ref(&each)) {
+    if let Err(failure) = &documents.get(document).text {
+        return vec![failure.clone()];
+    }
+    let items = match documents.region(document, std::slice::from_ref(&each)) {
         Ok(Region::Value(Value::Array(items))) => items,
         Ok(_) => return vec![format!("each {each}: the region is no list")],
         Err(failure) => return vec![format!("each {failure}")],
@@ -235,10 +291,28 @@ fn entries(
             failures.push(format!("each {each}: element {at} is no object"));
             continue;
         };
-        let found = cut_from(Region::Value(item.clone()), region);
-        given += usize::from(found.is_ok());
-        let holds =
-            found.is_ok_and(|found| marks.iter().all(|mark| contains(&found, mark) == Ok(true)));
+        let found = match cut_element(item, region) {
+            Ok(found) => found,
+            Err(failure) if failure.ends_with(SURROGATE) => {
+                failures.push(format!("each {each}: element {at}: {failure}"));
+                continue;
+            }
+            Err(_) => continue,
+        };
+        given += 1;
+        let mut holds = true;
+        for mark in marks {
+            match contains(&found, mark) {
+                Ok(true) => {}
+                Ok(false) => holds = false,
+                Err(failure) => {
+                    holds = false;
+                    failures.push(format!(
+                        "each {each}: element {at}: key in {mark:?}: {failure}"
+                    ));
+                }
+            }
+        }
         if holds {
             match object.get("id").and_then(|id| match id {
                 Value::String(id) => id.to_str(),

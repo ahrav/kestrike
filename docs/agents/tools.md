@@ -538,13 +538,20 @@ is `{"rows": [...]}`, and a row has one of three forms:
 
 - A word row holds `case`, the name of the case it stands for without the prefix `test_`;
   `document`, a path from the tree's top; `region`, a list of cuts applied in order, where `[]` is
-  the whole text; and any of the keys `in` and `out` (lists of marks the region holds or lacks),
-  `count` (an object of a mark and the number of times it stands), `equals` (the region whole, or a
-  JSON value), `order` (two or more marks whose first places rise), `starts` and `ends`. A word row
-  with none of the keys holds that every cut is made and gives a text that is not empty.
-- An entries row adds `each`, a member path to a list of objects, and `ids`: the `id`s, in the
-  list's order, of the elements whose `region` holds every mark of `in`. Its region opens with a
-  `member` cut from the element.
+  the whole text; and one or more of the keys `in` and `out` (lists of marks the region holds or
+  lacks: in a text, a part of it; in a JSON list, an element equal to the mark; in a JSON object, a
+  key), `count` (an object of a mark and the number of places, none overlapping, where it stands),
+  `equals` (the region whole and unstripped, or a JSON value), `order` (two or more marks whose
+  first places rise), `starts`, `ends` and `"nonempty": true` (every cut is made and the region it
+  leaves is a text that is not empty).
+- An entries row holds `case`, `document`, `each` (a member path to a list of objects), `region`
+  (opening with a `member` cut from the element), `in` (a list of marks) and `ids`, and no other
+  key: `ids` are the `id`s, in the list's order, of the elements whose region holds every mark of
+  `in`. An element whose region no cut can give holds no mark. An element whose region a cut cannot
+  give because a text it reaches holds a lone surrogate, or whose region is a number, a boolean or
+  null where `in` asks a mark, fails the row and names the element. Where the list holds elements
+  and no element gives the region, the row fails and names the region; an empty list holds
+  `"ids": []`.
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
@@ -553,11 +560,11 @@ The cuts, each a JSON object:
 - `{"step": "7"}`: from the line that opens with `### Step 7: ` to the next line that opens with
   `#`, or the end, its runs of white space as one blank; `{"step": "G1", "field": "Deviation"}`:
   in that step, the text behind `- **Deviation:** ` at a line's start to the next line that opens
-  with `- **`, joined the same way.
-- `{"section": "## A heading"}`: from the line that is the heading to the next line that opens with
-  `## `, joined.
-- `{"row": "Verification"}`: of the line `| Verification | ... |`, the text between the name's cell
-  and the closing ` |`; `{"line": "| Outcome |"}`: the whole line that opens with the text;
+  with `- **`, or the step's end, joined the same way.
+- `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
+  next line that opens with `## `, or the end, joined.
+- `{"row": "Verification"}`: of the one line `| Verification | ... |`, the text between the name's
+  cell and the closing ` |`; `{"line": "| Outcome |"}`: the whole line that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
   cell is the id in a code span.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
@@ -566,13 +573,17 @@ The cuts, each a JSON object:
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
 
-A heading, field, header row, line, decision row or `{"id": X}` that a cut names must stand once,
-a mark that a cut cuts at must stand, a `cell` or an index must lie within its list, and a cut that
-leaves an empty text fails its row. On a region that is a JSON value and no text, only `in`, `out`,
-`equals` and `flat` apply. An entries row fails where no element of its list gives its region. The
-reader refuses a table, with one line for each row, where a row has none of the three forms, a key
-or cut is unknown, a mark is empty or stands in both `in` and `out`, a `count` is 0, an `order`
-holds one mark, or a `case` stands in two tables.
+A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
+line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut
+names must stand once, a mark that a cut cuts at must stand, a `cell` or an index must lie within
+its list, and a cut that leaves an empty text fails its row. On a region that is a JSON value and no
+text, `in`, `out` and `equals` apply, and `flat` applies to a list of texts; every other cut,
+`member` among them, and every other key fail the row. The reader refuses a table, with one line for
+each row, where a row has none of the three forms (a word row with no key among them), a key or cut
+is unknown, a mark is empty or stands in both `in` and `out`, a `count` is 0, an `order` holds one
+mark, or `nonempty` holds any value but `true`. The walking cases refuse a `case` that stands in two
+tables, with one line at the later table's first row of it; `table(name)` reads one table and leaves
+that check to them.
 
 A `document` can be a runbook, a source file of another crate or a JSON record. The pull request
 that changes a document's words changes its rows in the same pull request, by the session that
@@ -586,9 +597,15 @@ tables/gamedays.json row 6 case a_committed_abort_stops_the_controllers_dispatch
 ```
 
 The line names the table, the row's index from 0, its `case`, the document, the cut or key that
-failed and its word. `cargo test -p kestrike-tools --test tools -- readiness_words` runs the
-walking cases and each case module whose name begins with `readiness_words`, so the modules that
-read hand rows run with them.
+failed and its word; a reader's refusal names the table, the row's index and the row's `case` where
+it has one. A `case` or a `document` that holds a control character, U+2028 or U+2029 stands quoted
+with Rust's escapes, so each failure stays one line.
+
+The case directory is compiled on Linux alone.
+`cargo test -p kestrike-tools --test tools -- readiness_words` runs the walking cases and each case
+module whose name begins with `readiness_words`, so the modules that read hand rows run with them. A
+module that reads hand rows holds, in one case, the list of the `(case, label)` pairs it reads equal
+to `hand_rows` of its tables.
 
 ## The FIS controller's Python
 

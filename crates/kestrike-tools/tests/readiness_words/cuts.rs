@@ -4,7 +4,8 @@
 //! A heading, field, header row, line or decision row that a cut names must occur exactly once, a mark
 //! that a cut uses must occur at least once, and each text result must be nonempty; otherwise the cut
 //! fails with its name and its word. A `member` cut parses a text region as JSON and rejects duplicate
-//! keys; on a JSON region it traverses the value directly.
+//! keys. An entries row's first cut walks the `member` path from its element; on any other JSON value
+//! region, `flat` over a list of texts is the one cut that applies.
 
 use std::fmt;
 
@@ -12,8 +13,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
 
-use super::read;
-use super::texts::table_lines;
+use super::texts::{joined, table_lines};
 
 /// One step of a `member` path: a key of an object, an index of a list (negative from its end), the
 /// one element of a list whose `id` is the text, or every element of a list with the rest of the path
@@ -26,6 +26,9 @@ pub(crate) enum Step {
     Every,
 }
 
+/// A cut of a row's region, read from its JSON form. `Step`, `Field`, `Section` and `Flat` join their
+/// text's white-space runs into single blanks; the other text cuts keep the text unchanged. `Cells`
+/// counts its cell from 0.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Cut {
     Step(String),
@@ -41,6 +44,8 @@ pub(crate) enum Cut {
     Flat,
 }
 
+/// The region a cut gives. A `member` cut refuses a reached JSON string that holds a lone surrogate,
+/// returns any other reached string as `Text` and any non-string JSON value as `Value`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Region {
     Text(String),
@@ -79,17 +84,6 @@ impl fmt::Display for Cut {
     }
 }
 
-/// `cut` reads `cuts`, a JSON list of cut objects in the form of a row's `region`, and applies them
-/// in order to the whole of `text`.
-///
-/// # Errors
-///
-/// `cut` returns the reader's refusal of an unknown cut, and otherwise the first failure of a cut as
-/// `{cut}: {reason}`, for example `cut after "x": the mark is absent`.
-pub(crate) fn cut(text: &str, cuts: &Value) -> Result<Region, String> {
-    cut_all(text, &read::cuts(cuts)?)
-}
-
 pub(super) fn cut_all(text: &str, cuts: &[Cut]) -> Result<Region, String> {
     cut_from(Region::Text(text.to_owned()), cuts)
 }
@@ -101,20 +95,28 @@ pub(super) fn cut_from(mut region: Region, cuts: &[Cut]) -> Result<Region, Strin
     Ok(region)
 }
 
-pub(super) fn joined(text: &str) -> String {
-    text::words(text).collect::<Vec<_>>().join(" ")
+/// `cut_element` applies `region` to `item`: the first cut, a `member` path, walks from `item`, and
+/// each later cut takes the preceding cut's result.
+///
+/// # Errors
+///
+/// `cut_element` returns the first failure of a cut as `{cut}: {reason}`, and a refusal where the first
+/// cut is no `member` cut.
+pub(super) fn cut_element(item: &Value, region: &[Cut]) -> Result<Region, String> {
+    let Some((first @ Cut::Member(path), rest)) = region.split_first() else {
+        return Err("an entries row's region opens with a member cut".to_owned());
+    };
+    let found = walk(item, path)
+        .and_then(to_region)
+        .and_then(filled)
+        .map_err(|reason| format!("{first}: {reason}"))?;
+    cut_from(found, rest)
 }
 
 fn apply(region: Region, each: &Cut) -> Result<Region, String> {
-    let cut = match (each, region) {
-        (Cut::Member(path), Region::Text(text)) => {
-            let value = json::parse_unique(&text)
-                .map_err(|error| format!("the document is no JSON: {error}"))?;
-            to_region(walk(&value, path)?)?
-        }
-        (Cut::Member(path), Region::Value(value)) => to_region(walk(&value, path)?)?,
-        (Cut::Flat, Region::Text(text)) => Region::Text(joined(&text)),
-        (Cut::Flat, Region::Value(Value::Array(items))) => {
+    let cut = match region {
+        Region::Text(text) => cut_text(&text, each)?,
+        Region::Value(Value::Array(items)) if matches!(each, Cut::Flat) => {
             let mut texts = Vec::with_capacity(items.len());
             for item in &items {
                 match item {
@@ -124,17 +126,26 @@ fn apply(region: Region, each: &Cut) -> Result<Region, String> {
             }
             Region::Text(joined(&texts.join(" ")))
         }
-        (_, Region::Value(_)) => return Err("the region is no text".to_owned()),
-        (each, Region::Text(text)) => Region::Text(cut_one(&text, each)?),
+        Region::Value(_) => return Err("the region is no text".to_owned()),
     };
-    match cut {
+    filled(cut)
+}
+
+fn filled(region: Region) -> Result<Region, String> {
+    match region {
         Region::Text(text) if text.is_empty() => Err("the cut leaves an empty text".to_owned()),
-        cut => Ok(cut),
+        region => Ok(region),
     }
 }
 
-fn cut_one(text: &str, each: &Cut) -> Result<String, String> {
-    Ok(match each {
+fn cut_text(text: &str, each: &Cut) -> Result<Region, String> {
+    Ok(Region::Text(match each {
+        Cut::Member(path) => {
+            let value = json::parse_unique(text)
+                .map_err(|error| format!("the document is no JSON: {error}"))?;
+            return to_region(walk(&value, path)?);
+        }
+        Cut::Flat => joined(text),
         Cut::Step(step) => {
             let (start, end) = step_at(text, step)?;
             joined(&text[start..end])
@@ -147,17 +158,23 @@ fn cut_one(text: &str, each: &Cut) -> Result<String, String> {
             joined(&step[begin..next_line(step, begin, "- **")])
         }
         Cut::Section(heading) => {
-            let mark = format!("{heading}\n");
-            let start = opening(text, &mark)?;
+            let start = heading_line(text, heading)?;
             joined(&text[start..next_line(text, start + heading.len(), "## ")])
         }
         Cut::Row(row) => {
             let mark = format!("| {row} | ");
-            let line = line_at(text, opening(text, &mark)?);
-            if line.len() < mark.len() + 2 || !line.ends_with(" |") {
-                return Err("its line has no closing \" |\"".to_owned());
+            let opened = lines_opening(text, &mark);
+            let closed: Vec<&str> = opened
+                .iter()
+                .map(|&start| line_at(text, start))
+                .filter(|line| line.len() >= mark.len() + 2 && line.ends_with(" |"))
+                .collect();
+            match closed[..] {
+                [line] => line[mark.len()..line.len() - 2].to_owned(),
+                [] if opened.is_empty() => return Err("no line opens with it".to_owned()),
+                [] => return Err("its line has no closing \" |\"".to_owned()),
+                _ => return Err(format!("{} lines open with it", closed.len())),
             }
-            line[mark.len()..line.len() - 2].to_owned()
         }
         Cut::Line(mark) => line_at(text, opening(text, mark)?).to_owned(),
         Cut::Cells { id, cell } => {
@@ -188,10 +205,7 @@ fn cut_one(text: &str, each: &Cut) -> Result<String, String> {
         Cut::After(mark) => text[found(text.find(mark.as_str()))? + mark.len()..].to_owned(),
         Cut::Before(mark) => text[..found(text.find(mark.as_str()))?].to_owned(),
         Cut::AfterLast(mark) => text[found(text.rfind(mark.as_str()))? + mark.len()..].to_owned(),
-        Cut::Member(_) | Cut::Flat => {
-            unreachable!("`apply` cuts a member and a flat region itself")
-        }
-    })
+    }))
 }
 
 fn found(at: Option<usize>) -> Result<usize, String> {
@@ -209,14 +223,31 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// `opening` is the start of the one line of `text` that opens with `mark`, where a line starts at the
-/// text's start and behind each line feed.
+/// text's start and behind each line feed and ends ahead of the next line feed.
 fn opening(text: &str, mark: &str) -> Result<usize, String> {
-    let starts: Vec<usize> = line_starts(text)
-        .filter(|&start| text[start..].starts_with(mark))
-        .collect();
+    let starts = lines_opening(text, mark);
     match starts[..] {
         [start] => Ok(start),
         [] => Err("no line opens with it".to_owned()),
+        _ => Err(format!("{} lines open with it", starts.len())),
+    }
+}
+
+fn lines_opening(text: &str, mark: &str) -> Vec<usize> {
+    line_starts(text)
+        .filter(|&start| line_at(text, start).starts_with(mark))
+        .collect()
+}
+
+/// `heading_line` is the start of the one line of `text` equal to `heading`, which a line feed must
+/// follow.
+fn heading_line(text: &str, heading: &str) -> Result<usize, String> {
+    let starts: Vec<usize> = line_starts(text)
+        .filter(|&start| line_at(text, start) == heading)
+        .collect();
+    match starts[..] {
+        [start] if text[start + heading.len()..].starts_with('\n') => Ok(start),
+        [_] | [] => Err("no line opens with it".to_owned()),
         _ => Err(format!("{} lines open with it", starts.len())),
     }
 }
@@ -231,10 +262,12 @@ fn line_at(text: &str, start: usize) -> &str {
     text[start..].split('\n').next().unwrap_or_default()
 }
 
+pub(super) const SURROGATE: &str = "holds a lone surrogate";
+
 fn plain(text: &Text) -> Result<String, String> {
     text.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| format!("the text {} holds a lone surrogate", text.repr()))
+        .ok_or_else(|| format!("the text {} {SURROGATE}", text.repr()))
 }
 
 fn to_region(value: Value) -> Result<Region, String> {
