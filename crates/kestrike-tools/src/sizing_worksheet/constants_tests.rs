@@ -1,12 +1,14 @@
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use super::{Constants, anchored, constant, crate_constants, declared, production, rust_constants};
+use super::{
+    Constants, anchored, constant, crate_constants, declared, production, rust_constants, walked,
+};
 use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Integer, Object, Value};
@@ -1222,4 +1224,79 @@ fn a_document_without_its_recorder_is_refused_beside_the_recorded_one() {
     }
     document.remove("recorded");
     assert!(checked(Value::Object(document)).is_err());
+}
+
+#[test]
+fn a_refused_kind_query_ends_its_directory_s_descent_beside_an_ignored_error_and_a_fault() {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    let own = ["lib.rs", "mid/aa_own.rs", "mid/zz_own.rs", "next/after.rs"];
+    for path in own {
+        written(&root.join(path), b"");
+    }
+    let mid = root.join("mid");
+    for name in ["d1", "d2", "d3", "d4", "d5"] {
+        written(&mid.join(name).join("inner.rs"), b"");
+    }
+    let order: Vec<OsString> = fs::read_dir(&mid)
+        .expect("the directory is listed")
+        .map(|entry| entry.expect("an entry is read").file_name())
+        .collect();
+    assert_eq!(order.len(), 7, "{order:?}");
+    let kind = |entry: &fs::DirEntry| entry.file_type().map(|kind| kind.is_dir());
+    let files = |found: Vec<(Vec<Text>, PathBuf)>| {
+        let mut files: Vec<String> = found
+            .iter()
+            .map(|(names, _)| Text::join("/", names).to_string())
+            .collect();
+        files.sort();
+        files
+    };
+    let expected = |entered: &[OsString]| {
+        let mut files: Vec<String> = own.iter().map(|path| (*path).to_owned()).collect();
+        for name in entered.iter().filter_map(|name| name.to_str()) {
+            if !name.ends_with(".rs") {
+                files.push(format!("mid/{name}/inner.rs"));
+            }
+        }
+        files.sort();
+        files
+    };
+    let every = walked(&root, kind).expect("every kind is read");
+    assert_eq!(files(every), expected(&order));
+    assert_eq!(expected(&order).len(), 9);
+    for (at, refused) in order.iter().enumerate() {
+        let (ahead, behind) = (&order[..at], &order[at + 1..]);
+        let answer = |entry: &fs::DirEntry, code: i32, later: Option<i32>| {
+            let name = entry.file_name();
+            if entry.path().parent() != Some(mid.as_path()) {
+                return kind(entry);
+            }
+            if name == *refused {
+                return Err(io::Error::from_raw_os_error(code));
+            }
+            match later {
+                Some(code) if behind.contains(&name) => Err(io::Error::from_raw_os_error(code)),
+                _ => kind(entry),
+            }
+        };
+        // Each entry behind the refused one answers with `EIO`, a fault for an entry the walk asks.
+        for code in [libc::EACCES, libc::EPERM] {
+            let found = walked(&root, |entry| answer(entry, code, Some(libc::EIO)))
+                .expect("a refused kind query is no fault");
+            assert_eq!(files(found), expected(ahead), "{refused:?} {code}");
+        }
+        let found = walked(&root, |entry| answer(entry, libc::ENOENT, None))
+            .expect("an ignored error is no fault");
+        let others: Vec<OsString> = [ahead, behind].concat();
+        assert_eq!(files(found), expected(&others), "{refused:?}");
+        let fault = walked(&root, |entry| answer(entry, libc::EIO, None))
+            .expect_err("an error outside the refused and the ignored ones is a fault");
+        let sentence = text!(
+            Text::from_os(mid.join(refused).as_os_str()).repr(),
+            ": ",
+            io::Error::from_raw_os_error(libc::EIO).to_string()
+        );
+        assert_eq!((fault.kind(), fault.sentence()), (Kind::Fault, &sentence));
+    }
 }
