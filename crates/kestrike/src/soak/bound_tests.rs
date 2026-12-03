@@ -1229,6 +1229,82 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
 }
 
 #[test]
+fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the_entry_read_ahead_and_the_attach_refuses()
+ {
+    use super::bound::{SPDK, receipted};
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::{Placement, Setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::VolumeId;
+    use crate::storage::device::{Scripted, calls};
+    let rows = [
+        ("another volume", AdmissionError::Volume),
+        ("another capacity", AdmissionError::Binding),
+    ];
+    for (name, admission) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let ahead = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let changed = match name {
+            "another volume" => NvmeBinding {
+                volume: "vol-0fedcba9876543210".into(),
+                ..ahead.clone()
+            },
+            _ => NvmeBinding {
+                capacity: ahead.capacity * 2,
+                ..ahead.clone()
+            },
+        };
+        let file = setup.state.join("mappings");
+        let ((), (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
+            let mut mappings = crate::bind::Mappings::read_regular(&file).unwrap();
+            mappings.nvme = Some(changed.clone());
+            mappings.write(&file).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(setup.lock.mappings().unwrap().nvme, Some(changed.clone()));
+        assert_eq!(nvme, ahead, "{name}: the entry read ahead of the receipt");
+        assert_eq!(opened.read.read().value().attempts, 1, "{name}: the bump");
+        let record = super::store::tests::shard_record(&setup.state);
+        assert_eq!(
+            record.active,
+            VolumeId::new(&ahead.volume).unwrap(),
+            "{name}: the store's record names the volume read ahead of the receipt"
+        );
+        drop(opened);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let mut attach = |mapped: &NvmeBinding| {
+            let refused = SpdkDisk::<Scripted>::attach_mapped(
+                &host,
+                &setup.lock,
+                &Placement,
+                &mut registration,
+                SPDK,
+                (Some(limits), mapped, None),
+            );
+            (refused.err(), calls())
+        };
+        assert_eq!(
+            attach(&nvme),
+            (Some(SpdkAttachError::Authority(admission)), vec![]),
+            "{name}: the attach reads the mappings again and refuses the changed entry"
+        );
+        if name == "another capacity" {
+            let (control, native) = attach(&changed);
+            assert_ne!(
+                control,
+                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+                "control: the file's own entry passes the comparison"
+            );
+            assert!(control.is_some() && native.is_empty(), "{control:?}");
+        }
+    }
+}
+
+#[test]
 fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_mappings_error() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
