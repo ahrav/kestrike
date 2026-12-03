@@ -62,7 +62,10 @@ impl Opening {
         if !made || object.len() != MEMBERS {
             return None;
         }
-        object.get("ordinal")?.as_u64()?;
+        object
+            .get("ordinal")?
+            .as_u64()
+            .filter(|ordinal| *ordinal != 0)?;
         let number = |key: &str| match object.get(key)? {
             serde_json::Value::Null => Some(None),
             value => value.as_u64().map(Some),

@@ -986,14 +986,14 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         line.trim_end().to_owned(),
         line.replace("\"fallback\":null,", ""),
         line.replace("\"fallback\":null", "\"fallback\":\"saved\""),
-        line.replace("\"fallback\":null", "\"fallback\":\"harness\"")
+        line.replace("\"fallback\":null", "\"fallback\":\"harness\""),
+        line.replace("\"owner_file\":false", "\"owner_file\":true")
             .replace("\"Open\"", "\"OwnerFile\""),
-        line.replace("\"owner_file\":false", "\"owner_file\":true"),
         line.replace("\"cold\"", "\"warm\""),
         line.replace("\"cold\"", "\"warm\"")
             .replace("\"owner_file\":false", "\"owner_file\":true")
-            .replace("\"fallback\":null", "\"fallback\":\"harness\"")
-            .replace("\"Open\"", "\"OwnerFile\""),
+            .replace("\"fallback\":null", "\"fallback\":\"harness\""),
+        line.replace("\"ordinal\":1", "\"ordinal\":0"),
     ] {
         assert_eq!(Opening::parse(&other), None, "{other}");
     }
