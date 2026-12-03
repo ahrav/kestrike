@@ -1328,22 +1328,25 @@ fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
     }
 }
 
-/// `path.is_file()` succeeds before the writerless FIFO takes the name. The open returns for the
-/// FIFO, the test of the opened file finds no regular file, and `opened` returns before the
-/// deadline. In the control, `opened` returns the original file's text.
+/// `opened` finds a regular file at the name ahead of its open, and a writerless FIFO takes the
+/// name behind that test. The open returns for the FIFO, the test of the opened file finds no
+/// regular file, and `opened` returns before the deadline. In the control, `opened` returns the
+/// original file's text.
 #[test]
 fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
-    use super::anchor::Opened;
+    use super::anchor::{Opened, opened};
     use crate::red_green::evidence::tests::mkfifo;
     for swapped in [true, false] {
         let (scratch, path) = cited_text("links-swap");
-        assert!(path.is_file(), "the name passes the test by name");
         let fifo = scratch.0.join("fifo");
         mkfifo(&fifo);
-        if swapped {
-            fs::rename(&fifo, &path).expect("the FIFO takes the name");
-        }
-        let (read, released) = deadline::within(&path, || text_of(&path));
+        let mut swap = || {
+            if swapped {
+                fs::rename(&fifo, &path).expect("the FIFO takes the name");
+            }
+        };
+        let (read, released) =
+            deadline::within(&path, || opened(&path, &mut || false, &mut swap, |_| {}));
         assert!(
             !released,
             "{swapped}: the open returns with no writer opened on the FIFO, which {:?} allow",
@@ -1359,7 +1362,7 @@ fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
 }
 
 fn text_of(path: &std::path::Path) -> super::anchor::Opened {
-    super::anchor::opened(path, &mut || false, || {})
+    super::anchor::opened(path, &mut || false, &mut || {}, |_| {})
 }
 
 /// Between the test of the opened file and its read, a writerless FIFO or a second regular file
@@ -1377,8 +1380,10 @@ fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
         } else {
             fs::write(&other, "two\n").expect("the second file is written");
         }
-        let swap = || fs::rename(&other, &path).expect("the other entry takes the name");
-        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, swap));
+        let swap =
+            |_: &fs::File| fs::rename(&other, &path).expect("the other entry takes the name");
+        let (read, released) =
+            deadline::within(&path, || opened(&path, &mut || false, &mut || {}, swap));
         assert!(!released, "{taken_by_fifo}: the read opens no FIFO");
         assert_eq!(read, Opened::Text("one\n".to_owned()), "{taken_by_fifo}");
         let (anew, released) = deadline::within(&path, || text_of(&path));
@@ -1431,7 +1436,7 @@ fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
         asked += 1;
         false
     };
-    let read = opened(&path, &mut probe, || {});
+    let read = opened(&path, &mut probe, &mut || {}, |_| {});
     assert!(lease.broken(), "the open breaks the lease");
     assert_eq!(read, Opened::Text("one\n".to_owned()));
     assert!(asked > 0, "the probe is asked while the lease is held");
@@ -1443,13 +1448,14 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
     let Some((_scratch, path, lease)) = leased("links-lease-stop") else {
         return;
     };
-    let read = opened(&path, &mut || true, || {});
+    let read = opened(&path, &mut || true, &mut || {}, |_| {});
     assert!(lease.broken(), "the open breaks the lease");
     assert_eq!(read, Opened::Stopped);
 }
 
-/// A writerless FIFO takes the name at the probe's first call, while the lease is held. The next
-/// open returns for the FIFO, and `opened` returns `Opened::NoFile` before the deadline.
+/// A writerless FIFO takes the name at the probe's first call, while the lease is held. The name
+/// test ahead of the next open finds the FIFO, and `opened` returns `Opened::NoFile` before the
+/// deadline.
 #[test]
 fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
     use super::anchor::{Opened, opened};
@@ -1466,14 +1472,108 @@ fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
         }
         false
     };
-    let (read, released) = deadline::within(&path, || opened(&path, &mut probe, || {}));
-    assert!(
-        !released,
-        "the open of the FIFO returns with no writer opened"
-    );
+    let (read, released) =
+        deadline::within(&path, || opened(&path, &mut probe, &mut || {}, |_| {}));
+    assert!(!released, "no open waits on the FIFO");
     assert_eq!(read, Opened::NoFile);
     assert!(lease.broken(), "the first open breaks the lease");
     assert!(taken, "the probe is asked while the lease is held");
+}
+
+fn waits_in_its_open(id: libc::pid_t) -> bool {
+    let call = fs::read_to_string(format!("/proc/self/task/{id}/syscall")).unwrap_or_default();
+    let stat = fs::read_to_string(format!("/proc/self/task/{id}/stat")).unwrap_or_default();
+    let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
+    let asleep = stat
+        .rsplit_once(") ")
+        .is_some_and(|(_, state)| state.starts_with('S'));
+    number == Some(libc::SYS_openat) && asleep
+}
+
+/// A thread waits in its blocking open of a FIFO for writing, and any open of that FIFO for
+/// reading wakes it. With the FIFO at the cited name, `opened` returns `Opened::NoFile` and the
+/// writer still waits. In the control the FIFO takes the name behind the name test, the reading
+/// open of `opened` wakes the writer, and `opened` returns `Opened::NoFile` from the test of the
+/// opened file.
+#[test]
+fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
+    use super::anchor::{Opened, opened};
+    use std::os::fd::FromRawFd;
+    for at_the_name in [true, false] {
+        let (scratch, path) = cited_text("links-fifo-unopened");
+        let fifo = scratch.0.join("fifo");
+        crate::red_green::evidence::tests::mkfifo(&fifo);
+        let (named, name) = std::sync::mpsc::channel();
+        let to_open = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+        let writer = std::thread::spawn(move || {
+            // SAFETY: `sigfillset` initializes the signal set before `pthread_sigmask` reads
+            // it, and `to_open` is a NUL-terminated path that outlives `openat`.
+            let opened = unsafe {
+                let mut all: libc::sigset_t = std::mem::zeroed();
+                libc::sigfillset(&mut all);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+                let _ = named.send(libc::gettid());
+                let flags = libc::O_WRONLY | libc::O_CLOEXEC;
+                libc::openat(libc::AT_FDCWD, to_open.as_ptr(), flags)
+            };
+            assert!(opened >= 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `openat` gives the caller sole ownership of `opened`.
+            drop(unsafe { OwnedFd::from_raw_fd(opened) });
+        });
+        let id = name.recv().expect("the writer names its thread");
+        let begun = Instant::now();
+        while !waits_in_its_open(id) {
+            let waited = begun.elapsed() < std::time::Duration::from_secs(60);
+            assert!(waited, "{at_the_name}: the writer reaches its open");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut taken = false;
+        let mut swap = || {
+            fs::rename(&fifo, &path).expect("the FIFO takes the name");
+            taken = true;
+        };
+        if at_the_name {
+            swap();
+        }
+        let read = opened(&path, &mut || false, &mut swap, |_| {});
+        let waiting = waits_in_its_open(id);
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .expect("the FIFO opens for reading");
+        writer.join().expect("the writer's open returns");
+        drop(reader);
+        assert_eq!(read, Opened::NoFile, "{at_the_name}");
+        assert_eq!(waiting, at_the_name, "{at_the_name}: the writer waits");
+        assert!(taken, "{at_the_name}: the FIFO took the name");
+    }
+}
+
+/// `opened` clears `O_NONBLOCK` ahead of the read. In the control, a descriptor that the case
+/// opens with `OPEN_FLAGS` holds the flag.
+#[test]
+fn the_read_of_a_text_file_is_a_blocking_one() {
+    use super::anchor::{OPEN_FLAGS, Opened, opened};
+    use std::os::fd::AsRawFd;
+    let (_scratch, path) = cited_text("links-blocking-read");
+    let nonblocking = |file: &fs::File| {
+        // SAFETY: `file` keeps the descriptor open, and `F_GETFL` touches no memory of the caller.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+        flags & libc::O_NONBLOCK != 0
+    };
+    let mut at_the_read = None;
+    let see = |file: &fs::File| at_the_read = Some(nonblocking(file));
+    let read = opened(&path, &mut || false, &mut || {}, see);
+    assert_eq!(read, Opened::Text("one\n".to_owned()));
+    assert_eq!(at_the_read, Some(false), "the flag is clear at the read");
+    let control = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_FLAGS)
+        .open(&path)
+        .expect("the cited file opens");
+    assert!(nonblocking(&control), "the open sets the flag");
 }
 
 /// The judge of the cases under the host's interpreter: its first statement marks its start beside its

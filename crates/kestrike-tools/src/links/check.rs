@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::anchor::{Across, anchor, resolved_under};
 use super::next;
@@ -71,8 +71,7 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
 /// tree.
 ///
 /// `check` treats an enrolled model or anchor file as outside the tree when path resolution stops
-/// at a symlink cycle, and it reads each model and each cited file at the path that resolution
-/// returned. A row's anchor passes when its tree-relative path is in normal form and
+/// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
 /// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
 /// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
 /// counts a match when its span contains a non-whitespace character in the judge's masked text.
@@ -119,7 +118,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
-        let Some((name, resolved)) = inside(root, path) else {
+        let Some((name, file)) = inside(root, path) else {
             refusals.push(text!(
                 path,
                 ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
@@ -127,7 +126,10 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         };
-        let read = registry::utf8(&resolved);
+        // `inside` tested the resolved path, and this read opens the cited name under `root`. A
+        // link that the walk cannot inspect, below a path of `PATH_MAX` bytes or more, can lead
+        // this read out of the tree.
+        let read = registry::utf8(&root.join(&file));
         let model_text = match read {
             Ok(read) => Text::from(read),
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
@@ -237,13 +239,13 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
     Ok(refusals)
 }
 
-/// `inside` returns the model's file name and the resolved path used to read the model.
-fn inside(root: &Path, path: &Text) -> Option<(Text, PathBuf)> {
+fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    Some((name, resolved_under(root, path)?))
+    resolved_under(root, path)?;
+    Some((name, path.to_os()?))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

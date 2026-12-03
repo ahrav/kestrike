@@ -11,15 +11,18 @@
 //! The module trusts the tree it is given: a party that can write the tree while the check runs can
 //! change what the check reads. A cited Rust file passes the regular-file test here by its resolved
 //! name, and the child opens that name again in its own process. For every other cited file the
-//! module opens the resolved name with `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, retries after
+//! module tests the resolved name's own status, follows no link there, and opens the name only
+//! where it is a regular file, with `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`. It retries after
 //! `LEASE_PAUSE` on `EWOULDBLOCK` while the name identifies a regular file, tests the opened file
-//! for a regular file and reads through that descriptor, so the bytes it reads are the tested
+//! for a regular file and reads through that descriptor. The first test is of the name and the
+//! second of the opened file, and only the second proves what is read: the bytes are the tested
 //! file's, whatever takes the name behind the open. Ahead of that open, a writer of the tree can
 //! still replace a directory above the name.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -82,7 +85,7 @@ pub(super) fn anchor(
         let points = judged(asker, across, label, cited, &resolved)?;
         (&points.code[..], &points.masked[..])
     } else {
-        read = match opened(&resolved, &mut || asker.stopped(), || {}) {
+        read = match opened(&resolved, &mut || asker.stopped(), &mut || {}, |_| {}) {
             Opened::NoFile => return no_file(),
             Opened::Stopped => return Err(End::Stopped),
             Opened::Failed(reason) => {
@@ -259,13 +262,21 @@ pub(super) enum Opened {
 /// How long [`opened`] pauses before it opens a leased file again.
 const LEASE_PAUSE: Duration = Duration::from_millis(10);
 
+/// `O_NONBLOCK` keeps [`opened`] from blocking if a FIFO replaces the regular file after the name
+/// check.
+pub(super) const OPEN_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+
 /// `opened` reads the text of the regular file that `resolved` names.
 ///
-/// `opened` opens the name for reading with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`, so the open
-/// returns at once for a FIFO and fails at a link, and it tests the opened file: any entry other
-/// than a regular file is [`Opened::NoFile`]. It then runs `behind_the_test`, for which the check
-/// passes an empty step, and reads through the same descriptor, so the bytes are the tested file's
-/// even where the name now names another.
+/// Ahead of each open, `opened` tests the name's own status and follows no link there: any entry
+/// other than a regular file is [`Opened::NoFile`] and gets no open. It then runs
+/// `behind_the_name_test` and opens the name for reading with [`OPEN_FLAGS`], so the open returns
+/// at once for a FIFO that has taken the name and fails at a link. `opened` returns
+/// [`Opened::NoFile`] for a nonregular opened file. Only the descriptor check establishes the type
+/// of the file read. `opened` then clears `O_NONBLOCK` on the descriptor, runs `behind_the_test`
+/// with the opened file, and reads through the same descriptor, so the bytes are the tested
+/// file's even where the name now names another. The caller in [`anchor`] supplies no-op
+/// callbacks for `behind_the_name_test` and `behind_the_test`.
 ///
 /// While another process holds a write lease on the file, the open fails with `EWOULDBLOCK` and
 /// begins the lease break. If `resolved` still names a regular file, `opened` calls `stop` and
@@ -278,18 +289,24 @@ const LEASE_PAUSE: Duration = Duration::from_millis(10);
 /// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
 /// longer names a regular file or its status lookup fails. For a regular file, `opened` retries
 /// `EWOULDBLOCK` and returns [`Opened::Failed`] for other errors. A failed status of the
-/// descriptor, a failed read and a failed decode are [`Opened::Failed`].
+/// descriptor, a failed change of its status flags, a failed read and a failed decode are
+/// [`Opened::Failed`].
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
-    behind_the_test: impl FnOnce(),
+    behind_the_name_test: &mut dyn FnMut(),
+    behind_the_test: impl FnOnce(&File),
 ) -> Opened {
     let regular_by_name =
         || std::fs::symlink_metadata(resolved).is_ok_and(|status| status.is_file());
     let mut file = loop {
+        if !regular_by_name() {
+            return Opened::NoFile;
+        }
+        behind_the_name_test();
         let open = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .custom_flags(OPEN_FLAGS)
             .open(resolved);
         match open {
             Ok(file) => break file,
@@ -309,7 +326,10 @@ pub(super) fn opened(
         Ok(_) => return Opened::NoFile,
         Err(error) => return Opened::Failed(error.to_string()),
     }
-    behind_the_test();
+    if let Err(error) = blocking(&file) {
+        return Opened::Failed(error.to_string());
+    }
+    behind_the_test(&file);
     let mut bytes = Vec::new();
     if let Err(error) = file.read_to_end(&mut bytes) {
         return Opened::Failed(error.to_string());
@@ -318,6 +338,24 @@ pub(super) fn opened(
         Ok(text) => Opened::Text(text),
         Err(reason) => Opened::Failed(reason),
     }
+}
+
+/// `blocking` clears `O_NONBLOCK` in the status flags of `file` and keeps its other flags.
+fn blocking(file: &File) -> std::io::Result<()> {
+    let fd = file.as_raw_fd();
+    // SAFETY: `file` keeps `fd` open across both calls, and `fcntl` with `F_GETFL` or `F_SETFL`
+    // takes integer arguments and touches no memory of the process.
+    let set = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK)
+    };
+    if set == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Like Python's `str.find`, `find` returns the first offset at or after `from` where `needle`
