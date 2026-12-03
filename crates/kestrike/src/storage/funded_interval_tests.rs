@@ -4,8 +4,9 @@
 //! once the holders have returned, funded maintenance restores room for a largest record within its
 //! action bound, and a fresh publication then serves an exact hit.
 //!
-//! The scenario fills an attached simulated volume with residents that nothing holds and nothing
-//! invalidated, until a one-unit fill of a new key is refused for the clean reserve. Room can then
+//! The scenario fills an attached simulated volume with residents that nothing invalidated: largest
+//! records first and then, under leases on the first four residents, one-unit records until a
+//! one-unit fill of a new key is refused for the clean reserve. The holders then return, so room can
 //! come only from the eviction of live residents. The scenario stops its funded calls at the bound
 //! and attempts the fresh publication either way, so a storage that never recovers ends in a missed
 //! lookup after a qualified checkpoint, and the oracle refuses the interval under the rule above.
@@ -298,8 +299,9 @@ fn the_same_interval_with_a_missed_lookup_fails_the_named_rule() {
     let run = interval();
     premises(&run);
     let attempt = fresh_lookup(&run.rows);
-    // The interval as a storage that never recovered would leave it: the fresh key's lookup
-    // misses and nothing is delivered.
+    // The interval with its hit taken out: the fresh key's lookup misses and nothing is delivered,
+    // while the fresh publication's rows stay. A miss beside a publication is legal history; the
+    // funded interval's Progress judgment rejects it.
     let missed = run
         .rows
         .into_iter()

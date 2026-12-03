@@ -3043,11 +3043,13 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   none of the pull request's. The pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
-  compares no earlier text and says so. The
-  `Obligation catalog admission` step of CI is such a call, so a reviewer
-  still reports a changed `invariant` without its row. `admit` compares no
-  rule text, model or cited item with a base: a reviewer reports one of those
-  changed without its row.
+  compares no earlier text and says so. The `Obligation catalog admission`
+  step of CI names the base the `Weakened-test scan` step names: on a pull
+  request `HEAD^1`, the first parent of the test merge, so the step refuses
+  what the pull request changes and nothing `main` changed; on a push the
+  commit the push started from; on the schedule and a manual run
+  `origin/main`. `admit` compares no rule text, model or cited item with a
+  base: a reviewer reports one of those changed without its row.
 
 ## Mutation runs on kestrike changes
 
