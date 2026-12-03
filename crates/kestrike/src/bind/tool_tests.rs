@@ -179,23 +179,25 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
         CHILD_DEADLINE,
         || {
             let child = spawn_released_at_exit("read line");
-            let pid = child.id();
-            let mut running = Running::new(child);
+            let dropped_pid = child.id();
+            let mut dropped = Running::new(child);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
-            running.feed("go\n");
-            await_release(pid);
-            forbid(libc::SYS_kill);
-            forbid(libc::SYS_wait4);
-            drop(running);
-            assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the drop");
-
             let child = spawn_released_at_exit("read line; head -c 1048577 /dev/zero &");
             let pid = child.id();
-            let mut running = Running::new(child);
+            let mut stopping = Running::new(child);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
-            running.feed("go\n");
+            dropped.feed("go\n");
+            stopping.feed("go\n");
+            await_release(dropped_pid);
             await_release(pid);
-            let error = running.run().expect_err("the run past its bound");
+            for call in [libc::SYS_kill, libc::SYS_waitid, libc::SYS_wait4] {
+                forbid(call);
+            }
+
+            drop(dropped);
+            assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the drop");
+
+            let error = stopping.run().expect_err("the run past its bound");
             assert_eq!(
                 stop_record(&error),
                 Some(Stopped {
@@ -206,7 +208,7 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
                 "{error}"
             );
             assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the stop");
-            drop(running);
+            drop(stopping);
             assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
         },
     );
@@ -830,6 +832,55 @@ fn a_tool_whose_open_fails_with_esrch_is_settled_as_released_and_gets_no_signal(
     );
 }
 
+#[test]
+fn an_interrupted_wait_that_does_not_block_ends_the_run_and_the_stop_with_its_error() {
+    exact_child::run(
+        "bind::tool_tests::an_interrupted_wait_that_does_not_block_ends_the_run_and_the_stop_with_its_error",
+        CHILD_DEADLINE,
+        || {
+            const EINTR: Found = Found::Failed(Some(libc::EINTR));
+            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINTR);
+
+            let child = spawn_sh("read line");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            let error = running.run().expect_err("the run of an unwaited tool");
+            assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
+            assert_eq!(tool::acts(), [polled(By::Descriptor, EINTR)], "the run");
+            drop(running);
+
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_unstopped(&error, pid, ErrorKind::Interrupted);
+            assert_eq!(
+                tool::acts(),
+                [BY_DESCRIPTOR, polled(By::Descriptor, EINTR)],
+                "the stop"
+            );
+
+            refuse(libc::SYS_waitid, libc::EINTR);
+            let mut running = Running::new(spawn_sh("read line"));
+            assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EINTR)], "new");
+            running.feed("go\n");
+            let error = running.run().expect_err("the run of an unwaited tool");
+            assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
+            drop(running);
+            assert_eq!(
+                tool::acts(),
+                [],
+                "the run or the drop acted on an unwaited tool"
+            );
+        },
+    );
+}
+
 const EPERM: Found = Found::Failed(Some(libc::EPERM));
 const EINVAL: Found = Found::Failed(Some(libc::EINVAL));
 
@@ -944,8 +995,9 @@ fn a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped() {
             );
             assert!(!is_child(pid), "the drop left {pid} unreaped");
 
-            let past =
-                spawn_traced("{ read line <&3; head -c 1048577 /dev/zero; } 3<&0 & exec sleep 60");
+            let past = spawn_traced(
+                "exec 3<&0; { read line <&3; head -c 1048577 /dev/zero; } & exec sleep 60",
+            );
             let pid = past.id();
             await_state(pid, Some("sh"), 't');
             let mut stopping = Running::new(past);

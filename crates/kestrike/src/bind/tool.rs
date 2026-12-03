@@ -754,7 +754,7 @@ fn exited(
         let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
         if waited < 0 {
             let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EINTR) {
+            if block && error.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
             return Err(error);

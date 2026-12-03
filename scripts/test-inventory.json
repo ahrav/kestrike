@@ -337,6 +337,7 @@
             "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_is_killed_by_pid_behind_a_wait_and_reaped",
             "bind::tool_tests::a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_with_no_wait",
             "bind::tool_tests::a_refused_confirming_wait_leaves_the_tool_unsettled_and_returns_its_error",
+            "bind::tool_tests::an_interrupted_wait_that_does_not_block_ends_the_run_and_the_stop_with_its_error",
             "bind::tool_tests::a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wait_by_pid",
             "bind::tool_tests::a_live_confirmed_tool_is_signalled_through_its_descriptor_alone_and_reaped",
             "bind::tool_tests::a_released_tool_whose_descriptor_was_refused_gets_no_signal",
