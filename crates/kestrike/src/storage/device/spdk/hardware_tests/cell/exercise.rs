@@ -58,7 +58,8 @@ Every command exits 2 for this text, a refused input or a state directory of ano
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
-refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
+refuses, answers under another session than its open record's, or the channel ends.
+stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
 IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
@@ -70,11 +71,11 @@ unless standard output took RESULT and refused CLOCK: the last start's owner has
 unreadable; behind a refused open, the socket's probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
-acknowledges a read or answers a refill with anything but an acknowledgment; the ledger fails a check of its
-history that an empty ledger passes (its lines are not the pattern's, its sessions fall as its sequence rises,
-or a line names a session no tenure activated); a check with no event or of a cut finds its open under a session
-below the ledger's last line's; a check of a cut or of a replace finds a pattern line under its open's session;
-a ledger append fails; or standard output refuses RESULT or CLOCK.
+acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's lines are not the
+pattern's; a check with no event or of a cut finds its open under a session below the ledger's last line's; a
+check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or standard
+output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under a session
+below the session of the row before it, or under a session no tenure activated, is such a row.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -430,7 +431,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `clean` returns an error if a visited open or tenure record lacks a start record for the same ordinal.
+/// `clean` returns an error if a visited open, tenure or end record has no start record of its ordinal, or if a
+/// visited end record reads status 0 while the open record of its ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -481,12 +483,14 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
-    let close_us = u128::from(limit_s) * u128::from(CLOSE_US_PER_LIMIT_S);
-    match R::PATIENCE {
-        Patience::Wall(patience) if close_us < 2 * patience.as_micros() => {
-            Err(Reader::name("LIMIT_S"))
-        }
-        _ => Ok(()),
+    Reader::held("LIMIT_S", closes(limit_s, R::PATIENCE))
+}
+
+pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {
+    let close_ns = u128::from(limit_s) * u128::from(CLOSE_US_PER_LIMIT_S) * 1_000;
+    match patience {
+        Patience::Wall(patience) => close_ns >= 2 * patience.as_nanos(),
+        Patience::Polls(_) => true,
     }
 }
 
@@ -683,7 +687,7 @@ pub(crate) struct Scene<'c> {
     pub(crate) start_us: Option<u64>,
 }
 
-/// If the key's last ledger line is a fill, `timed_hit` returns `Some(at_us)` for an intact hit at that version; `Some(None)` means the hit carries no reading that `check` accepted, and the outer `None` means the answer does not qualify.
+/// If the key's last ledger line is a fill and the reply is an intact hit at that version, `timed_hit` returns `Some(at_us)`; otherwise it returns `None`. For an intact hit, `Some(None)` means `check` accepted no reading. `check` accepts `at` only if `sent <= at <= received`, where `sent` is the pre-request clock reading and `received` is the post-reply clock reading.
 fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
     match answer {
         Answer::Hit(hit) if hit.intact() && Some(hit.version()) == fill => Some(hit.at_us()),

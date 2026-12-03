@@ -1091,6 +1091,15 @@ fn the_exercises_variables_are_refused_by_name() {
         with(&[("EVENT", "power")]),
         Err("KESTRIKE_CELL_EVENT".to_owned())
     );
+    for optional in ["KEYS", "EVENT", "PEER_OPEN", "PEER_LEDGER"] {
+        use std::os::unix::ffi::OsStringExt;
+        let name = format!("KESTRIKE_CELL_{optional}");
+        let undecodable = Exercise::read(&|asked| match asked == name {
+            true => Some(std::ffi::OsString::from_vec(vec![0xff])),
+            false => all.get(asked).map(Into::into),
+        });
+        assert_eq!(undecodable, Err(name.clone()), "a value of no UTF-8");
+    }
     let peer = [
         ("PEER_OPEN", "/var/lib/peer/open"),
         ("PEER_LEDGER", "/var/lib/peer/ledger"),
@@ -1168,7 +1177,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     for sentence in [
         "a cycle's pattern is written once, and a cut fill leaves its cycle to check",
         "fill exits 0 at the pattern's end, 2 where the ledger already holds an act",
-        "and 1 where the owner refuses or the channel ends",
+        "and 1 where the owner refuses, answers under another session than its open record's, or the channel ends",
         "or no start of the cycle left an open record and stop ended no unit now",
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
@@ -1183,7 +1192,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "check exits 0 where it printed both RESULT and CLOCK",
         "check exits 1, with no RESULT unless standard output took RESULT and refused CLOCK",
         "refuses or fails the read of a key",
-        "the ledger fails a check of its history that an empty ledger passes",
+        "the ledger's lines are not the pattern's",
+        "A ledger whose rows the reader refuses is a refused input; a row under a session below the session of the row before it, or under a session no tenure activated, is such a row",
         "a count whose layout prefix reaches KESTRIKE_CELL_BYTES",
         "A hit counts where its bytes are the pattern's at the version of its key's last ledger fill",
         "a refill counts through the hit that reads its key again",
@@ -2109,7 +2119,7 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
     let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
     rig.control().unwrap().set_halted(true);
     rig.control().unwrap().set_quiesce(QuiesceMode::Unproven);
-    let quarter = 60 * 250_000;
+    let quarter = 15_000_000;
     let readings = Rc::new(Cell::new(0u64));
     let (counted, asked) = (Rc::clone(&readings), Rc::new(Cell::new(false)));
     let stopping = Rc::clone(&asked);
@@ -2154,7 +2164,7 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
 
 #[test]
 fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused() {
-    let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
+    let end = 22_500_000;
     let unknown = Some("the checkpoint's deadline is unknown");
     let undrained = Some("the drain's deadline passed or is unknown");
     for (seen, later, limit_s, what) in [
@@ -2245,8 +2255,49 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
 }
 
 #[test]
+fn the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s() {
+    const DRAIN_READ_US: u64 = 5;
+    const THREE_EIGHTHS_OF_60_S_US: u64 = 22_500_000;
+    for (later, what) in [
+        (THREE_EIGHTHS_OF_60_S_US - 1, None),
+        (
+            THREE_EIGHTHS_OF_60_S_US,
+            Some("the checkpoint's deadline passed"),
+        ),
+    ] {
+        let (scratch, arena) = (Scratch::new(), arena());
+        let mut rig = rig(&arena);
+        let (dir, shape) = (scratch.path(), shape());
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let socket = dir.join(super::channel::SOCKET);
+        let mut listening = 0u32;
+        let clock = move || {
+            if !socket.exists() {
+                return Some(later);
+            }
+            listening += 1;
+            Some(if listening == 1 { 0 } else { DRAIN_READ_US })
+        };
+        let served = super::exercise::serve(
+            &mut rig,
+            dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            || true,
+            (clock, || true, 60),
+        );
+        let cut = served.as_ref().err().map(|cut| cut.what.as_str());
+        assert_eq!(cut, what, "a checkpoint read at {later} us");
+        let checkpointed = state::read(dir, state::OWNER).unwrap().is_some();
+        assert_eq!(checkpointed, what.is_none(), "{later} us");
+    }
+}
+
+#[test]
 fn a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut() {
-    let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
+    let quarter = 15_000_000;
     let served = |last: Option<(u32, u64)>| {
         let (scratch, arena) = (Scratch::new(), arena());
         let mut rig = rig(&arena);
@@ -2306,7 +2357,7 @@ fn a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_dr
 #[test]
 fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure()
 {
-    let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
+    let quarter = 15_000_000;
     for (seen, later, limit_s) in [
         (Some(0), None, 60),
         (None, Some(0), 60),
@@ -2372,6 +2423,7 @@ fn a_listener_error_cuts_serve_behind_its_stop() {
         }
         asked > 64
     };
+    assert_eq!((rig.stops, rig.attached()), (0, true));
     let served = super::exercise::serve(
         &mut rig,
         dir,
@@ -2386,6 +2438,7 @@ fn a_listener_error_cuts_serve_behind_its_stop() {
         cut.as_ref().is_some_and(|what| what.starts_with("socket ")),
         "{cut:?}"
     );
+    assert_eq!((rig.stops, rig.attached()), (1, false));
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
 }
 
@@ -3198,7 +3251,7 @@ fn a_clock_check_cannot_read_ahead_of_a_request_or_at_a_receipt_nulls_the_span_t
 }
 
 #[test]
-fn a_hit_of_other_bytes_or_of_a_stale_version_counts_for_no_span() {
+fn a_hit_of_other_bytes_or_of_a_stale_version_is_passed_over_for_the_first_hit_time() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
@@ -3238,7 +3291,48 @@ fn a_hit_of_other_bytes_or_of_a_stale_version_counts_for_no_span() {
         Some(hits.len() as u64),
         "the first counted hit is the last key's: {value}"
     );
-    assert!(value["refill_s"].is_null(), "{value}");
+}
+
+#[test]
+fn a_refilled_key_whose_next_read_hits_other_bytes_or_a_stale_version_leaves_refill_s_null() {
+    let planted = pattern();
+    let twice = key_of(Fate::Twice);
+    for (stale, code) in [
+        (None, None),
+        (Some(false), Some("check:1")),
+        (Some(true), Some("check:1")),
+    ] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        dropped_then_admitted(&cycle, &mut rig);
+        let mut refilled = false;
+        let content = planted.content(twice, 1);
+        let (admitted, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Planted {
+                inner: call,
+                plant: move |request: &Request, reply: &mut Reply| {
+                    refilled |= request.op == Op::Fill;
+                    let Replied::Hit { version, bytes, .. } = &mut reply.replied else {
+                        return;
+                    };
+                    match stale {
+                        Some(true) if refilled && request.key == twice => {
+                            (*version, *bytes) = (1, content.clone());
+                        }
+                        Some(false) if refilled && request.key == twice => bytes[0] ^= 1,
+                        _ => {}
+                    }
+                },
+            })
+        });
+        assert_eq!((admitted.open, admitted.owner_file), (Opened::Cold, false));
+        let value = result.unwrap();
+        let reason = code.map_or(admitted.reason_code, str::to_owned);
+        assert_eq!(verdict(&Ok(value.clone())), (code.is_none(), reason));
+        assert!(value["first_hit_ms"].is_u64(), "{stale:?}: {value}");
+        let refill_s = &value["refill_s"];
+        assert_eq!(refill_s.is_f64(), stale.is_none(), "{stale:?}: {value}");
+    }
 }
 
 #[test]
@@ -3380,6 +3474,13 @@ fn the_owner_s_limit_leaves_an_eighth_at_or_above_its_rig_s_patience_for_a_close
     assert_eq!(stoppable::<Bound<'_, '_>>(u64::MAX), Ok(()));
     assert!(USAGE.contains(&format!("below {least} on a bound volume")));
     assert_eq!(stoppable::<Sim<'_>>(1), Ok(()));
+    let sixteenth_of_a_second = std::time::Duration::from_nanos(62_500_000);
+    let one_more = sixteenth_of_a_second + std::time::Duration::from_nanos(1);
+    assert!(super::exercise::closes(
+        1,
+        Patience::Wall(sixteenth_of_a_second)
+    ));
+    assert!(!super::exercise::closes(1, Patience::Wall(one_more)));
 }
 
 #[test]
@@ -3472,11 +3573,21 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
     );
     ended(1, Ended::Failed);
 
+    let accepted = super::owner::OpenRecord {
+        open: Opened::Cold,
+        reason_code: "Open".to_owned(),
+        ..refused.clone()
+    };
     cycle.publish("start", 2, &start(2));
-    cycle.publish("open", 2, &open_record(base, 2, &refused));
-    ended(2, Ended::Failed);
-    assert_eq!(read(), Ok(false), "a refused start is passed by");
+    cycle.publish("open", 2, &open_record(base, 2, &accepted));
     ended(2, Ended::Clean);
+    assert_eq!(read(), Ok(true), "an accepted open that ended clean");
+
+    cycle.publish("start", 3, &start(3));
+    cycle.publish("open", 3, &open_record(base, 3, &refused));
+    ended(3, Ended::Failed);
+    assert_eq!(read(), Ok(true), "a refused start is passed by");
+    ended(3, Ended::Clean);
     let refused_open = read();
     assert!(
         refused_open
@@ -3484,9 +3595,9 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
             .is_err_and(|error| error.contains(unopened)),
         "a clean end record beside a refused open: {refused_open:?}"
     );
-    ended(2, Ended::Failed);
-
     ended(3, Ended::Failed);
+
+    ended(4, Ended::Failed);
     assert_eq!(
         read(),
         Err("no start record stands".to_owned()),
