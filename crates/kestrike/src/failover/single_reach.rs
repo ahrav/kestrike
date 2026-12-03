@@ -192,10 +192,20 @@ pub fn execution(observable: &[u8]) -> Execution {
 
 /// The restart passes the host-local `record` it validated at its local-record step.
 pub trait HoldSource: LocalSource {
-    /// Returns `true` while the single-reach hold of the local record's attachment stands.
+    /// `held` returns `true` while an entry stands under the hold's name for `record`'s binding and key incarnation,
+    /// whatever the entry's bytes, and `false` when that name is absent.
+    ///
+    /// # Errors
+    ///
+    /// `held` returns [`Local::Unreadable`] when it cannot read that name.
     fn held(&self, record: &LocalRecord) -> Result<bool, Local>;
 
-    /// Durably removes the hold that [`HoldSource::held`] reads; an absent hold counts as removed.
+    /// `release_held` durably removes the entry that [`HoldSource::held`] reads for `record`; an absent entry counts
+    /// as removed.
+    ///
+    /// # Errors
+    ///
+    /// `release_held` returns [`AdmissionError::DurableWrite`] when the removal or its directory sync fails.
     fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError>;
 }
 
@@ -203,10 +213,20 @@ pub trait HoldSource: LocalSource {
 pub trait HoldRecords: LocalRecords {
     /// Durably records the single-reach hold for `record`'s attachment until one of its tenures confirms a shard
     /// record with empty checkpoint and ancestry fields. The single-reach fresh sequence calls `hold` after `persist`
-    /// succeeds and before it bumps `E`. A failed hold write leaves the local record in place.
+    /// succeeds and before it bumps `E`. A failed hold write leaves the local record in place. The hold is the entry
+    /// under the hold's name for `record`'s binding and key incarnation.
+    ///
+    /// # Errors
+    ///
+    /// `hold` returns [`AdmissionError::DurableWrite`] when the write fails.
     fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
 
-    /// Durably removes the hold that [`HoldRecords::hold`] recorded for `record`; an absent hold counts as removed.
+    /// `release_hold` durably removes the entry that [`HoldRecords::hold`] recorded for `record`; an absent entry
+    /// counts as removed.
+    ///
+    /// # Errors
+    ///
+    /// `release_hold` returns [`AdmissionError::DurableWrite`] when the removal or its directory sync fails.
     fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
 }
 
