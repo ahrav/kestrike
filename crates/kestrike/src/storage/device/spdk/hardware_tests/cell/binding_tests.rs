@@ -660,7 +660,7 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
         .filter(|line| !line.starts_with("+++"))
         .filter_map(|line| line.strip_prefix('+'))
         .collect();
-    assert_eq!(added.len(), 7, "{added:#?}");
+    assert_eq!(added.len(), 11, "{added:#?}");
     let named = |line: &&&str| line.starts_with("pub(crate) fn warmed(");
     assert_eq!(added.iter().filter(named).count(), 1);
     let lines: Vec<&str> = file.lines().collect();

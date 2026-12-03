@@ -34,6 +34,7 @@ const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
+pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -1517,4 +1518,11 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
     std::process::exit(command(&|name| std::env::var_os(name)));
+}
+
+#[test]
+#[ignore = "started by the cell's recipe by exact name: passes only when built with KESTRIKE_MEASURE_INSTALL_RUN=shipped"]
+fn built_at_the_shipped_tick() {
+    let found = crate::storage::warm_cycle::install_run();
+    assert!(found == SHIPPED_INSTALL_RUN, "install_run found {found}");
 }

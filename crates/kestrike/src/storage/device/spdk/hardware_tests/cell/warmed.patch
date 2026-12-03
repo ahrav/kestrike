@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/storage/volume/warm_cycle_tests.rs b/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
-index 862c95be..76f3a080 100644
+index 862c95be..bf58b115 100644
 --- a/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
 +++ b/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
-@@ -467,6 +467,13 @@ pub(crate) fn after<'a, R: Rig<'a>>(
+@@ -467,6 +467,17 @@ pub(crate) fn after<'a, R: Rig<'a>>(
      retained
  }
  
@@ -11,6 +11,10 @@ index 862c95be..76f3a080 100644
 +pub(crate) fn warmed(mut authority: ServingAuthority, source: WarmSource) -> ServingAuthority {
 +    authority.warm = Some(Box::new(source));
 +    authority
++}
++
++pub(crate) fn install_run() -> usize {
++    super::INSTALL_RUN
 +}
 +
  /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its

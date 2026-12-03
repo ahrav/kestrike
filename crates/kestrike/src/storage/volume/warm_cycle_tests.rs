@@ -475,6 +475,10 @@ pub(crate) fn warmed(mut authority: ServingAuthority, source: WarmSource) -> Ser
     authority
 }
 
+pub(crate) fn install_run() -> usize {
+    super::INSTALL_RUN
+}
+
 /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
 /// retirement counts.
 fn inventory(

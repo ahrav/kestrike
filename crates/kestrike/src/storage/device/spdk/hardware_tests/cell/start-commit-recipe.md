@@ -54,7 +54,7 @@ git -C "$tree" apply "$cell/warmed.patch"
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' \
   "$tree/crates/kestrike/src/storage/device/spdk/hardware_tests.rs"
 git -C "$tree" diff --stat
-test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 7+0 "
+test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 11+0 "
 cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 kind="$(cd .. && pwd)/kestrike-kind"
 mkdir "$kind"
