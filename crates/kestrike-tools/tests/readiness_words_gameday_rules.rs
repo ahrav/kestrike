@@ -513,6 +513,34 @@ fn same(found: &[&str], expected: &[&str], what: &str) -> Result<(), String> {
     }
 }
 
+type Files<'a> = BTreeMap<&'a str, Result<&'a str, String>>;
+
+/// Returns the `file` of each `id`, where the last entry of an id decides, and in the index's
+/// order one fault for each `id` or `file` that is absent or is no text, the `id` first.
+fn listed(index: &Value) -> Result<(Files<'_>, Vec<String>), String> {
+    let entries = object_in(index, "the runbook index")?
+        .get("entries")
+        .ok_or("the runbook index holds no entries")?;
+    let (mut files, mut faults) = (Files::new(), Vec::new());
+    let entries = list_in(entries, "the runbook index's entries")?;
+    for (at, entry) in entries.iter().enumerate() {
+        let entry = object_in(entry, &format!("index entry {at}"))?;
+        let field = |key: &str| match entry.get(key) {
+            Some(value) => text_in(value, &format!("the {key} of index entry {at}")),
+            None => Err(format!("index entry {at} has no {key}")),
+        };
+        let file = field("file");
+        match field("id") {
+            Ok(id) => {
+                files.insert(id, file.clone());
+            }
+            Err(error) => faults.push(error),
+        }
+        faults.extend(file.err());
+    }
+    Ok((files, faults))
+}
+
 fn reads(rules: &Rules) -> Result<(), String> {
     let readme =
         document(readiness::README).map_err(|error| format!("{}: {error}", readiness::README))?;
@@ -534,25 +562,7 @@ fn reads(rules: &Rules) -> Result<(), String> {
     };
     let link = link((opens, closes))?;
     let index = parsed(&format!("{}index.json", readiness::RUNBOOKS))?;
-    let index_entries = object_in(&index, "the runbook index")?
-        .get("entries")
-        .ok_or("the runbook index holds no entries")?;
-    let mut files = BTreeMap::new();
-    let mut unnamed = Vec::new();
-    let index_list = list_in(index_entries, "the runbook index's entries")?;
-    for (at, entry) in index_list.iter().enumerate() {
-        let entry = object_in(entry, &format!("index entry {at}"))?;
-        let field = |key: &str| match entry.get(key) {
-            Some(value) => text_in(value, &format!("the {key} of index entry {at}")),
-            None => Err(format!("index entry {at} has no {key}")),
-        };
-        match field("id") {
-            Ok(id) => {
-                files.insert(id, field("file"));
-            }
-            Err(error) => unnamed.push(error),
-        }
-    }
+    let (files, faults) = listed(&index)?;
     let entries = member(&["entries"])?;
     let (mut walks, mut texts) = (Vec::new(), BTreeMap::new());
     for package in packages(&entries)? {
@@ -581,8 +591,7 @@ fn reads(rules: &Rules) -> Result<(), String> {
             prerequisites: package.texts(&["prerequisites"])?,
         });
     }
-    let malformed = files.values().find_map(|file| file.as_ref().err());
-    if let Some(error) = unnamed.first().or(malformed) {
+    if let Some(error) = faults.first() {
         return Err(format!("the runbook index: {error}"));
     }
     let plain = |text: &str| text.to_owned();
@@ -704,6 +713,27 @@ fn the_section_walk_ends_a_section_at_a_line_that_opens_with_a_hash() {
     let ends = format!("ends {marker}");
     assert_eq!(sections(&tail), [("Tail", ends.as_str())]);
     assert_eq!(blocked_anchors(&tail), BTreeSet::from(["tail".to_owned()]));
+}
+
+#[test]
+fn an_index_entry_with_no_file_is_a_fault_whatever_entry_of_its_id_follows() {
+    let read = |text: &str| {
+        let index = json::parse_unique(text).expect("the index text parses");
+        let (files, faults) = listed(&index).expect("the index holds a list of objects");
+        let file = files.get("RB-a").cloned();
+        (file.map(|file| file.map(str::to_owned)), faults)
+    };
+    assert_eq!(
+        read(r#"{"entries": [{"id": "RB-a"}, {"id": "RB-a", "file": "a.md"}]}"#),
+        (
+            Some(Ok("a.md".to_owned())),
+            vec!["index entry 0 has no file".to_owned()]
+        )
+    );
+    assert_eq!(
+        read(r#"{"entries": [{"id": "RB-a", "file": "b.md"}, {"id": "RB-a", "file": "a.md"}]}"#),
+        (Some(Ok("a.md".to_owned())), Vec::new())
+    );
 }
 
 #[test]
