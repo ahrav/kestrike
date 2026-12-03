@@ -3343,48 +3343,60 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
 
 #[test]
 fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
-    let (storage, arena) = fixture();
-    let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
-    let volume = Volume::attach(
-        &storage,
-        &arena,
-        disk,
-        crate::storage::portable::scripted::ScriptedClock::trusted(),
-        crate::storage::ServingAuthority::fixture(),
-        DEPTH,
-        TICK,
-        &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .expect("attach");
-    let reader = storage.register().unwrap();
-    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
-    soak.device = Some(control.clone());
-    let mut token = None;
-    for _ in 0..400 {
-        let before = write_tokens(&control).len();
-        let _ = soak.step();
-        if soak.filling.is_some()
-            && let Some(&staged) = write_tokens(&control).get(before)
-        {
-            token = Some(staged);
-            break;
+    for polled in [false, true] {
+        let (storage, arena) = fixture();
+        let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+        let volume = Volume::attach(
+            &storage,
+            &arena,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            crate::storage::ServingAuthority::fixture(),
+            DEPTH,
+            TICK,
+            &mut EngineBudget::new(1 << 24),
+        )
+        .map_err(|(error, _)| error)
+        .expect("attach");
+        let reader = storage.register().unwrap();
+        let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+        soak.device = Some(control.clone());
+        let mut token = None;
+        for _ in 0..400 {
+            let before = write_tokens(&control).len();
+            let _ = soak.step();
+            if soak.filling.is_some()
+                && let Some(&staged) = write_tokens(&control).get(before)
+            {
+                token = Some(staged);
+                break;
+            }
         }
+        let token = token.expect("a staged fill's write");
+        control.hold(token);
+        control.fault(token, failed_write(-5));
+        assert_eq!(
+            soak.volume.window_basis(),
+            Some(crate::storage::Basis::Report)
+        );
+        assert_eq!(soak.failure(), None);
+        control.release(token);
+        if polled {
+            soak.poll();
+            let fill = soak.filling.as_ref().expect("premise: the fill stays open");
+            assert!(
+                fill.fill.terminal_failed(&soak.volume),
+                "premise: the poll applied the failed terminal"
+            );
+            assert_eq!(soak.failure(), None, "premise: no turn read it");
+        }
+        let ended = soak.close();
+        let line = lifecycle(&ended.receipt);
+        assert_eq!(ended.failure, None, "polled={polled}: {line}");
+        assert!(line.contains("\"failure\": \"None\""), "{line}");
+        assert!(line.contains("\"aborted_fill\": true"), "{line}");
+        assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
     }
-    let token = token.expect("a staged fill's write");
-    control.hold(token);
-    control.fault(token, failed_write(-5));
-    assert_eq!(
-        soak.volume.window_basis(),
-        Some(crate::storage::Basis::Report)
-    );
-    assert_eq!(soak.failure(), None);
-    control.release(token);
-    let ended = soak.close();
-    let line = lifecycle(&ended.receipt);
-    assert_eq!(ended.failure, None, "{line}");
-    assert!(line.contains("\"aborted_fill\": true"), "{line}");
-    assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
 
 #[test]
