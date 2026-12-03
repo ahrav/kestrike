@@ -25,7 +25,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 ## What is committed
 
-- **2026-12-03. No microbenchmark is committed, and no profiling output, research note, experiment log or other research artifact. A benchmark is committed only as an end-to-end measure, with the harness and the baseline it needs, that a decision recorded in this file names with the reason the project cannot do without it; an end-to-end measure the tree holds on this date stays, and the work that holds it records that decision here. A record that a test, a lane or a checker reads, and a tool's fixtures, are not research artifacts.** Reason: such files add bloat and pollute the repository, and every reader and every later change has to carry them.
+- **2026-12-03. No microbenchmark is committed, and no profiling output, research note, experiment log or other research artifact. A benchmark is committed only as an end-to-end measure, with the harness and the baseline it needs, that a decision recorded in this file names with the reason the project cannot do without it; an end-to-end measure the tree holds on this date stays, and the work that holds it records that decision here. A record that a test, a lane or a checker reads, a record that a guide under `docs/agents/` or a contract under `chaos/` requires the tree to hold, such as the chaos loop's records under `chaos/loop/`, and a tool's fixtures, are not research artifacts.** Reason: such files add bloat and pollute the repository, and every reader and every later change has to carry them.
 
 ## Landing
 

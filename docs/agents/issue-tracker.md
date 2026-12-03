@@ -23,7 +23,7 @@ needed.
 
 Find an issue by its work-item marker, including closed issues:
 
-`gh issue list -R ahrav/kestrike --state all --search "in:body $MARKER" --json number,title,url,createdAt`
+`gh issue list -R ahrav/kestrike --state all --search "in:body $MARKER" --json number,title,url,state,createdAt`
 
 GitHub search can lag after creation. An empty result does not prove absence.
 
@@ -154,12 +154,13 @@ Resolve each unknown item by its exact marker:
 
 1. Run the marker search from Read Operations. One hit resolves the item to
    that URL. Two or more hits mean the marker was reused; report every URL.
-   Where every hit's title and body equal the preview's, keep the lowest number
-   as the item's; otherwise resolve nothing, keep the outcome unknown and go on
-   with the items that do not reference it. Where a number was kept, preview
-   the close of each other hit that is still open as a mutation of its own
-   under the Mutation Gate, and report every hit's URL and which of them stay
-   open.
+   Where a hit's title or body differs from the preview's, resolve nothing,
+   keep the outcome unknown and go on with the items that do not reference it.
+   Where every hit's title and body equal the preview's, keep as the item's the
+   lowest number among the hits that are open, or the lowest number of all
+   where none is open, preview the close of each other hit that is still open
+   as a mutation of its own under the Mutation Gate, and report every hit's URL
+   and which of them stay open.
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -169,12 +170,15 @@ Resolve each unknown item by its exact marker:
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
    Keep the outcome unknown. Recreate only after a read of every number of a
-   range shows no issue whose body holds the marker line. The range runs from
-   one above the number the run's journal holds from before the first create
-   command through the highest number the repository holds when the read
-   starts, the higher of the two that the Mutation Gate's commands then print.
-   A run whose journal holds no such number keeps the outcome unknown. Fetch
-   each number by itself:
+   range shows no issue whose body holds the marker line. Start the read no
+   sooner than one minute after the create command ended: the command can send
+   its request at any moment before it ends, GitHub ends a request it has
+   processed for ten seconds, and a request can wait ahead of that. The range
+   runs from one above the number the run's journal holds from before the
+   first create command through the highest number the repository holds when
+   the read starts, the higher of the two that the Mutation Gate's commands
+   then print. A run whose journal holds no such number keeps the outcome
+   unknown. Fetch each number by itself:
 
    `gh issue view -R ahrav/kestrike <number> --json number,body`
 
@@ -183,9 +187,12 @@ Resolve each unknown item by its exact marker:
    read the highest number again and fetch each number above the range's end
    the same way. A number that cannot be read, in the range or above it, one
    that names no issue or pull request included, keeps the outcome unknown.
-   Report the numbers read and each number that could not be read; where
-   absence cannot be shown, report the outcome as unknown, do not retry, and
-   go on with the items that do not reference it.
+   The read shows that no issue held the marker when it ended. A create that
+   commits behind it leaves a second issue with the marker, which step 1
+   treats when a marker search finds it; state this limit in the report of
+   the run. Report the numbers read and each number that could not be read;
+   where absence cannot be shown, report the outcome as unknown, do not retry,
+   and go on with the items that do not reference it.
 
 Resume only after every unknown outcome is resolved or stands reported as
 unknown under the steps above, the remaining mutation set is recomputed
