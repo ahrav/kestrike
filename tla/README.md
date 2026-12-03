@@ -830,7 +830,7 @@ lower generation, and a witness shows that a refusal is reachable,
 not that every such open refuses. Each action of `Next` maps to the code
 that performs it, or to a declared abstraction, in one row of
 [the model links registry](../verification/models/links.json), under
-`python3 scripts/model-links.py check`, which
+`bash scripts/tool.sh model-links check`, which
 [the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
 of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
 `RefuseOther` and `RefuseBlank` to the label compare of the cold decision

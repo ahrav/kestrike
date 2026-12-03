@@ -4,7 +4,8 @@ use super::loss::tests::{Plant, with_plant};
 use super::loss::{Evidence, single_reach};
 use super::reconcile::{ReconcileError, Reconciler, Successor, Supersession};
 use super::records::{
-    Ancestry, Execution, NamedCheckpoint, Reach, ShardRecord, Suffix, TenureBinding, VolumeId,
+    Ancestry, CodecError, Execution, NamedCheckpoint, Reach, ShardRecord, Suffix, TenureBinding,
+    VolumeId,
 };
 use super::retire::Target;
 use super::zone_loop::evidence::InstanceState;
@@ -645,14 +646,6 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
     let below = ShardGeneration::new(left.generation.get() + 1).unwrap();
     for (kept, held, generation) in [
         (
-            "a label",
-            ShardRecord {
-                label: named.label,
-                ..left
-            },
-            left.generation,
-        ),
-        (
             "a binding",
             ShardRecord {
                 binding: named.binding,
@@ -703,6 +696,25 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
         assert_eq!(commits(&store), before, "{kept}");
         assert!(!volume_held(&store, own.volume), "{kept}");
     }
+    let labelled = ShardRecord {
+        label: named.label,
+        ..left
+    };
+    let store = store_of(left);
+    super::takeover::tests::rewrite(&store, |_| labelled);
+    let own = Successor {
+        generation: left.generation,
+        volume: left.active,
+        ..successor("vol-0c")
+    };
+    let before = commits(&store);
+    assert_eq!(
+        reconciler(&store).supersede(shard(), ended(b"incarn-9"), own),
+        Err(ReconcileError::Store(StoreError::Codec(CodecError::Field))),
+        "a label at E = 0: the record codec refuses the read, and the rerun starts nothing"
+    );
+    assert_eq!(commits(&store), before);
+    assert!(!volume_held(&store, own.volume));
     let store = store_of(populated(Reach::Instance));
     let (won, other) = (successor("vol-0d"), successor("vol-0c"));
     let mut writer = client(&store);

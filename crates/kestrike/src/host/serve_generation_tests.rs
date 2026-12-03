@@ -451,12 +451,25 @@ fn negative_control_a_successor_that_answers_coverage_from_a_page_it_did_not_fen
     );
 }
 
-fn old_device_refused(reach: Reach) -> Result<(), &'static str> {
+fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str> {
     let arena = arena_with(16, 9);
     let (lost, _) = lost_then(reach, &arena, superseded_record);
     let mut local = Locals::default();
     let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
-    let run = live_from(owned, &control, &lost.store);
+    let mut run = live_from(owned, &control, &lost.store);
+    if relabelled {
+        assert_eq!(
+            (run.outcome, shard_now(&lost.store).attempts),
+            (MetadataOutcome::OtherDevice, 1),
+            "premise: the successor's first open refuses the device at E = 1"
+        );
+        crate::failover::takeover::tests::rewrite(&lost.store, |record| ShardRecord {
+            label: lost.held.label,
+            ..record
+        });
+        let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
+        run = live_from(owned, &control, &lost.store);
+    }
     if run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
         return Ok(());
     }
@@ -469,13 +482,36 @@ fn old_device_refused(reach: Reach) -> Result<(), &'static str> {
 }
 
 #[test]
-fn negative_control_a_successor_write_that_keeps_the_label() {
-    use crate::failover::loss::tests::{Plant, with_plant};
-    assert_eq!(old_device_refused(Reach::Instance), Ok(()));
+fn negative_control_a_successor_record_that_names_the_label_of_g() {
+    assert_eq!(old_device_refused(Reach::Instance, false), Ok(()));
     assert_eq!(
-        with_plant(Plant::KeepsLabel, || old_device_refused(Reach::Instance)),
+        old_device_refused(Reach::Instance, true),
         Err("a device with roots of g is served at g + 1")
     );
+}
+
+#[test]
+fn a_successor_write_that_keeps_the_label_is_refused_before_any_request() {
+    use crate::failover::loss::tests::{Plant, with_plant};
+    use crate::failover::reconcile::ReconcileError;
+    use crate::failover::records::CodecError;
+    use crate::storage::store::StoreError;
+    for reach in [Reach::Instance, Reach::Attached] {
+        let arena = arena_with(16, 9);
+        lost_then(reach, &arena, |lost, evidence| {
+            let before = commits(&lost.store);
+            let started = with_plant(Plant::KeepsLabel, || {
+                reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held))
+            });
+            assert_eq!(
+                started,
+                Err(ReconcileError::Store(StoreError::Codec(CodecError::Field))),
+                "{reach:?}: the record codec refuses a label at E = 0"
+            );
+            assert_eq!(commits(&lost.store), before, "{reach:?}: no write commits");
+            assert_eq!(shard_now(&lost.store), lost.held, "{reach:?}");
+        });
+    }
 }
 
 #[test]
