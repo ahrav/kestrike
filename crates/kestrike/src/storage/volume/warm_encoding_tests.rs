@@ -301,6 +301,9 @@ fn recovered_by(case: Case) -> Seen {
     let (mut volume, control) =
         attach_under(&storage, &buffers, &a.media, next).expect("the cold attach admits");
     let forced_cold = run(&mut volume, &control);
+    if forced_cold != MetadataOutcome::Open {
+        (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
+    }
     let forced_cold_kept = writes(&control).is_empty() && *a.media.borrow() == media;
     Seen {
         warm,
