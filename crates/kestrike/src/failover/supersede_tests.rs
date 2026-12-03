@@ -7,8 +7,8 @@ use super::loss::tests::{Plant, with_plant};
 use super::loss::{Evidence, single_reach};
 use super::reconcile::{ReconcileError, Reconciler, Successor, Supersession};
 use super::records::{
-    Ancestry, CodecError, Execution, NamedCheckpoint, Namespace, Reach, ShardRecord, Suffix,
-    TenureBinding, VolumeId,
+    Ancestry, CodecError, Execution, NamedCheckpoint, Namespace, Reach, Record, ShardRecord,
+    Suffix, TenureBinding, VolumeId,
 };
 use super::retire::Target;
 use super::zone_loop::evidence::InstanceState;
@@ -207,9 +207,12 @@ fn negative_control_a_successor_write_without_its_version_condition() {
 }
 
 fn late_write_checks(reads_again: bool) -> Result<(), &'static str> {
-    let store = store_of(populated(Reach::Instance));
-    let mut decider = client(&store);
+    let read = populated(Reach::Instance);
+    let store = store_of(read);
+    let recorder = Recorder::new(&store);
+    let mut decider = Client::open(recorder.clone(), MemLog::default()).unwrap();
     let held = decider.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let stale = held.version();
     let mut owner = client(&store);
     let current = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     owner.bump_bound(&current, binding(b"incarn-8")).unwrap();
@@ -219,12 +222,23 @@ fn late_write_checks(reads_again: bool) -> Result<(), &'static str> {
         false => held,
     };
     let next = successor("vol-0c");
+    recorder.take();
     let late = decider.supersede(&basis, next.volume, next.host);
+    let sent = recorder.take();
     if late.is_ok() || commits(&store) != before || stored(&store).1 != bumped {
         return Err("a successor write on a read the record left commits nothing");
     }
     if late != Err(StoreError::Refused(Refusal::Condition)) {
         return Err("the late write refuses on its condition");
+    }
+    let conditional = Write::Exact {
+        expect: stale,
+        value: expected(&read, next).encode(),
+    };
+    if sent != [Request::Write(Key::Shard(shard()), conditional)] {
+        return Err(
+            "the store receives one write of the successor conditioned on the stale read's version",
+        );
     }
     Ok(())
 }
@@ -239,6 +253,16 @@ fn negative_control_a_successor_write_on_a_read_made_at_the_write() {
     assert_eq!(
         late_write_checks(true),
         Err("a successor write on a read the record left commits nothing")
+    );
+}
+
+#[test]
+fn negative_control_a_late_successor_write_of_another_value() {
+    assert_eq!(
+        with_plant(Plant::KeepsCheckpoint, || late_write_checks(false)),
+        Err(
+            "the store receives one write of the successor conditioned on the stale read's version"
+        )
     );
 }
 
