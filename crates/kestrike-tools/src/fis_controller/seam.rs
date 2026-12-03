@@ -51,15 +51,25 @@ pub trait Seam {
         Ok(())
     }
 
-    /// The seam attempts to start the AWS command with `words` as arguments, then kills and reaps
-    /// the child. It returns `true` for a child that started and `false` for a failed start.
-    /// [`call`](super::call) invokes `starts` when the call's limit exceeds 2,147,483,647 ms.
+    /// `starts` decides what [`call`](super::call) returns when the call's limit exceeds
+    /// 2,147,483,647 ms: `true` returns the limit's overflow, and `false` reads as no reply.
+    /// [`Real`](super::Real) answers through [`Aws::starts`](super::Aws::starts), which starts the
+    /// command with `words` and stops that child; its `false` also covers a child that started
+    /// and that the seam could not stop, so `false` leaves open whether the command ran. The
+    /// preconditions of [`Aws::starts`](super::Aws::starts) hold for a caller of [`Real`](super::Real).
+    ///
+    /// When the first status check in [`Aws::starts`](super::Aws::starts) reports a child status,
+    /// including a traced stop, `Aws::starts` skips its kill and returns `true` if its wait
+    /// succeeds or reports `ECHILD`; after a traced stop, the child remains unreaped.
     ///
     /// # Errors
     ///
-    /// `starts` returns `Err` if an armed record raises a signal or if killing or waiting for the
-    /// child fails.
-    fn starts(&mut self, _record: &mut Record<'_>, _words: &[OsString]) -> Result<bool, Failure> {
+    /// The host implementation returns `Err` if an armed record raises a signal.
+    fn starts(
+        &mut self,
+        _record: &mut Record<'_>,
+        _words: &[OsString],
+    ) -> Result<bool, Interrupted> {
         Ok(true)
     }
 

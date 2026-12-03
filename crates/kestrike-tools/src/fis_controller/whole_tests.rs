@@ -8,7 +8,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use super::super::failure::Failure;
 use super::{
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::host_stop::{Delivered, Disk, Record};
 use crate::paths::tests::Scratch;
-use crate::restart::{Start, runs_its_own_rows, started_again};
+use crate::restart::{rerun, runs_its_own_rows, started_again};
 
 static QUIET: Delivered = Delivered::new();
 
@@ -246,26 +246,13 @@ const CHILD: &str = "KESTRIKE_TOOLS_FIS_WHOLE_CHILD";
 /// Runs the case `name` of this file again in a child that `/bin/sh` starts after `setup` (a shell
 /// command), in `directory`, and requires that the child ran that one case and it passed.
 fn in_child(name: &str, setup: &str, directory: &Path) {
-    let exe = std::env::current_exe().expect("the test executable resolves");
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
-        .arg(format!(
-            "{setup} && exec \"$0\" --exact --test-threads=1 \"$1\""
-        ))
-        .arg(&exe)
-        .arg(format!("fis_controller::whole::tests::{name}"))
-        .current_dir(directory)
-        .stdin(Stdio::null());
-    let start = Start::of(&mut command, CHILD);
-    let output = command.output().expect("the child runs");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "the child's case passes: {stdout}");
-    assert!(
-        stdout.contains("test result: ok. 1 passed"),
-        "the child ran its one case: {stdout}"
-    );
-    start.expect_taken();
+        .arg(format!("{setup} && exec \"$0\" \"$@\""))
+        .arg(std::env::current_exe().expect("the test executable resolves"))
+        .current_dir(directory);
+    rerun(command, module_path!(), name, CHILD);
 }
 
 /// The partial file is made with mode 0644 and the rename keeps it at the name. A umask of 0 is
