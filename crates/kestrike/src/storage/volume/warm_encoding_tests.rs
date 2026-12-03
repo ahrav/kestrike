@@ -16,8 +16,8 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{OneBlock, attach_under};
 use crate::storage::warm_sim::{
-    append_suffix_as, append_suffix_to, attach_successor, block_unit, object_key, removal_of,
-    row_unit, shard_store, storage, tenure_a_with, tick,
+    Successor, append_suffix_as, append_suffix_to, attach_successor, block_unit, object_key,
+    removal_of, row_unit, shard_store, storage, tenure_a_with, tick,
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
 
@@ -104,8 +104,6 @@ struct Seen {
     record_kept: bool,
     faulted: Option<u64>,
     forced_cold: MetadataOutcome,
-    forced_cold_wrote: Vec<u64>,
-    forced_cold_media_kept: bool,
     written: Written,
     cold_root: bool,
 }
@@ -259,37 +257,33 @@ fn recovered_by(case: Case) -> Seen {
             tick(&mut volume, &control);
         }
         assert!(
-            !volume.readiness().initializing(),
+            !volume.readiness().initializing()
+                && volume.metadata_outcome() != MetadataOutcome::Bootstrapping,
             "the warm load decides within 128 polls: {:?}",
             volume.metadata_outcome()
         );
-        let ended = volume.metadata_outcome();
-        let reason = volume.open_reason().to_string();
-        let cold_root = volume.recovery_report().warm.cold_root;
-        let reads = root_reads(&control);
-        let decided = (
-            ended,
-            volume.readiness(),
-            reason.clone(),
-            cold_root,
-            reads.clone(),
-        );
-        if ended != MetadataOutcome::Open {
-            (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
-        }
-        let warm = volume.metadata_outcome();
-        let readiness = volume.readiness();
-        assert_eq!(
+        let state = |volume: &Successor<'_, '_>| {
             (
-                warm,
-                readiness,
+                volume.metadata_outcome(),
+                volume.readiness(),
                 volume.open_reason().to_string(),
-                volume.recovery_report().warm.cold_root,
+                volume.recovery_report().warm,
                 root_reads(&control),
-            ),
-            decided,
-            "the warm load's state at its decision holds through the polls behind it"
-        );
+            )
+        };
+        let decided = state(&volume);
+        if decided.0 != MetadataOutcome::Open {
+            for poll in 1..=POLLS_BEHIND_REFUSAL {
+                tick(&mut volume, &control);
+                assert_eq!(
+                    state(&volume),
+                    decided,
+                    "the warm load's state at its decision holds at poll {poll} behind it"
+                );
+            }
+        }
+        let (warm, readiness, reason, report, reads) = decided;
+        let cold_root = report.cold_root;
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
@@ -322,19 +316,29 @@ fn recovered_by(case: Case) -> Seen {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let next = ServingAuthority::fixture_under(session_at(9, 0));
+    let before_cold = a.media.borrow().clone();
     let (mut volume, control) =
         attach_under(&storage, &buffers, &a.media, next).expect("the cold attach admits");
     let forced_cold = run(&mut volume, &control);
     if forced_cold != MetadataOutcome::Open {
-        (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
+        for poll in 1..=POLLS_BEHIND_REFUSAL {
+            tick(&mut volume, &control);
+            assert_eq!(
+                volume.metadata_outcome(),
+                forced_cold,
+                "the cold attach's outcome holds at poll {poll} behind it"
+            );
+        }
+        assert_eq!(
+            (writes(&control), control.accepted(Operation::Write)),
+            (vec![], 0),
+            "a cold attach that ends {forced_cold:?} writes nothing"
+        );
+        assert!(
+            *a.media.borrow() == before_cold,
+            "a cold attach that ends {forced_cold:?} leaves the media as it was"
+        );
     }
-    assert_eq!(
-        volume.metadata_outcome(),
-        forced_cold,
-        "the cold attach's outcome holds through the polls behind it"
-    );
-    let forced_cold_wrote = writes(&control);
-    let forced_cold_media_kept = *a.media.borrow() == media;
     Seen {
         warm,
         reason,
@@ -346,8 +350,6 @@ fn recovered_by(case: Case) -> Seen {
         record_kept,
         faulted,
         forced_cold,
-        forced_cold_wrote,
-        forced_cold_media_kept,
         written,
         cold_root,
     }
@@ -512,14 +514,6 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
             seen.forced_cold, foreign,
             "{case}: a later tenure's cold attach reads the sealed roots as the same foreign format"
         );
-        assert_eq!(
-            seen.forced_cold_wrote, [0u64; 0],
-            "{case}: the cold attach writes nothing"
-        );
-        assert!(
-            seen.forced_cold_media_kept,
-            "{case}: the cold attach leaves the media as it was"
-        );
     }
 }
 
@@ -595,6 +589,7 @@ fn a_sealed_warm_load_stores_the_cold_root_answer_over_every_read_of_the_cold_bo
         ..Case::of(BlockWrite::Sealed, Tail::Own)
     });
     assert_eq!(opened.warm, MetadataOutcome::Open, "{opened:?}");
+    assert_eq!(opened.forced_cold, beside_valid(false), "{opened:?}");
     assert!(!opened.cold_root, "{opened:?}");
     let atomic = recovered_by(Case {
         wide: Some((CANDIDATES[0], false)),
@@ -687,6 +682,15 @@ fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_
             };
             assert_eq!(roots, [written; 2], "{case}: the tenure's own roots");
             let recorded = shard_now(&store);
+            let placed: Vec<_> = (recorded.ancestry.as_slice().iter())
+                .map(|suffix| (suffix.start, suffix.certified, suffix.end))
+                .collect();
+            let (start, end) = (region(), region() + blocks.len() as u64);
+            assert_eq!(
+                (recorded.cut, placed),
+                (start, vec![(start, start, end)]),
+                "{case}: the record's cut and its one suffix, certified at its start, end behind its last block"
+            );
             let named = recorded.checkpoint;
             assert!(named.is_some(), "{case}: the record names a checkpoint");
             let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));

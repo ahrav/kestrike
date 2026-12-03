@@ -108,6 +108,12 @@ fn warm_volume_from_refuses_a_suffix_past_one_lap() {
     warm_volume_from(0, &blocks);
 }
 
+#[test]
+#[should_panic(expected = "blocks in a row differ in encoding")]
+fn warm_volume_from_refuses_two_blocks_in_a_row_of_one_encoding() {
+    warm_volume_from(0, &[suffix_block as SuffixEncoder; 2]);
+}
+
 fn warm_volume_encoded(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
@@ -128,10 +134,17 @@ fn warm_volume_encoded(
     }];
     let records = records(replace, &a.entries);
     let store = shard_store_with(a.named, false, 4, (lap, &recorded));
-    for (lsn, encode) in (lap..).zip(blocks) {
-        let block = encode(before, lsn, &records);
+    let encoded: Vec<Vec<u8>> = (lap..)
+        .zip(blocks)
+        .map(|(lsn, encode)| encode(before, lsn, &records))
+        .collect();
+    assert!(
+        (encoded.windows(2)).all(|pair| pair[0][16..24] != pair[1][16..24]),
+        "blocks in a row differ in encoding, since each stores the same records"
+    );
+    for (lsn, block) in (lap..).zip(&encoded) {
         let at = block_unit(lsn) as usize * IO_UNIT;
-        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(block);
     }
     (store, a.media, new_unit)
 }
@@ -971,10 +984,12 @@ fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request()
 /// request, and an authority that stands parks `Retire` at the tenure.
 #[test]
 fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
-    retirement_over(MetadataOutcome::ForeignFormat {
-        slot: crate::storage::Slot::A,
-        version: 0x8003,
-    });
+    for version in [0x8003, 0x8005] {
+        retirement_over(MetadataOutcome::ForeignFormat {
+            slot: crate::storage::Slot::A,
+            version,
+        });
+    }
 }
 
 /// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A: it parks
@@ -982,10 +997,12 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
 /// with no flip request and under a closed authority.
 #[test]
 fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() {
-    retirement_over(MetadataOutcome::ForeignFormat {
-        slot: crate::storage::Slot::B,
-        version: 0x8003,
-    });
+    for version in [0x8003, 0x8005] {
+        retirement_over(MetadataOutcome::ForeignFormat {
+            slot: crate::storage::Slot::B,
+            version,
+        });
+    }
 }
 
 fn retirement_over(foreign: MetadataOutcome) {
@@ -1049,6 +1066,11 @@ fn retirement_over(foreign: MetadataOutcome) {
         authority(State::Closed, 10, None),
         crate::storage::AuthorityReport {
             state: State::Closed,
+            ..requested
+        },
+        crate::storage::AuthorityReport {
+            state: State::Closed,
+            flip: Some(target),
             ..requested
         },
     ];
