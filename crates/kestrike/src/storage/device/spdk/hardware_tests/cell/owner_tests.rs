@@ -5663,6 +5663,18 @@ fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
         let fill = [request(Op::Fill, 1)];
         let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
         assert_eq!(acked, [Outcome::Acked]);
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+        assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+        assert_eq!(ops.ahead(), ahead, "ahead of the first poll");
+        let mut ended = Vec::new();
+        for _ in 0..65536 {
+            if ops.in_flight() == 0 {
+                break;
+            }
+            ops.step(&mut ended);
+        }
+        assert_eq!(ended, [(0, Outcome::Hit)]);
+        drop(ops);
         let get = [request(Op::Get, 1)];
         let hit = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &get));
         assert_eq!(hit, [Outcome::Hit]);

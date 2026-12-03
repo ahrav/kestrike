@@ -75,7 +75,7 @@ read_commands, read_ahead and metadata_commands, and each of its recovery limits
 buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
 and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
-queue of the larger of 10 and table_depth, and each get grants read_ahead commands at its start. The input check
+queue of the larger of 10 and table_depth, and each get grants up to read_ahead commands at its start. The input check
 runs the build's attach checks on the record with this harness's reservation limits, a heap arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
 a record those checks refuse (a table_depth below 8, or a zero in a member other than read_ahead), read_ops below

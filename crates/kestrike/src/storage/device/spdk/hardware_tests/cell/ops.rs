@@ -278,6 +278,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     #[cfg(test)]
+    pub(super) fn ahead(&self) -> u64 {
+        self.volume.report().reads_ahead
+    }
+
+    #[cfg(test)]
     pub(super) fn prepared(&self) -> Option<(Request, bool, Option<usize>)> {
         let prepared = self.prepared.as_ref()?;
         let body = prepared.body.as_ref().map(Vec::len);
