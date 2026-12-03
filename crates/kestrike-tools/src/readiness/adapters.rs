@@ -303,7 +303,8 @@ impl<'a> OwningJudges<'a> {
     /// [`lane_events`] of the section, and `identity` gains `lane_sha256`. `lane_manifest` is the
     /// section's `manifest_sha256` as the lane receipt holds it, `profile_sha256` the
     /// [`canonical`] digest of the pinned profile and `fis_profiles_sha256` the SHA-256 of the
-    /// pinned profiles file's bytes.
+    /// pinned profiles file's bytes. `files` and the profiles of the committed context nest within
+    /// [`crate::json::MAX_DEPTH`] levels.
     ///
     /// # Errors
     ///
