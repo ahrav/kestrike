@@ -158,6 +158,10 @@ where
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     )
 }
 
@@ -386,6 +390,10 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("the restart refuses");
@@ -805,6 +813,10 @@ fn shared_dispatch_over(
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("{role:?}: the reservation sequence refuses");
@@ -1798,6 +1810,10 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("recover takes no tenure over an earlier sequence's connection");
@@ -1850,6 +1866,10 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
             },
             fencer,
             Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
         );
         assert_eq!(
             ended(recovery),
