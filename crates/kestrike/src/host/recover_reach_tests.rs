@@ -158,6 +158,10 @@ where
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     )
 }
 
@@ -388,6 +392,10 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("the restart refuses");
@@ -807,6 +815,10 @@ fn shared_dispatch_over(
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("{role:?}: the reservation sequence refuses");
@@ -1800,6 +1812,10 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("recover takes no tenure over an earlier sequence's connection");
@@ -1852,6 +1868,10 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
             },
             fencer,
             Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
         );
         assert_eq!(
             ended(recovery),
@@ -2252,6 +2272,63 @@ fn reads_no_role(class: Withdraws) {
             stored_under_its_namespace(&store),
             before,
             "{class:?}: the record stays"
+        );
+    }
+}
+
+/// A single-reach fencer with an admitted connector passes the plain-connector guard of its start, so its reach
+/// check alone refuses a start under the other single reach: with `Binding` and no connect. Under the mapping's own
+/// reach the same fencer runs its connect.
+#[test]
+fn a_single_reach_fencer_with_an_admitted_connector_refuses_a_start_under_the_other_reach_before_its_connect()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::{Device, Start};
+    use crate::storage::SpdkAttachError;
+    let own = fresh_tests::own();
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let gate = HostGate::qualified();
+    let started = |mapping: Reach, start: Reach| {
+        let (disk, control) = disk_over(&device, Some(mapping), own);
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let called = Rc::clone(&connected);
+        let mut fencer = single_fencer(
+            &gate,
+            &mapped_at(mapping),
+            (
+                super::fencer::Admitted(move |_| {
+                    called.set(true);
+                    Ok((disk, own, compared()))
+                }),
+                admitted(),
+            ),
+            &arena,
+        )
+        .expect("a single-reach mapping");
+        let start = Device::start(&mut fencer, start);
+        assert_eq!(medium(&control), 0, "{mapping:?}");
+        (start, connected.get())
+    };
+    for (mapping, other) in [
+        (Reach::Instance, Reach::Attached),
+        (Reach::Attached, Reach::Instance),
+    ] {
+        assert_eq!(
+            started(mapping, mapping),
+            (Ok(()), true),
+            "premise: under its mapping's reach {mapping:?} the fencer runs its connect"
+        );
+        assert_eq!(
+            started(mapping, other),
+            (
+                Err(Start::Attach(SpdkAttachError::Authority(
+                    AdmissionError::Binding
+                ))),
+                false
+            ),
+            "a mapping of {mapping:?} reach started under {other:?}: no connect"
         );
     }
 }

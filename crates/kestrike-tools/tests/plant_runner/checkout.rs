@@ -5,6 +5,10 @@
 use std::time::Duration;
 
 use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for};
+use crate::pre_push_checks::file_size::started;
+use crate::scratch_support::{
+    FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
+};
 
 /// A run of every plant but those that need a signal leaves the checkout as it was but for the score.
 #[test]
@@ -651,4 +655,82 @@ fn a_score_past_the_file_size_limit_exits_4_and_keeps_the_earlier_score() {
         })
         .count();
     assert_eq!(staged, 0);
+}
+
+/// `git_first` writes `text` to `fx.bin/git` and returns two variables for the run: `PATH` with
+/// `fx.bin` ahead of the fixture's entries, and `REAL_GIT` with the executable Git those entries name.
+fn git_first(fx: &Fixture, text: &str) -> [(&'static str, String); 2] {
+    let path = fx
+        .env
+        .iter()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.clone())
+        .expect("the fixture's environment holds PATH");
+    let real = executable_on("git", &path);
+    std::fs::create_dir_all(&fx.bin).expect("the directory is made");
+    super::repository::executable(&fx.bin.join("git"), text);
+    [
+        (
+            "PATH",
+            format!("{}:{}", fx.bin.display(), path.to_string_lossy()),
+        ),
+        ("REAL_GIT", real.to_string_lossy().into_owned()),
+    ]
+}
+
+/// When the first `git` on `PATH` is a script without an interpreter line, the kernel returns `ENOEXEC`:
+/// the run exits 4 at its first Git call, before the script executes, and writes no score. The same
+/// script with `#!/bin/sh` writes the marker, and the run judges the plant.
+#[test]
+fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let mut fx = Fixture::new();
+        let [path, real] = git_first(&fx, &delegating(interpreter, MARK, "REAL_GIT"));
+        let done = fx.run(&["p-catch"], &[(path.0, &path.1), (real.0, &real.1)]);
+        let ran = fx
+            .bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{}", done.stderr);
+        if interpreter {
+            assert_eq!(done.code, 0, "{}", done.stderr);
+        } else {
+            assert_eq!(done.code, 4, "{}", done.stderr);
+            assert!(
+                done.stderr
+                    .contains("git cannot be started: Exec format error (os error 8)"),
+                "{}",
+                done.stderr
+            );
+            assert!(!fx.score.exists());
+        }
+    }
+}
+
+/// Each Git child starts with SIGXFSZ outside its ignored set, whether the tool itself starts with
+/// the signal at its default or ignored. The Git wrapper started under a shell that ignores SIGXFSZ
+/// records the signal in its set.
+#[test]
+fn every_git_child_starts_with_sigxfsz_at_its_default() {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let mut fx = Fixture::new();
+        let [path, real] = git_first(&fx, &delegating(true, &mask_record("git"), "REAL_GIT"));
+        let (code, err) = fx
+            .spawn_with(&["p-catch"], &[], false, |command| {
+                command.env(path.0, &path.1).env(real.0, &real.1);
+                started(command, disposition, None);
+            })
+            .finish();
+        assert_eq!(code, 0, "{disposition:?}: {err}");
+        let found = ignored_masks(&fx.bin, "git");
+        assert!(found.len() >= 4, "{disposition:?}: {found:x?}");
+        for mask in &found {
+            assert_eq!(mask & FILE_SIZE, 0, "{disposition:?}: {found:x?}");
+        }
+        assert_eq!(
+            ignoring_file_size(&fx.bin.join("git"), real.0, std::path::Path::new(&real.1)),
+            [FILE_SIZE]
+        );
+    }
 }

@@ -3,10 +3,11 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use super::{Constants, anchored, constant, crate_constants, declared, production, rust_constants};
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::Sources;
@@ -118,9 +119,11 @@ fn written(path: &Path, bytes: &[u8]) -> fs::File {
 }
 
 fn oversized(path: &Path) {
-    written(path, b"")
-        .set_len(READ_LIMIT + 1)
-        .expect("the file takes its length");
+    over(path, READ_LIMIT);
+}
+
+fn over(path: &Path, limit: u64) {
+    sparse(&written(path, b""), limit + 1);
 }
 
 fn replied(rows: &Path, root: &Path, path: &str, reply: &str) {
@@ -132,7 +135,53 @@ fn digest(root: &Path, path: &str) -> String {
     hexdigest(String::from_utf8_lossy(&data).as_bytes())
 }
 
+fn plain(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(name) if name != ".git"))
+}
+
+/// `placed` returns an error unless each path the tree plants is [`plain`], stands once among the
+/// tree's paths and has only directories as planted ancestors. `planted` calls `placed`
+/// ahead of its first write, so each write lands inside the scratch repository. `planted`
+/// replaces each `<root>` in a link target with the scratch repository path.
+fn placed(tree: &Object) -> Result<(), String> {
+    let firsts = |key: &str| pairs(tree, key).into_iter().map(|(path, _)| path);
+    let directories = names(tree, "directories");
+    let paths: Vec<&str> = firsts("files")
+        .chain(firsts("untracked"))
+        .chain(directories.iter().copied())
+        .chain(firsts("links"))
+        .chain(names(tree, "fifos"))
+        .chain(names(tree, "oversized"))
+        .collect();
+    for (at, path) in paths.iter().enumerate() {
+        if !plain(path) {
+            return Err(format!(
+                "a planted path is relative and of plain names, not {path:?}"
+            ));
+        }
+        let same = |held: &&str| Path::new(held) == Path::new(path);
+        if paths[..at].iter().any(same) {
+            return Err(format!("a planted path stands once, not {path:?}"));
+        }
+        if paths.iter().any(|held| {
+            !same(held) && Path::new(path).starts_with(held) && !directories.contains(held)
+        }) {
+            return Err(format!(
+                "a planted path stands below a planted directory alone, not {path:?}"
+            ));
+        }
+    }
+    match firsts("replies").find(|path| !firsts("files").any(|file| file == *path)) {
+        Some(path) => Err(format!("a reply answers a planted file, not {path:?}")),
+        None => Ok(()),
+    }
+}
+
 fn planted(tree: &Object) -> Planted {
+    placed(tree).unwrap_or_else(|problem| panic!("{problem}"));
     let files: Vec<(&str, &[u8])> = pairs(tree, "files")
         .into_iter()
         .map(|(path, text)| (path, text.as_bytes()))
@@ -282,13 +331,21 @@ fn cut(answer: &Value, upto: Option<&str>) -> String {
 
 /// `expected` returns the recorded `script` answer unless the ask supplies `library`. When
 /// `library` is present, `expected` requires `differs` and asserts that the JSON dumps of `library`
-/// and `script` differ.
+/// and `script` differ. An ask without `library` holds a `script` that is a value, a list of
+/// declarations or an object of the one member `refused`.
 fn expected(ask: &Object) -> &Value {
     let script = ask
         .get("script")
         .expect("each ask holds the script's answer");
     match ask.get("library") {
-        None => script,
+        None => {
+            assert!(
+                !matches!(script, Value::Object(answer)
+                    if answer.len() != 1 || answer.get("refused").is_none()),
+                "an ask whose script raises states the library's answer: {ask:?}"
+            );
+            script
+        }
         Some(library) => {
             assert!(
                 matches!(ask.get("differs"), Some(Value::String(named)) if !named.is_empty()),
@@ -340,6 +397,75 @@ fn file(tree: &'static Object, path: &str) -> &'static str {
 
 fn ask(tree: &'static Object, at: usize) -> &'static Object {
     members(&items(tree.get("asks").expect("a tree holds its asks"))[at])
+}
+
+#[test]
+fn a_planted_path_is_relative_and_of_plain_names() {
+    for path in [
+        "crate/src/lib.rs",
+        "crate/src/m\u{f3}dulo.rs",
+        "crate/.hidden/x.rs",
+    ] {
+        assert!(plain(path), "{path}");
+    }
+    for path in [
+        "",
+        "/crate/src/lib.rs",
+        "../lib.rs",
+        "crate/../../lib.rs",
+        ".git/config",
+        "crate/.git/hooks/pre-commit",
+    ] {
+        assert!(!plain(path), "{path}");
+    }
+}
+
+#[test]
+fn a_tree_with_a_path_outside_the_scratch_repository_is_refused_before_a_write() {
+    let tree = |members: &str| match json::parse(members).expect("the tree is JSON") {
+        Value::Object(tree) => tree,
+        other => panic!("a tree is an object, not {other:?}"),
+    };
+    let recorded = items(DOCUMENT.get("cases").expect("the document holds its cases"))
+        .iter()
+        .flat_map(|case| items(members(case).get("trees").expect("a case holds its trees")));
+    for recorded in recorded {
+        assert_eq!(placed(members(recorded)), Ok(()));
+    }
+    assert_eq!(
+        placed(&tree(
+            r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "replies": [["a.rs", ""]]}"#
+        )),
+        Ok(())
+    );
+    for refused in [
+        r#"{"files": [["../a.rs", ""]]}"#,
+        r#"{"files": [["/a.rs", ""]]}"#,
+        r#"{"files": [["a.rs", ""]], "untracked": [[".git/config", ""]]}"#,
+        r#"{"files": [["a.rs", ""]], "directories": ["d/../.."]}"#,
+        r#"{"files": [["a.rs", ""]], "fifos": [""]}"#,
+        r#"{"files": [["a.rs", ""]], "links": [["../l", "a.rs"]]}"#,
+        r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "oversized": ["l/big.rs"]}"#,
+        r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "oversized": ["l"]}"#,
+        r#"{"files": [["a.rs", ""], ["a.rs", ""]]}"#,
+        r#"{"files": [["d/a.rs", ""], ["d//a.rs", ""]]}"#,
+        r#"{"files": [["a.rs", ""], ["a.rs/b.rs", ""]]}"#,
+        r#"{"files": [["a.rs", ""]], "replies": [["../a.rs", ""]]}"#,
+    ] {
+        assert!(placed(&tree(refused)).is_err(), "{refused}");
+    }
+    let outside = Scratch::new("constants-outside");
+    let name = outside.0.file_name().expect("the directory is named");
+    let name = name.to_str().expect("a scratch name is UTF-8");
+    let escaping = tree(&format!(
+        r#"{{"files": [["a.rs", ""]], "untracked": [["../{name}/planted.rs", ""]]}}"#
+    ));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| planted(&escaping)));
+    assert!(refused.is_err(), "the tree is refused");
+    assert_eq!(fs::read_dir(&outside.0).expect("lists").count(), 0);
+    let inside = Scratch::new("constants-inside");
+    written(&inside.0.join(format!("../{name}/planted.rs")), b"");
+    assert_eq!(fs::read_dir(&outside.0).expect("lists").count(), 1);
 }
 
 #[test]
@@ -555,6 +681,81 @@ fn a_keyword_the_script_parses_ahead_of_an_operand_reads_none_where_the_script_e
         ),
         6
     );
+}
+
+/// `none_in_refused` returns the names of the asks of the case's tree `refused` whose expected
+/// answer is `null`, in the tree's order, and the count of the tree's asks.
+fn none_in_refused(name: &str) -> (Vec<&'static str>, usize) {
+    let refused = tree(case(name), "refused");
+    let asks = items(refused.get("asks").expect("a tree holds its asks"));
+    let none = asks
+        .iter()
+        .map(members)
+        .filter(|ask| *expected(ask) == Value::Null)
+        .map(|ask| {
+            let [_, constant] = items(ask.get("constant").expect("an ask names a constant")) else {
+                panic!("an ask names a path and a name: {ask:?}");
+            };
+            word(constant)
+        })
+        .collect();
+    (none, asks.len())
+}
+
+/// In the tree `refused` the file `huge/big.rs` of the crate is over the read limit, so the
+/// lookup of `crate::layout::B` across the crate refuses. A value text with a name that holds
+/// U+30FB, U+FF65, U+200C or U+200D, a letter number or a letter that Unicode assigned after 13.0,
+/// or a decimal digit assigned after it, gives `None`, ahead of that lookup or behind it: no
+/// operand is evaluated. U+11DE0 stands in a bare name, in a path's segment and in a cast's
+/// target. A name with U+00B7, U+0663, U+0301 or U+203F behind its first character returns the
+/// lookup's refusal.
+#[test]
+fn a_name_outside_the_identifiers_of_python_3_9_reads_none_with_no_operand_evaluated() {
+    let name = "a_name_outside_the_identifiers_of_python_3_9_reads_none_with_no_operand_evaluated";
+    assert_eq!(answers(name), 38);
+    let (none, asks) = none_in_refused(name);
+    assert_eq!(
+        none,
+        [
+            "BESIDE_MIDDLE_DOT",
+            "BESIDE_HALFWIDTH_DOT",
+            "BESIDE_NON_JOINER",
+            "BESIDE_JOINER",
+            "BESIDE_DIGIT_17",
+            "BESIDE_DIGIT_15",
+            "SEGMENT_DIGIT_17",
+            "UNDER_DIGIT_17",
+            "BESIDE_LETTER_NUMBER",
+            "BESIDE_LETTER_NUMBER_16",
+            "BESIDE_LETTER_17",
+            "BEHIND_MIDDLE_DOT",
+        ]
+    );
+    assert_eq!(asks, 19);
+}
+
+/// The tree's own reply stands in for the lister's: its value rows hold names that start with an
+/// ASCII digit, U+00B7, U+0301, U+0663 or U+203F. Each gives `None` in the tree `refused`, where
+/// the same code point after `A` propagates a refusal from the lookup of `crate::layout::B`. The
+/// evaluator reads a run of ASCII digits as a number before that lookup.
+#[test]
+fn a_name_whose_first_character_starts_no_identifier_of_python_3_9_reads_none() {
+    let name = "a_name_whose_first_character_starts_no_identifier_of_python_3_9_reads_none";
+    assert_eq!(answers(name), 22);
+    let (none, asks) = none_in_refused(name);
+    assert_eq!(
+        none,
+        [
+            "LEADS_ASCII_DIGIT",
+            "LEADS_DOT",
+            "LEADS_MARK",
+            "LEADS_DIGIT_13",
+            "LEADS_CONNECTOR",
+        ]
+    );
+    assert_eq!(asks, 11);
+    let read = tree(case(name), "read");
+    assert_eq!(json::dump(expected(ask(read, 0))), "14\n");
 }
 
 fn paired(name: &str, labels: [&str; 2]) {
@@ -959,28 +1160,25 @@ fn an_anchor_s_refused_read_is_kept_as_its_problem_behind_the_file_s_return_besi
     let file = "crate/src/lib.rs";
     let (path, symbol) = (planted.path(file), Text::from("pub const A"));
     let held = planted.root.join(file);
+    let limit = 1 << 12;
+    let limited = || planted.sources().with_blob_limit(limit);
     fs::remove_file(&held).expect("the file is removed");
-    oversized(&held);
+    over(&held, limit);
     let mut kept = Constants::new();
-    let problem = anchored(&mut planted.sources(), &mut kept, &path, &symbol)
-        .expect("a refused read is no error");
+    let problem =
+        anchored(&mut limited(), &mut kept, &path, &symbol).expect("a refused read is no error");
     let shown = problem.as_ref().map(Text::to_string).unwrap_or_default();
     assert!(
-        shown.ends_with(&format!("exceeds {READ_LIMIT} bytes")),
+        shown.ends_with(&format!("exceeds {limit} bytes")),
         "{problem:?}"
     );
     assert_eq!(planted.starts(), 0, "the refused read starts no lister");
     fs::remove_file(&held).expect("the oversized file is removed");
     written(&held, self::file(one, file).as_bytes());
-    let again = anchored(&mut planted.sources(), &mut kept, &path, &symbol);
+    let again = anchored(&mut limited(), &mut kept, &path, &symbol);
     assert_eq!(again, Ok(problem));
     assert_eq!(planted.starts(), 0, "the kept problem starts no lister");
-    let fresh = anchored(
-        &mut planted.sources(),
-        &mut Constants::new(),
-        &path,
-        &symbol,
-    );
+    let fresh = anchored(&mut limited(), &mut Constants::new(), &path, &symbol);
     assert_eq!(fresh, Ok(None));
 }
 
@@ -1113,13 +1311,10 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     let path = planted.path("crate/src/lib.rs");
     let (name, symbol) = (Text::from("A"), Text::from("pub const A"));
     let undeclared = Text::from("MISSING");
+    let first = 1 << 12;
+    let warm = || planted.sources().with_blob_limit(first);
     let mut constants = Constants::new();
-    check(
-        &planted,
-        &mut planted.sources(),
-        &mut constants,
-        ask(read, 0),
-    );
+    check(&planted, &mut warm(), &mut constants, ask(read, 0));
     assert!(
         constants
             .anchors
@@ -1128,7 +1323,7 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     assert!(constants.files.contains_key(&path));
     assert_eq!(constants.crates.len(), 1);
     let started = planted.starts();
-    oversized(&planted.root.join("crate/src/huge/big.rs"));
+    over(&planted.root.join("crate/src/huge/big.rs"), first);
     let limit = u64::try_from(file(read, "crate/src/lib.rs").len()).expect("a length fits") - 1;
     let lowered = || planted.sources().with_blob_limit(limit);
     let crossed = |bound: u64, asked: u64| {
@@ -1152,22 +1347,17 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
         let fault = refused.expect_err("a second blob limit is refused over a warm table");
         assert_eq!(
             (fault.kind(), fault.sentence()),
-            (Kind::Fault, &crossed(READ_LIMIT, limit))
+            (Kind::Fault, &crossed(first, limit))
         );
     }
-    let kept = anchored(&mut planted.sources(), &mut constants, &path, &symbol);
+    let kept = anchored(&mut warm(), &mut constants, &path, &symbol);
     assert_eq!(kept, Ok(None));
-    let paired = declared(&mut planted.sources(), &mut constants, &path, &name);
+    let paired = declared(&mut warm(), &mut constants, &path, &name);
     assert_eq!(paired.map(|found| found.len()), Ok(1));
-    check(
-        &planted,
-        &mut planted.sources(),
-        &mut constants,
-        ask(read, 0),
-    );
+    check(&planted, &mut warm(), &mut constants, ask(read, 0));
     assert_eq!(planted.starts(), started, "the kept tables start no lister");
     let mut cold = Constants::new();
-    let bound = anchored(&mut planted.sources(), &mut cold, &path, &symbol);
+    let bound = anchored(&mut warm(), &mut cold, &path, &symbol);
     assert_eq!(bound, Ok(None));
     let unread = [
         declared(&mut lowered(), &mut cold, &path, &name).map(drop),
@@ -1177,7 +1367,7 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
         let fault = refused.expect_err("a second blob limit is refused ahead of the file's read");
         assert_eq!(
             (fault.kind(), fault.sentence()),
-            (Kind::Fault, &crossed(READ_LIMIT, limit))
+            (Kind::Fault, &crossed(first, limit))
         );
     }
     assert!(cold.files.is_empty(), "{:?}", cold.files);
@@ -1185,11 +1375,26 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     let refusal = constant(&mut lowered(), &mut fresh, &path, &name)
         .expect_err("a fresh value reads the file under the lower limit");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
-    let fault = constant(&mut planted.sources(), &mut fresh, &path, &name)
+    let fault = constant(&mut warm(), &mut fresh, &path, &name)
         .expect_err("the limit of the first call is kept behind its refusal");
     assert_eq!(
         (fault.kind(), fault.sentence()),
+        (Kind::Fault, &crossed(limit, first))
+    );
+    let fault = constant(&mut planted.sources(), &mut fresh, &path, &name)
+        .expect_err("a Sources of the default limit is refused behind a named one");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
         (Kind::Fault, &crossed(limit, READ_LIMIT))
+    );
+    let mut unnamed = Constants::new();
+    let bound = anchored(&mut planted.sources(), &mut unnamed, &path, &symbol);
+    assert_eq!(bound, Ok(None));
+    let fault = constant(&mut lowered(), &mut unnamed, &path, &name)
+        .expect_err("a named limit is refused over a table read under the default one");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
+        (Kind::Fault, &crossed(READ_LIMIT, limit))
     );
 }
 
