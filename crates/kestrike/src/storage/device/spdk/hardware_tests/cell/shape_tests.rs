@@ -13,8 +13,8 @@ use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
 use super::shape::{
-    DRY_BACKING, Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged, dry_checked, held,
-    warm_at,
+    DRY_BACKING, Dry, IO_QUEUE, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged,
+    dry_checked, held, warm_at,
 };
 use super::sim::Sim;
 use super::tape::Tape;
@@ -245,7 +245,7 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
     };
     let values = plan().shape.values();
     let limits = super::device::limits().unwrap();
-    let mut disk = Dry::new(64 << 20, &values, limits);
+    let mut disk = Dry::new(64 << 20, &values, limits).unwrap();
     let geometry = disk.geometry();
     assert_eq!(
         (
@@ -263,7 +263,8 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
     });
     let device = DeviceRange::new(0, 4096).unwrap();
     let mut page = [0u8; 4096];
-    let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
+    let base = std::ptr::NonNull::from(&mut page).cast();
+    let memory = DmaRange::new(base, 0, 4096);
     // SAFETY: No reference to `page` lives across the call. `memory` and `device` each hold 4096 bytes, a multiple
     // of the 512-byte block, and `Dry` holds no outstanding token. `Dry` refuses the command, which ends the
     // obligation on `memory` at once.
@@ -273,7 +274,7 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
     assert_eq!((read, write), (gone, gone));
     let report = crate::storage::ReservationCommand::Report { not_before: 0 };
     let bytes = limits.report_bytes();
-    let reported = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, bytes);
+    let reported = DmaRange::new(base, 0, bytes);
     // SAFETY: As for the read above, with `bytes` of `page` for the report.
     let reserved = unsafe { disk.submit_reservation(CommandToken::from_raw(4), report, reported) };
     assert_eq!(reserved, gone);
@@ -291,7 +292,7 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
     let after = unsafe { disk.submit_reservation(CommandToken::from_raw(5), report, reported) };
     assert_eq!((late, after), (gone, gone));
     assert_eq!(picked(&mut disk), (0, 0));
-    let wide = Dry::new(64 << 20, &recorded(WIDE).values(), limits);
+    let wide = Dry::new(64 << 20, &recorded(WIDE).values(), limits).unwrap();
     assert_eq!(
         (wide.geometry().max_transfer, wide.geometry().queue_depth),
         (32768, 12)
@@ -356,6 +357,12 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert_eq!(refused(&ahead), named("ReadAheadOutOfRange"));
     let shallow = member(DEFAULT, "table_depth", "7");
     assert_eq!(refused(&shallow), named("BurstAboveDepth"));
+    let queue = IO_QUEUE - IO_QUEUE / 4;
+    assert_eq!(queue, 192);
+    let deep = |depth: u32| member(DEFAULT, "table_depth", &depth.to_string());
+    assert_eq!(refused(&deep(queue)), None);
+    assert_eq!(refused(&deep(queue + 1)), named("Table"));
+    assert_eq!(refused(&deep(u32::from(u16::MAX))), named("Table"));
     let split = member(DEFAULT, "buffer_bytes", "4096");
     assert_eq!(refused(&split), named("ChunkLenNotDividingBuffer"));
     let few = member(DEFAULT, "read_ops", "1");
@@ -407,6 +414,9 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let at = order.map(|line| (source.matches(line).count(), source.find(line)));
     assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
     let half = member(DEFAULT, "buffer_bytes", "524288");
+    let quarter = member(DEFAULT, "buffer_bytes", "262144");
+    let charge = |text: &str| charged(&with(&plan().shape, text));
+    assert_eq!(charge(&half), charge(&quarter));
     let window = crate::storage::checkpoint::READ_LEN as usize;
     assert_eq!(recovery(&with(&plan().shape, &half)), (window, 24 * window));
     assert_eq!(refused(&half), None);
@@ -614,6 +624,10 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "records take more than 2^28 bytes",
         "charges the warm attach at a checkpoint of one unit",
         "again behind each turn's deliveries",
+        "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
+        "for this and each other KESTRIKE_CELL variable",
+        "where a refusal ends the run with exit 1 and its cut and no open's\nentry",
+        "a dry\ncharge above the 2^28 bytes of a tenure's attach budget (Envelope)",
     ];
     for word in words {
         assert!(USAGE.contains(word), "{word}");
@@ -654,7 +668,7 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
     let cold = Volume::attach_charge(
         &big.storage(false).unwrap(),
         &arena,
-        &Dry::new(big.bytes, &values, limits),
+        &Dry::new(big.bytes, &values, limits).unwrap(),
         &*ScriptedClock::trusted(),
         &ServingAuthority::fixture_limits(limits),
         values.table_depth,
@@ -669,6 +683,23 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
     assert_eq!(charged(&big), Ok(warm));
     assert_eq!(held(&big, warm), Ok(()));
     assert_eq!(held(&big, warm - 1), Err(format!("{REFUSED}: Envelope")));
+    let vast = Shape {
+        bytes: 1 << 42,
+        ..with(&plan().shape, DEFAULT)
+    };
+    assert_eq!(vast.guard(), Ok(None));
+    let (values, arena) = (vast.values(), vast.arena(TestPlatform::heap(4096)));
+    let cold = Volume::attach_charge(
+        &vast.storage(false).unwrap(),
+        &arena,
+        &Dry::new(vast.bytes, &values, limits).unwrap(),
+        &*ScriptedClock::trusted(),
+        &ServingAuthority::fixture_limits(limits),
+        values.table_depth,
+        super::super::TICK,
+    );
+    assert_eq!(charged(&vast).ok(), cold.ok());
+    assert!(charged(&vast).is_ok());
 }
 
 fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
@@ -683,7 +714,7 @@ fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
     let charge = Volume::attach_charge(
         &shape.storage(true).unwrap(),
         &arena,
-        &Dry::new(shape.bytes, &values, limits),
+        &Dry::new(shape.bytes, &values, limits).unwrap(),
         &*ScriptedClock::trusted(),
         &authority,
         values.table_depth,

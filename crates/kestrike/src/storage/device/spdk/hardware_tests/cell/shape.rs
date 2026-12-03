@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 
+use super::super::super::limits::NamespaceFacts;
 use super::super::TICK;
 use super::device::{limits, requested};
 use super::json::{self, Field};
@@ -140,9 +141,7 @@ impl Record {
     }
 }
 
-/// `charged` lends `Dry` to `Volume::attach_charge`. `Dry` states the device rig's reservation limits and
-/// requested queue, `buffer_bytes` as the largest transfer, 512-byte blocks and the volume fixture's attach
-/// facts for `capacity` bytes. `Dry` refuses every submission, so `quiesce` always returns
+/// `charged` lends `Dry` to `Volume::attach_charge`. `Dry` refuses every submission, so `quiesce` always returns
 /// `QuiesceStatus::Stopped`.
 pub(crate) struct Dry {
     geometry: DeviceGeometry,
@@ -150,24 +149,48 @@ pub(crate) struct Dry {
     facts: AttachFacts,
 }
 
+/// `IO_QUEUE` counts SPDK qpair entries, including completion headroom.
+pub(crate) const IO_QUEUE: u32 = 256;
+
 impl Dry {
-    pub(crate) fn new(capacity: u64, values: &Values, limits: ReservationLimits) -> Self {
-        Self {
+    /// # Errors
+    ///
+    /// `new` returns the debug form of the `LimitsError` from `NamespaceFacts::limits`.
+    pub(crate) fn new(
+        capacity: u64,
+        values: &Values,
+        limits: ReservationLimits,
+    ) -> Result<Self, String> {
+        let namespace = NamespaceFacts {
+            active: true,
+            sector_size: SECTOR,
+            sectors: capacity / u64::from(SECTOR),
+            metadata_size: 0,
+            protection_type: 0,
+            max_transfer: values.buffer_bytes,
+            boundary: 0,
+            max_queue_size: IO_QUEUE,
+        };
+        let granted = namespace.limits(requested(values.table_depth).queue_depth);
+        let granted = granted.map_err(|error| format!("{error:?}"))?;
+        Ok(Self {
             geometry: DeviceGeometry {
                 capacity,
-                max_transfer: values.buffer_bytes,
+                max_transfer: granted.transfer,
                 block_size: SECTOR,
-                queue_depth: requested(values.table_depth).queue_depth,
+                queue_depth: granted.depth,
             },
             limits,
             facts: facts_for(capacity, values.buffer_bytes),
-        }
+        })
     }
 }
 
 // SAFETY: `Dry` returns `DeviceGone` for every read, write and reservation submission before accessing either
 // range, so it accepts no command, holds no memory and has no completion to report. `quiesce` returns `Stopped`
 // over zero accepted commands. The geometry, limits and facts are owned fields that never change.
+// `reservation_limits` returns `Some` with the default `check_reservation_report`: `submit_reservation`
+// refuses every command, so no Report completes and the check receives no bytes.
 unsafe impl Disk for Dry {
     fn geometry(&self) -> DeviceGeometry {
         self.geometry
@@ -265,7 +288,7 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let storage = shape.storage(warm)?;
     let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
-    let disk = Dry::new(shape.bytes, &values, limits);
+    let disk = Dry::new(shape.bytes, &values, limits)?;
     let mut authority = ServingAuthority::fixture_limits(limits);
     if warm {
         authority = warm_at(layout, 1, authority)?;

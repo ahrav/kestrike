@@ -68,7 +68,7 @@ write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's di
 the file that was opened for the copy is read again through that descriptor, under the limit: another length,
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
-by the variable's name): a regular file of at most 1 MiB at none of
+by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB at none of
 the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
@@ -81,7 +81,8 @@ again behind each turn's deliveries, until the volume has added them or the read
 The input check runs the build's attach checks on the record with this harness's reservation limits, a heap
 arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
-a record those checks refuse (a table_depth below 8, or a zero in a member other than read_ahead), read_ops below
+a record those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
+I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
 charge above the 2^28 bytes of a tenure's attach budget (Envelope). The dry charge is what the build's attach
 charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
