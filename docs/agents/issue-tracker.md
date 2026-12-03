@@ -3,8 +3,9 @@
 ## Backend
 
 GitHub Issues in `ahrav/kestrike`. Every command below carries
-`-R ahrav/kestrike`. Do not use another tracker or migrate historical tasks
-without a decision recorded in `docs/DECISIONS.md`. Specifications, plans, and
+`-R ahrav/kestrike`. Before switching trackers or migrating historical tasks,
+record the need, the chosen tracker or the migration's scope, and why the
+change is warranted in `docs/DECISIONS.md`. Specifications, plans, and
 issue state live here; local planning files are not a second tracker.
 
 Write issue content as public-safe material regardless of repository visibility.
@@ -156,8 +157,9 @@ Resolve each unknown item by its exact marker:
    Where every hit's title and body equal the preview's, keep the lowest number
    as the item's; otherwise resolve nothing, keep the outcome unknown and go on
    with the items that do not reference it. Where a number was kept, preview
-   the close of each other hit as a mutation of its own under the Mutation
-   Gate, and report a hit that stays open.
+   the close of each other hit that is still open as a mutation of its own
+   under the Mutation Gate, and report every hit's URL and which of them stay
+   open.
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -171,14 +173,19 @@ Resolve each unknown item by its exact marker:
    one above the number the run's journal holds from before the first create
    command through the highest number the repository holds when the read
    starts, the higher of the two that the Mutation Gate's commands then print.
-   Fetch each number by itself, and find none through search:
+   A run whose journal holds no such number keeps the outcome unknown. Fetch
+   each number by itself:
 
    `gh issue view -R ahrav/kestrike <number> --json number,body`
 
-   The command prints a pull request under its number as well. A number in the
-   range that cannot be read, one that names no issue or pull request
-   included, keeps the outcome unknown. Report the numbers read; where absence
-   cannot be shown, report the outcome as unknown and do not retry.
+   The command prints a pull request under its number as well. Do not put a
+   search's results in the place of a read by number. After the last fetch,
+   read the highest number again and fetch each number above the range's end
+   the same way. A number that cannot be read, in the range or above it, one
+   that names no issue or pull request included, keeps the outcome unknown.
+   Report the numbers read and each number that could not be read; where
+   absence cannot be shown, report the outcome as unknown, do not retry, and
+   go on with the items that do not reference it.
 
 Resume only after every unknown outcome is resolved or stands reported as
 unknown under the steps above, the remaining mutation set is recomputed
