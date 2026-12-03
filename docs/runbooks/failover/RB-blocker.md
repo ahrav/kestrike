@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -143,7 +143,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
   | any, with `entries.recovery.store` `unknown` | any | [RB-unknown-write](RB-unknown-write.md) |
-  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's release of the hold's file failed behind its bump. The file stands where the owner lock's check of the stored host-local record refused ahead of the removal, where the removal failed at the directory's open or at its unlink, or where its write-back restored the file, and is gone where the removal failed behind its own unlink and the write-back failed ahead of its rename. The next restart over a record that names nothing bumps again and removes the file where it stands; over a record that names a checkpoint it parks `named` while the file stands. |
+  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's release of the hold's file failed behind its bump. The file stands where the owner lock's check of the stored host-local record refused ahead of the removal, where the removal failed at the directory's open or at its unlink, or where its write-back wrote the file again, and is gone where the removal failed behind its own unlink and the write-back failed ahead of its rename or its create, or the process ended between the unlink and the write-back. The next restart over a record that names nothing bumps again and removes the file where it stands; over a record that names a checkpoint it parks `named` while the file stands. |
   | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
@@ -1225,12 +1225,15 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   read, or the state directory fails its check), no removal ran and the file stands. The removal
   opens the state directory, unlinks the file and syncs the opened directory. One that failed at the open
   or at the unlink leaves the file, and one that failed behind its own unlink, at the directory's sync,
-  writes the file back with the restart's host-local record. That write is no atomic rollback. It
-  runs where a probe behind the failed removal reads the name absent or cannot read it, and it leaves an
-  entry the probe reads as standing. Where the write fails ahead of its rename, or the process ends between
+  writes the file back with the restart's host-local record. That write is no atomic rollback, and a file
+  that is visible behind it is no proof that it is durable. It replaces no file that still stands: where a
+  probe behind the failed removal reads the name absent, the record file's writer runs; where the probe
+  cannot read the name, the write creates the file exclusively, so an entry that stands under the name fails
+  the create and stays as it is; and an entry the probe reads as standing is left. Two states stay as limits.
+  Where the write fails ahead of its rename or its create, or the process ends between
   the unlink and the write, the file is gone, and where the write fails at its own directory sync the file
   stands with its durability unknown.
-  With the file gone, a checkpoint named behind that stop is the next restart's warm source. Over a record
+  With the file gone, a restart can select a checkpoint named behind that stop as its warm source. Over a record
   that names nothing the next restart bumps again and removes the file where it stands; over a record that
   names a checkpoint it parks `named` while the file stands, as the paragraph on the hold below states. Each such restart spends one attempt, so a `release` that recurs
   on consecutive restarts is a state directory that refuses the removal (a read-only file system, an I/O
@@ -1244,28 +1247,40 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   enrollment and the bump, and `release` a failed removal of it behind the acknowledged confirming write; both
   rerun.
 
-The hold of a checkpoint name no tenure judged is a file `authority-unconfirmed-<hex>` in the owner host's
-state directory (the constant `UNCONFIRMED_PREFIX`, beside the marker's `REFUSAL_PREFIX`). Its name digests the
+The hold is a file `authority-unconfirmed-<hex>` in the owner host's
+state directory (the constant `UNCONFIRMED_PREFIX`, beside the marker's `REFUSAL_PREFIX`). Its purpose is the
+park below: while no sequence of the attachment has confirmed a record that names nothing, a restart loads no
+checkpoint the record names. Its name digests the
 instance, the volume, the attachment and the key incarnation of the host-local record, under its own tag; it is
 no `authority-refused-*` marker, and the reservation sequences of a shared-reach volume neither write nor read
 it. The single-reach fresh acquisition writes it behind the host-local record and ahead of its enrollment and
-bump. A sequence removes it only behind the store's acknowledgment of its own exact-version write of a record
-that names no checkpoint and no journal ancestry: the fresh acquisition's confirming write, or a restart's
-bump. That acknowledged write is the hold's cut-off, and the unlink follows it: the sequence reads the record
-no further, so a checkpoint name that lands behind the acknowledged write is outside the hold once the
-removal completes, and it is the next restart's warm source. Where the process stops between the
-acknowledgment and the unlink, the file is left and the next restart refuses such a name. The file has no
+bump. A sequence removes it only after it receives success for its own exact-version write of a record
+that names neither a checkpoint nor journal ancestry: the fresh acquisition's confirming write, or a restart's
+bump. The hold's cut-off is the store's commit of that write. Neither the arrival of the reply nor the unlink
+is the cut-off: the sequence reads the record no further, so a name committed at a later version, also one
+committed before that success reaches the sequence, is outside the confirmation. Once the removal has
+succeeded, a restart can select such a name as its warm source, subject to the restart's other checks, and
+selection is no proof that the load succeeds. Where the process stops before the unlink, the file is left and
+a restart over such a name refuses before its connect. The file has no
 expiry. While it stands, a restart whose record names a checkpoint parks `named`
 (`SingleReachCheck::Unconfirmed`) before its connect, behind the restart's own refusals of a record it cannot
-load (`Named`, `SuffixOnly`). The file does not show when a name landed or who published it: it shows that no
+load (`Named`, `SuffixOnly`). The file does not show when a name landed or who published it, and a file found
+standing is no proof that no tenure judged the name: a release that failed and a process that stopped before
+its unlink leave it too. It shows that no
 sequence of this attachment has removed it. A file under the name holds whatever its bytes are. A build without the
 hold does not read the file and loads such a name warm, as before.
 
-The hold places a requirement on the owner's state directory, its file system, its mount and the storage stack
-under it: behind a failed metadata commit, a sync of the directory on a fresh descriptor does not report
-success for a change that is not durable. Journaled ext4 and XFS are the file systems this is stated for. A
+The hold places a requirement on the owner's state directory, on the stack as mounted (its file system, its
+mount and the storage under it): it must not report success for a sync of the directory on a fresh descriptor
+behind a failed metadata commit unless the change is durable. Journaling alone does not establish this: a
+source trace of Linux 6.18 shows journaled ext4 behind an aborted journal, with no running and no committing
+transaction, returning success for such a sync. XFS was not assessed, and no file system is named as meeting
+the requirement on its type alone. A
 read that finds no file, and a release of an absent file, each sync the directory before they answer, and they
-rest on that requirement. The file's name follows the host-local record: a host-local record replaced by hand
+rest on that requirement. The owner's state directory has no case folding, however it was provisioned: a
+lookup there matches a name byte for byte. The soak's receipt check refuses a receipt under any ASCII
+spelling of a hold's or a marker's name in that directory, and a directory with case folding is outside what
+the hold supports. The file's name follows the host-local record: a host-local record replaced by hand
 under another key incarnation or another attachment string names another file, and the earlier hold is then
 unread. A restart over the owner lock alone derives the name from that record unchecked. The state directory
 also holds the assignment file, verified with the host's key, and the restart does not read it.
