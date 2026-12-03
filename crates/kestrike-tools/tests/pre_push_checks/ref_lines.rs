@@ -121,7 +121,8 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     assert!(
-        run.stderr.contains("pre-push: git merge-base origin/main"),
+        run.stderr
+            .contains("pre-push: git merge-base refs/remotes/origin/main"),
         "{}",
         run.stderr
     );
