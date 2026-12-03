@@ -188,7 +188,16 @@ fn a_receipt_naming_or_linking_a_hold_file_or_its_staging_file_is_refused_and_th
         hold.file_name().unwrap().to_str().unwrap(),
         "Authority-UNCONFIRMED-",
     ));
-    fs::write(&cased, RECORD).unwrap();
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&cased);
+    std::io::Write::write_all(
+        &mut created
+            .expect("the scratch directory folds no case, so the other spelling is a new file"),
+        RECORD,
+    )
+    .unwrap();
     let outside = setup.state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let receipt = outside.join("receipt");
