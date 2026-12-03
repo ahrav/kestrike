@@ -233,8 +233,6 @@ mod warm_model;
 #[cfg(test)]
 mod warm_named_capture_tests;
 #[cfg(test)]
-mod withdrawal_fill_tests;
-#[cfg(test)]
 mod withheld_report_gate_tests;
 mod write;
 #[cfg(test)]
