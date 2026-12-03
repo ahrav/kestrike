@@ -433,7 +433,7 @@ struct Declarations {
     opaque: BTreeMap<String, Vec<Forms>>,
     /// The count of item invocations at the top that read `::core::include!("mod.rs");`.
     splices: usize,
-    /// Whether `fn` stands among the direct entries of the top.
+    /// Whether `fn` stands directly before a name among the direct entries of the top.
     functions: bool,
 }
 
@@ -732,7 +732,11 @@ fn declarations(
         let mut bodies = BTreeMap::new();
         let mut arguments = BTreeSet::new();
         for at in 0..items.len() {
-            found.functions |= group.is_none() && keyword(source, items[at].1, "fn");
+            found.functions |= group.is_none()
+                && keyword(source, items[at].1, "fn")
+                && items
+                    .get(at + 1)
+                    .is_some_and(|(_, next)| ident(source, next).is_some());
             if let Some(held) = macro_tokens(source, &items, at) {
                 if let Token::Group { open, close, .. } = items[held].1.kind() {
                     let inside: Vec<usize> = (items[held].0 + 1..entries.len())
@@ -1074,9 +1078,9 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 
 /// Whether each file of [`WRAPPERS`] that `text_at` reads holds `::core::include!("mod.rs");` as
 /// its sole top-level opaque item invocation. With `like`, every top-level module declaration has a
-/// name that `like` rejects. Without it, for a test named at the crate root, a top-level `fn` makes
-/// `wrapped` return `Ok(false)`. `wrapped` also returns `Ok(false)` when `text_at` returns
-/// `Ok(None)` for a wrapper.
+/// name that `like` rejects. Without it, for a test named at the crate root, a top-level `fn` before
+/// a name makes `wrapped` return `Ok(false)`. `wrapped` also returns `Ok(false)` when `text_at`
+/// returns `Ok(None)` for a wrapper.
 ///
 /// # Errors
 ///
@@ -1126,10 +1130,10 @@ fn wrapped(
 /// wrapper whose top declares a module with a name equal to the match's once U+212A reads as `K`, or
 /// outside ASCII where the match's is. For a test named at the crate root the walk returns `mod.rs`
 /// when every wrapper is readable and has that include as its sole opaque top-level item invocation,
-/// and `None` when any wrapper has `fn` among its top-level entries. The walk enters the first of a
-/// bare declaration's two candidate files that it can read, and the first candidate when both reads
-/// fail. A read of `mod.rs`, of a wrapper or of the file the walk enters that fails without one of
-/// the errors below yields `None`.
+/// and `None` when any wrapper has `fn` before a name among its top-level entries. The walk enters
+/// the first of a bare declaration's two candidate files that it can read, and the first candidate
+/// when both reads fail. A read of `mod.rs`, of a wrapper or of the file the walk enters that fails
+/// without one of the errors below yields `None`.
 ///
 /// # Errors
 ///

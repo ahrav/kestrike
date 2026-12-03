@@ -251,8 +251,10 @@ holds that include once and no other opaque item invocation, and no
 module at its top has a like name. A test named at the crate root has
 `mod.rs` as its model source only where `lib.rs` can be read, holds
 that include once and no other opaque item invocation, and holds no
-`fn` among the entries at its top: a function written in `lib.rs`
-itself may be that test, and the lookup is handed no name to compare.
+function item, `fn` before a name, among the entries at its top: a
+function written in `lib.rs` itself may be that test, and the lookup is
+handed no name to compare. A function pointer type (`fn(..)`) is no
+function item.
 The item invocations and declarations of `mod.rs` do not bear on such
 a test, whose path names no module. A module that
 `lib.rs` alone declares has no model source: the lookup counts the

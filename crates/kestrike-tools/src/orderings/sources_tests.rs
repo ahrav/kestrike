@@ -6061,10 +6061,6 @@ fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
     assert!(committed(LIB).contains(SPLICE));
 }
 
-/// A test named at the crate root has `mod.rs` as its model source where the root wrapper is
-/// readable and holds `::core::include!("mod.rs");` as its one opaque item invocation. A `fn` among
-/// the wrapper's top-level entries gives `Ok(None)`. The lookup asks for `mod.rs` first and for the
-/// wrapper only if that read succeeds.
 #[test]
 fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
     let no_rust = format!("{SPLICE}const A: u8 =\u{a0}1;\n");
@@ -6098,6 +6094,12 @@ fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
             "a function inside an inline module of the wrapper",
             plain,
             Some(format!("{SPLICE}mod m {{ fn t() {{}} }}\n")),
+            found(),
+        ),
+        (
+            "a function pointer type beside the include",
+            plain,
+            Some(format!("{SPLICE}type Callback = fn();\n")),
             found(),
         ),
         (
