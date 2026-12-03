@@ -22,6 +22,7 @@ use super::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
 use crate::acceptance::lane_support::{
     Bench, DOCUMENT, REPORT, adapter_at, directory, made, populate, string_of, verifier,
 };
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Object, Value};
 use crate::python::hexdigest;
@@ -187,11 +188,11 @@ fn row_bench(row: &Object) -> Bench {
         bench.remove("verify-receipts.py");
     }
     if string_of(row.get("judge")) == Some("oversize") {
-        OpenOptions::new()
+        let verifier = OpenOptions::new()
             .write(true)
             .open(bench.path("verify-receipts.py"))
-            .and_then(|file| file.set_len(READ_LIMIT + 1))
-            .expect("the verifier passes the read limit");
+            .expect("the verifier opens");
+        sparse(&verifier, READ_LIMIT + 1);
     }
     if let Some(moved) = string_of(row.get("moved")) {
         assert!(crate::paths::single(moved.as_ref()), "{moved} is one name");
