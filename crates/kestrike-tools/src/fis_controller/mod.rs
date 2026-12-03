@@ -24,6 +24,10 @@
 //! child of an `--aws` call and the child [`Aws::starts`] starts inherit each descriptor above 2
 //! that the controller's process holds open across exec.
 //!
+//! Once [`entry`] holds the host's reservation, it opens the custody directory and rejects one
+//! that fails to open as a directory. [`episode`] rejects an entry that stands at its marker's
+//! name before its run, with the entry left in place.
+//!
 //! [`check_operator`] admits the contract as an [`Operator`] and [`check_manifest`] the profiles file
 //! as a [`Manifest`]; the checks and bounds after them take those. A bound is a sum of seconds and
 //! starts no timer. [`Error::Overflow`] stands for a whole number of seconds that converts to a float

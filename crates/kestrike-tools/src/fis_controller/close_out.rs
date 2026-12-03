@@ -4,9 +4,9 @@ use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::episode::{Episode, Invocation, Stopped};
-use super::error::Error;
+use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
-use super::marker::{Moment, Progress, Unremoved};
+use super::marker::{Marker, Moment, Progress, Unremoved};
 use super::operator::Operator;
 use super::profiles::Manifest;
 use super::seam::{Case, Seam};
@@ -240,7 +240,7 @@ impl<C: Case> Closing<'_, '_, C> {
     /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
     /// `err`, the one record of it on this path.
     ///
-    /// The step leaves a marker at least as strong as the arming marker this run wrote. An
+    /// The step leaves a marker at least as strong as the arming marker whose write returned. An
     /// overflow that leaves cleanup behind the arming has recorded the fault's end as unconfirmed,
     /// so the final marker is durable, as the arming marker was, and names the template while its
     /// deletion is unconfirmed. For a section that holds a doubt, `hold` attempts the final
@@ -248,9 +248,8 @@ impl<C: Case> Closing<'_, '_, C> {
     /// `None`. Otherwise `hold` preserves the existing marker, which the run wrote as its arming
     /// marker.
     ///
-    /// `hold` relies on [`episode`]'s entry precondition: the caller's read of held custody shows
-    /// the host free before the episode begins. The final marker's write renames over the marker
-    /// path, whichever marker stands there.
+    /// [`episode`] refuses an entry at the marker's name before the run, so a marker that stands
+    /// at the name when `hold` runs is one this run wrote.
     fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
         debug_assert!(!record.is_armed());
         if !self.doubt() {
@@ -494,20 +493,47 @@ impl From<Failure> for Halt {
     }
 }
 
-/// `episode` runs one episode of the profile `name`: the run, then cleanup, then the marker's
-/// step, the receipt and the verdict's lines. It returns the episode's exit code and its section.
-///
-/// The caller reads held custody for the custody directory before its first episode and starts
-/// an episode only when that read shows the host free, as the entry does through
-/// [`held_custody`](crate::hardware_host::held_custody) under the host reservation. For a caller
-/// that skips that read, each marker write of the episode renames over the episode's marker
-/// path, whichever marker stands there.
+/// `vacant` treats a symlink at `marker.path()` as an existing entry, even when its target is
+/// missing.
 ///
 /// # Errors
 ///
-/// `episode` propagates construction errors. If the run or cleanup fails, `episode` calls `hold`
-/// before returning the error, and a cleanup error takes precedence. `episode` propagates
-/// `settle` errors and converts `receipt` and `lines` I/O errors to [`Stopped`].
+/// When `lstat` finds an entry, `vacant` returns [`Stopped::Rejected`] with a message naming the
+/// marker path. When `lstat` fails with an error other than `NotFound`, `vacant` returns
+/// `Stopped::Failed` with a `Failure::System` naming the marker path.
+fn vacant(files: &impl Files, marker: &Marker) -> Result<(), Stopped> {
+    match files.lstat(marker.path()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Stopped::Failed(Failure::System(SystemError::of(
+            &error,
+            &[marker.path()],
+        )))),
+        Ok(_) => Err(Stopped::Rejected(Rejected::new(text!(
+            "an entry stands at the custody marker's name ",
+            marker.shown(),
+            " before the episode begins"
+        )))),
+    }
+}
+
+/// `episode` runs one episode of the profile `name`: the run, then cleanup, then the marker's
+/// step, the receipt and the verdict's lines. It returns the episode's exit code and its section.
+///
+/// The caller holds the host's reservation from before
+/// [`held_custody`](crate::hardware_host::held_custody) returned an empty result until `episode`
+/// returns, and gives each episode it begins under one reservation a name of its own. `episode`
+/// writes the marker `<custody>/fis-<episode>.json` at arming. `settle` attempts to replace the
+/// marker when `doubt()` is true and to remove it otherwise. `hold` attempts replacement only
+/// when `doubt()` is true and either `fault_end_unconfirmed` is truthy or
+/// `progress().lost_creation` is `None`. Before the run, `episode` rejects an existing entry at
+/// the marker's name.
+///
+/// # Errors
+///
+/// `episode` propagates construction errors, then the errors of [`vacant`], which it returns
+/// before the run. If the run or cleanup fails, `episode` calls `hold` before returning the
+/// error, and a cleanup error takes precedence. `episode` propagates `settle` errors and converts
+/// `receipt` and `lines` I/O errors to [`Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub fn episode<S: Seam>(
     seam: &mut S,
@@ -522,6 +548,7 @@ pub fn episode<S: Seam>(
 ) -> Result<(u8, Section), Stopped> {
     let mut state: Episode<'_, S::Case> =
         Episode::new(files, invocation, manifest, name, operator)?;
+    vacant(files, &state.marker)?;
     let mut record = Record::new(delivered);
     let mut closing = Closing {
         episode: &mut state,

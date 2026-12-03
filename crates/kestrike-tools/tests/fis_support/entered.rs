@@ -1,8 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
 
-use kestrike_tools::fis_controller::entry;
+use kestrike_tools::args::Parsed;
+use kestrike_tools::fis_controller::{Real, entry, read, run};
 use kestrike_tools::hardware_lane::episode_name;
+use kestrike_tools::host_stop::Files;
 use kestrike_tools::json::{self, Text};
 use kestrike_tools::python::repr_float;
 
@@ -44,6 +46,37 @@ pub(crate) fn enter_bytes(
 
 pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Entered {
     let (code, out, err) = enter_bytes(args, environ);
+    Entered {
+        code: Some(i32::from(code)),
+        out: String::from_utf8(out).expect("the lines are UTF-8"),
+        err: String::from_utf8(err).expect("the lines are UTF-8"),
+    }
+}
+
+/// The entry runs `args` against `files` and uses `aws` as the seam command.
+pub(crate) fn enter_over(
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+    aws: &str,
+    files: &impl Files,
+) -> Entered {
+    let environ = environ.to_vec();
+    let command = match read(&tree(), &environ, args) {
+        Parsed::Run(command) => command,
+        other => panic!("the command's words are read, not {other:?}"),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut seam = Real::new(&Text::from(aws));
+    let code = run(
+        &mut seam,
+        files,
+        &tree(),
+        &command,
+        &environ,
+        &mut out,
+        &mut err,
+        delivered(),
+    );
     Entered {
         code: Some(i32::from(code)),
         out: String::from_utf8(out).expect("the lines are UTF-8"),

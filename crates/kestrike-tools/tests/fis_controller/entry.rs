@@ -1,12 +1,16 @@
+use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
 
 use kestrike_tools::fis_controller::read;
+use kestrike_tools::host_stop::{Disk, Files, Links};
 use kestrike_tools::json::Text;
 
 use crate::fis_support::Inputs;
 use crate::fis_support::entered::{
-    Entered, UNREADABLE, enter, spelled, table_args, table_expected,
+    Entered, UNREADABLE, enter, enter_over, spelled, table_args, table_expected,
 };
 use crate::fis_support::process::Fixture;
 use crate::fis_support::rejections::REJECTIONS;
@@ -1137,6 +1141,78 @@ fn a_marker_at_an_episode_s_name_ends_the_entry_held_and_stays_as_it_stood() {
             "{label}: the marker at the episode's name stands as it stood"
         );
         no_call(&fixture, label);
+    }
+}
+
+/// On a request to open `custody`, `Unopened` records whether `try_lock` reports `WouldBlock` for
+/// `fis.lock`, then fails the request with `errno` if set.
+struct Unopened {
+    custody: PathBuf,
+    errno: Option<i32>,
+    reserved: Cell<Option<bool>>,
+}
+
+impl Files for Unopened {
+    fn open_directory(&self, path: &Path, links: Links) -> io::Result<File> {
+        if path != self.custody {
+            return Disk.open_directory(path, links);
+        }
+        let lock = File::open(self.custody.join("fis.lock")).expect("the lock file opens");
+        let taken = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
+        self.reserved.set(Some(taken));
+        match self.errno {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => Disk.open_directory(path, links),
+        }
+    }
+}
+
+#[test]
+fn a_custody_directory_that_does_not_open_under_the_reservation_is_unusable() {
+    let rows = [
+        (Some(libc::EACCES), "[Errno 13] Permission denied"),
+        (Some(libc::ENOTDIR), "[Errno 20] Not a directory"),
+        (None, ""),
+    ];
+    for (errno, words) in rows {
+        let fixture = Fixture::new("entry-custody-unopened");
+        let inputs = Inputs::base();
+        let name = format!("fis-{}.json", inputs.episode);
+        let custody = plant(&fixture, &[(name.as_str(), DURABLE)]);
+        let marker = custody.join(&name);
+        let files = Unopened {
+            custody: custody.clone(),
+            errno,
+            reserved: Cell::new(None),
+        };
+        let args = table_args(&fixture, &inputs);
+        let entered = enter_over(&args, &fixture.environ(&[]), &fixture.aws_word(), &files);
+        let expected = if errno.is_some() {
+            let line = format!(
+                "rejected input: Rejected: the custody directory {shown} is unusable: {words}: '{shown}'\n",
+                shown = custody.display()
+            );
+            (Some(2), line)
+        } else {
+            let held = [format!(
+                "fis-read/owner (episode x): abandoned; remove {} once the hazard is confirmed over",
+                marker.display()
+            )];
+            (Some(4), held_line(&custody, &held))
+        };
+        assert_eq!((entered.code, entered.out), expected, "{errno:?}");
+        assert_eq!(entered.err, "", "{errno:?}");
+        assert_eq!(
+            files.reserved.get(),
+            Some(true),
+            "{errno:?}: the directory is opened once the host's lock is taken"
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).expect("the marker stays"),
+            DURABLE,
+            "{errno:?}"
+        );
+        no_call(&fixture, words);
     }
 }
 

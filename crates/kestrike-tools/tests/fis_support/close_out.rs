@@ -20,7 +20,7 @@ use kestrike_tools::json::{Object, Text, Value};
 use super::case::Case;
 use super::clock::Clock;
 use super::ending::Closing;
-use super::episode::Scene;
+use super::episode::{Scene, Standing};
 use super::fis::{Fis, Service, Stage};
 use super::service::{Run, Seen};
 use super::{delivered, hardware_manifest, tree, value};
@@ -84,9 +84,24 @@ pub(crate) struct Tapped<'s> {
     delivered: &'static Delivered,
     looked: Vec<Option<String>>,
     fired: Vec<bool>,
+    standing: Option<(PathBuf, Standing)>,
 }
 
 impl Tapped<'_> {
+    fn stand(&mut self) {
+        let Some((path, standing)) = self.standing.take() else {
+            return;
+        };
+        let made = match standing {
+            Standing::File(text) => {
+                let directory = path.parent().expect("the marker has a directory");
+                fs::create_dir_all(directory).and_then(|()| fs::write(&path, text))
+            }
+            Standing::Directory => fs::create_dir_all(&path),
+        };
+        made.expect("the entry is planted at the marker's name");
+    }
+
     fn act(&mut self, verb: &str, when: When) {
         let count = self.counts.get(verb).copied().unwrap_or(0);
         let mut due = Vec::new();
@@ -127,6 +142,7 @@ impl Seam for Tapped<'_> {
         words: &[OsString],
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
+        self.stand();
         let verb = words[1].to_string_lossy().into_owned();
         *self.counts.entry(verb.clone()).or_insert(0) += 1;
         self.act(&verb, When::Before);
@@ -136,6 +152,7 @@ impl Seam for Tapped<'_> {
     }
 
     fn starts(&mut self, record: &mut Record<'_>, _: &[OsString]) -> Result<bool, Interrupted> {
+        self.stand();
         *self.counts.entry("call-start".to_owned()).or_insert(0) += 1;
         self.act("call-start", When::Before);
         record.read()?;
@@ -148,6 +165,7 @@ impl Seam for Tapped<'_> {
     }
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
+        self.stand();
         *self.counts.entry("lane-start".to_owned()).or_insert(0) += 1;
         self.act("lane-start", When::Before);
         let case = self.stage.start(launch);
@@ -652,6 +670,10 @@ impl Scene {
         };
         let mut err = Vec::new();
         let fired = vec![false; taps.len()];
+        let planted = self
+            .standing
+            .take()
+            .map(|standing| (self.marker(), standing));
         let mut tapped = Tapped {
             stage: Stage {
                 plane: &mut self.plane,
@@ -662,6 +684,7 @@ impl Scene {
             delivered,
             looked: Vec::new(),
             fired,
+            standing: planted,
         };
         let top = tree();
         let code = kestrike_tools::fis_controller::run(
@@ -794,6 +817,10 @@ impl Scene {
         };
         let mut expected = None;
         let fired = vec![false; taps.len()];
+        let planted = self
+            .standing
+            .take()
+            .map(|standing| (self.marker(), standing));
         let mut tapped = Tapped {
             stage: Stage {
                 plane: &mut self.plane,
@@ -804,6 +831,7 @@ impl Scene {
             delivered,
             looked: Vec::new(),
             fired,
+            standing: planted,
         };
         let result = episode(
             &mut tapped,
@@ -837,6 +865,10 @@ impl Scene {
             .filter_map(|(tap, fired)| (!fired).then_some(tap))
             .collect();
         assert!(unfired.is_empty(), "each planted tap fires: {unfired:?}");
+        assert!(
+            tapped.standing.is_none(),
+            "the standing entry is planted at the seam's first call"
+        );
         let stray = partials(&self.path("artifacts"));
         assert!(
             stale || stray.is_empty(),
