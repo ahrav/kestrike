@@ -35,9 +35,9 @@ When you see it:
    with two types.
 3. Size it in call sites and lines. When its one-time cost is comparable to the
    accretive change plus its debt, do the refactor.
-4. When the refactor exceeds the task's scope, draft a ticket under
-   [the issue workflow](issue-tracker.md) and ask the user to approve the debt.
-   Publish the ticket or take the shortcut only with that approval.
+4. When the refactor exceeds the task's scope, draft a ticket that names the
+   debt and publish it under [the issue workflow](issue-tracker.md). Take the
+   shortcut only once that ticket stands.
 
 Locally minimal changes remain the default. A new input is sometimes a new
 input. Callbacks, builders, options structs, and generics are fine when chosen
@@ -49,7 +49,8 @@ stubs, a growing parameter list, and scattered null checks.
 Touch only files the task requires. Report a pre-existing flake, unrelated
 warning, or refactoring opportunity at the end of your response and leave it
 alone. A bug fix needs no cleanup pass; a one-time operation needs no new
-helper module. When unsure whether something is in scope, ask.
+helper module. When unsure whether something is in scope, pick the most
+reasonable reading and record it and the reason in `docs/DECISIONS.md`.
 
 ## Design decisions
 
@@ -61,8 +62,8 @@ under partition. Before choosing:
 2. Prefer an implementation you can reason about over a clever one.
 3. Give each function one concern, with clear phase boundaries.
 4. Name the invariant a safety or liveness decision protects.
-5. When the choice is unclear, present the options with tradeoffs and let the
-   user decide.
+5. When the choice is unclear, pick the most reasonable option and record it
+   and the reason in `docs/DECISIONS.md`.
 
 ## Search before adding code
 
@@ -70,7 +71,8 @@ Before writing a function, struct, trait, method, or module, confirm it does not
 exist. Search by concept ("proposal number", "quorum", "promise"), not only by
 the name you plan to use. Read the target module, its siblings, and the shared
 utility modules. Extend or generalize existing logic instead of writing a
-parallel version. When unsure, ask.
+parallel version. When unsure, pick the most reasonable option and record it
+and the reason in `docs/DECISIONS.md`.
 
 A duplicate is a second function doing the same thing under another name, a
 method reimplementing trait or utility logic, a struct identical in shape to an
