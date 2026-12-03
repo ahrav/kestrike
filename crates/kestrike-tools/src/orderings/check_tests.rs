@@ -6468,53 +6468,61 @@ fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 7] {
     })
 }
 
-/// A decimal digit that Unicode assigned after 13.0 is no word character where the check normalizes
-/// a production file, a scope header, a find or a binding's call, or looks for a header: a second
+/// A code point that Unicode assigned after 13.0 is no word character where the check normalizes a
+/// production file, a scope header, a find or a binding's call, or looks for a header: a second
 /// header with one directly behind it or ahead of it gives the scope two bodies, and the spaces beside
-/// one close, so a scope or a call spelled without them is held. A digit of Unicode 13.0 in the same
-/// place hides the second header and keeps its spaces. A scope and a call spelled as the source spells
-/// them are held with either. U+11F50 is the later digit and U+0663 the earlier one.
+/// one close, so a scope or a call spelled without them is held. A word character of Unicode 13.0 in
+/// the same place hides the second header and keeps its spaces. A scope and a call spelled as the
+/// source spells them are held with either. U+11F50 is a later decimal digit and U+1E4D0 a later
+/// letter; U+0663 is a digit and U+16F4 a letter of Unicode 13.0.
 #[test]
-fn a_digit_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_binding_s_call() {
+fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_binding_s_call() {
     let two = (
         "enclosing item".to_owned(),
         "planted: fn extra resolves to 2 bodies, or its body lacks the find".to_owned(),
     );
-    let (later, earlier) = ('\u{11f50}', '\u{663}');
-    assert_eq!(
-        word_edge_refusals(later),
-        [
-            vec![two.clone()],
-            vec![two],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        ]
-    );
-    assert_eq!(
-        word_edge_refusals(earlier),
-        [
-            Vec::new(),
-            Vec::new(),
-            vec![(
-                "enclosing item".to_owned(),
-                format!(
-                    "planted: impl Tr{earlier}for Extra > fn run resolves to 0 bodies, or its body \
-                     lacks the find"
-                ),
-            )],
-            Vec::new(),
-            vec![(
-                "reference".to_owned(),
-                format!(
-                    "planted: binding 'planted-binding' binds 'state.store(v{earlier}as u64', which \
-                     its find lacks"
-                ),
-            )],
-            Vec::new(),
-            Vec::new(),
-        ]
-    );
+    for later in ['\u{11f50}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_edge_refusals(later),
+            [
+                vec![two.clone()],
+                vec![two.clone()],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
+            "U+{:X}",
+            u32::from(later)
+        );
+    }
+    for earlier in ['\u{663}', '\u{16f4}'] {
+        assert_eq!(
+            word_edge_refusals(earlier),
+            [
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    format!(
+                        "planted: impl Tr{earlier}for Extra > fn run resolves to 0 bodies, or its body \
+                         lacks the find"
+                    ),
+                )],
+                Vec::new(),
+                vec![(
+                    "reference".to_owned(),
+                    format!(
+                        "planted: binding 'planted-binding' binds 'state.store(v{earlier}as u64', which \
+                         its find lacks"
+                    ),
+                )],
+                Vec::new(),
+                Vec::new(),
+            ],
+            "U+{:X}",
+            u32::from(earlier)
+        );
+    }
 }

@@ -1061,23 +1061,19 @@ fn the_first_call_with_the_bound_operands_gives_the_orderings() {
     );
 }
 
-/// A decimal digit that Unicode assigned after 13.0 is no word character of an ordering's path or
-/// name, of a strength constant or of a constant's definition: an argument that holds one is an
-/// operand, and a definition that holds one defines nothing. A digit of Unicode 13.0 in the same place
-/// is a word character. U+11F50 is the later digit and U+0663 the earlier one.
-#[test]
-fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant() {
-    let (later, earlier) = ('\u{11f50}', '\u{663}');
-    let scratch = Scratch::new("transcription-later-digit");
+/// The drift of six bindings that hold `c` in a place the word class of an ordering or a constant
+/// reads: a production ordering's path and its name, a strength constant passed by name, the ordering
+/// of a constant's only definition, the ordering of its second definition, and the name of a second
+/// constant. Each resolves or drifts by whether `c` is a word character.
+fn word_class_drift(c: char) -> [Vec<String>; 6] {
+    let scratch = Scratch::new("transcription-word-class");
     fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
     fs::create_dir_all(scratch.0.join("kernels/src")).expect("the directory is made");
     fs::write(
         scratch.0.join("src/d.rs"),
         format!(
-            "fn later_path() {{\n    cell.load(m{later}::Ordering::SeqCst);\n}}\n\n\
-             fn earlier_path() {{\n    cell.load(m{earlier}::Ordering::SeqCst);\n}}\n\n\
-             fn later_name() {{\n    cell.load(Ordering::SeqCst{later});\n}}\n\n\
-             fn earlier_name() {{\n    cell.load(Ordering::SeqCst{earlier});\n}}\n"
+            "fn path() {{\n    cell.load(m{c}::Ordering::SeqCst);\n}}\n\n\
+             fn name() {{\n    cell.load(Ordering::SeqCst{c});\n}}\n"
         ),
     )
     .expect("the source writes");
@@ -1110,31 +1106,107 @@ fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_co
     let constant = |name: &str, ordering: &str| {
         format!("    const {name}: Ordering = Ordering::{ordering};\n")
     };
-    let none = Vec::<String>::new;
-    #[rustfmt::skip]
-    let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
-        ("a later digit in an ordering's path", production("later_path", "SeqCst"),
-         vec![format!("later_path: the production cell.load operands are [['m{later}::Ordering::SeqCst']], bound []")]),
-        ("an earlier digit in an ordering's path", production("earlier_path", "SeqCst"), none()),
-        ("a later digit in an ordering's name", production("later_name", &format!("SeqCst{later}")),
-         vec![format!("later_name: the production cell.load operands are [['Ordering::SeqCst{later}']], bound []")]),
-        ("an earlier digit in an ordering's name", production("earlier_name", &format!("SeqCst{earlier}")), none()),
-        ("a later digit in a strength constant", kernel(&constant(&format!("L{later}"), "SeqCst"), &format!("L{later}"), "SeqCst"),
-         vec![format!("strength: the kernel CELL.load operands are [['S::L{later}']], bound []")]),
-        ("an earlier digit in a strength constant", kernel(&constant(&format!("L{earlier}"), "SeqCst"), &format!("L{earlier}"), "SeqCst"), none()),
-        ("a later digit in the ordering of a second definition, which defines nothing",
-         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{later}"))), "LOAD", "SeqCst"), none()),
-        ("an earlier digit in the ordering of a second definition, which is the last",
-         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{earlier}"))), "LOAD", "SeqCst"),
-         vec![format!("strength: the kernel orderings are ['Relaxed{earlier}'], bound ['SeqCst']")]),
-        ("a later digit in the ordering of the only definition", kernel(&constant("LOAD", &format!("SeqCst{later}")), "LOAD", &format!("SeqCst{later}")),
-         vec!["strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines".to_owned()]),
-        ("an earlier digit in the ordering of the only definition",
-         kernel(&constant("LOAD", &format!("SeqCst{earlier}")), "LOAD", &format!("SeqCst{earlier}")), none()),
-    ];
-    for (row, found, wanted) in rows {
-        assert_eq!(found, wanted, "{row}");
+    let load = constant("LOAD", "SeqCst");
+    [
+        production("path", "SeqCst"),
+        production("name", &format!("SeqCst{c}")),
+        kernel(
+            &constant(&format!("L{c}"), "SeqCst"),
+            &format!("L{c}"),
+            "SeqCst",
+        ),
+        kernel(
+            &constant("LOAD", &format!("SeqCst{c}")),
+            "LOAD",
+            &format!("SeqCst{c}"),
+        ),
+        kernel(
+            &(load.clone() + &constant("LOAD", &format!("Relaxed{c}"))),
+            "LOAD",
+            "SeqCst",
+        ),
+        kernel(
+            &(load + &constant(&format!("X{c}"), "Relaxed")),
+            "LOAD",
+            "SeqCst",
+        ),
+    ]
+}
+
+/// What [`word_class_drift`] gives for a `c` that is no word character: an argument that holds it is an
+/// operand, a definition whose ordering holds it defines nothing, and a constant whose name holds it
+/// is none.
+fn drift_of_no_word_character(c: char) -> [Vec<String>; 6] {
+    [
+        vec![format!(
+            "path: the production cell.load operands are [['m{c}::Ordering::SeqCst']], bound []"
+        )],
+        vec![format!(
+            "name: the production cell.load operands are [['Ordering::SeqCst{c}']], bound []"
+        )],
+        vec![format!(
+            "strength: the kernel CELL.load operands are [['S::L{c}']], bound []"
+        )],
+        vec![
+            "strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines"
+                .to_owned(),
+        ],
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
+/// What [`word_class_drift`] gives for a word character `c`: the first four bindings resolve, the
+/// second definition is the last and gives its ordering, and the second constant is bound by no entry.
+fn drift_of_a_word_character(c: char) -> [Vec<String>; 6] {
+    [
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![format!(
+            "strength: the kernel orderings are ['Relaxed{c}'], bound ['SeqCst']"
+        )],
+        vec![format!(
+            "kernels/src/k.rs transcribes X{c} in its strength and no binding entry binds it"
+        )],
+    ]
+}
+
+/// A decimal digit that Unicode assigned after 13.0 is no word character of an ordering's path or
+/// name, of a strength constant or of a constant's definition: an argument that holds one is an
+/// operand, and a definition that holds one defines nothing. A digit of Unicode 13.0 in the same place
+/// is a word character. U+11F50 is the later digit and U+0663 the earlier one.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant() {
+    let (later, earlier) = ('\u{11f50}', '\u{663}');
+    assert_eq!(word_class_drift(later), drift_of_no_word_character(later));
+    assert_eq!(
+        word_class_drift(earlier),
+        drift_of_a_word_character(earlier)
+    );
+}
+
+/// A number that is no decimal digit and a letter, each assigned after Unicode 13.0, are no word
+/// characters of an ordering's path or name, of a strength constant or of a constant's definition; a
+/// number of Unicode 13.0 is one. U+1D2C0 is the later number, U+1E4D0 the later letter and U+2160 the
+/// earlier number.
+#[test]
+fn a_number_or_a_letter_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant()
+ {
+    for later in ['\u{1d2c0}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_class_drift(later),
+            drift_of_no_word_character(later),
+            "U+{:X}",
+            u32::from(later)
+        );
     }
+    let earlier = '\u{2160}';
+    assert_eq!(
+        word_class_drift(earlier),
+        drift_of_a_word_character(earlier)
+    );
 }
 
 /// The drift of four `load` bindings of `cell.load` over a source that holds `c` beside a place whose
@@ -1166,35 +1238,44 @@ fn word_edge_drift(c: char) -> [Vec<String>; 4] {
     ]
 }
 
-/// A decimal digit that Unicode assigned after 13.0 is no word character at the left edge of a
-/// callee, at either edge of a scope's header or in the normalization: a callee behind one is a call,
-/// so the callee appears twice; a header ahead of one or behind one is a header, so the scope appears
-/// twice in the one source and once in the other; and the spaces around one close, so a scope spelled
-/// without them resolves. A digit of Unicode 13.0 in the same place hides the callee and the header
-/// and keeps its spaces. U+11F50 is the later digit and U+0663 the earlier one.
+/// A code point that Unicode assigned after 13.0 is no word character at the left edge of a callee, at
+/// either edge of a scope's header or in the normalization: a callee behind one is a call, so the
+/// callee appears twice; a header ahead of one or behind one is a header, so the scope appears twice
+/// in the one source and once in the other; and the spaces around one close, so a scope spelled
+/// without them resolves. A word character of Unicode 13.0 in the same place hides the callee and the
+/// header and keeps its spaces. U+11F50 is a later decimal digit, U+1D2C0 a later number that is no
+/// decimal digit and U+1E4D0 a later letter; U+0663 is a digit and U+2160 a number of Unicode 13.0.
 #[test]
-fn a_digit_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_the_normalization() {
-    let (later, earlier) = ('\u{11f50}', '\u{663}');
-    assert_eq!(
-        word_edge_drift(later),
-        [
-            vec!["k: the production cell.load appears 2 times in fn f".to_owned()],
-            vec!["k: the production scope fn f in src/s.rs appears 2 times".to_owned()],
-            Vec::new(),
-            Vec::new(),
-        ]
-    );
-    assert_eq!(
-        word_edge_drift(earlier),
-        [
-            Vec::new(),
-            Vec::new(),
-            vec!["k: the production scope fn f in src/s.rs appears 0 times".to_owned()],
-            vec![format!(
-                "k: the production scope fn f{earlier}g in src/s.rs appears 0 times"
-            )],
-        ]
-    );
+fn a_code_point_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_the_normalization()
+{
+    for later in ['\u{11f50}', '\u{1d2c0}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_edge_drift(later),
+            [
+                vec!["k: the production cell.load appears 2 times in fn f".to_owned()],
+                vec!["k: the production scope fn f in src/s.rs appears 2 times".to_owned()],
+                Vec::new(),
+                Vec::new(),
+            ],
+            "U+{:X}",
+            u32::from(later)
+        );
+    }
+    for earlier in ['\u{663}', '\u{2160}'] {
+        assert_eq!(
+            word_edge_drift(earlier),
+            [
+                Vec::new(),
+                Vec::new(),
+                vec!["k: the production scope fn f in src/s.rs appears 0 times".to_owned()],
+                vec![format!(
+                    "k: the production scope fn f{earlier}g in src/s.rs appears 0 times"
+                )],
+            ],
+            "U+{:X}",
+            u32::from(earlier)
+        );
+    }
 }
 
 /// The rule of a binding's kind reads the last segment of the call as it is declared, and the count of
