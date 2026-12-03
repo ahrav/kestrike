@@ -148,7 +148,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
   | `recorded-holder`, kind `lineage` | `hold` | [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused) |
-  | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold) |
+  | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold); on a shard whose record states single reach, a `driver` hold can be the device acceptance record's refusal, which step D1 there routes by the record's slot line. |
   | any | `flip` | [RB-retirement](RB-retirement.md) |
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
@@ -657,7 +657,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   crate's test build, the record's S4 slot reads `SupplyRefusal::NoMechanism`, and the attach returns
   `SpdkAttachError::Unsupplied` with the record before any root read, RESET or format. A namespace whose Identify
   data sets NMIC bit 0, sharing, reads `SupplyRefusal::SharedNamespace` in the S3 slot and ends the attach the same
-  way. Where such a device's atomic unit is below 4096 bytes the record's S2 slot
+  way. The owner's entry reads that refusal as `entries.recovery.check` `driver` (`SingleReachCheck::Attach` in
+  `failover/report/recovery.rs`), with no `entries.metadata` label, since no bootstrap ran; step M1 states its
+  route. Where such a device's atomic unit is below 4096 bytes the record's S2 slot
   reads `Mechanism::Sealed` and its verdict line still reads `verdict=refused`, so no bootstrap runs on that device.
 - On a device of kind `nvme` or `hdd` whose atomic unit is below 4096 bytes the metadata area is admitted as
   sealed blocks (`Area::new` in `storage/recovery/persisted.rs`), and a root write can tear in 512-byte sectors. On
@@ -901,6 +903,14 @@ While the remedy is open, the operator does not:
   limits and no refused root area: its `unit` is the length a limit was compared against, the metadata block, at
   most 16384 bytes, a warm source's slot read, a power of two up to 262144 bytes, or one 4096-byte unit
   (`AttachError::RecoveryLimits` in `storage/volume/config.rs`, `read_len` in `storage/volume/warm.rs`).
+  An entry with `entries.recovery.check` `driver` on a shard whose record states single reach is no entry of this
+  step: the attach can end at the device acceptance record before the bootstrap reads a root, and the report names
+  no slot. The record's printed slot line routes it: `S4 SupplyRefusal::NoMechanism`, no label-at-open mechanism
+  for the kind outside the crate's test build, or `S3 SupplyRefusal::SharedNamespace` with
+  `shared_namespace=true`, a namespace whose NMIC bit 0 is set. Neither shows another format, so step M3 does not
+  serve it: retain the volume and take it by
+  [RB-hold-device step D1](RB-hold-device.md#step-d1-read-the-hold), which escalates either line and keeps it out
+  of the provider case.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry's fields and sequence, the shard row, and the version, slot, exit text or unit where read.
