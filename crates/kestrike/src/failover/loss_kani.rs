@@ -298,7 +298,7 @@ mod verification {
             receipt: None,
             replacement: None,
             entries: Vec::new(),
-            held: false,
+            held: kani::any(),
             judgement,
         }
     }
