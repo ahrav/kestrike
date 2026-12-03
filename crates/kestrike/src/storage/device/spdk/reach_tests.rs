@@ -2121,3 +2121,76 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 }
+
+/// Over the mapped entry the fencer was built from, each single-reach restart refusal stands on its own check. Under
+/// a valid configuration a record of instance reach over a device of attached reach is refused by the reach
+/// comparison of `single_entry` before the device lock and any native call, and a record of attached reach reaches
+/// the device lock the test holds. Under an invalid configuration the attached-reach restart answers `Config`, and a
+/// shared-reach restart answers `Binding`, which shows the shared guard ahead of the configuration check.
+#[test]
+fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead_of_the_configuration()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:13.3";
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        Reach::Attached
+    );
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let mut attach = |config: crate::storage::SpdkConfig, reach: Reach| {
+        let before = calls().len();
+        let restart = SpdkDisk::<Scripted>::attach_single_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            config,
+            (crate::failover::assignment_tests::record(), reach, &mapped),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "{reach:?}: no native call"
+        );
+        restart
+    };
+    let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    assert_eq!(
+        attach(CONFIG, Reach::Attached),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "premise: under the mapped entry's reach the restart reaches the device lock the test holds"
+    );
+    assert_eq!(
+        attach(CONFIG, Reach::Instance),
+        binding,
+        "a record of instance reach over the built entry of attached reach"
+    );
+    let invalid = crate::storage::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert!(
+        !invalid.is_valid(),
+        "premise: a zero queue depth is invalid"
+    );
+    assert_eq!(
+        attach(invalid, Reach::Attached),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under the mapped entry's reach"
+    );
+    assert_eq!(
+        attach(invalid, Reach::Shared),
+        binding,
+        "a shared reach under an invalid configuration"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}

@@ -7232,3 +7232,91 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
         ]
     );
 }
+
+/// A mount over the controller listing, or over a directory above it, shows the mount's entries in place of the
+/// kernel's, and a listing that exists and fails to open is unread. Either way no scan read the kernel's controllers,
+/// so resolution answers `Unverifiable("controllers")` where an answer of not found would read an unread listing as
+/// a device that is gone.
+#[test]
+fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    assert!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "premise: the stock fixture resolves"
+    );
+    for cover in ["/sys/class/nvme", "/sys/class"] {
+        fixture.file(
+            "proc/self/mounts",
+            &format!("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"),
+        );
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "a mount at {cover}"
+        );
+    }
+    let unopened = Fixture::new(4096);
+    let class = unopened.host.sys.join("class/nvme");
+    fs::remove_dir_all(&class).unwrap();
+    fs::write(&class, "").unwrap();
+    assert_eq!(
+        unopened.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that is a file fails its open with an error other than not found"
+    );
+}
+
+/// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
+/// so no controller holds the serial.
+#[test]
+fn an_absent_controller_listing_with_no_mount_over_it_is_not_found() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound)
+    );
+}
+
+/// The scan answers a match or not found only behind a read of every entry: an entry that fails to read, behind a
+/// controller that holds the serial or behind one that does not, leaves unknown whether a second controller holds
+/// it, and the scan answers `Unverifiable("controllers")`.
+#[test]
+fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
+    let serial = "vol0123456789abcdef0";
+    let (good, other) = (Path::new("/c/nvme1"), Path::new("/c/nvme2"));
+    let identity = |path: &Path| {
+        let controller = path.parent()?;
+        Some(
+            if controller == good {
+                serial
+            } else {
+                "vol0aaaaaaaaaaaaaaaaa"
+            }
+            .to_owned(),
+        )
+    };
+    let failed = || Err(io::Error::other("the listing's read failed"));
+    let scan =
+        |listed: Vec<io::Result<std::path::PathBuf>>| Host::serial_match(listed, serial, identity);
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(other.into())]),
+        Ok(good.into()),
+        "premise: a whole scan finds the controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(other.into())]),
+        Err(IdentityError::NotFound),
+        "premise: a whole scan with no match is not found"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), failed()]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a failed entry behind the matching controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(other.into()), failed()]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a failed entry behind a controller of another serial"
+    );
+}

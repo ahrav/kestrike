@@ -134,10 +134,15 @@ const _: () = {
 /// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
 /// hosts.
 pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    identity_row(kind, pci).map_or(Reach::Shared, |row| row.reach)
+}
+
+/// The row of [`IDENTITIES`] for `kind` and the PCI vendor and device pair `pci`, or `None` when the table holds no
+/// such row. The table holds at most one row for a kind and pair, which the constant check above asserts.
+pub(crate) fn identity_row(kind: DeviceKind, pci: (u16, u16)) -> Option<&'static IdentityRow> {
     IDENTITIES
         .iter()
         .find(|row| row.kind == kind && row.identity.pci == pci)
-        .map_or(Reach::Shared, |row| row.reach)
 }
 
 /// Bytes per sector of a block device's `size` attribute.
@@ -229,7 +234,9 @@ pub enum IdentityError {
     /// The stated serial fails [`is_serial`].
     SerialGrammar,
     /// The lookup matches zero controllers. It uses the stated serial when
-    /// present and the volume ID's `vol` form otherwise.
+    /// present and the volume ID's `vol` form otherwise. Resolution answers
+    /// `NotFound` only after it read every entry of the controller listing,
+    /// or when that listing is absent and no mount covers it.
     NotFound,
     /// The lookup matches more than one controller.
     Duplicate,
@@ -264,7 +271,11 @@ pub enum IdentityError {
     /// sysfs device number is unreadable, or that device number is not
     /// `major:minor`, or the pNFS block layout client is in use, built into
     /// the kernel, or its use count or the kernel's symbol table is
-    /// unreadable, so the device's use or identity is unknown.
+    /// unreadable, so the device's use or identity is unknown. Resolution
+    /// answers `Unverifiable("controllers")` when a mount covers the
+    /// controller listing, the listing exists and cannot be opened, or an
+    /// entry of it cannot be read, so whether a controller holds the serial
+    /// is unknown.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names; the string names the namespace.
@@ -334,8 +345,13 @@ impl Host {
     ///
     /// In this order: `VolumeId`, `SerialGrammar`,
     /// `Unverifiable("mounts")` for an unreadable mount table, `NotFound`
-    /// for an unreadable controller listing, `Attribute("serial")` for a
-    /// controller whose serial is unreadable, `Duplicate` or `NotFound`,
+    /// for a controller listing that is absent with no mount over it,
+    /// `Unverifiable("controllers")` for a listing a mount covers or whose
+    /// open fails otherwise, then, entry by entry,
+    /// `Unverifiable("controllers")` for an entry that cannot be read and
+    /// `Attribute("serial")` for a controller whose serial is unreadable,
+    /// then `Duplicate`, or `NotFound` when every entry was read and none
+    /// holds the serial,
     /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
@@ -359,20 +375,15 @@ impl Host {
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
-        let mut matched = None;
-        let controllers = (self.shown(&mounts, &class))
-            .and_then(fs::read_dir)
-            .map_err(|_| IdentityError::NotFound)?;
-        for entry in controllers {
-            let entry = entry.map_err(|_| IdentityError::NotFound)?;
-            // Every controller's serial must be readable to show the match unique.
-            let found =
-                identity(&entry.path().join("serial")).ok_or(IdentityError::Attribute("serial"))?;
-            if found == serial && matched.replace(entry.path()).is_some() {
-                return Err(IdentityError::Duplicate);
+        let controllers = match self.shown(&mounts, &class).and_then(fs::read_dir) {
+            Ok(controllers) => controllers,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(IdentityError::NotFound);
             }
-        }
-        let controller = matched.ok_or(IdentityError::NotFound)?;
+            Err(_) => return Err(IdentityError::Unverifiable("controllers")),
+        };
+        let listed = controllers.map(|entry| entry.map(|entry| entry.path()));
+        let controller = Self::serial_match(listed, &serial, identity)?;
         let function = controller.join("device");
         let bdf = (self.shown(&mounts, &function))
             .and_then(fs::canonicalize)
@@ -439,6 +450,30 @@ impl Host {
             serial,
             pci: row.identity.pci,
         })
+    }
+
+    /// The one controller of `listed`, the controller listing's entries in
+    /// the order it yields them, whose `serial` attribute `identity` reads as
+    /// `serial`, answered only after every entry was read.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`](Self::resolve) states for the listing's entries.
+    pub(super) fn serial_match(
+        listed: impl IntoIterator<Item = io::Result<PathBuf>>,
+        serial: &str,
+        identity: impl Fn(&Path) -> Option<String>,
+    ) -> Result<PathBuf, IdentityError> {
+        let mut matched = None;
+        for entry in listed {
+            let entry = entry.map_err(|_| IdentityError::Unverifiable("controllers"))?;
+            let found =
+                identity(&entry.join("serial")).ok_or(IdentityError::Attribute("serial"))?;
+            if found == serial && matched.replace(entry).is_some() {
+                return Err(IdentityError::Duplicate);
+            }
+        }
+        matched.ok_or(IdentityError::NotFound)
     }
 
     /// The value the `serial` or `model` attribute file at `path` states:

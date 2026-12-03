@@ -162,9 +162,10 @@ impl FreshAdmission {
 ///
 /// # Errors
 ///
-/// `SpdkAttachError::Authority` with the admission's refusal.
-/// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
-/// from the `reach` argument.
+/// In this order: `SpdkAttachError::Config` for an invalid `config`;
+/// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
+/// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
