@@ -451,20 +451,25 @@ fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str
     let (lost, _) = lost_then(reach, &arena, superseded_record);
     let mut local = Locals::default();
     let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
-    let mut run = live_from(owned, &control, &lost.store);
+    let first = live_from(owned, &control, &lost.store);
+    assert_eq!(
+        (
+            first.outcome,
+            held_short(&first),
+            shard_now(&lost.store).attempts,
+            shard_now(&lost.store).label
+        ),
+        (MetadataOutcome::OtherDevice, true, 1, None),
+        "premise: the successor's first open refuses the device at E = 1 with no label"
+    );
     if relabelled {
-        assert_eq!(
-            (run.outcome, shard_now(&lost.store).attempts),
-            (MetadataOutcome::OtherDevice, 1),
-            "premise: the successor's first open refuses the device at E = 1"
-        );
         crate::failover::takeover::tests::rewrite(&lost.store, |record| ShardRecord {
             label: lost.held.label,
             ..record
         });
-        let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
-        run = live_from(owned, &control, &lost.store);
     }
+    let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
+    let run = live_from(owned, &control, &lost.store);
     if run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
         return Ok(());
     }
