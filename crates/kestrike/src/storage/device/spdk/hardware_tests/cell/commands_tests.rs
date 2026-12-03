@@ -3,7 +3,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -2317,16 +2317,20 @@ fn a_refused_open_gives_fill_1_and_check_a_result_where_no_owner_listens() {
     );
 }
 
-struct Missing;
+struct Missing(Arc<AtomicUsize>);
 
 impl Ops for Missing {
-    fn start(&mut self, _: u64, _: Request) -> Option<Outcome> {
+    fn start(&mut self, _: u64, request: Request) -> Option<Outcome> {
+        if request.op == Op::Get {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
         Some(Outcome::Miss)
     }
 
     fn settle(&mut self, _: &mut Vec<(u64, Outcome)>) {}
 }
 
+/// The socket owner's `Op::Get` count measures how many reads reach that owner after the refused open.
 #[test]
 fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names() {
     let cell = Cell::new(Opened::Refused);
@@ -2335,9 +2339,11 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
     let mut server = Server::bind(&base.state, desk).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let ended = Arc::clone(&done);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut asked = Missing(Arc::clone(&reads));
     let owner = std::thread::spawn(move || {
         while !ended.load(Ordering::Relaxed) {
-            server.turn(&mut Missing);
+            server.turn(&mut asked);
             std::thread::yield_now();
         }
     });
@@ -2356,6 +2362,8 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
     assert_eq!(exit, 0, "{out}");
     let result = tagged(&out, "RESULT").unwrap();
     assert_eq!(&result["open"], &Value::from("refused"));
+    let keys = usize::try_from(cell.exercise.keys).unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), keys, "one read a key");
 }
 
 /// A fill interrupted at its first act still records the weights. On a mismatch, the next fill exits 2 before its first request. After a complete fill, check exits 2 on a mismatch before its first read, with empty output.
