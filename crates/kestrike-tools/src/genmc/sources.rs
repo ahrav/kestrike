@@ -80,7 +80,8 @@ pub fn bodies(text: &str, header: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `(start, end)` byte offsets in `text` of each body [`bodies`] returns, in the same order.
+/// The half-open byte range in `text` of each body [`bodies`] returns, in the same order: `start` is
+/// the offset of the body's opening `{` and `end` the offset just past its closing `}`.
 pub fn body_spans(text: &str, header: &str) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;

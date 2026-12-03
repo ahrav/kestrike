@@ -71,6 +71,7 @@ use super::sources::{
     mod_keywords, module_file, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
+use crate::genmc::transcription::normalized_text;
 use crate::genmc::{self, INCLUDED, no_nul, normalized};
 use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
 use crate::ownership::status;
@@ -818,9 +819,10 @@ fn check_references(
         let (call, scope) = (field("call"), field("scope"));
         let bound = matches!(field("file"), Some(Value::String(file)) if file == row.path);
         let headers = all_strings(scope);
-        let forms = match call {
-            Some(Value::String(call)) => Some((call, normal_forms(call)))
-                .filter(|(_, forms)| forms.iter().all(|form| !form.is_empty())),
+        let called = match call {
+            Some(Value::String(call)) => {
+                Some((call, normalized_text(call))).filter(|(_, normal)| !normal.is_empty())
+            }
             _ => None,
         };
         if !bound {
@@ -834,8 +836,13 @@ fn check_references(
                     row.path
                 ),
             );
-        } else if let Some((call, forms)) = forms.filter(|_| headers) {
-            if !holds(&normal_forms(row.find), &forms) {
+        } else if let Some((call, normal)) = called.filter(|_| headers) {
+            let find = normalized_text(row.find);
+            let held = match (find.to_str(), normal.to_str()) {
+                (Some(find), Some(call)) => find.contains(call),
+                _ => find.contains(&normal),
+            };
+            if !held {
                 refusals.refuse(
                     "reference",
                     text!(
@@ -913,23 +920,6 @@ fn check_references(
         }
     }
     Ok(())
-}
-
-/// Whether one offset of `find` holds `call` in both of their [`normal_forms`]. The two forms of a text
-/// differ only where it holds a lone surrogate, in the stand-in written there, so their offsets agree.
-/// A private use code point of `find` can match a stand-in in at most one form, so at an offset that
-/// holds `call` in both forms each lone surrogate of `call` stands in `find` as the same lone surrogate.
-fn holds(find: &[String; 2], call: &[String; 2]) -> bool {
-    let ([find, other], [call, twin]) = (find, call);
-    find.char_indices()
-        .map(|(at, _)| at)
-        .chain([find.len()])
-        .any(|at| {
-            find[at..].starts_with(call.as_str())
-                && other
-                    .get(at..)
-                    .is_some_and(|rest| rest.starts_with(twin.as_str()))
-        })
 }
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
@@ -1166,6 +1156,11 @@ pub(crate) fn normal_forms(text: &Text) -> [String; 2] {
 /// The two private use planes whose code points stand for lone surrogates in [`normal_forms`].
 pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 
+/// The text [`lookup_name`] writes for a module of a test's path that holds a lone surrogate. `?`
+/// falls outside Rust's identifier grammar, so it forces a module-name mismatch, and as ASCII text it
+/// takes the lookup's exact comparison of names.
+const UNNAMED: &str = "?";
+
 /// The name that finds loom test `test`'s model source: its modules, each `::` they end in, and an empty
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
 pub(crate) fn lookup_name(test: &Text) -> Option<String> {
@@ -1179,7 +1174,7 @@ pub(crate) fn lookup_name(test: &Text) -> Option<String> {
                 .iter()
                 .map(|&code| char::from_u32(code))
                 .collect();
-            name.push_str(spelled.as_deref().unwrap_or("\u{fffd}"));
+            name.push_str(spelled.as_deref().unwrap_or(UNNAMED));
             name.push_str("::");
             at += 2;
             start = at;
