@@ -641,7 +641,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   that finds a whole root of another version beside a valid root of this one; the owner's entry reads `unsupported`
   and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. A warm attach goes on to its load
   over such a root pair, over an invalid root, and over a slot whose probe read failed beside any peer but a whole
-  root of another version, which the next item covers; so a damaged root area alone holds no warm volume.
+  root of another version, which the next item covers; so a damaged root area alone holds no warm volume. On a shard
+  of single reach over an atomic metadata area, the label's check of the other root positions comes first, as
+  [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states.
 - A root slot whose probe read failed shows nothing about its contents. A cold attach ends
   `MetadataOutcome::SlotUnreadable { slot }` at the first slot whose read failed, slot A first, whatever the other
   slot holds: slot A's failed read ends the bootstrap before slot B is read (`apply_metadata` in
