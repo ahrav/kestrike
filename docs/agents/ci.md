@@ -564,10 +564,12 @@ the runner, classify it under the
 [simulation guide's class table](simulation.md#classify-every-result) before
 any change. A race on guarded cache memory breaks that site's invariant, a
 race in a test fixture is a minor bug, and a report whose exclusion the
-sanitizer cannot see is a harness result. Change no code until the lead of
-the work that owns the reported site decides: a stand-in and a named skip
-beside the filters each need that decision, recorded in
-`docs/DECISIONS.md`. Every invocation of the step, a refused one included,
+sanitizer cannot see is a harness result. Change no code ahead of the
+decision on a stand-in or a named skip beside the filters: decide each
+yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
+to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
+request that first rests on it, where the reviewers of "Landing" read it
+before it lands. Every invocation of the step, a refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -575,8 +577,8 @@ does: the step's record names are the names every lane writes.
 
 A stand-in is a stronger ordering compiled only under the sanitizer so that
 it can see an order a fence provides. A stand-in enters production code only
-for a classified report that needs it, once the lead of the work that owns
-the reported site decides it and records the decision in `docs/DECISIONS.md`.
+for a classified report that needs it, with that decision and its reason
+added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 ## Hardware and FIS
 
@@ -913,8 +915,7 @@ intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
 EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
-Budgets stay null until the lead of the work that owns the catalog sets
-them, with the decision recorded in `docs/DECISIONS.md`. The catalog's
+Budgets stay null until the owner sets them. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -1574,9 +1575,8 @@ the `--package` bytes, so the operator copies the same package to
 `DIR/package.json` before the run, and the controller refuses a run whose
 `DIR/package.json` holds other bytes. The operator file, kept outside the
 repository, names the
-region, the caller identity, the approval of the package digest and
-target by the role that holds the caller's credentials, the declared
-instance set, the snapshot of shard records and host
+region, the caller identity, the owner's approval of the package digest and
+target, the declared instance set, the snapshot of shard records and host
 reports, one CloudWatch metric alarm for each of GD-2's eight guardrail texts
 and four time bounds. Before the stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
@@ -3178,18 +3178,15 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An exclusion file `exclusions/<id>.json` holds `id`, `reason` and
   `covers`, the ids of the escape rows it excludes, each once; each of those
   rows names the file's id, without `.json`, in its `exclusion`. `approval`
-  stays absent until the lead of the work that owns the code at the excluded
-  rows' sites approves the exclusion and records the decision in
-  `docs/DECISIONS.md`, and is then the citation of that record. `admit`
-  checks that the citation is nonblank text and leaves its
+  stays absent until the owner approves, and is then the citation of that
+  approval. `admit` checks that the citation is nonblank text and leaves its
   authenticity to review.
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
   `action` `none` with a `reason`. A disagreement holds two distinct
-  `sources`, and `holds` (the decision of the lead of the work that owns the
-  contract) with `corrected` (the pull request number that corrected the
-  other text) once that lead decides.
+  `sources`, and `holds` (the owner's answer) with `corrected` (the pull
+  request number that corrected the other text) once the owner answers.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
   the path and the command that show the gap. A cause without that evidence

@@ -26,3 +26,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 ## Landing
 
 - **2026-11-28. A pull request lands behind a local gate on the merged tree and the read of both automated reviewers on its head, with no review thread left open, as one merge commit.** Reason: `main` then holds only trees a gate ran on, and each change keeps its history. A blocker a reviewer raised is fixed, or its decline is confirmed by a second reading that reviewers who did not raise the finding make, before its thread closes, and the section "Findings" of `REVIEW.md` governs how a finding's thread closes.
+
+## Guidance
+
+- **2026-12-03. A sentence of `AGENTS.md` or of a guide under `docs/agents/` that sent a decision of the work to a person states the condition under which the act is taken and where the decision is recorded; a gate on a credential, an account, stored evidence or a frozen path keeps its approver; a narrower rule binds until a change of its own rewrites it.** Reason: the section "Ownership and autonomy" of `AGENTS.md` gives each decision of the work to the one who does it, and a reader who met "ask the user" beside "Don't ask" could not follow both. A gate stays because the act it holds is blocked on purpose.

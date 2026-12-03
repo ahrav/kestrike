@@ -127,7 +127,9 @@ stage, commit, push, or run an automatic repository sync as a tracker step.
 Before any create command, write the preview: every title, complete body
 including its work-item marker, parent link, blocker edge, and execution order.
 Check every line of a preview against the public-content rule under
-[Backend](#backend), and then apply exactly that mutation set.
+[Backend](#backend), and then apply exactly that mutation set. A checked
+preview does not replace an approval that a narrower contract requires for the
+mutation.
 
 A reference to an item in the same set does not exist before publication.
 Show it as `<ref: <marker>>`, where `<marker>` is the referenced item's
@@ -144,9 +146,11 @@ outcome. Never retry creation blindly.
 Resolve each unknown item by its exact marker:
 
 1. Run the marker search from Read Operations. One hit resolves the item to
-   that URL. Two or more hits mean the marker was reused; report every URL and
-   keep the issue created first, the lowest number, as the item's. Closing
-   another hit is a mutation of its own under the Mutation Gate.
+   that URL. Two or more hits mean the marker was reused; report every URL.
+   Where every hit's title and body equal the preview's, keep the lowest number
+   as the item's; otherwise resolve nothing, keep the outcome unknown and go on
+   with the items that do not reference it. Closing another hit is a mutation
+   of its own under the Mutation Gate.
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -155,9 +159,12 @@ Resolve each unknown item by its exact marker:
    Resolve only an issue whose body contains the exact marker line. Matching
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
-   Keep the outcome unknown. Recreate only after a read of every issue created
-   at or after the attempt time, each fetched by its number and none found
-   through search, shows no body with the marker line; report the numbers read.
+   Keep the outcome unknown. Recreate only after a read of every issue number
+   above the highest number the repository held before the run's first create
+   command, each fetched by its number and none found through search, shows no
+   issue whose body holds the marker line; a number that cannot be read keeps
+   the outcome unknown. Report the numbers read; where absence cannot be shown,
+   report the outcome as unknown and do not retry.
 
 Resume only after every unknown outcome is resolved, the remaining mutation
 set is recomputed, and a fresh preview of that remaining set passes the

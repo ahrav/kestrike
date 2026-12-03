@@ -1036,7 +1036,7 @@ under `upload_error`, and the root keeps its earlier stored objects and
 its local evidence. A suspect list only grows, so a root past that bound
 is refused at every pass and is never deleted; nothing recovers it on its
 own. Keep the root and its build, and remove them only by an operator
-step of the role that provisions the bucket.
+step the owner approves.
 
 A report makes one listing call per 1,000 objects under `hosts/` and under
 `roots/`, one download for each nonempty host record within its bound, one
