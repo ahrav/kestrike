@@ -64,7 +64,7 @@ const CASTS: [(&str, u128); 12] = [
 /// that Unicode 13.0 had assigned.
 static CONSTANT_ITEM: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\A(?:pub(?:\([^)]*\))? )?const {}+\z",
+        r"\A(?:pub(?:\([^)]*\))? )?const ({}+)\z",
         WORD.as_str()
     ))
 });
@@ -229,16 +229,14 @@ fn rust_constants(
     }
     let mut items = Items::new();
     for row in listed("item") {
-        if !row
+        let found = row
             .text()
             .to_str()
-            .is_some_and(|line| CONSTANT_ITEM.is_match(line))
-        {
-            continue;
-        }
-        let Some(name) = row.text().split().pop() else {
+            .and_then(|line| CONSTANT_ITEM.captures(line));
+        let Some(name) = found.and_then(|found| found.get(1)) else {
             continue;
         };
+        let name = Text::from(name.as_str());
         items.entry(name).or_default().push(Item {
             symbol: row.text().clone(),
             value: values.get(row.text()).cloned(),
