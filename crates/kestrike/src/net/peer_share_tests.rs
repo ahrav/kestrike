@@ -8,6 +8,7 @@
 
 use super::datagram::PeerId;
 use super::requests::{PeerCensus, RequestCensus, RequestId, RequestPressure, RequestTable};
+use crate::storage::seeded::SplitMix64;
 
 const PEERS: u16 = 3;
 const PEER_CAP: u32 = 3;
@@ -128,11 +129,11 @@ impl Paired {
         let state = self.next_state;
         self.next_state += 1;
         let expected = self.pressure(peer);
+        let share = self.expected(peer);
         assert_eq!(
             self.table.room(PeerId(peer)).err(),
             expected,
-            "room for peer {peer} with {:?} of {PEER_CAP} held",
-            self.expected(peer)
+            "room for peer {peer} with {share:?} of {PEER_CAP} held"
         );
         let refused = match self.table.admit(PeerId(peer), state) {
             Ok(id) => {
@@ -154,10 +155,8 @@ impl Paired {
             }
         };
         assert_eq!(
-            refused,
-            expected,
-            "admit for peer {peer} with {:?} of {PEER_CAP} held",
-            self.expected(peer)
+            refused, expected,
+            "admit for peer {peer} with {share:?} of {PEER_CAP} held"
         );
         self.check(&format!("admit for peer {peer}"));
         refused
@@ -297,25 +296,16 @@ fn table_pressure_and_peer_pressure_are_told_apart_with_draining_requests() {
     assert_eq!(paired.admit(1), Some(RequestPressure::Peer));
 }
 
-/// SplitMix64, the test's own source of a fixed history.
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// Three fixed seeds of 4000 calls each: admissions, drains and releases for three peers, every call compared
 /// with the model. Each history must meet a full share made only of draining requests and both refusals.
 #[test]
 fn seeded_histories_keep_every_share_and_the_total_after_every_call() {
     for seed in [1u64, 0xD5A1_0128, 0x5EED_0003] {
-        let mut rng = seed;
+        let mut rng = SplitMix64::new(seed);
         let mut paired = Paired::new();
         let (mut peer_refusals, mut table_refusals, mut all_draining_refusals) = (0, 0, 0);
         for _ in 0..4000 {
-            let draw = next(&mut rng);
+            let draw = rng.next_u64();
             let (kind, pick) = (draw % 10, (draw >> 8) as usize);
             match kind {
                 0..=4 => {

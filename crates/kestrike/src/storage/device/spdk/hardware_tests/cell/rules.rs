@@ -246,7 +246,7 @@ pub(crate) fn superseded() -> String {
     format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
 }
 
-/// `Opening::parse` requires `reason_code` to equal `opened()` for warm opens and cold opens with no fallback. Fallbacks and refusals require a different nonempty `reason_code`.
+/// `Opening::parse` requires `reason_code` to equal `opened()` for warm opens and cold opens with no fallback.
 fn opened() -> String {
     format!("{:?}", crate::failover::report::Metadata::Open)
 }
