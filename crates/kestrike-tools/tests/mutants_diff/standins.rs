@@ -7,6 +7,12 @@
 //! name of [`RECORDED`] and for the `--in-diff` file's digest, the configuration's digest and the
 //! `Cargo.lock` text, `S` and the value when it is set and `U` when it is not. While `record_sigign` is in
 //! the state directory, each stand-in appends its `SigIgn:` line to `sigign` as it starts.
+//!
+//! A hanging `cargo` stand-in starts a `setsid` sleeper and waits on an idle child that polls
+//! `/proc/<stand-in>` every 0.2 s and ends once that entry is gone. On SIGTERM the stand-in signals
+//! the sleeper only where `/proc/<sleeper>/stat` names the stand-in as the parent of a process that is
+//! still alive. The PID continues to identify the sleeper until the stand-in reaps it, including when
+//! the stand-in sends the signal.
 
 /// The variables a call record holds, in its order.
 pub const RECORDED: [&str; 8] = [
