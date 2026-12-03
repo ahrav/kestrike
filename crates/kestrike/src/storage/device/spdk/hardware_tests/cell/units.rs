@@ -418,9 +418,11 @@ pub(crate) fn closed(
         let most = CHILD_POLL.min(until(clock(), limit_us));
         let read = listing.read(most);
         if !inside(clock(), limit_us) {
-            return Err(Ran::Unknown(format!(
-                "{name}: its output stayed open at the limit"
-            )));
+            let late = match listing.ended && read.is_ok() {
+                true => "its output ended at or past the limit",
+                false => "its output stayed open at the limit",
+            };
+            return Err(Ran::Unknown(format!("{name}: {late}")));
         }
         read.map_err(|error| Ran::Unknown(format!("{name}: {:?}", error.kind())))?;
     }
@@ -628,7 +630,7 @@ fn unread(error: std::io::Error) -> String {
 
 /// `none_above` rejects open or end records with ordinals greater than `last`.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
-    for kind in ["open", "end"] {
+    for kind in ["open", "end", "tenure", "took", "ready"] {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
@@ -642,6 +644,7 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
+        started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
     }
     if last > 0 {

@@ -454,6 +454,10 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     let open = open_record(&base, 1, &opened(Opened::Warm));
     let won = owned(&base, 1, |lock| {
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+        let serving = || -> bool { panic!("a second owner ran a tenure beside the winner") };
+        assert_eq!(owned(&base, 1, |_| serving()), 1, "while the winner serves");
+        let read = |kind| state::read(dir, &record_name(kind, 1)).unwrap();
+        assert_eq!((read("open"), read("end")), (Some(open.clone()), None));
         drop(lock);
         true
     });
@@ -500,6 +504,15 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     };
     assert_eq!(end_published_by(&base, 1, Ended::Clean, &mut once), 1);
     assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
+    started(dir, 1);
+    let open = open_record(&base, 1, &opened(Opened::Warm));
+    state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+    let credited = super::units::stop_exit(dir, &base, false);
+    assert_eq!(
+        credited,
+        Ok(1),
+        "stop credits no clean stop behind the failed publication"
+    );
     let mut always = |dir: &Path, name: &str, bytes: &[u8]| {
         state::publish(dir, name, bytes)?;
         unsynced()
@@ -2655,7 +2668,8 @@ fn a_second_fill_leaves_the_pattern_record_of_the_fill_that_holds_the_ledger() {
 
 #[test]
 fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
-    let cell = Cell::new(Opened::Refused);
+    let mut cell = Cell::new(Opened::Refused);
+    cell.exercise.event = Event::Return;
     let listening = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
     let connect = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
         panic!("check connected behind an unreadable end record")
@@ -2677,7 +2691,93 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
     std::fs::write(cell.dir().join(&end), failed).unwrap();
     let (exit, out) = cell.check(&seen("b1", true), None);
     assert_eq!(exit, 0, "{out}");
-    assert_eq!(tagged(&out, "RESULT").unwrap()["open"], "refused");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(result["open"], "refused");
+    assert_eq!(result["reason_code"], superseded().as_str());
+}
+
+#[test]
+fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_request() {
+    let cell = Cell::new(Opened::Warm);
+    std::fs::write(cell.dir().join(record_name("start", 1)), b"{").unwrap();
+    let mut mem = Mem::new();
+    assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+    for written in [LEDGER, "cell-pattern"] {
+        assert!(!cell.dir().join(written).exists(), "{written}");
+    }
+}
+
+#[test]
+fn a_took_record_that_stays_keeps_the_custody_mark() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    super::measure::mark(dir, BOOT).unwrap();
+    std::fs::create_dir(dir.join(record_name("took", 1))).unwrap();
+    assert!(!mark_cleared(dir, Some(BOOT.to_owned())));
+    assert!(custody_held(dir, BOOT));
+}
+
+#[test]
+fn start_locks_the_state_directory_it_opened() {
+    let source = include_str!("commands.rs");
+    let launched = &source[source.find("\nfn launched(").unwrap()..];
+    let launched = &launched[..launched.find("\n}\n").unwrap()];
+    let held = launched
+        .find("let held = match state_held(dir, 0) {")
+        .unwrap();
+    let locked = launched
+        .find("let _cycle = match lifecycle(&within(&held)) {")
+        .unwrap();
+    let admitted = launched.find("admitted_start(base, 0,").unwrap();
+    assert!(held < locked && locked < admitted, "{launched}");
+    assert_eq!(launched.matches("lifecycle(").count(), 1, "{launched}");
+    assert!(!launched.contains("settled("), "{launched}");
+}
+
+#[test]
+fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    identified(dir);
+    started(dir, 1);
+    let open = open_record(&base, 1, &opened(Opened::Warm));
+    state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+    let end = end_record(&base, 1, Ended::Clean);
+    state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+    for (text, refused, exit) in [("1\n", true, 1), ("", true, 1)] {
+        std::fs::write(dir.join(record_name("tenure", 1)), text).unwrap();
+        let mut units = Fake {
+            live: vec![UNIT.to_owned()],
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let mut released = Vec::new();
+        let release = |serial: &str, _| {
+            released.push(serial.to_owned());
+            true
+        };
+        let got = stop_run(&base, &mut units, &mut counting(), release);
+        assert_eq!((got, refused), (exit, true), "{text:?}");
+        assert_eq!(units.stopped, [UNIT], "{text:?}");
+        assert_eq!(released, ["vol-held"], "{text:?}");
+    }
+    let refused_open = open_record(&base, 1, &opened(Opened::Refused));
+    state::publish(dir, &record_name("open", 1), refused_open.as_bytes()).unwrap();
+    std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let mut released = 0;
+    let release = |_: &str, _| {
+        released += 1;
+        true
+    };
+    let got = stop_run(&base, &mut units, &mut counting(), release);
+    assert_eq!((got, released), (1, 1), "a clean end beside a refused open");
 }
 
 #[test]
@@ -2699,6 +2799,9 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
         peer(&cell.exercise).unwrap_err(),
         "KESTRIKE_CELL_PEER_LEDGER is unreadable"
     );
+    std::fs::write(&ledger, vec![b'x'; state::TEXT_LIMIT + 2]).unwrap();
+    let refused = peer(&cell.exercise).unwrap_err();
+    assert!(refused.contains("past a row's bound"), "{refused}");
 }
 
 const PEER: u64 = (5 << 32) + 2;
@@ -2985,7 +3088,10 @@ fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle
         ("WC_MANIFEST", path(inputs.join("shared"))),
         ("WC_MANIFEST", path(inputs.join("absent"))),
         ("BYTES", "2147483648".to_owned()),
+        ("WORKLOAD", path(root.join("alias/workload.json"))),
     ];
+    std::os::unix::fs::symlink(&inputs, state.join("cell-start.1.tmp")).unwrap();
+    std::os::unix::fs::symlink(state.join("cell-start.1.tmp"), root.join("alias")).unwrap();
     let before = tree(root);
     for (short, value) in rows {
         let mut vars = admitted.clone();

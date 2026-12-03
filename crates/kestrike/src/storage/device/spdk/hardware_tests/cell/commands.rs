@@ -1276,6 +1276,7 @@ fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
     Ok((last, opening))
 }
@@ -1515,6 +1516,10 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
     if held.ends_with(b"\n") {
         let header = std::str::from_utf8(&held).map_err(|_| unread("PEER_LEDGER"))?;
         Ledger::parse(header, Some(&expected)).map_err(named)?;
+    } else if held.len() > state::TEXT_LIMIT {
+        return Err(named(
+            "the ledger's header row is past a row's bound".to_owned(),
+        ));
     }
     let rest = MAX_LEDGER
         .saturating_sub(held.len() as u64)

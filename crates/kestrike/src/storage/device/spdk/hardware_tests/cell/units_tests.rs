@@ -784,7 +784,66 @@ fn an_end_of_output_read_at_or_past_the_limit_is_no_timely_end() {
         let ended = closed(&mut listing, "systemctl", (&mut clock(), limit));
         assert_eq!(ended.is_ok(), timely, "{ended:?}");
         assert!(listing.ended);
+        if let Err(Ran::Unknown(late)) = ended {
+            assert!(late.contains("ended at or past the limit"), "{late}");
+        }
     }
+}
+
+struct Interrupted;
+
+impl std::io::Read for Interrupted {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(1));
+        Err(std::io::ErrorKind::Interrupted.into())
+    }
+}
+
+#[test]
+fn a_reader_that_every_read_interrupts_leaves_the_listing_s_wait_to_end_at_its_limit() {
+    let mut listing = Listing::over(Interrupted).unwrap();
+    let began = Instant::now();
+    let limit = clock_us().unwrap() + 100_000;
+    let late = closed(&mut listing, "systemctl", (&mut clock_us, limit)).unwrap_err();
+    assert!(matches!(&late, Ran::Unknown(why) if why.contains("stayed open at the limit")));
+    assert!(!listing.ended && began.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_with_no_start() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    for kind in ["tenure", "took", "ready"] {
+        let line = tenure_record(&base, 2);
+        publish(dir, kind, 2, &line);
+        let above = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            above.contains(&format!("cell-{kind}.2 stands above")),
+            "{above}"
+        );
+        assert_eq!(none_above(dir, 1), Err(above));
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    publish(
+        dir,
+        "start",
+        3,
+        &start_record(&base, 3, "boot", (9, None, None), true),
+    );
+    publish(dir, "tenure", 2, &tenure_record(&base, 2));
+    let orphan = stop_exit(dir, &base, false).unwrap_err();
+    assert!(orphan.contains("no start record"), "{orphan}");
 }
 
 #[test]
