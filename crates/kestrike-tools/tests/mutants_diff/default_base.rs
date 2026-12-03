@@ -86,7 +86,7 @@ fn a_clone_without_the_remote_tracking_ref_is_refused_before_any_build() {
     let fx = Fixture::new("no-main-ref");
     fx.plan(&Plan::caught(&one_mutant("2:1: replace two -> u32 with 0")));
     let before = fx.snapshot();
-    for alias in std::iter::once(None).chain(ALIASES.map(Some)) {
+    for alias in ALIASES.map(Some).into_iter().chain([None]) {
         if let Some(alias) = alias {
             fx.git(&["update-ref", alias, &fx.base]);
         }

@@ -389,7 +389,7 @@ fn a_clone_without_the_remote_tracking_ref_is_rejected_before_any_worktree_or_bu
         base: Some(String::new()),
         ..Call::default()
     };
-    for alias in std::iter::once(None).chain(ALIASES.map(Some)) {
+    for alias in ALIASES.map(Some).into_iter().chain([None]) {
         if let Some(alias) = alias {
             fx.git(&["update-ref", alias, &fx.base]);
         }
